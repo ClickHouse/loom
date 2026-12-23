@@ -719,6 +719,22 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.composite.approve": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.remove": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.corrections.apply": (
         "sdk_method",
         "dashboard",

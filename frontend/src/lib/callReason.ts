@@ -297,6 +297,12 @@ export const PAGE_OP_MIN_ROLE = {
   // The Review queue's Link audits tab reads an extractor's audit on open, and an admin
   // labels its samples there.
   "knowledge.links.audit": "admin",
+  // Library → Sources → Catalogue's Composite reads: every reader lists the approved ones; a
+  // namespace admin lists the pending ones, adds one from a file, approves and removes.
+  "knowledge.composite.list": "viewer",
+  "knowledge.composite.set": "admin",
+  "knowledge.composite.approve": "admin",
+  "knowledge.composite.remove": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

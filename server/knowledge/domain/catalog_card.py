@@ -787,13 +787,15 @@ def rung_text(rung: RungLike) -> str:
 
 INDEX_LINE_MAX = 300  # not a setting: the characters of one catalogue index line
 CARD_URI_SCHEME = "catalog://"
-# The cards the catalogue index holds a line of: a source, an item of one, and a live
-# source's registration and each of its approved operations, which the live provider adds
-# (`catalog.CardProvider.index_lines`). A provider of another card type adds its value with
-# a gate on every replica knowing it: a refresh tombstones each line of the namespace that
-# its build did not produce. The live provider's is migration 341
-# (`server.live.domain.cards.CATALOG_LINES_MIGRATION`).
-IndexCardType = Literal["source", "item", "registration", "operation"]
+# The cards the catalogue index holds a line of: a source, an item of one, a live source's
+# registration and each of its approved operations, which the live provider adds
+# (`catalog.CardProvider.index_lines`), and an approved composite read, which the composite
+# provider adds. A provider of another card type adds its value with a gate on every
+# replica knowing it: a refresh tombstones each line of the namespace that its build did
+# not produce. The live provider's is migration 341
+# (`server.live.domain.cards.CATALOG_LINES_MIGRATION`), the composite provider's 370
+# (`server.knowledge.app.composites.COMPOSITES_MIGRATION`).
+IndexCardType = Literal["source", "item", "registration", "operation", "composite"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
 # The card type of a namespace's marker row in the index, one a namespace under the key
 # '': each refresh writes it again with the time it started, which orders the governance
@@ -806,12 +808,16 @@ INDEX_MARKER_TYPE = "refresh"
 # The `name` column holds it because a marker row stands for no card and has no card name.
 INDEX_INCOMPLETE = "incomplete"
 # The types of a catalogue card: a source's, a repository set's, and a live source's
-# registration, which a registered provider adds.
-CardType = Literal["source", "repository_set", "registration"]
+# registration and an approved composite read, which registered providers add.
+CardType = Literal["source", "repository_set", "registration", "composite"]
 # The cards a `catalog://` address reads: a source's, addressed bare, and a provider's,
 # addressed under its type, so a source and a live source of one name each keep an address
 # of their own. A repository set's card has none: no reader serves it at an address.
-_ADDRESS_TYPES: dict[str, CardType] = {"": "source", "registration": "registration"}
+_ADDRESS_TYPES: dict[str, CardType] = {
+    "": "source",
+    "registration": "registration",
+    "composite": "composite",
+}
 # A card's state: its source's, as a read's coverage names it, or `failed` for a live
 # registration one of whose operations failed its scheduled probe three times in a row.
 CardState = Literal[SourceState, "failed"]

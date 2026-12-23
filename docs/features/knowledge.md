@@ -317,6 +317,21 @@ operation.
   Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
+  in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
+  admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`
+  to check it; over MCP, through `loom_op` ([composite reads](#composite-reads)).
+- `knowledge.composite.list` ([reference](../reference/operations/knowledge.md#knowledgecompositelist)):
+  in the dashboard, Library → Sources → Catalogue, Composite reads;
+  `loom call knowledge.composite.list`; over MCP, through `loom_op`.
+- `knowledge.composite.approve` ([reference](../reference/operations/knowledge.md#knowledgecompositeapprove)):
+  in the dashboard, Library → Sources → Catalogue → **Approve**;
+  `loom call knowledge.composite.approve name=<name> digest=<digest>`. Not served over
+  MCP: only a person approves.
+- `knowledge.composite.remove` ([reference](../reference/operations/knowledge.md#knowledgecompositeremove)):
+  in the dashboard, Library → Sources → Catalogue, **Discard this version** on a pending
+  version and **Remove** on the name; `loom call knowledge.composite.remove`; over MCP,
+  through `loom_op`.
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
   shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
@@ -2717,6 +2732,93 @@ release that adds them.
   and no source's name reaches a tool description.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
   section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
+
+### Composite reads
+
+A composite read is a named set of reads a namespace admin declares once, with parameters,
+and a person approves before it serves. Each part runs one operation with that
+operation's own input and checks:
+
+| Part kind | Runs                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search`  | `search.query` over the composite's namespace alone, whatever the op's default scope                                                             |
+| `fetch`   | `knowledge.get` in its request's `namespace`, else the composite's                                                                               |
+| `query`   | `knowledge.query`, as `fetch` picks its namespace                                                                                                |
+| `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
+
+A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
+`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms` and `reply_chars`. A
+`live` part never names another composite read.
+
+A binding fills one field of a part's request when the composite runs. `path` is the
+field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
+`items[].source_uri` from two addresses gives two items, each with its `source_uri`. A
+binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boolean` or
+`strings`, each with an optional `default`), or `part`, an earlier part, with `select`:
+`addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
+`live` part's rows. A binding reads only an earlier part, so the parts run in waves: the
+ones bound to no part first, then each part once every part it reads answered.
+
+`knowledge.composite.set` checks each part's request, its bindings filled with
+placeholders, against the input of the op it runs. With `dry_run` it answers each part's
+check, the waves, the digest and the card lint's findings on the description, and stores
+nothing. A field a column fills is checked only when the composite runs, where its value
+exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and whether the
+caller reads a part's namespace. From the command line, with the declaration in a file:
+
+```bash
+loom call knowledge.composite.set --data @composite.json dry_run=true
+loom call knowledge.composite.set --data @composite.json
+```
+
+The file holds `name`, `description`, `params` and `parts`. A `namespace` key in it wins
+over `--namespace` and the token's namespace; `namespace=<ns>` on the command line wins
+over the file.
+
+In the dashboard, a namespace admin adds one from the same file under Library → Sources →
+Catalogue → Composite reads → **Add from file**, which refuses a file whose `namespace` is
+another than the open one: **Check** sends the dry run and lists each part's check, and
+**Save** stores the version. The section lists each approved composite read to every
+reader of the namespace, and each pending version to its admins with **Approve** and
+**Discard this version**; an approved one has **Remove**.
+
+Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
+digest: the hash of its description and its declaration, without the name, so the same
+body under two names has one digest. A set of a digest that is pending or approved writes
+nothing and answers its state (`stored: false`). A name holds one pending version: a new
+one supersedes the version waiting, which stays approvable by its digest. A namespace
+holds at most 200 composite reads, and one declares at most
+`knowledge_composite_max_parts` parts (16 by default, at most 64).
+
+Only a person approves a version, over HTTP: in the dashboard, Library → Sources →
+Catalogue → **Approve**, which shows the description, the parameters and each part's op,
+namespace, request and bindings, and the change from the serving version, then the lint
+findings and the digest, before the approve control is enabled; or with
+`loom call knowledge.composite.approve name=<name> digest=<digest>`, which asks at the
+terminal first. An agent's token and every MCP call are refused with `person_only`: an
+agent may declare a composite read through `loom_op`, and it runs under every reader's
+authority once approved. Approval runs the card lint on the description and refuses a
+description that names an operation or a `loom_` word, instructs agents, links to a host
+other than this deployment's own `public_base_url` (any link, when it is unset) or holds
+a hidden character (`description_lint`). The approved version serves; the one approved
+before it is superseded, and a pending change leaves the approved version serving until
+it is approved itself.
+
+`knowledge.composite.remove` with a pending version's `digest` discards that version and
+leaves the serving one; without `digest` it retires the name, its pending version and its
+card. `knowledge.composite.list` answers the approved versions with their parameters,
+parts and the call that runs them; a namespace admin's `include_pending` adds the pending
+versions, with each part's request and bindings and the lint findings. Another caller's
+`include_pending` is answered the approved versions alone, and `applied` names the field.
+
+Each approved composite read is a catalogue card of type `composite`, at
+`catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
+that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
+it. The card and the line serve only to readers of its namespace. `live.query` does not
+run a composite read yet: a call of `<namespace>/composite/<name>` answers as an operation
+that does not exist. Each version is a row of `loom.knowledge_composites` that names no
+person: who set, approved or removed it is in the audit log, whose rows hold the name and
+digest only.
 
 ### A source's contract
 

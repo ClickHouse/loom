@@ -8,6 +8,7 @@ import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import { CatalogueCard } from "./CatalogueCard";
+import { CatalogueComposites } from "./CatalogueComposites";
 
 const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 
@@ -24,7 +25,8 @@ type Read =
 
 /**
  * The Library's Catalogue tab: each source's card as the server answers this caller, in
- * the server's order, then the repositories' document sets and the pushed sets. It reads
+ * the server's order, then the repositories' document sets, the pushed sets and the
+ * namespace's composite reads (`CatalogueComposites`, which reads its own list). It reads
  * when it is shown (each switch to the tab mounts it again), on Refresh, when an Edit card
  * dialog it opened closes and when a move of a card's mode advice is applied. A namespace
  * admin's read asks for the lint findings; what the cards show beyond a reader's is only
@@ -75,7 +77,9 @@ export function Catalogue({
   if (read.kind === "loading") return <Loading label="Loading the catalogue" />;
   if (read.kind === "error")
     return <ListState kind="error" things="the catalogue" error={read.error} onRetry={again} />;
-  const { sources, repositorySets, pushedSets, summary, lintIgnored } = read.catalog;
+  const { repositorySets, pushedSets, summary, lintIgnored } = read.catalog;
+  // An approved composite read shows once, in the Composite reads section below.
+  const sources = read.catalog.sources.filter((c) => c.type !== "composite");
   const siblings = sources.filter((c) => c.type === "source").map((c) => c.name);
   const cards = (list: CatalogCard[], level: 3 | 4) => (
     <ul className="space-y-3">
@@ -140,6 +144,7 @@ export function Catalogue({
           )}
         </>
       )}
+      <CatalogueComposites org={org} namespace={namespace} admin={admin} onChanged={again} />
       {read.cut && (
         <p className="text-sm text-text-muted">
           {CATALOGUE_CUT} <code>loom sources catalog</code>.

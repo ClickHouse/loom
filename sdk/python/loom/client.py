@@ -1979,6 +1979,42 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def composite_approve(
+        self, body: _ops.KnowledgeCompositeApproveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeApproveOutput:
+        """`knowledge.composite.approve`."""
+        return cast(
+            "_ops.KnowledgeCompositeApproveOutput",
+            await self._agent.call("knowledge.composite.approve", body, **options),
+        )
+
+    async def composite_list(
+        self, body: _ops.KnowledgeCompositeListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeListOutput:
+        """`knowledge.composite.list`."""
+        return cast(
+            "_ops.KnowledgeCompositeListOutput",
+            await self._agent.call("knowledge.composite.list", body, **options),
+        )
+
+    async def composite_remove(
+        self, body: _ops.KnowledgeCompositeRemoveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeRemoveOutput:
+        """`knowledge.composite.remove`."""
+        return cast(
+            "_ops.KnowledgeCompositeRemoveOutput",
+            await self._agent.call("knowledge.composite.remove", body, **options),
+        )
+
+    async def composite_set(
+        self, body: _ops.KnowledgeCompositeSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeSetOutput:
+        """`knowledge.composite.set`."""
+        return cast(
+            "_ops.KnowledgeCompositeSetOutput",
+            await self._agent.call("knowledge.composite.set", body, **options),
+        )
+
     async def corrections_apply(
         self, body: _ops.KnowledgeCorrectionsApplyBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsApplyOutput:

@@ -100,6 +100,9 @@ var parityCalls = map[string]parityCall{
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
 		return c.Knowledge.CitationsCheck(ctx, in)
 	}),
+	"knowledge.composite.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeCompositeListInput) (*KnowledgeCompositeListOutput, error) {
+		return c.Knowledge.CompositeList(ctx, WithInput(in))
+	}),
 	"knowledge.get": typedCall(func(ctx context.Context, c *Client, in KnowledgeGetInput) (*KnowledgeGetOutput, error) {
 		return c.Knowledge.Get(ctx, "", WithInput(in))
 	}),

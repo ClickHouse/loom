@@ -1,0 +1,517 @@
+"""A namespace's composite reads (docs/features/knowledge.md, Composite reads): declare one
+with a dry run, store it as pending under its digest, have a person approve the digest,
+discard a pending version or retire the name; and the catalogue card of each approved
+one (`CompositeCards`).
+
+A set, an approval and a removal of one name hold the name's lease, read its rows and
+write the next version of each row they change in one insert. A set waits until every
+replica runs `COMPOSITES_MIGRATION`, so no row exists while an earlier build serves.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
+from typing import Any, Final
+from urllib.parse import urlsplit
+
+import pydantic
+
+from server.auth import authz, machines
+from server.auth.machines import ROLLOUT_INCOMPLETE
+from server.core import ch, leases
+from server.core.datetimes import naive_utc_now_ms
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
+from server.core.read_envelope import Applied
+from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
+from server.knowledge.api.models_composite import (
+    CompositeApproveInput,
+    CompositeApproveOutput,
+    CompositeEntry,
+    CompositeListInput,
+    CompositeListOutput,
+    CompositeRemoveInput,
+    CompositeRemoveOutput,
+    CompositeSetInput,
+    CompositeSetOutput,
+    FieldError,
+    LintView,
+    ParamView,
+    PartCheck,
+    PartDetail,
+    PartSummary,
+)
+from server.knowledge.app import catalog_admin, document_rules, source_controls
+from server.knowledge.app.catalog import IndexLine
+from server.knowledge.domain import catalog_card, mark_notes
+from server.knowledge.domain import composites as dom
+from server.knowledge.store import composites as store
+from server.operations.base import Role
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+# The migration that adds `loom.knowledge_composites`: a set writes once every replica
+# runs it, and the index lines of composites wait for it too.
+COMPOSITES_MIGRATION: Final = 370
+NAME_LEASE_TTL_S: Final = 30  # not a setting: one read and one insert under the lease
+NAME_LEASE_WAIT_S: Final = 5  # not a setting: another change of the same name
+# not a setting: a namespace's names, each with an approved and a pending version, and one
+# more to tell a full read
+LIST_CAP: Final = 2 * dom.COMPOSITES_PER_NAMESPACE_MAX + 1
+# A composite read's card type and kind in the catalogue.
+CARD_TYPE: Final = "composite"
+# The reason `applied` gives a caller other than a namespace admin who asked for pending
+# versions.
+ADMIN_ONLY: Final = "namespace_admin_only"
+
+
+def call_op(namespace: str, name: str) -> str:
+    """The op a `live.query` call names to run the composite."""
+    return f"{namespace}/{dom.COMPOSITE_SEGMENT}/{name}"
+
+
+def example(decl: dom.Declaration, namespace: str) -> dict[str, Any]:
+    return {"op": call_op(namespace, decl.name), "params": dom.example_params(decl)}
+
+
+def _request_loc(kind: dom.PartKind, loc: Sequence[str | int]) -> str:
+    """Where an op's input refuses a part, from the part's request: `request.top_k`; a
+    live part's call fields are its request's."""
+    at = list(loc)
+    if kind == "live" and at[:2] == ["calls", 0]:
+        at = at[2:]
+    return ".".join(["request", *map(str, at)])
+
+
+def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Part) -> PartCheck:
+    """The part's request, its bindings filled with placeholders, checked against its op's
+    own input model; an error under a path a column fills is left to the run, where the
+    value exists. The op's handler limits apply at run, and the part's namespace is not
+    checked for reach: a part may read a namespace only some callers read."""
+    from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
+
+    op_name = dom.PART_OPS[part.kind]
+    op = OPERATIONS_BY_NAME.get(op_name)
+    if op is None:
+        error = FieldError(loc="kind", msg=f"{op_name} is not served by this server")
+        return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=False, errors=[error])
+    body = dom.placeholder_request(decl, part)
+    ns = dom.part_namespace(part.kind, body, namespace)
+    errors: list[FieldError] = []
+    try:
+        op.input_model.model_validate(dom.op_payload(part.kind, org, ns, part.id, body))
+    except pydantic.ValidationError as e:
+        errors = [
+            FieldError(loc=_request_loc(part.kind, err["loc"]), msg=str(err["msg"])[:200])
+            for err in e.errors(include_url=False, include_input=False)
+            if not dom.column_bound(part, err["loc"])
+        ]
+    except LoomServerError as e:  # an input model's own refusal, such as a field pair
+        where = str(e.extra.get("field") or "")
+        errors = [FieldError(loc=f"request.{where}" if where else "request", msg=e.message[:200])]
+    return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=not errors, errors=errors)
+
+
+def composite_origins() -> tuple[str, ...]:
+    """The host a description may link to: this deployment's own. With none set, any
+    link is foreign, so the lint refuses it."""
+    host = urlsplit(settings.public_base_url).hostname if settings.public_base_url else None
+    return (host,) if host else ()
+
+
+def _lint(text: str) -> list[catalog_card.LintFinding]:
+    return catalog_card.lint(
+        text,
+        field="description",
+        max_chars=catalog_card.DESCRIPTION_MAX,
+        origins=composite_origins(),
+        registry_names=catalog_admin.registry_names(),
+        phrases=catalog_admin.phrases(),
+    )
+
+
+def _served_description(text: str) -> str | None:
+    """The description as a card serves it: None while a refusing finding holds now."""
+    caught = catalog_card.caught_at_read(
+        text,
+        field="description",
+        max_chars=catalog_card.DESCRIPTION_MAX,
+        registry_names=catalog_admin.registry_names(),
+        phrases=catalog_admin.phrases(),
+    )
+    return None if caught or not text else text
+
+
+def _view(f: catalog_card.LintFinding) -> LintView:
+    return LintView(rule=f.rule, action=f.action, field=f.field, detail=f.detail)
+
+
+@asynccontextmanager
+async def _name_lease(org: str, namespace: str, name: str) -> AsyncIterator[None]:
+    """The name's lease for one change: 503 `composite_busy` while another holds it."""
+    async with leases.holding(
+        f"composite:{org}:{namespace}:{name}",
+        ttl_s=NAME_LEASE_TTL_S,
+        wait_s=NAME_LEASE_WAIT_S,
+        settle_writes=True,
+    ) as mine:
+        if not mine:
+            raise OverloadedError(
+                mark_notes.refusal_text("composite_busy"),
+                retry_after_s=1,
+                reason="composite_busy",
+            )
+        yield
+
+
+def _refresh_cards(org: str, namespace: str) -> None:
+    """The namespace's catalogue index refreshed beside the caller, which does not wait:
+    the card itself is read from the table and serves at once, and a failed refresh keeps
+    the old lines until the next change or governance pass."""
+    from server.knowledge.app import catalog_section  # it reads the catalogue's providers
+
+    catalog_section.start_refresh(org, namespace)
+
+
+def _new_row(
+    input: CompositeSetInput, decl: dom.Declaration, digest: str, version: int
+) -> store.CompositeRow:
+    """A pending version, under the namespace's identity: the row names no person, since
+    the op's audit row says who set it."""
+    return store.CompositeRow(
+        org=input.org,
+        namespace=input.namespace,
+        name=decl.name,
+        digest=digest,
+        description=decl.description,
+        declaration=dom.declaration_json(decl),
+        state="pending",
+        set_at=naive_utc_now_ms(),
+        approved_at=None,
+        version=version,
+    )
+
+
+async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
+    decl = dom.parse(input.model_dump(), max_parts=settings.knowledge_composite_max_parts)
+    checks = [validate_part(input.org, input.namespace, decl, p) for p in decl.parts]
+    digest = dom.digest(decl)
+    out = CompositeSetOutput(
+        name=decl.name,
+        digest=digest,
+        state=None,
+        stored=False,
+        parts=checks,
+        waves=dom.waves(decl),
+        lint=[_view(f) for f in _lint(decl.description)],
+    )
+    if input.dry_run:
+        return out
+    if bad := [c for c in checks if not c.valid]:
+        first = bad[0]
+        field = first.errors[0].loc if first.errors else "request"
+        raise ValidationError(
+            mark_notes.refusal_text("composite_invalid_part", part=first.id, field=field),
+            reason="invalid_part",
+            part=first.id,
+            field=field,
+            parts=[c.model_dump() for c in bad],
+        )
+    if not await machines.fleet_at(ch.get_client(), COMPOSITES_MIGRATION):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+    async with _name_lease(input.org, input.namespace, decl.name):
+        held = await store.rows(input.org, input.namespace, decl.name)
+        same = next((r for r in held if r.digest == digest), None)
+        if same is not None and same.state in ("pending", "approved"):
+            return out.model_copy(update={"state": same.state})
+        live = [r for r in held if r.state in ("pending", "approved")]
+        if not live and await store.names(input.org, input.namespace) >= (
+            most := dom.COMPOSITES_PER_NAMESPACE_MAX
+        ):
+            raise ValidationError(
+                mark_notes.refusal_text("too_many_composites", limit=most),
+                reason="too_many_composites",
+                limit=most,
+            )
+        version = store.next_version(held)
+        # One pending version per name: a new set supersedes the one waiting, which stays
+        # approvable by its digest.
+        older = [r.with_state("superseded", version) for r in held if r.state == "pending"]
+        await store.write([_new_row(input, decl, digest, version), *older])
+    log.info("composite %s/%s set %s state=pending", input.namespace, decl.name, digest[:12])
+    return out.model_copy(update={"state": "pending", "stored": True})
+
+
+async def handle_approve(input: CompositeApproveInput) -> CompositeApproveOutput:
+    # Before any read: an agent learns nothing of which digests exist.
+    document_rules.require_person("composite")
+    async with _name_lease(input.org, input.namespace, input.name):
+        held = await store.rows(input.org, input.namespace, input.name)
+        row = next((r for r in held if r.digest == input.digest and r.state != "removed"), None)
+        if row is None:
+            raise NotFoundError(
+                f"No composite {input.name} with digest {input.digest[:12]} in this namespace."
+            )
+        if row.state == "approved":
+            return CompositeApproveOutput(
+                name=row.name, digest=row.digest, state="approved", changed=False
+            )
+        if refusing := catalog_card.refusing(_lint(row.description)):
+            raise ValidationError(
+                mark_notes.refusal_text(
+                    "composite_description_lint",
+                    rule=refusing[0].rule,
+                    detail=refusing[0].detail,
+                ),
+                reason="description_lint",
+                findings=[_view(f).model_dump() for f in refusing],
+            )
+        current = next((r for r in held if r.state == "approved"), None)
+        version = store.next_version(held)
+        await store.write(
+            [
+                row.approved(at=naive_utc_now_ms(), version=version),
+                *([current.with_state("superseded", version)] if current else []),
+            ]
+        )
+    _refresh_cards(input.org, input.namespace)
+    log.info("composite %s/%s approve %s", input.namespace, input.name, input.digest[:12])
+    return CompositeApproveOutput(
+        name=row.name,
+        digest=row.digest,
+        state="approved",
+        changed=True,
+        superseded=current.digest if current else None,
+    )
+
+
+async def handle_remove(input: CompositeRemoveInput) -> CompositeRemoveOutput:
+    async with _name_lease(input.org, input.namespace, input.name):
+        held = await store.rows(input.org, input.namespace, input.name)
+        if input.digest is not None:
+            # A discard: only that pending version, and the approved one keeps serving.
+            gone = [r for r in held if r.digest == input.digest and r.state == "pending"]
+            if not gone:
+                raise NotFoundError(
+                    mark_notes.refusal_text(
+                        "composite_not_pending", digest12=input.digest[:12], name=input.name
+                    ),
+                    reason="composite_not_pending",
+                )
+        else:
+            gone = [r for r in held if r.state in ("pending", "approved")]
+            if not gone:
+                raise NotFoundError(f"No composite {input.name} in this namespace.")
+        version = store.next_version(held)
+        await store.write([r.with_state("removed", version) for r in gone])
+    if any(r.state == "approved" for r in gone):
+        _refresh_cards(input.org, input.namespace)
+    removed = [r.digest for r in gone]
+    log.info("composite %s/%s remove %s", input.namespace, input.name, len(removed))
+    return CompositeRemoveOutput(name=input.name, removed=removed)
+
+
+def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> CompositeEntry:
+    parts: list[PartDetail | PartSummary] = []
+    for p in decl.parts:
+        if not admin:
+            parts.append(PartSummary(id=p.id, kind=p.kind))
+            continue
+        op = str(p.request.get("op") or "") if p.kind == "live" else dom.PART_OPS[p.kind]
+        parts.append(
+            PartDetail(
+                id=p.id,
+                kind=p.kind,
+                op=op,
+                namespace=dom.part_namespace(p.kind, p.request, row.namespace),
+                request=dict(p.request),
+                bindings=[
+                    {
+                        k: v
+                        for k, v in (
+                            ("path", b.path),
+                            ("param", b.param),
+                            ("part", b.part),
+                            ("select", b.select),
+                        )
+                        if v
+                    }
+                    for b in p.bindings
+                ],
+            )
+        )
+    return CompositeEntry(
+        name=row.name,
+        digest=row.digest,
+        state=row.state,
+        description=row.description,
+        params=[
+            ParamView(
+                name=p.name,
+                type=p.type,
+                required=p.required,
+                default=p.default,
+                description=p.description,
+            )
+            for p in decl.params
+        ],
+        parts=parts,
+        waves=dom.waves(decl),
+        example=example(decl, row.namespace),
+        approved_at=row.approved_at,
+        set_at=row.set_at if admin else None,
+        lint=[_view(f) for f in _lint(row.description)] if admin else None,
+    )
+
+
+async def handle_list(input: CompositeListInput) -> CompositeListOutput:
+    admin = await source_controls.is_admin(input.org, input.namespace)
+    pending = input.include_pending and admin
+    states: tuple[store.State, ...] = ("approved", "pending") if pending else ("approved",)
+    found = await store.listing(
+        input.org, input.namespace, name=input.name or "", states=states, cap=LIST_CAP
+    )
+    truncated = len(found) >= LIST_CAP
+    entries: list[CompositeEntry] = []
+    for row in found[: LIST_CAP - 1]:
+        decl = dom.from_json(row.name, row.description, row.declaration)
+        if decl is None:
+            log.error("composite %s/%s %s does not parse", row.namespace, row.name, row.digest[:12])
+            continue
+        entries.append(_entry(row, decl, admin=admin))
+    # Not a refusal: a refusal would tell the caller that pending versions exist.
+    applied = (
+        [Applied(field="include_pending", requested=True, served=False, reason=ADMIN_ONLY)]
+        if input.include_pending and not admin
+        else []
+    )
+    return CompositeListOutput(composites=entries, applied=applied, truncated=truncated)
+
+
+def set_audit_subject(i: CompositeSetInput, o: CompositeSetOutput) -> dict[str, Any]:
+    """The name and the digest: never the description or a request, since the audit log
+    outlives erasures and the digest names the version."""
+    return {
+        "name": i.name,
+        "digest": o.digest,
+        "state": o.state,
+        "dry_run": i.dry_run,
+        "parts": len(i.parts),
+    }
+
+
+def approve_audit_subject(i: CompositeApproveInput, o: CompositeApproveOutput) -> dict[str, Any]:
+    return {"name": i.name, "digest": i.digest, "superseded": o.superseded, "changed": o.changed}
+
+
+def remove_audit_subject(i: CompositeRemoveInput, o: CompositeRemoveOutput) -> dict[str, Any]:
+    return {"name": i.name, "digest": i.digest, "removed": o.removed}
+
+
+# ---- the catalogue cards ----------------------------------------------------------------
+
+
+async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
+    """Those of `namespaces` the request's principal reads; an unverifiable grant is
+    none."""
+    names = sorted(namespaces)
+    reach = await asyncio.gather(*(authz.row_reach(org, ns, Role.VIEWER) for ns in names))
+    return {ns for ns, ok in zip(names, reach, strict=True) if ok is True}
+
+
+def _card(row: store.CompositeRow, decl: dom.Declaration) -> CatalogCard:
+    return CatalogCard(
+        type=CARD_TYPE,
+        name=row.name,
+        namespace=row.namespace,
+        kind=CARD_TYPE,
+        engine="native",
+        owner="namespace",
+        state="current",
+        description=_served_description(row.description),
+        date_kind="",
+        composite=CompositeCardView(
+            digest=row.digest,
+            params=dom.params_schema(decl),
+            example=example(decl, row.namespace),
+            parts=[{"id": p.id, "kind": p.kind} for p in decl.parts],
+        ),
+    )
+
+
+def _index_line(decl: dom.Declaration, description: str | None) -> str:
+    """`<name> · composite read[ · parameters <a>, <b>] — <first sentence>`, at most
+    INDEX_LINE_MAX characters."""
+    kind = "composite read"
+    if decl.params:
+        kind += f" · parameters {', '.join(p.name for p in decl.params)}"
+    return catalog_card.index_line(decl.name, kind, None, None, description)
+
+
+async def _approved(
+    org: str, namespaces: Sequence[str], names: Collection[str] = ()
+) -> list[tuple[store.CompositeRow, dom.Declaration]]:
+    one = next(iter(names)) if len(names) == 1 else ""
+    cap = len(set(namespaces)) * (dom.COMPOSITES_PER_NAMESPACE_MAX + 1)
+    rows = await store.serving(org, namespaces, name=one, cap=cap)
+    if names:
+        wanted = set(names)
+        rows = [r for r in rows if r.name in wanted]
+    out: list[tuple[store.CompositeRow, dom.Declaration]] = []
+    for row in rows:
+        decl = dom.from_json(row.name, row.description, row.declaration)
+        if decl is None:
+            log.error("composite %s/%s %s does not parse", row.namespace, row.name, row.digest[:12])
+            continue
+        out.append((row, decl))
+    return out
+
+
+class CompositeCards:
+    """The catalogue's composite reads: a card per approved composite, and its index
+    line."""
+
+    async def cards(
+        self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
+    ) -> list[CatalogCard]:
+        """The card of each approved composite of `namespaces`, or of each named in
+        `names`, in the namespaces the request's principal reads: one read, then one reach
+        check per namespace that holds one."""
+        found = await _approved(org, namespaces, names)
+        if not found:
+            return []
+        readable = await _readable(org, {row.namespace for row, _ in found})
+        return [_card(row, decl) for row, decl in found if row.namespace in readable]
+
+    async def index_lines(self, org: str, namespace: str) -> list[IndexLine]:
+        """A line of each approved composite, with no visibility applied: the catalogue
+        section serves a line only through the card its reader is shown. None until every
+        live replica runs COMPOSITES_MIGRATION, since an earlier build's refresh would
+        retire each line it did not produce; raises while the replicas cannot be read, so
+        the refresh keeps the lines it has."""
+        found = await _approved(org, [namespace])
+        if not found:
+            return []
+        ready = await machines.fleet_state_cached(COMPOSITES_MIGRATION)
+        if ready is None:
+            raise BackendUnavailableError("the Loom servers' versions are not read yet")
+        if not ready:
+            return []
+        return [
+            IndexLine(
+                CARD_TYPE,
+                row.name,
+                row.name,
+                _index_line(decl, _served_description(row.description)),
+            )
+            for row, decl in found
+        ]

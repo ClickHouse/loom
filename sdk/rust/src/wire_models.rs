@@ -887,6 +887,34 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("knowledge.source.list_org", true, false, &["org"], &[]),
     ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
+        "knowledge.composite.set",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.composite.list",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.composite.approve",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.composite.remove",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.access.explain",
         true,
         false,
@@ -55708,6 +55736,8 @@ pub enum CatalogCardType {
     RepositorySet,
     #[serde(rename = "registration")]
     Registration,
+    #[serde(rename = "composite")]
+    Composite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56174,6 +56204,18 @@ pub struct LiveCardView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CompositeCardView {
+    pub digest: String,
+    #[serde(default = "default_composite_card_view_params")]
+    pub params: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_composite_card_view_example")]
+    pub example: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_composite_card_view_parts")]
+    pub parts: Vec<std::collections::HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ModeMove {
     pub data_set: String,
     pub current: RungView,
@@ -56252,6 +56294,8 @@ pub struct CatalogCard {
     pub cost_30d: Option<CostView>,
     #[serde(default = "default_catalog_card_live")]
     pub live: Option<LiveCardView>,
+    #[serde(default = "default_catalog_card_composite")]
+    pub composite: Option<CompositeCardView>,
     #[serde(default = "default_catalog_card_mode_advice")]
     pub mode_advice: Option<ModeAdvice>,
     #[serde(default = "default_catalog_card_continued")]
@@ -56681,6 +56725,711 @@ impl KnowledgeCitationsCheckInput {
         client
             .call("knowledge.citations.check", &self, options)
             .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CompositeApproveOutputState {
+    #[serde(rename = "approved")]
+    Approved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeApproveOutput {
+    pub name: String,
+    pub digest: String,
+    pub state: CompositeApproveOutputState,
+    pub changed: bool,
+    #[serde(default = "default_composite_approve_output_superseded")]
+    pub superseded: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeApproveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub digest: String,
+}
+impl CompositeApproveInput {
+    pub fn new(name: impl Into<String>, digest: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            digest: digest.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CompositeApproveOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.composite.approve", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CompositeEntryState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "approved")]
+    Approved,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ParamViewType {
+    #[serde(rename = "string")]
+    String,
+    #[serde(rename = "integer")]
+    Integer,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "strings")]
+    Strings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ParamView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: ParamViewType,
+    pub required: bool,
+    #[serde(default = "default_param_view_default")]
+    pub default: Value,
+    #[serde(default = "default_param_view_description")]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PartDetailKind {
+    #[serde(rename = "search")]
+    Search,
+    #[serde(rename = "fetch")]
+    Fetch,
+    #[serde(rename = "query")]
+    Query,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartDetail {
+    pub id: String,
+    pub kind: PartDetailKind,
+    pub op: String,
+    pub namespace: String,
+    pub request: std::collections::HashMap<String, Value>,
+    pub bindings: Vec<std::collections::HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PartSummaryKind {
+    #[serde(rename = "search")]
+    Search,
+    #[serde(rename = "fetch")]
+    Fetch,
+    #[serde(rename = "query")]
+    Query,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartSummary {
+    pub id: String,
+    pub kind: PartSummaryKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CompositeEntryPartsItem {
+    Variant0(PartDetail),
+    Variant1(PartSummary),
+}
+impl<'de> Deserialize<'de> for CompositeEntryPartsItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<PartDetail>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<PartSummary>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for CompositeEntryPartsItem",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LintViewAction {
+    #[serde(rename = "refuse")]
+    Refuse,
+    #[serde(rename = "advise")]
+    Advise,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LintView {
+    pub rule: String,
+    pub action: LintViewAction,
+    pub field: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeEntry {
+    pub name: String,
+    pub digest: String,
+    pub state: CompositeEntryState,
+    pub description: String,
+    pub params: Vec<ParamView>,
+    pub parts: Vec<CompositeEntryPartsItem>,
+    pub waves: Vec<Vec<String>>,
+    pub example: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_composite_entry_approved_at")]
+    pub approved_at: Option<String>,
+    #[serde(default = "default_composite_entry_set_at")]
+    pub set_at: Option<String>,
+    #[serde(default = "default_composite_entry_lint")]
+    pub lint: Option<Vec<LintView>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeListOutput {
+    #[serde(default = "default_composite_list_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_composite_list_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_composite_list_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_composite_list_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_composite_list_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_composite_list_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_composite_list_output_set_changed")]
+    pub set_changed: Option<bool>,
+    #[serde(default = "default_composite_list_output_composites")]
+    pub composites: Vec<CompositeEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub name: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_pending: Option<bool>,
+}
+impl Default for CompositeListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CompositeListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: None,
+            include_pending: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(Some(name.into()));
+        self
+    }
+    pub fn name_null(mut self) -> Self {
+        self.name = Some(None);
+        self
+    }
+    pub fn include_pending(mut self, include_pending: bool) -> Self {
+        self.include_pending = Some(include_pending);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CompositeListOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.composite.list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeRemoveOutput {
+    pub name: String,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub digest: Option<Option<String>>,
+}
+impl CompositeRemoveInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            digest: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn digest(mut self, digest: impl Into<String>) -> Self {
+        self.digest = Some(Some(digest.into()));
+        self
+    }
+    pub fn digest_null(mut self) -> Self {
+        self.digest = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CompositeRemoveOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.composite.remove", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CompositeSetOutputState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "approved")]
+    Approved,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PartCheckKind {
+    #[serde(rename = "search")]
+    Search,
+    #[serde(rename = "fetch")]
+    Fetch,
+    #[serde(rename = "query")]
+    Query,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FieldError {
+    pub loc: String,
+    pub msg: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartCheck {
+    pub id: String,
+    pub kind: PartCheckKind,
+    pub op: String,
+    pub valid: bool,
+    #[serde(default = "default_part_check_errors")]
+    pub errors: Vec<FieldError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeSetOutput {
+    pub name: String,
+    pub digest: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub state: Option<CompositeSetOutputState>,
+    pub stored: bool,
+    pub parts: Vec<PartCheck>,
+    pub waves: Vec<Vec<String>>,
+    pub lint: Vec<LintView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ParamInType {
+    #[serde(rename = "string")]
+    String,
+    #[serde(rename = "integer")]
+    Integer,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "strings")]
+    Strings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ParamInDefault {
+    Variant0(bool),
+    Variant1(Integer),
+    Variant2(f64),
+    Variant3(String),
+    Variant4(Vec<String>),
+}
+impl<'de> Deserialize<'de> for ParamInDefault {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<bool>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<f64>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant3(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Vec<String>>(value.clone()) {
+            return Ok(Self::Variant4(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ParamInDefault",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ParamIn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: ParamInType,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub required: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub default: Option<Option<ParamInDefault>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub description: Option<String>,
+}
+impl ParamIn {
+    pub fn new(name: impl Into<String>, r#type: ParamInType) -> Self {
+        Self {
+            name: name.into(),
+            r#type,
+            required: None,
+            default: None,
+            description: None,
+        }
+    }
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = Some(required);
+        self
+    }
+    pub fn default(mut self, default: ParamInDefault) -> Self {
+        self.default = Some(Some(default));
+        self
+    }
+    pub fn default_null(mut self) -> Self {
+        self.default = Some(None);
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PartInKind {
+    #[serde(rename = "search")]
+    Search,
+    #[serde(rename = "fetch")]
+    Fetch,
+    #[serde(rename = "query")]
+    Query,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BindingIn {
+    pub path: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub param: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub part: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub select: Option<Option<String>>,
+}
+impl BindingIn {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            param: None,
+            part: None,
+            select: None,
+        }
+    }
+    pub fn param(mut self, param: impl Into<String>) -> Self {
+        self.param = Some(Some(param.into()));
+        self
+    }
+    pub fn param_null(mut self) -> Self {
+        self.param = Some(None);
+        self
+    }
+    pub fn part(mut self, part: impl Into<String>) -> Self {
+        self.part = Some(Some(part.into()));
+        self
+    }
+    pub fn part_null(mut self) -> Self {
+        self.part = Some(None);
+        self
+    }
+    pub fn select(mut self, select: impl Into<String>) -> Self {
+        self.select = Some(Some(select.into()));
+        self
+    }
+    pub fn select_null(mut self) -> Self {
+        self.select = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartIn {
+    pub id: String,
+    pub kind: PartInKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub request: Option<std::collections::HashMap<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bindings: Option<Vec<BindingIn>>,
+}
+impl PartIn {
+    pub fn new(id: impl Into<String>, kind: PartInKind) -> Self {
+        Self {
+            id: id.into(),
+            kind,
+            request: None,
+            bindings: None,
+        }
+    }
+    pub fn request(mut self, request: std::collections::HashMap<String, Value>) -> Self {
+        self.request = Some(request);
+        self
+    }
+    pub fn bindings(mut self, bindings: Vec<BindingIn>) -> Self {
+        self.bindings = Some(bindings);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositeSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub description: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub params: Option<Vec<ParamIn>>,
+    pub parts: Vec<PartIn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl CompositeSetInput {
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        parts: Vec<PartIn>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            description: description.into(),
+            params: None,
+            parts,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn params(mut self, params: Vec<ParamIn>) -> Self {
+        self.params = Some(params);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CompositeSetOutput>, crate::CallFailure> {
+        client.call("knowledge.composite.set", &self, options).await
     }
 }
 
@@ -134433,6 +135182,8 @@ pub enum CatalogSearchHitType {
     Registration,
     #[serde(rename = "operation")]
     Operation,
+    #[serde(rename = "composite")]
+    Composite,
     #[serde(other)]
     Unknown,
 }
@@ -157677,6 +158428,18 @@ fn default_live_card_view_ad_hoc_sql() -> bool {
 fn default_catalog_card_live() -> Option<LiveCardView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_composite_card_view_params() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_composite_card_view_example() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_composite_card_view_parts() -> Vec<std::collections::HashMap<String, String>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_composite() -> Option<CompositeCardView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_mode_move_reasons() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -157728,6 +158491,51 @@ fn default_citation_answer_discussion() -> Option<DiscussionHit> {
 fn default_knowledge_citations_check_output_reason_counts(
 ) -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_composite_approve_output_superseded() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_list_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_composite_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_composite_list_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_list_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_list_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_list_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_param_view_default() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_param_view_description() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_composite_entry_approved_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_entry_set_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_entry_lint() -> Option<Vec<LintView>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_list_output_composites() -> Vec<CompositeEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_part_check_errors() -> Vec<FieldError> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_corrections_apply_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

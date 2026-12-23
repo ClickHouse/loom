@@ -256,6 +256,10 @@ OpName = Literal[
     "knowledge.bulk_delete",
     "knowledge.catalog",
     "knowledge.citations.check",
+    "knowledge.composite.approve",
+    "knowledge.composite.list",
+    "knowledge.composite.remove",
+    "knowledge.composite.set",
     "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint",
@@ -855,6 +859,10 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.bulk_delete",
     "knowledge.catalog",
     "knowledge.citations.check",
+    "knowledge.composite.approve",
+    "knowledge.composite.list",
+    "knowledge.composite.remove",
+    "knowledge.composite.set",
     "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint",
@@ -3649,6 +3657,54 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "knowledge.composite.approve": OpSpec(
+        "knowledge.composite.approve",
+        "KnowledgeCompositeApproveInput",
+        "KnowledgeCompositeApproveBody",
+        "KnowledgeCompositeApproveOutput",
+        True,
+        "admin",
+        "experimental",
+        500,
+        True,
+        False,
+    ),
+    "knowledge.composite.list": OpSpec(
+        "knowledge.composite.list",
+        "KnowledgeCompositeListInput",
+        "KnowledgeCompositeListBody",
+        "KnowledgeCompositeListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "knowledge.composite.remove": OpSpec(
+        "knowledge.composite.remove",
+        "KnowledgeCompositeRemoveInput",
+        "KnowledgeCompositeRemoveBody",
+        "KnowledgeCompositeRemoveOutput",
+        False,
+        "admin",
+        "experimental",
+        500,
+        True,
+        False,
+    ),
+    "knowledge.composite.set": OpSpec(
+        "knowledge.composite.set",
+        "KnowledgeCompositeSetInput",
+        "KnowledgeCompositeSetBody",
+        "KnowledgeCompositeSetOutput",
+        True,
+        "admin",
+        "experimental",
+        500,
+        True,
+        False,
     ),
     "knowledge.corrections.apply": OpSpec(
         "knowledge.corrections.apply",
@@ -9358,6 +9414,9 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_knowledge_bulk_delete": "knowledge.bulk_delete",
     "loom_knowledge_catalog": "knowledge.catalog",
     "loom_knowledge_citations_check": "knowledge.citations.check",
+    "loom_knowledge_composite_list": "knowledge.composite.list",
+    "loom_knowledge_composite_remove": "knowledge.composite.remove",
+    "loom_knowledge_composite_set": "knowledge.composite.set",
     "loom_knowledge_corrections_cancel": "knowledge.corrections.cancel",
     "loom_knowledge_corrections_checkpoint": "knowledge.corrections.checkpoint",
     "loom_knowledge_corrections_close": "knowledge.corrections.close",
@@ -21911,7 +21970,7 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
 
 
 class CatalogCard(TypedDict, total=False):
-    type: NotRequired[Literal["source", "repository_set", "registration"]]
+    type: NotRequired[Literal["source", "repository_set", "registration", "composite"]]
     name: Required[str]
     namespace: Required[str]
     kind: Required[str]
@@ -21947,6 +22006,7 @@ class CatalogCard(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     cost_30d: NotRequired[Optional["CostView"]]
     live: NotRequired[Optional["LiveCardView"]]
+    composite: NotRequired[Optional["CompositeCardView"]]
     mode_advice: NotRequired[Optional["ModeAdvice"]]
     continued: NotRequired[bool]
 
@@ -22141,6 +22201,15 @@ class LiveParamView(TypedDict, total=False):
     description: NotRequired[str]
 
 
+class CompositeCardView(TypedDict, total=False):
+    "What an approved composite read's card adds: its parameters, its parts and a call."
+
+    digest: Required[str]
+    params: NotRequired[dict[str, Any]]
+    example: NotRequired[dict[str, Any]]
+    parts: NotRequired[list[dict[str, str]]]
+
+
 class ModeAdvice(TypedDict, total=False):
     computed_at: Required[str]  # date-time as ISO-8601 text
     window_days: Required[int]
@@ -22225,6 +22294,200 @@ class CitationAnswer(TypedDict, total=False):
     recheck: NotRequired[str]
     text_sha256: NotRequired[str]
     discussion: NotRequired[Optional["DiscussionHit"]]
+
+
+class KnowledgeCompositeApproveInput(TypedDict, total=False):
+    "Approve a pending composite read by its digest: it serves to every reader of the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    digest: Required[str]
+
+
+class KnowledgeCompositeApproveBody(TypedDict, total=False):
+    "Approve a pending composite read by its digest: it serves to every reader of the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    digest: Required[str]
+
+
+class KnowledgeCompositeApproveOutput(TypedDict, total=False):
+    name: Required[str]
+    digest: Required[str]
+    state: Required[Literal["approved"]]
+    changed: Required[bool]
+    superseded: NotRequired[Optional[str]]
+
+
+class KnowledgeCompositeListInput(TypedDict, total=False):
+    "List the namespace's approved composite reads with their parameters and parts; a"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: NotRequired[Optional[str]]
+    include_pending: NotRequired[bool]
+
+
+class KnowledgeCompositeListBody(TypedDict, total=False):
+    "List the namespace's approved composite reads with their parameters and parts; a"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: NotRequired[Optional[str]]
+    include_pending: NotRequired[bool]
+
+
+class KnowledgeCompositeListOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    composites: NotRequired[list["CompositeEntry"]]
+
+
+class CompositeEntry(TypedDict, total=False):
+    name: Required[str]
+    digest: Required[str]
+    state: Required[Literal["pending", "approved", "superseded", "removed"]]
+    description: Required[str]
+    params: Required[list["ParamView"]]
+    parts: Required[list[Union["PartDetail", "PartSummary"]]]
+    waves: Required[list[list[str]]]
+    example: Required[dict[str, Any]]
+    approved_at: NotRequired[Optional[str]]
+    set_at: NotRequired[Optional[str]]
+    lint: NotRequired[Optional[list["LintView"]]]
+
+
+class ParamView(TypedDict, total=False):
+    name: Required[str]
+    type: Required[Literal["string", "integer", "number", "boolean", "strings"]]
+    required: Required[bool]
+    default: NotRequired[Any]
+    description: NotRequired[str]
+
+
+class PartDetail(TypedDict, total=False):
+    "A part as a namespace admin is shown it."
+
+    id: Required[str]
+    kind: Required[Literal["search", "fetch", "query", "live"]]
+    op: Required[str]
+    namespace: Required[str]
+    request: Required[dict[str, Any]]
+    bindings: Required[list[dict[str, str]]]
+
+
+class PartSummary(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["search", "fetch", "query", "live"]]
+
+
+class LintView(TypedDict, total=False):
+    "A finding of the card lint on the description."
+
+    rule: Required[str]
+    action: Required[Literal["refuse", "advise"]]
+    field: Required[str]
+    detail: Required[str]
+
+
+class KnowledgeCompositeRemoveInput(TypedDict, total=False):
+    "Discard a pending version of a composite read by its digest, which leaves the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    digest: NotRequired[Optional[str]]
+
+
+class KnowledgeCompositeRemoveBody(TypedDict, total=False):
+    "Discard a pending version of a composite read by its digest, which leaves the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    digest: NotRequired[Optional[str]]
+
+
+class KnowledgeCompositeRemoveOutput(TypedDict, total=False):
+    name: Required[str]
+    removed: Required[list[str]]
+
+
+class KnowledgeCompositeSetInput(TypedDict, total=False):
+    "Declare a composite read of the namespace, or check one with `dry_run`. Each part's"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    description: Required[str]
+    params: NotRequired[list["ParamIn"]]
+    parts: Required[list["PartIn"]]
+    dry_run: NotRequired[bool]
+
+
+class ParamIn(TypedDict, total=False):
+    name: Required[str]
+    type: Required[Literal["string", "integer", "number", "boolean", "strings"]]
+    required: NotRequired[bool]
+    default: NotRequired[Union[bool, int, float, str, list[str], None]]
+    description: NotRequired[str]
+
+
+class PartIn(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["search", "fetch", "query", "live"]]
+    request: NotRequired[dict[str, Any]]
+    bindings: NotRequired[list["BindingIn"]]
+
+
+class BindingIn(TypedDict, total=False):
+    path: Required[str]
+    param: NotRequired[Optional[str]]
+    part: NotRequired[Optional[str]]
+    select: NotRequired[Optional[str]]
+
+
+class KnowledgeCompositeSetBody(TypedDict, total=False):
+    "Declare a composite read of the namespace, or check one with `dry_run`. Each part's"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    description: Required[str]
+    params: NotRequired[list["ParamIn"]]
+    parts: Required[list["PartIn"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeCompositeSetOutput(TypedDict, total=False):
+    name: Required[str]
+    digest: Required[str]
+    state: Required[Optional[Literal["pending", "approved", "superseded", "removed"]]]
+    stored: Required[bool]
+    parts: Required[list["PartCheck"]]
+    waves: Required[list[list[str]]]
+    lint: Required[list["LintView"]]
+
+
+class PartCheck(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["search", "fetch", "query", "live"]]
+    op: Required[str]
+    valid: Required[bool]
+    errors: NotRequired[list["FieldError"]]
+
+
+class FieldError(TypedDict, total=False):
+    loc: Required[str]
+    msg: Required[str]
 
 
 class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
@@ -44043,7 +44306,7 @@ class CatalogSearchSection(TypedDict, total=False):
 class CatalogSearchHit(TypedDict, total=False):
     "A catalogue card the query names or means: where to read, never an answer."
 
-    type: Required[Literal["source", "item", "registration", "operation"]]
+    type: Required[Literal["source", "item", "registration", "operation", "composite"]]
     name: Required[str]
     namespace: Required[str]
     kind: Required[str]
