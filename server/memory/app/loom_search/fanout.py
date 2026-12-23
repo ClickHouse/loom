@@ -28,7 +28,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from server.auth import reach
-from server.core import cut_deadline, request_tail, request_work, scan_slots, search_legs
+from server.core import cut_deadline, leg_work, request_tail, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
@@ -347,7 +347,7 @@ BELOW_FLOOR_DROPPED = "below_floor_dropped"
 class _Knowledge(NamedTuple):
     """The knowledge section as served, how the keyword ranking of the searches it was
     built from scored (`lexical_leg.first_path`), what their literal passes did and
-    whether their vector reads were warm or cold (`search_legs.colder`), which its
+    whether their vector reads were warm or cold (`leg_work.colder`), which its
     coverage leg names (`knowledge_leg`), and the coverage notes, the options served
     otherwise than sent and the archived hits left out of the search whose hits it
     serves, with those that held no creation date under `date: "created"`, why the
@@ -395,7 +395,7 @@ async def _filtered_knowledge(
         # (`_note_folds_of_served`).
         know["reranked_by"] = wider["reranked_by"]
         lexical = first_path([lexical, found._lexical])
-        tier = search_legs.colder([tier, found._tier])
+        tier = leg_work.colder([tier, found._tier])
         return list(wider["results"])
 
     agent = request_rule_agent(plan.agent)

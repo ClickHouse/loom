@@ -10,8 +10,12 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, ch_request_cost, diagnostics, request_work, scan_slots, search_legs
-from server.core.search_legs import LegWork, colder, search_leg
+from server.core import ch, ch_request_cost, diagnostics, leg_work, request_work, scan_slots
+from server.core.leg_work import LegWork, colder, search_leg
+from server.knowledge.app import search
+from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.docset import DocSetFilter
+from server.memory.app.retrieval import SearchQuery, vector_search
 
 
 def _summary(read_bytes: Any = 0, ms: float = 0.0) -> dict[str, Any]:
@@ -76,9 +80,9 @@ def test_a_leg_statement_names_the_leg_after_the_request_and_before_the_mark(
 
 def test_a_leg_outside_a_request_names_a_search_of_its_own() -> None:
     with search_leg("memory_vector") as work:
-        assert search_legs.comment_word() == f"leg:memory_vector:{work.search}"
+        assert leg_work.comment_word() == f"leg:memory_vector:{work.search}"
         assert work.search
-    assert search_legs.comment_word() == ""
+    assert leg_work.comment_word() == ""
 
 
 async def test_the_tasks_a_leg_gathers_add_to_its_run() -> None:
@@ -87,18 +91,18 @@ async def test_the_tasks_a_leg_gathers_add_to_its_run() -> None:
 
     async def read(ms: float) -> str:
         await asyncio.sleep(0)
-        search_legs.note(_summary(10, ms))
-        return search_legs.comment_word()
+        leg_work.note(_summary(10, ms))
+        return leg_work.comment_word()
 
     with search_leg("knowledge_vector") as work:
         await asyncio.gather(read(5), read(9))
     assert (work.statements, work.read_bytes, work.slowest_ms) == (2, 20, 9.0)
 
     lexical, vector = await asyncio.gather(
-        search_legs.in_leg("memory_lexical", read(1)), search_legs.in_leg("memory_vector", read(1))
+        leg_work.in_leg("memory_lexical", read(1)), leg_work.in_leg("memory_vector", read(1))
     )
     assert lexical.startswith("leg:memory_lexical:") and vector.startswith("leg:memory_vector:")
-    assert search_legs.comment_word() == ""
+    assert leg_work.comment_word() == ""
 
 
 def test_a_statement_summary_reaches_the_leg_under_private_work_too() -> None:
@@ -112,6 +116,121 @@ def test_a_statement_summary_reaches_the_leg_under_private_work_too() -> None:
             assert ch_request_cost.note_result_summary(result) == {}
         assert ch_request_cost.note_result_summary(SimpleNamespace(summary=None)) == {}
     assert (work.statements, work.read_bytes) == (1, 64)
+
+
+def test_shared_work_started_inside_a_leg_is_no_part_of_it(settings_override) -> None:
+    """Fails when a fill other requests read (`shared_work`) or join (`shared_context`),
+    started inside a leg, names the leg in its comment or adds to its run: one search would
+    be charged for a process-wide load, and a slow load would name its tier cold."""
+    settings_override(ch_log_comment_statement_digest=False, ch_log_comment_seq_site=False)
+    result = SimpleNamespace(summary=_summary(64, 900))
+
+    def statement() -> str:
+        ch_request_cost.note_result_summary(result)
+        return str(ch.statement_settings("SELECT 1")["log_comment"])
+
+    tag = ch.query_tag_var.set("knowledge.search r1")
+    try:
+        with search_leg("knowledge_vector") as work:
+            with ch.shared_work():
+                inline = statement()
+            joined = ch.shared_context().run(statement)
+            assert leg_work.comment_word() == f"leg:knowledge_vector:{work.search}"
+    finally:
+        ch.query_tag_var.reset(tag)
+    assert inline == joined == "knowledge.search r1"
+    assert (work.statements, work.tier()) == (0, None)
+
+
+async def test_searches_beside_each_other_keep_their_own_runs(settings_override) -> None:
+    """Fails when one search's statements reach the run of a search beside it, so another
+    organization's cold read would name this answer's tier."""
+    settings_override(vector_cold_read_ms=150)
+
+    async def search(nonce: str, ms: float, statements: int) -> LegWork:
+        with request_work.bind(request_work.RequestWork(ch_nonce=nonce)):
+            with search_leg("knowledge_vector") as work:
+                for _ in range(statements):
+                    await asyncio.sleep(0)  # the other search's statements run between
+                    ch_request_cost.note_result_summary(SimpleNamespace(summary=_summary(8, ms)))
+        return work
+
+    cold, warm = await asyncio.gather(search("aa11", 400, 2), search("bb22", 5, 3))
+    assert (cold.search, cold.statements, cold.read_bytes, cold.tier()) == ("aa11", 2, 16, "cold")
+    assert (warm.search, warm.statements, warm.read_bytes, warm.tier()) == ("bb22", 3, 24, "warm")
+
+
+# -- the leg each search's statements name ------------------------------------------------
+
+
+class _Sent:
+    """Answers every statement with no rows, keeping the leg word each was sent with."""
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        self.words.append(leg_work.comment_word())
+        return []
+
+    def legs(self) -> list[str]:
+        """The leg each statement sent inside one named, in order: a cache fill shared
+        beyond the search names none."""
+        return [word.split(":")[1] for word in self.words if word]
+
+
+async def test_a_memory_search_names_its_fact_and_lexical_legs(settings_override) -> None:
+    """Fails when the fact read or the lexical pool of `memory.search` runs outside its
+    leg, whose CPU the leg probe then never reports."""
+    # no key-reuse or patch-part probe before the fact read
+    settings_override(memory_search_key_axis="off", vector_search_quantized_codes=False)
+    ch_ = _Sent()
+    q = SearchQuery(
+        org="acme",
+        namespace="ns",
+        scope="private",
+        agent="bot",
+        embedding_model="m",
+        query_vec=[0.1] * 8,
+        top_k=10,
+        query_text="deploy window",
+        search_mode="hybrid",
+        execution_planes=["fact", "lexical"],
+    )
+    await vector_search(q, ch=ch_)  # type: ignore[arg-type]
+    assert sorted(ch_.legs()) == ["memory_lexical", "memory_vector"]
+
+
+@pytest.mark.parametrize(
+    ("read", "over", "leg"),
+    [
+        ("hybrid_search", {}, "knowledge_vector"),
+        ("hybrid_search", {"docset": DocSetFilter(contains="kiln")}, "knowledge_literal"),
+        ("hybrid_search", {"every_token": ["kiln"]}, "knowledge_literal"),
+        ("lexical_search", {}, "knowledge_lexical"),
+        ("lexical_search", {"every_token": ["kiln"]}, "knowledge_literal"),
+        ("literal_scan", {"literals": ("parseconfig",)}, "knowledge_literal"),
+    ],
+)
+async def test_each_document_search_names_its_leg(
+    read: str, over: dict[str, Any], leg: str
+) -> None:
+    """Fails when a document search's statements run outside its leg, or when a search
+    under a literal filter (`contains`, every word) is not named the literal leg."""
+    q = HybridSearchQuery(
+        org="acme",
+        namespaces=("docs",),
+        embedding_model="m",
+        query_vec=[0.1] * 4,
+        top_k=5,
+        tokens=["kiln", "firing"],
+        idfs=[1.5, 2.5],
+        avgdl=120.0,
+        **over,
+    )
+    ch_ = _Sent()
+    await getattr(search, read)(q, ch=ch_)
+    assert ch_.legs() and set(ch_.legs()) == {leg}
 
 
 class _Instrument:
@@ -142,7 +261,7 @@ def meter(monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], list[t
             made.append(kwargs)
             return _Instrument(seen)
 
-    monkeypatch.setattr(search_legs, "_INSTRUMENTS", {})
+    monkeypatch.setattr(leg_work, "_INSTRUMENTS", {})
     monkeypatch.setattr(metrics, "get_meter", lambda name: Meter())
     return made, seen
 
@@ -153,7 +272,7 @@ def _broken(monkeypatch: pytest.MonkeyPatch) -> None:
     def get_meter(name: str) -> Any:
         raise RuntimeError("no meter")
 
-    monkeypatch.setattr(search_legs, "_INSTRUMENTS", {})
+    monkeypatch.setattr(leg_work, "_INSTRUMENTS", {})
     monkeypatch.setattr(metrics, "get_meter", get_meter)
 
 
@@ -163,18 +282,18 @@ def test_a_vector_leg_run_records_what_it_read(meter, monkeypatch: pytest.Monkey
     search."""
     made, seen = meter
     work = LegWork("knowledge_literal", search="ab12")
-    search_legs.record_rescore_bytes(work)
+    leg_work.record_rescore_bytes(work)
     work.note(_summary(4096, 2))
     with diagnostics.private_work():
-        search_legs.record_rescore_bytes(work)
+        leg_work.record_rescore_bytes(work)
     assert seen == []
 
-    search_legs.record_rescore_bytes(work)
+    leg_work.record_rescore_bytes(work)
     assert [(m["name"], m["unit"]) for m in made] == [("loom.search.rescore_bytes", "By")]
     assert seen == [(4096, {"leg": "knowledge_literal"})]
 
     _broken(monkeypatch)
-    search_legs.record_rescore_bytes(work)
+    leg_work.record_rescore_bytes(work)
 
 
 def test_a_capped_search_is_counted_once_a_request_under_its_name(
@@ -185,15 +304,15 @@ def test_a_capped_search_is_counted_once_a_request_under_its_name(
     search."""
     made, seen = meter
     # Outside a request each search counts.
-    search_legs.count_lexical_capped()
-    search_legs.count_lexical_capped()
+    leg_work.count_lexical_capped()
+    leg_work.count_lexical_capped()
     assert [(m["name"], m["unit"]) for m in made] == [("loom.search.lexical_capped", "{search}")]
     assert [amount for amount, _ in seen] == [1, 1]
     for _ in range(2):
         with request_work.bind(request_work.RequestWork()):
-            search_legs.count_lexical_capped()
-            search_legs.count_lexical_capped()
+            leg_work.count_lexical_capped()
+            leg_work.count_lexical_capped()
     assert [amount for amount, _ in seen] == [1, 1, 1, 1]
 
     _broken(monkeypatch)
-    search_legs.count_lexical_capped()
+    leg_work.count_lexical_capped()

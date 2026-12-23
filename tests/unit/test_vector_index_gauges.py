@@ -97,7 +97,7 @@ def test_a_server_without_the_cluster_reads_its_own_log(monkeypatch: pytest.Monk
 def test_the_search_leg_probe_names_each_leg_and_quantile(monkeypatch: pytest.MonkeyPatch) -> None:
     """One series per leg and quantile of a search's CPU seconds, and the leg's searches;
     read from the connected server's log when the cluster is unknown."""
-    from server.core.search_legs import SEARCH_LEGS
+    from server.core.leg_work import SEARCH_LEGS
 
     client = _QueryLog(
         "Code: 701. DB::Exception: Requested cluster 'x' not found",
@@ -130,7 +130,7 @@ def test_the_search_leg_probe_sums_each_searchs_statements_of_a_leg() -> None:
     """Fails when a search's statements of a leg are not summed before the quantiles, when
     a statement without the leg's word, an unknown leg, an insert or an old one counts, or
     when a word inside the op's tag is read as the leg."""
-    from server.core.search_legs import SEARCH_LEGS
+    from server.core.leg_work import SEARCH_LEGS
 
     def row(comment: str, cpu_us: int, kind: str = "Select", age_s: int = 60) -> str:
         return (

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
-from server.core import ch_params, label_scope, search_legs
+from server.core import ch_params, label_scope, leg_work
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -376,15 +376,15 @@ async def hybrid_search(
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
-    with search_legs.search_leg(_leg(q, "knowledge_vector")) as work:
+    with leg_work.search_leg(_leg(q, "knowledge_vector")) as work:
         hits = await _ranked_by_vector(q, ch or _default_client(), record)
-    search_legs.record_rescore_bytes(work)
+    leg_work.record_rescore_bytes(work)
     if record:
         vector_index_read.record_leg(work)
     return hits
 
 
-def _leg(q: HybridSearchQuery, plain: search_legs.SearchLeg) -> search_legs.SearchLeg:
+def _leg(q: HybridSearchQuery, plain: leg_work.SearchLeg) -> leg_work.SearchLeg:
     """The leg the statements of `q` serve: `knowledge_literal` under a literal predicate
     (`contains`, every word), which decides what they read, else `plain`."""
     literal = bool(q.every_token) or q.docset.contains is not None
@@ -588,7 +588,7 @@ async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
         return []
     set_query_tag("knowledge.search.literal")
     try:
-        with search_legs.search_leg("knowledge_literal"):
+        with leg_work.search_leg("knowledge_literal"):
             return await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the search
         literal_dropped(e)
@@ -968,7 +968,7 @@ async def lexical_search(
     # Imported here: the leg's module reads this one's query, hit and filters.
     from server.knowledge.app import lexical_leg
 
-    with search_legs.search_leg(_leg(q, "knowledge_lexical")):
+    with leg_work.search_leg(_leg(q, "knowledge_lexical")):
         return (await lexical_leg.rank(q, ch=ch)).hits
 
 

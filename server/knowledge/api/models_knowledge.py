@@ -1094,7 +1094,7 @@ class KnowledgeSearchOutput(AudienceEcho):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
-    # Not on the wire: whether the vector reads were warm or cold (`search_legs.Tier`;
+    # Not on the wire: whether the vector reads were warm or cold (`leg_work.Tier`;
     # None when none was measured), which the coverage's documents leg names.
     _tier: str | None = PrivateAttr(default=None)
     # Not on the wire: what the literal passes did (None when no literal applied), which

@@ -1091,15 +1091,22 @@ for the active model's width
 **A scan reads on several threads.** Where no index is read, a vector-ranked statement
 scans the rows of its namespace or scope. ClickHouse gives each reading thread at least
 `merge_tree_min_rows_for_concurrent_read` rows, 163,840 by default, so a scan of fewer
-rows reads on one thread however many cores the server has. On 100,000 vectors of 3,072
-dimensions (`BFloat16` under the `rabitq` codec, 256 rows a granule, read with `FINAL`, as
-`loom.memory_embeddings` keeps them) with `max_threads = 8`, the exact scan took 0.19 s
-on one thread and 0.045 s with the setting at 1,024, and the codes-first read 0.08 s and
-0.035 s, returning the same rows. Every vector-ranked statement therefore sends that
-setting from `vector_scan_concurrent_read_min_rows` (1,024; `0` sends none,
-`server/core/vectors/search_settings.py`). It changes how the rows are split between
-threads, never which rows return, so a server of the previous release, which sends none,
-returns the same rows more slowly during a rolling upgrade.
+rows reads on one thread however many cores the server has. Every vector-ranked statement
+therefore sends that setting from `vector_scan_concurrent_read_min_rows` (1,024; `0` sends
+none, `server/core/vectors/search_settings.py`). On 100,000 vectors of 3,072 dimensions
+(`BFloat16` under the `rabitq` codec, 256 rows a granule, read with `FINAL`, as
+`loom.memory_embeddings` keeps them) at `max_threads = 8`, the exact scan's median server
+time fell from 465 ms to 86 ms and the codes-first read's from 118 ms to 30 ms, while the
+ClickHouse CPU time of each read rose by 28%, from 465 ms to 594 ms and from 119 ms to
+152 ms (`bench/vector_concurrent_read.py`). ClickHouse also gives a query no more threads
+than it has GiB of free memory (`max_threads_min_free_memory_per_thread`), so a server
+short of memory reads on fewer.
+
+The threads split the rows, not the ranking: a read returns the same rows, except among
+rows tied on distance at its `LIMIT`, such as the chunks of two copies of one text. Which
+of those it keeps depends on how the threads split the read and can change from one call
+to the next, as on a read of a scope past 163,840 rows. A server of the previous release,
+which sends no setting, reads on one thread during a rolling upgrade.
 
 ### The index row is written first
 

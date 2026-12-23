@@ -349,8 +349,9 @@ slowest time on your largest namespaces.
 
 Every vector-ranked read sends `merge_tree_min_rows_for_concurrent_read` from
 `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS` (1024), so a scan of a namespace or a scope
-smaller than ClickHouse's default of 163,840 rows reads on several threads; the rows
-returned are the same ([where there is a vector
+smaller than ClickHouse's default of 163,840 rows reads on several threads. It returns
+the same rows, except among rows tied on distance at its cut, where the split between the
+threads decides which it keeps ([where there is a vector
 index](../architecture/clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)).
 
 ## Settings

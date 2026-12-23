@@ -31,7 +31,7 @@ import numpy as np
 import pytest
 
 from server.auth import machines
-from server.core import search_legs
+from server.core import leg_work
 from server.core.ch import class_timeout_s, sequential_reads_var
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
@@ -347,8 +347,8 @@ class _Timed(_CH):
         self.comments: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        self.comments.append(search_legs.comment_word())
-        search_legs.note({"read_bytes": 4096, "elapsed_ns": int(self.ms * 1e6)})
+        self.comments.append(leg_work.comment_word())
+        leg_work.note({"read_bytes": 4096, "elapsed_ns": int(self.ms * 1e6)})
         return await super().query_all(sql, params, **kw)
 
 

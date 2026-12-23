@@ -68,7 +68,7 @@ CLOSED = {
     "endpoint",
     # A backup's table group: governance, memory or content.
     "table_group",
-    # The search leg CPU gauges' leg (`search_legs.SEARCH_LEGS`) and exported quantile.
+    # The search leg CPU gauges' leg (`leg_work.SEARCH_LEGS`) and exported quantile.
     "leg",
     "quantile",
 }

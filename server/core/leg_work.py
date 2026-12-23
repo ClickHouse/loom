@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
-from server.core import request_work
+from server.core import diagnostics, request_work
 
 SearchLeg = Literal[
     "knowledge_vector",
@@ -45,13 +45,6 @@ def _search() -> str:
     return bag.ch_nonce if bag is not None else secrets.token_hex(4)
 
 
-def _count(value: Any) -> int:
-    try:
-        return max(int(value), 0)
-    except (TypeError, ValueError):
-        return 0
-
-
 @dataclass
 class LegWork:
     """What one run of a search leg read, from its statements' response summaries."""
@@ -67,8 +60,9 @@ class LegWork:
         """Add one statement's `X-ClickHouse-Summary`: its `read_bytes` and its server
         time, `elapsed_ns`."""
         self.statements += 1
-        self.read_bytes += _count(summary.get("read_bytes"))
-        self.slowest_ms = max(self.slowest_ms, _count(summary.get("elapsed_ns")) / 1e6)
+        self.read_bytes += max(request_work.summary_int(summary.get("read_bytes")) or 0, 0)
+        elapsed_ns = max(request_work.summary_int(summary.get("elapsed_ns")) or 0, 0)
+        self.slowest_ms = max(self.slowest_ms, elapsed_ns / 1e6)
 
     def tier(self) -> Tier | None:
         """`cold` once a statement's server time reached `vector_cold_read_ms`, else
@@ -89,7 +83,9 @@ def colder(tiers: Iterable[Tier | str | None]) -> Tier | None:
     return "warm" if known else None
 
 
-_leg: ContextVar[LegWork | None] = ContextVar("loom_search_leg", default=None)
+# The leg run of the current context. Work shared beyond one search clears it
+# (`ch.shared_work`, `ch.shared_context`).
+RUN: ContextVar[LegWork | None] = ContextVar("loom_search_leg", default=None)
 
 
 @contextmanager
@@ -97,11 +93,11 @@ def search_leg(leg: SearchLeg) -> Iterator[LegWork]:
     """A run of `leg` for the block: the statements sent inside it name the leg and add
     to the `LegWork` it yields. A run inside another replaces it for its block."""
     work = LegWork(leg)
-    token = _leg.set(work)
+    token = RUN.set(work)
     try:
         yield work
     finally:
-        _leg.reset(token)
+        RUN.reset(token)
 
 
 async def in_leg[T](leg: SearchLeg, aw: Awaitable[T]) -> T:
@@ -112,7 +108,7 @@ async def in_leg[T](leg: SearchLeg, aw: Awaitable[T]) -> T:
 
 def comment_word() -> str:
     """`leg:<name>:<search>` for a statement sent inside a leg run, else ''."""
-    work = _leg.get()
+    work = RUN.get()
     return f"leg:{work.leg}:{work.search}" if work is not None else ""
 
 
@@ -120,7 +116,7 @@ def note(summary: Mapping[str, Any]) -> None:
     """Add a statement's response summary to the current leg run, if any. Kept under
     private work too: the tier answers the caller whose statements they are. Never
     raises."""
-    work = _leg.get()
+    work = RUN.get()
     if work is None:
         return
     try:
@@ -146,8 +142,6 @@ def record_rescore_bytes(work: LegWork) -> None:
     copy's codes and the vectors it rescored, the scanned rows, and the rows read at the
     page's keys. Nothing under private work, or for a run with no summary. Never
     raises."""
-    from server.core import diagnostics
-
     if not work.statements or not diagnostics.public_diagnostics():
         return
     try:
@@ -183,6 +177,7 @@ def count_lexical_capped() -> None:
 
 
 __all__ = [
+    "RUN",
     "SEARCH_LEGS",
     "LegWork",
     "SearchLeg",

@@ -52,8 +52,9 @@ def vector_search_settings(
     - `merge_tree_min_rows_for_concurrent_read`, from
       `vector_scan_concurrent_read_min_rows` while that is above 0: below the
       engine's default of 163,840 rows ClickHouse reads a range on one thread, so a
-      scope's whole scan of fewer rows ran on one core. It changes how the rows are
-      split between threads, never which rows return.
+      scope's whole scan of fewer rows ran on one core. The statement returns the same
+      rows, except among rows tied on distance at its LIMIT: which of those it keeps
+      depends on how the threads split the read, as on a scope past that default.
     - The codes-first read where it applies (`codes_first_applies`, which takes
       `quantized`, `table` and `column`): `vector_search_use_quantized_codes = 1`
       with its shortlist size, `vector_search_index_fetch_multiplier`.

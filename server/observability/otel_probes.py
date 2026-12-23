@@ -17,9 +17,9 @@ from typing import Any
 from server.core import pg
 from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
+from server.core.leg_work import SEARCH_LEGS
 from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
-from server.core.search_legs import SEARCH_LEGS
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -900,7 +900,7 @@ def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
 
 # The ClickHouse CPU of each search's statements of a leg over the last ten minutes, and
 # its median and 95th percentile per leg. A leg's statements end their `log_comment` with
-# `leg:<leg>:<search>` (`search_legs.comment_word`), so a statement without one, a build's
+# `leg:<leg>:<search>` (`leg_work.comment_word`), so a statement without one, a build's
 # before it, counts nowhere, and only the named legs make a series. The CPU expression is
 # the usage rollup's.
 _SEARCH_LEG_CPU_SQL = """

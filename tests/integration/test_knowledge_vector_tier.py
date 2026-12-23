@@ -1,8 +1,8 @@
 """The documents leg of a `knowledge.search` answer names how its vector reads were
 served, against a running server and its ClickHouse: `cold` once a statement of the
 vector leg took `vector_cold_read_ms`, `warm` when none did, and no tier for a search
-that ran no vector leg. The tier is measured from the request's own statements, so
-another organization's searches running beside it change nothing in its answer.
+that ran no vector leg. That a search's tier is measured from its own statements alone,
+whatever runs beside it, is `tests/unit/test_search_leg_work.py`'s.
 
 A change of the threshold through the route is adopted by every process of the server
 within `overrides_adopted`, and the case removes its override when it ends."""
@@ -27,7 +27,6 @@ DOCS = {
     "kiln": "The kiln firing schedule starts at dawn and ends before the glaze cools.",
     "clay": "Clay is wedged before it is thrown, so no air stays in the body.",
 }
-OTHER_DOCS = {"glaze": "The glaze firing schedule runs a day after the first firing."}
 
 
 class _Org:
@@ -56,14 +55,11 @@ class _Org:
         self.post("knowledge.bulk_add", entries=entries, replace=True)
         return self
 
-    def searched(self, **body: Any) -> tuple[dict[str, Any], set[str]]:
-        """The documents leg of the org's search, and the documents it served."""
+    def leg(self, **body: Any) -> dict[str, Any]:
+        """The documents leg of the org's search."""
         answer = self.post("knowledge.search", query=QUERY, top_k=5, **body)
         (leg,) = [leg for leg in answer["coverage"]["legs"] if leg["leg"] == "knowledge"]
-        return dict(leg), {hit["source_uri"] for hit in answer["results"]}
-
-    def leg(self, **body: Any) -> dict[str, Any]:
-        return self.searched(**body)[0]
+        return dict(leg)
 
 
 @pytest.fixture
@@ -98,18 +94,3 @@ def test_the_documents_leg_names_a_cold_and_a_warm_vector_read(
 
     threshold(60_000)
     assert docs.leg()["tier"] == "warm"
-
-
-def test_another_orgs_searches_leave_an_answer_alone(
-    control_plane_url: str, mint_test_token: Any, threshold: Any
-) -> None:
-    """Fails when an answer's tier is missing while another organization searches beside
-    it, or when that organization's documents reach its hits."""
-    theirs = _Org(control_plane_url, mint_test_token, "tier-a").written(DOCS)
-    ours = _Org(control_plane_url, mint_test_token, "tier-b").written(OTHER_DOCS)
-
-    threshold(60_000)
-    for _ in range(3):
-        assert theirs.searched()[1] <= set(DOCS)
-        leg, served = ours.searched()
-        assert leg["tier"] == "warm" and served <= set(OTHER_DOCS)

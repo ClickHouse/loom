@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.auth import fanout, reach, sharing
 from server.auth.context import current_auth
 from server.auth.fanout import AudienceCut, Split
-from server.core import cut_deadline, ifc, request_work, scan_slots, search_legs
+from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
@@ -595,7 +595,7 @@ def knowledge_leg(
     the first that holds; else searched. It names how the keyword ranking scored
     (`lexical`, of the searches merged into the answer the one that read least:
     `lexical_leg.first_path`) and whether its vector reads were warm or cold (`tier`,
-    `search_legs.colder` of those searches); its caller names what the literal passes
+    `leg_work.colder` of those searches); its caller names what the literal passes
     did once the answer is final (`literal_coverage`)."""
     leg = fanout_leg("knowledge", unread, hits=hits)
     if leg.state == "searched" and lexical == "capped":
@@ -1442,7 +1442,7 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
     if lexical.lexical_path() == "capped":
         # Once a request: its passes record their pages in one report, and the other
         # searches of its answer (a repository's, a wider one) count nothing more.
-        search_legs.count_lexical_capped()
+        leg_work.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3

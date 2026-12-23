@@ -92,7 +92,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
 from server.auth import machines
-from server.core import label_scope, search_legs
+from server.core import label_scope, leg_work
 from server.core.background import bounded_gather
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -148,16 +148,16 @@ class Report:
     # asked for and those read.
     clamped: dict[str, tuple[int, int]] = field(default_factory=dict)
     # What each run of the vector leg read (`search.hybrid_search`).
-    legs: list[search_legs.LegWork] = field(default_factory=list)
+    legs: list[leg_work.LegWork] = field(default_factory=list)
 
     def vector_methods(self) -> list[str]:
         return sorted(set(self.ranked.values()))
 
-    def tier(self) -> search_legs.Tier | None:
+    def tier(self) -> leg_work.Tier | None:
         """`cold` when a statement of a vector leg run reached `vector_cold_read_ms`,
         `warm` when the runs' statements were measured and none did, None when no vector
         leg ran."""
-        return search_legs.colder(work.tier() for work in self.legs)
+        return leg_work.colder(work.tier() for work in self.legs)
 
     def applied(self) -> list[Applied]:
         """One entry for the clamped probes of every namespace: the most asked for and
@@ -491,7 +491,7 @@ async def default_search_skip(
     return found.skipped.get(namespace, vi.SKIP_BUILDING)
 
 
-def record_leg(work: search_legs.LegWork) -> None:
+def record_leg(work: leg_work.LegWork) -> None:
     """Keep what a run of the vector leg read in the request's report, for its tier.
     Nothing outside `reporting()`."""
     report = _report.get()

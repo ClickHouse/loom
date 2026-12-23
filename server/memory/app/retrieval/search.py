@@ -12,7 +12,7 @@ from typing import Any
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import search_legs, tenant_slots
+from server.core import leg_work, tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
@@ -252,7 +252,7 @@ async def _gather_legs(
         # a second FINAL scan of the namespace's vectors.
         _spanned(
             "ch.query.memory_embeddings.lexical",
-            search_legs.in_leg(
+            leg_work.in_leg(
                 "memory_lexical", _lexical_recall_fallback(ch, q, limit=50, max_distance=0.9)
             ),
         )
@@ -270,9 +270,7 @@ async def _gather_legs(
     optional_tasks = [t for t in (chunks_task, lexical_task, records_task) if t is not None]
     # A failing leg stops its siblings: none scans on after the request's slot is back.
     # The fact and lexical statements name their leg, whose CPU the leg probe reports.
-    gathered = await gather_or_cancel(
-        search_legs.in_leg("memory_vector", rows_task), *optional_tasks
-    )
+    gathered = await gather_or_cancel(leg_work.in_leg("memory_vector", rows_task), *optional_tasks)
     rows = gathered[0]
     chunk_hits, lexical_pool, record_hits = _split_gathered(
         gathered, chunks_task is not None, lexical_task is not None, records_task is not None
