@@ -2,13 +2,15 @@
 and repository document sets its namespaces hold, as `knowledge.catalog` serves them to
 the answer's token. The cards decide whether the answer runs in corpus mode
 (`corpus_of`), and a corpus answer's system block lists those of a corpus type
-(`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`). Both reads are the
-answer's own and leave no receipt; a catalogue read that fails leaves the answer outside
-corpus mode, never in a wider one.
+(`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`) and the facet fields its
+sources declare (`facet_fields`), which also decide whether it may count by facet. The
+reads are the answer's own and leave no receipt; a catalogue read that fails leaves the
+answer outside corpus mode, and a facet read that fails leaves it without facet counts,
+never in a wider one.
 
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
-catalogue and the guide once and send the same prompt prefix, and an edit of either
-shows in answers within that time. A catalogue is kept per reader (`read`), since the
+catalogue, the guide and the facet fields once and send the same prompt prefix, and an
+edit of any shows in answers within that time. A catalogue is kept per reader (`read`), since the
 cards are what the answer's token may see, and the kept ones weigh `_KEPT_BYTES` at most;
 a failed read, or one that left a part unread for a cause that passes, is never kept."""
 
@@ -27,6 +29,7 @@ from server.core.error_summary import error_summary
 from server.core.ttl_cache import TtlCache
 from server.identity.app import namespace_guide
 from server.knowledge.api.models_catalog import CATALOG_NAMESPACES_MAX
+from server.knowledge.app import facet_reads
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +46,7 @@ _MAX_BYTES: Final = 2_000_000
 # passes (a part whose read failed, reach not verified, document sets not counted yet),
 # so a read that names one serves its answer and is not kept.
 _STEADY_REASONS: Final = frozenset({"hits"})
-# How long a process keeps a catalogue or a guide it read.
+# How long a process keeps a catalogue, a guide or the facet fields it read.
 # not a setting: an edit of either shows in answers within it
 _CONTEXT_TTL_S: Final = 60.0
 # The bytes of the replies the kept catalogues were read from, at most. Each reader keeps
@@ -69,7 +72,7 @@ class CatalogueRead:
 
 
 # The catalogues read, by (org, namespaces, reader digest, mirrored); the guides read, by
-# (org, namespace).
+# (org, namespace); the facet fields declared, by (org, namespaces).
 _cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCache(
     _CONTEXT_TTL_S,
     name="assistant.catalogue",
@@ -79,6 +82,9 @@ _cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCac
 )
 _guides: TtlCache[tuple[str, str], str] = TtlCache(
     _CONTEXT_TTL_S, name="assistant.guide", maxsize=256
+)
+_facets: TtlCache[tuple[str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
+    _CONTEXT_TTL_S, name="assistant.facets", maxsize=256
 )
 
 
@@ -167,6 +173,25 @@ async def guide(org: str, namespace: str) -> str | None:
     return text
 
 
+async def facet_fields(org: str, namespaces: Sequence[str]) -> tuple[str, ...] | None:
+    """The facet fields the active sources of `namespaces` declare, by name, kept for
+    `_CONTEXT_TTL_S`: rules an admin wrote, the same for every reader of the namespaces.
+    None when they could not be read, which is not kept and leaves facet counting out of
+    the answer."""
+    key = (org, tuple(namespaces))
+    if (kept := _facets.get(key)) is not None:
+        return kept
+    started = time.monotonic()
+    with query_tag("assistant.facets.read"):
+        try:
+            fields = tuple(sorted(await facet_reads.declared(org, namespaces)))
+        except Exception as e:  # noqa: BLE001 — unread facet fields leave the answer without facet counts, never fail it
+            log.info("assistant facet fields unread: %s", error_summary(e))
+            return None
+    _facets.put(key, fields, started=started)
+    return fields
+
+
 def corpus_of(catalogue: CatalogueRead) -> bool:
     """Whether the answer runs in corpus mode: its catalogue was read and holds a source
     card or a repository document set's (`corpus.CORPUS_CARDS`)."""
@@ -175,4 +200,4 @@ def corpus_of(catalogue: CatalogueRead) -> bool:
     )
 
 
-__all__ = ["CatalogueRead", "corpus_of", "guide", "read"]
+__all__ = ["CatalogueRead", "corpus_of", "facet_fields", "guide", "read"]

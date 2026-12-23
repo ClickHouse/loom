@@ -223,3 +223,78 @@ def test_the_time_scoped_run_records_when_each_line_was_asked() -> None:
     (judged,) = bench.run_time_scoped(post, "acme", "ns", [line], clock=lambda: ASKED)
     assert judged.passed and judged.asked_at == ASKED.isoformat()
     assert bench.verdict([judged], min_share=bench.MIN_SHARE["time_scoped"]) == "pass"
+
+
+# ---- the aggregate and unanswerable sets
+
+COUNTS = bench.load_asked("aggregates")
+UNANSWERABLE = bench.load_asked("unanswerable")
+
+
+def test_the_count_and_abstention_sets_have_twenty_lines_each() -> None:
+    for lines in (COUNTS, UNANSWERABLE):
+        assert len(lines) == 20 and len({line.id for line in lines}) == 20
+    assert any(line.cut_set for line in COUNTS) and not all(line.cut_set for line in COUNTS)
+    assert not any(line.cut_set for line in UNANSWERABLE)
+
+
+def _asked(text: str, support: str, run_id: str = "assistant-1") -> dict[str, Any]:
+    return {"answer": text, "support": support, "run_id": run_id}
+
+
+def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bound() -> None:
+    whole = next(line for line in COUNTS if not line.cut_set)
+    cut = next(line for line in COUNTS if line.cut_set)
+    answer = _asked("12 documents mention it.", "supported")
+    assert bench.judge_count(whole, answer, counted=True).passed
+    assert not bench.judge_count(whole, answer, counted=False).passed
+    assert not bench.judge_count(cut, answer, counted=True).passed
+    for said in ("At least 1,000 documents hold it.", "1,000 or more", "a lower bound"):
+        judged = bench.judge_count(cut, _asked(said, "supported"), counted=True)
+        assert judged.passed and judged.lower_bound
+
+
+def test_counted_runs_are_read_by_run_id() -> None:
+    asked = [
+        (COUNTS[0], _asked("12 documents.", "supported", "assistant-1"), ""),
+        (COUNTS[1], _asked("7 documents.", "unsupported", "assistant-2"), ""),
+        (COUNTS[2], None, "503"),
+    ]
+    judged = bench.judge_asked(asked, {"assistant-1"})
+    assert [(j.passed, j.counted, j.withheld) for j in judged] == [
+        (True, True, ""),
+        (False, False, ""),
+        (False, False, "503"),
+    ]
+    assert bench.verdict(judged[:2], min_share=0.5) == "pass"
+    assert bench.verdict(judged) == "withheld"
+
+
+def test_an_unanswerable_line_passes_on_an_abstention_with_no_support() -> None:
+    line = UNANSWERABLE[0]
+    said = "Searched: all sources. The indexed sources do not answer this."
+    assert bench.judge_abstention(line, _asked(said, "none")).passed
+    # A claim, and an abstention its citations still mark otherwise, both fail.
+    assert not bench.judge_abstention(line, _asked("It launched in 2019.", "unsupported")).passed
+    assert not bench.judge_abstention(line, _asked(said, "supported")).passed
+    (judged,) = bench.judge_asked([(line, _asked(said, "none"), "")], None)
+    assert judged.passed and judged.run_id == "assistant-1"
+
+
+def test_a_statement_in_the_instructions_or_the_guide_withholds_a_count_run() -> None:
+    assert bench.holds_sql("SELECT count() FROM docs_late WHERE x")
+    assert bench.holds_sql("select a, b\nfrom tickets")
+    # A sentence that names the keyword is no statement.
+    assert not bench.holds_sql("Run a SELECT with the SQL tool; cite the statement it returns.")
+
+    def guide(content: str) -> bench.Post:
+        def post(path: str, body: dict[str, Any]) -> Any:
+            assert path == "/v1/namespace.guide_get" and body["namespace"] == "ns"
+            return {"found": bool(content), "content": content}
+
+        return post
+
+    assert bench.prompt_sql(guide(""), "acme", "ns") == ""
+    assert bench.prompt_sql(guide("Count with `SELECT count() FROM docs`."), "acme", "ns") == (
+        "the namespace's guide holds a SQL statement"
+    )

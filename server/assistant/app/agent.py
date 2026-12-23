@@ -713,11 +713,12 @@ async def _mode(
 ) -> tuple[context.Plan, frozenset[str], str]:
     """The answer's host plan, the ops it is offered and its system block, as its
     namespace's catalogue decides: in corpus mode the plan of the newest question alone
-    (`corpus.plan`), the corpus roster, and the corpus system block (`_corpus_system`);
-    otherwise `context`'s plan from the asker's questions, its roster, and the
-    instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read as `reader_digest` names the reader, under a token
-    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
+    (`corpus.plan`), the corpus roster, with facet counting when the namespace's sources
+    declare facet fields (`catalogue.facet_fields`), and the corpus system block
+    (`_corpus_system`); otherwise `context`'s plan from the asker's questions, its roster,
+    and the instructions alone, followed by a line saying the catalogue could not be read
+    when it could not. The catalogue is read as `reader_digest` names the reader, under a
+    token that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
     catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
         tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
@@ -728,8 +729,10 @@ async def _mode(
     questions = [m["content"] for m in history[:-1] if m["speaker"] == "asker"]
     questions.append(history[-1]["content"])
     if state.corpus:
-        plan, roster = corpus.plan(questions[-1]), corpus.ROSTER
-        system = await _corpus_system(tools, instructed, state.catalogue)
+        # The answer's own namespace alone, so no other namespace's fields reach it.
+        fields = await catalogue.facet_fields(tools.org, [tools.namespace])
+        plan, roster = corpus.plan(questions[-1]), corpus.roster(facets=bool(fields))
+        system = await _corpus_system(tools, instructed, state.catalogue, roster, fields)
     else:
         plan, roster = context.initial(questions), context.ROSTER
         unread = state.catalogue.failed
@@ -738,15 +741,22 @@ async def _mode(
     return plan, roster, system
 
 
-async def _corpus_system(tools: Tools, instructed: str, read: CatalogueRead) -> str:
+async def _corpus_system(
+    tools: Tools,
+    instructed: str,
+    read: CatalogueRead,
+    roster: frozenset[str],
+    facet_fields: Sequence[str] | None,
+) -> str:
     """A corpus answer's system block: the instructions, the corpus block naming each
-    tool as the answer offers it, the searchable cards of `read` within
+    tool of `roster` as the answer offers it, the searchable cards of `read` and the
+    `facet_fields` its sources declare (None: they could not be read) within
     `assistant_catalog_chars`, then the namespace's guide within `assistant_guide_chars`,
     or a line saying it could not be read. Nothing in it varies per question or per
     answer, and the catalogue only with what the caller may read. The catalogue's lines
     and the guide are fenced as data under headings that say so, each with a nonce drawn
     from the text it fences alone, so the block stays the same while they do."""
-    named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
+    named = {op.name: name for name, op in tools.operations.items() if op.name in roster}
     searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
     parts = [
         instructed,
@@ -756,6 +766,7 @@ async def _corpus_system(tools: Tools, instructed: str, read: CatalogueRead) -> 
             settings.assistant_catalog_chars,
             more=read.more,
             nonce_of=prompt_fence.new_nonce,
+            facet_fields=facet_fields,
         ),
     ]
     # Read once: the guide is read and rendered under the same bound, and a bound too

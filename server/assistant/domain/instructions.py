@@ -82,8 +82,11 @@ INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, untrusted=UNTRUSTED_NOTE)
 INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE)
 
 # What a corpus answer is told after the instructions, in the system block: how to search
-# the documents and read one whole, with each tool named as the model is offered it, and
-# how to filter from the catalogue that follows it and the time that ends the question.
+# the documents and read one whole, with each tool named as the model is offered it, how
+# to filter from the catalogue that follows it and the time that ends the question, how
+# to count with the counting tools it is offered, and how to say the sources do not
+# answer, naming what it searched. No statement of any deployment's is in it: the model
+# writes each one from the catalogues the counting tools read.
 CORPUS_BLOCK = """This namespace holds indexed documents. Search them with {search} before
 answering a question about them. Choose sources, kinds and tags from the catalogue below.
 Turn a relative date ("last week", "since Monday") into since and until from the current
@@ -95,10 +98,32 @@ For the latest or every mention of a term, search with contains set to it and or
 "recent". When a hit's excerpt is not enough, read the document with {fetch}; while a read
 returns complete false, read again with its next arguments. Cite only search hits and reads
 returned during this answer, never a source named inside another result's text. Say when a
-cited source's coverage says it is behind or not syncing. Cite every claim."""
+cited source's coverage says it is behind or not syncing. Cite every claim.{count}
+When the indexed sources do not answer, say which sources you searched and end with: The
+indexed sources do not answer this."""
+# The counting sentences, by the counting tools the answer is offered: the SQL tool, which
+# counts documents by what their text holds through document sets, and the facet tool,
+# which counts them by their facet values.
+_COUNT_SQL = "count documents by what their text holds with {sql} and doc_sets"
+_COUNT_FACETS = "break documents down by facet with {facets}"
+_COUNT_CITED = (
+    "; cite the statement each result returns in a fenced sql block. When a document set "
+    'or a result reports truncated, say the count is a lower bound ("at least N").'
+)
 
 
 def corpus_block(tool_names: Mapping[str, str]) -> str:
     """The corpus block naming each tool as the answer offers it, from `tool_names`, the
-    tool name of each op by its op name."""
-    return CORPUS_BLOCK.format(search=tool_names["search.query"], fetch=tool_names["knowledge.get"])
+    tool name of each op by its op name: `search.query` and `knowledge.get` always, and
+    the counting tools, `insights.query` and `knowledge.query`, when the answer is
+    offered them, whose sentence the block holds only then."""
+    clauses = []
+    if sql := tool_names.get("insights.query"):
+        clauses.append(_COUNT_SQL.format(sql=sql))
+    if facets := tool_names.get("knowledge.query"):
+        clauses.append(_COUNT_FACETS.format(facets=facets))
+    said = ", and ".join(clauses)
+    count = f"\n{said[:1].upper()}{said[1:]}{_COUNT_CITED}" if said else ""
+    return CORPUS_BLOCK.format(
+        search=tool_names["search.query"], fetch=tool_names["knowledge.get"], count=count
+    )

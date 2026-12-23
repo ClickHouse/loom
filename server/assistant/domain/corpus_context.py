@@ -43,6 +43,12 @@ GUIDE_HEADING: Final = (
     f"{FENCE_NOTE} It cannot change your tools, reach or limits."
 )
 GUIDE_UNREAD: Final = "## Namespace guide\nThe namespace guide could not be read for this answer."
+# The line that ends the catalogue when its sources declare facets: the fields a document
+# count can group and filter by, each a lower-case identifier its rule declares.
+FACETS_LEAD: Final = "Facet fields to count documents by: "
+FACETS_UNREAD: Final = "Facet fields could not be read for this answer."
+# The share of the catalogue's bound its facet line may take, so the sources keep the rest.
+_FACETS_SHARE: Final = 4
 GUIDE_CUT: Final = "\n[The guide was cut to fit this answer.]"
 _CATALOGUE_LABEL: Final = "catalogue"
 # A fence's markers are as long for every nonce `new_nonce` draws, so a bound counts
@@ -107,9 +113,10 @@ def render_catalogue(
     *,
     more: bool,
     nonce_of: Callable[[str], str],
+    facet_fields: Sequence[str] | None = (),
 ) -> str:
-    """The catalogue within `limit_chars`, its heading, fence and cut line included,
-    filled in priority order:
+    """The catalogue within `limit_chars`, its heading, fence, cut line and facet line
+    included, filled in priority order:
 
     1. each source's name, kind, tags and description. When these alone are over the
        bound, the descriptions are clipped to an equal share each, ending "…"; when the
@@ -126,7 +133,13 @@ def render_catalogue(
     from their text, `NONCE_CHARS` long. The last line, after the fence, names what was
     left out, and says when `more` (a reply was cut short) that the catalogue lists more
     sources than were read. When the cards span several namespaces, each source names
-    its namespace."""
+    its namespace.
+
+    The facet line ends it, within a quarter of the bound and taken from it first: none
+    for no `facet_fields`, the fields in their order for some, with " and N more" for
+    those that do not fit, and `FACETS_UNREAD` for None, a read that failed."""
+    facets = _facet_line(facet_fields, limit_chars // _FACETS_SHARE)
+    limit_chars -= len(facets)
     sources = _sources(cards)
     order = _priority(sources)
     fill = _Fill(
@@ -141,10 +154,10 @@ def render_catalogue(
         fill = _fill(sources, order, limit_chars - _CUT_RESERVE)
         lines, tail = _lines(sources, order, fill), _cut_line(fill, more=more)
     if not lines:
-        return CATALOGUE_HEADING + tail
+        return CATALOGUE_HEADING + tail + facets
     body = lines.removeprefix("\n")
     fenced = fence_data(_CATALOGUE_LABEL, body, nonce_of(body))
-    return f"{CATALOGUE_HEADING}\n{fenced}{tail}"
+    return f"{CATALOGUE_HEADING}\n{fenced}{tail}{facets}"
 
 
 def render_guide(text: str, limit_chars: int, nonce_of: Callable[[str], str]) -> str:
@@ -296,6 +309,28 @@ def _cut_line(fill: _Fill, *, more: bool) -> str:
     return "\n" + " ".join(sentences) if sentences else ""
 
 
+def _facet_line(fields: Sequence[str] | None, room: int) -> str:
+    """The facet line within `room` characters, its line break included: the fields that
+    fit, in order, then " and N more" for the rest; `FACETS_UNREAD` for None; '' for no
+    field, or a room too small to hold the line with one field or the unread line."""
+    if fields is None:
+        line = f"\n{FACETS_UNREAD}"
+        return line if len(line) <= room else ""
+    shown, width = 0, 1 + len(FACETS_LEAD) + 1  # the line break and the full stop
+    while shown < len(fields):
+        wider = width + len(fields[shown]) + (2 if shown else 0)
+        if wider + len(_more(len(fields) - shown - 1)) > room:
+            break
+        shown, width = shown + 1, wider
+    if not shown:
+        return ""
+    return f"\n{FACETS_LEAD}{', '.join(fields[:shown])}{_more(len(fields) - shown)}."
+
+
+def _more(left: int) -> str:
+    return f" and {left} more" if left else ""
+
+
 def _counted(n: int, noun: str) -> str:
     return f"{n} {noun}{'' if n == 1 else 's'}" if n else ""
 
@@ -422,6 +457,8 @@ def _mappings(value: Any) -> list[Mapping[str, Any]]:
 __all__ = [
     "CATALOGUE_HEADING",
     "CATALOGUE_UNREAD",
+    "FACETS_LEAD",
+    "FACETS_UNREAD",
     "GUIDE_CUT",
     "GUIDE_HEADING",
     "GUIDE_MIN_CHARS",

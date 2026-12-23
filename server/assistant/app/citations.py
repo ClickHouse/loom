@@ -1,20 +1,45 @@
-"""Check operation and setting names against this build's public documentation."""
+"""Check operation and setting names against this build's public documentation and the
+answer's own reads."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
+from typing import Any
+
+from server.assistant.app.tools import Receipt
 from server.assistant.domain import names
 from server.help.app import docs as help_docs
 from server.help.domain import index as help_index
 
 
-async def unknown_names(answer_text: str) -> list[str]:
+async def unknown_names(answer_text: str, receipts: Sequence[Receipt] = ()) -> list[str]:
     """The op and LOOM_* names `answer_text` writes that this build neither serves nor
-    documents; none when the documentation cannot be read, since every name it writes
-    would then look unknown."""
+    documents and that no result of `receipts`, the answer's reads that answered, holds
+    verbatim (`names.quoted`); none when the documentation cannot be read, since every
+    name it writes would then look unknown. A refused call, a repeat and the caller's
+    history are no receipt, so none of them makes a name known."""
     ix = await help_docs.index()
     if ix is None:
         return []
-    return names.unknown(answer_text, _known(ix))
+    unknown = names.unknown(answer_text, _known(ix))
+    if not unknown:
+        return unknown
+    held = names.quoted(unknown, (text for r in receipts for text in _strings(r.result)))
+    return [name for name in unknown if name not in held]
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string `value` holds, a JSON value as a result is: its own, its list items'
+    and its object values', at any depth."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
 
 
 # What `_known` built, and for which index: the index lives as long as the process.

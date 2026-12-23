@@ -2,14 +2,15 @@
 `[memory:<key>@v<version>]`, `[doc:<source_uri> § <section>]` (the section optional),
 `[help:<docs path> § <section>]` (a page of Loom's documentation, the section optional),
 `[code:<path>:<line>]`, and each fenced `sql` block, which holds a statement exactly as
-`insights.query` ran it. Pure: the checks against Loom are in the app layer."""
+a query op (`QUERY_STATEMENTS`) ran it. Pure: the checks against Loom are in the app
+layer."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 # A key may hold `@` (an email): it runs to the last `@v<version>]`.
 _MEMORY = re.compile(r"\[memory:(?P<key>[^\]\s]+)@v(?P<version>\d+)\]")
@@ -57,6 +58,28 @@ def statement_ran(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> st
     if isinstance(statement, str) and statement:
         return statement
     return sql if isinstance(sql, str) else ""
+
+
+def plan_statement(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The statement a `knowledge.query` call ran from its typed plan, as its receipt
+    returns it (`receipt.sql`)."""
+    receipt = result.get("receipt")
+    sql = receipt.get("sql") if isinstance(receipt, Mapping) else None
+    return sql if isinstance(sql, str) else ""
+
+
+# The statement each query op's call ran, from its arguments and result: what a fenced
+# `sql` citation of the call holds. Only `insights.query` is sent SQL of its own.
+QUERY_STATEMENTS: Final[Mapping[str, Callable[[Mapping[str, Any], Mapping[str, Any]], str]]] = {
+    "insights.query": statement_ran,
+    "knowledge.query": plan_statement,
+}
+
+
+def statement_of(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The statement a call of query op `op` ran (`QUERY_STATEMENTS`); '' for another op."""
+    ran = QUERY_STATEMENTS.get(op)
+    return ran(arguments, result) if ran else ""
 
 
 def section_path(section: str) -> tuple[str, ...]:

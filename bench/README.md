@@ -393,7 +393,12 @@ External harnesses with loom plugged in live in their own folders:
   within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
   document source, else it stops with `withheld`, and reads each answer's ledger row
   through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
-  mode. Spends model money.
+  mode. `run --set aggregates` asks 20 count questions and passes a line when a counting
+  call of the answer answered (from the ledger) and, where the question's document set
+  is cut, the answer gives the count as a lower bound; it stops with `withheld` when the
+  instructions or the namespace's guide hold a SQL statement to copy. `run --set
+unanswerable` asks 20 questions no source answers and passes an abstention with support
+  `none`. Both pass on 18 of 20 by default. Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
