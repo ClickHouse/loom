@@ -51,7 +51,15 @@ import {
   renderRecall,
   subagentQuery,
 } from "../lib/prompt-recall.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, noteSubagent, recallHeaders } from "../lib/recall-gate.mjs";
+import {
+  answeredCall,
+  likelyUsedLib,
+  mayRecall,
+  noteAdded,
+  noteCall,
+  noteSubagent,
+  recallHeaders,
+} from "../lib/recall-gate.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
@@ -98,7 +106,7 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
   const held = await heldCommits(res, cwd);
   // Without its id the subagent's records would count as the main thread's.
   const before = agentId ? shown(session, agentId) : [];
-  const { text, seen, whole } = renderRecall(res, before, {
+  const { text, seen, whole, printed } = renderRecall(res, before, {
     maxChars,
     holds: (commit) => held.has(commit),
     accepted,
@@ -109,6 +117,8 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
   if (agentId) {
     addShown(session, agentId, added);
     if (envSwitch("LOOM_FILE_CONTEXT", true)) holdPromptRecords(session, whole, { agentId });
+    const likely = printed.length ? await likelyUsedLib() : null;
+    likely?.noteServed(session, agentId, likely.packRecords(printed, scope.namespace));
   }
   // A cut definition gave its key, not its text: its term's vocabulary line still comes.
   return { res, refused, held: new Set(whole), text };

@@ -628,7 +628,7 @@ const callValue = (value) =>
 
 /** The keys `row` can name, what follows the namespace in a citation: a source resource can
  *  follow the key at a `#` (`<key>#<resource>`), and a key can hold a `#` of its own. */
-const rowKeys = (row) => [row, ...[...row.matchAll(/#/g)].map((found) => row.slice(0, found.index))];
+export const rowKeys = (row) => [row, ...[...row.matchAll(/#/g)].map((found) => row.slice(0, found.index))];
 
 /** The server's mark that ends `text`, as [the line before it, its call, the key the call
  *  names], when the call opens with the namespace and key of the row `key` cites
@@ -898,11 +898,12 @@ function turnsPart(block, seen, fits, lineOf) {
  * how to read a record in full stay within POINTER_ALL characters. The
  * sentences that explain labels are left out, `defer` is not asked, and a
  * record that does not fit is left out, the first too.
- * Returns {text, seen, whole}; "" when nothing is new, or the room is too
+ * Returns {text, seen, whole, printed}; "" when nothing is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
  * added with all of their text (givenToEnd): not one that is cut, a pointer,
  * left to the file hook or restated as a fix. The file hook does not print
- * those again (holdPromptRecords).
+ * those again (holdPromptRecords). `printed` are the records whose own words it adds,
+ * {cite, text, section} each, `text` as added: no line of filePointer's.
  */
 export function renderRecall(
   res,
@@ -919,6 +920,7 @@ export function renderRecall(
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
   const whole = [];
+  const printed = [];
   const shown = (cites) => {
     for (const c of cites) {
       if (seenSet.has(c)) continue;
@@ -980,7 +982,7 @@ export function renderRecall(
       const key = keyOf(record);
       // The reader's own write: a memory that shows its text and names no writer.
       const mine = memories && !record.pointer && namesNoWriter(record.text);
-      first ??= { ...part, own: mine, text: record.text, cites: own, key };
+      first ??= { ...part, own: mine, record, section: b.section, cites: own, key };
       const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
       const grown = { ...part, own: part.own || mine, lines: [...part.lines, line] };
       if (!line || !fits([...parts, grown])) continue;
@@ -988,15 +990,18 @@ export function renderRecall(
       part.own = grown.own;
       shown(own);
       if (record.whole && record.cite) whole.push(record.cite);
+      if (pointers || !record.pointer) printed.push({ cite: record.cite, text: line, section: b.section });
     }
     if (part.lines.length) parts.push(part);
   }
   if (!parts.length && first && !pointers) {
-    const { text, cites, key, ...part } = first;
+    const { record, section, cites, key, ...part } = first;
+    const { text, cite } = record;
     const line = cutRecord(text, text.length - (partText([{ ...part, lines: [text] }]).length - room), key);
     if (line) {
       parts.push({ ...part, lines: [line] });
       shown(cites);
+      printed.push({ cite, text: line, section });
     }
   }
   // No record to read in full: the turns get the room of the line that says how.
@@ -1010,8 +1015,9 @@ export function renderRecall(
     shown(turns.refs);
   }
   while (next.length > SEEN_CAP) next.shift();
-  if (!parts.length) return { text: "", seen: next, whole };
-  return { text: `${RECALL_HEADER}\n${recalledDataBlock(partText(parts))}${closing}`, seen: next, whole };
+  if (!parts.length) return { text: "", seen: next, whole, printed };
+  const block = recalledDataBlock(partText(parts));
+  return { text: `${RECALL_HEADER}\n${block}${closing}`, seen: next, whole, printed };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the

@@ -108,6 +108,7 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { hostText } from "../lib/host-text.mjs";
+import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
@@ -495,6 +496,10 @@ async function hook(script, event, client) {
   if (event === "PostToolUse" && !off && planeEnabled("memory") && promptRecallMode() === "topic") {
     (await import("../lib/session-paths.mjs")).notePaths(payload);
   }
+  // What the prompt or the call mentions and which memories the call served, for the keys
+  // the run's close reports as likely used (lib/likely-used.mjs).
+  if (!off && prompt) (await likelyUsedLib())?.noteSpoken(payload.session_id, sent.prompt);
+  if (!off && event.startsWith("PostToolUse")) (await likelyUsedLib())?.noteAgentCall(payload);
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request. An off session's copy runs only for the
   // run's mark and its turn and wait (OFF_RECORDERS). Whether a tool call is

@@ -166,8 +166,9 @@ is JSON on stdin.
   **loom-error-recall**, below) are logs, `.jsonl`, to which each process of a
   session appends a line (`lib/session-log.mjs`): processes that run side by side
   lose none of each other's entries. So are the files a session read or edited under
-  `prompt_recall=topic` (`session-paths`, **The topic gate**). A log of 256 KB
-  takes no more lines.
+  `prompt_recall=topic` (`session-paths`, **The topic gate**), and the hashes of what
+  Loom served and the agent ran (`likely-used`, **loom-run, likely used**). A log of
+  256 KB takes no more lines, `likely-used` one of 1 MB.
 - **It does not recurse.** A Stop gate blocks at most once per distinct
   state and never when `stop_hook_active` is set. No hook calls a tool, and
   the PostToolUse capture skips Loom's own tools.
@@ -2546,7 +2547,8 @@ they had already run; none had the flag on its first <program> run.` The
   a process that starts after it asks nothing, and an answer that arrives
   after it is dropped. SessionEnd closes the run with the last
   assistant text, `outcome: none` and the recalled keys, awaited and then
-  exited at once; the hook never claims which memories were used. Started
+  exited at once; the hook never claims which memories were used, and what it
+  judges likely goes under its own name (**loom-run, likely used**). Started
   by a host the script bounds each request at 1.5 s, inside the budget a host
   gives the event; in loom-record's detached process nothing waits for it,
   and a request has the hooks' bound.
@@ -2728,6 +2730,32 @@ they had already run; none had the flag on its first <program> run.` The
   and sends after a commit only one made after it was last back on the
   record, in a later second than its return (none while the session record
   cannot be read). While it is off no commit or pull request is sent.
+- **loom-run, likely used.** run.complete carries `memories_likely_used`, at
+  most 100 keys: the memories that named a command, a flag, a variable or a
+  path which the agent first used after Loom served them. `lib/likely-used.mjs`
+  compares the two on this machine. A memory gives at most eight pieces of its
+  text as printed: a program and its subcommand from code in backticks,
+  `--flags`, names like `DATABASE_URL`, and the last two parts of a path with
+  an extension. Pieces every session has (`git status`, `npm install`,
+  `--help`) are left out. A tool call gives those of its shell command and the
+  files it reads or edits, a prompt those of its text.
+  A piece counts once, for the first tool call that holds it after the memory
+  came. It counts no more once a prompt or an earlier call held it, nor in the
+  call that brought the memory: the note about a file comes because the agent
+  opens that file. A call that began before the memory came does not count
+  either (`duration_ms`), and a subagent uses only what it was served itself.
+  The hooks that print a memory note it, a primer's rows, a prompt's, a
+  subagent's and an error's recall and a file's rows included, except a line
+  that only names a record and its file. loom-record notes prompts, tool calls
+  and the rows a Loom tool answered; in Codex loom-run notes the prompt and
+  loom-capture the rest. The log (`likely-used`) holds keys and 8-digit hashes, never text.
+  Only keys of the session's own namespace are sent, and those of the person's
+  private notes in this field alone, which the server shows nobody else. A
+  prompt or a call off the record is not noted, and a session that ever went
+  off the record sends no keys. A server without the field refuses the close
+  with a 422, and it goes again without the keys.
+  `LOOM_LIKELY_USED=off` stops it, and so does `LOOM_RUN_LEDGER=off`; nothing
+  is noted without a credential.
 - **loom-run, store writes.** run.complete's metadata carries `store_writes`:
   `{client, loom, native, harness}`, how many times the agent saved to Loom
   (a Loom memory write tool, or `loom_op` naming one), how many native memory
@@ -4142,6 +4170,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-, error-, subagent-recall, loom-record, session-start, loom-client-status   | off: the plugin adds nothing to a prompt, a subagent's start or a failed command and notes no command conventions and no command cost                                                                                                                                                                                                                                                |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall, subagent-recall, loom-record, capture, loom-client-status                                     | first, topic, on or off; a value that names none is off; off leaves the memory search to the primer                                                                                                                                                                                                                                                                                  |
 | `LOOM_ERROR_RECALL` (off), the `error_recall` option                                                                                          | error-recall, loom-record, loom-client-status                                                                | on: a command that failed with an environment error is looked up once in memory; off with `LOOM_PROMPT_CONTEXT=off` whatever it says                                                                                                                                                                                                                                                 |
+| `LOOM_LIKELY_USED` (on)                                                                                                                       | run, loom-record, capture, session-start, prompt-, error-, subagent-recall, file-context                     | off: the memories served are not compared with the commands run, and no key of a likely used one is sent (**loom-run, likely used**)                                                                                                                                                                                                                                                 |
 | `LOOM_NO_RECALL_AGENTS` (empty), the `no_recall_agents` option                                                                                | prompt-recall, prompt-rows, error-recall, subagent-recall, file-context, pr-offer, loom-client-status        | the subagent types, separated by commas, or `all`, that get no memory (**What a prompt gets**)                                                                                                                                                                                                                                                                                       |
 | `LOOM_RECALL_HOLDOUT` (0)                                                                                                                     | session-start, prompt-recall, prompt-rows, error-recall, subagent-recall, file-context, pr-offer, run, usage | the percent of sessions, 0 to 100, that get no memory from the hooks and still report (**What a prompt gets**)                                                                                                                                                                                                                                                                       |
 | `LOOM_VOCABULARY` (on), the `vocabulary` option / config key                                                                                  | prompt-recall, subagent-recall, file-context, session-start, loom-record                                     | off: no team vocabulary anywhere; `LOOM_PROMPT_CONTEXT=off` turns it off too                                                                                                                                                                                                                                                                                                         |

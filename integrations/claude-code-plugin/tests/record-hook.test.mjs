@@ -23,6 +23,8 @@ import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
+import { noteServed } from "../lib/likely-used.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { takeLease } from "../lib/cursor-lease.mjs";
@@ -2685,6 +2687,41 @@ test("a close the run's limit of checks refuses goes again without them, so the 
     assert.deepEqual(refused.checks, [check]);
     const { checks: _refused, ...rest } = refused;
     assert.deepEqual(closed, rest);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a call is noted once, and a server that refuses the likely used keys still gets the close", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom({
+    refuse: (op, raw) =>
+      op === "run.complete" && JSON.parse(raw).memories_likely_used ? { status: 422, body: { detail: [] } } : null,
+  });
+  loom.release();
+  const noted = () => withTmpdir(box.tmp, () => readLog("likely-used", SESSION)).map((line) => line.e);
+  const run = (event, extra) => runLauncher([event], env(box, loom.url), payload(event, box, extra));
+  try {
+    const note = { keys: ["ch-port"], text: "- [ch-port] Start it with `make ch-up`; on a clash, `make ch-down`." };
+    withTmpdir(box.tmp, () => noteServed(SESSION, "", [note]));
+    await run("UserPromptSubmit", { prompt: "on a clash run make ch-down" });
+    await run("PostToolUse", { tool_input: { command: "make ch-up" } });
+    await run("PostToolUseFailure", { tool_input: { command: "make ch-down" }, error: "exit 2" });
+    assert.deepEqual(noted(), ["served", "said", "call", "call"]);
+    assert.equal((await run("SessionEnd")).code, 0);
+    await until(() => loom.ops.filter((op) => op === "run.complete").length === 2);
+    await quiet(box);
+    const [refused, closed] = loom.bodies.filter((b) => b.op === "run.complete").map((b) => JSON.parse(b.raw));
+    const { memories_likely_used: likely, ...rest } = refused;
+    assert.deepEqual(likely, ["ch-port"]);
+    assert.deepEqual(closed, rest);
+    // Off the record neither a prompt nor a call is noted.
+    offRecord(box);
+    await run("UserPromptSubmit", { prompt: "run make seed" });
+    await run("PostToolUse", { tool_input: { command: "make seed" } });
+    assert.deepEqual(noted(), ["served", "said", "call", "call"]);
   } finally {
     await loom.close();
     await removeSandbox(box);

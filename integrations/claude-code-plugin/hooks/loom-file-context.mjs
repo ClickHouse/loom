@@ -169,7 +169,7 @@ import {
   withoutHeld,
 } from "../lib/file-context.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
+import { answeredCall, likelyUsedLib, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
@@ -260,10 +260,9 @@ function releaseOnce(sessionId, keys, wait) {
 /** What `answers` (lookupFileContext's, in the call's order) add for the agent
  *  context `agentId`: each one's text without the rows the context holds, ""
  *  for one with nothing new, what the lines they hand are held under
- *  (heldLine), and how many rows they print (`notes`). A row is held when the
- *  state as it is now says so within `ttlMs`, of its record whole or of this
- *  line of it, or an earlier answer of the call prints the line. A binding row
- *  is never held. */
+ *  (heldLine), and the rows they print. A row is held when the state as it is
+ *  now says so within `ttlMs`, of its record whole or of this line of it, or an
+ *  earlier answer of the call prints the line. A binding row is never held. */
 function unheld(sessionId, agentId, answers, ttlMs) {
   const state = readSessionState(STATE, sessionId);
   const now = Date.now();
@@ -273,14 +272,14 @@ function unheld(sessionId, agentId, answers, ttlMs) {
   const held = (row) =>
     !row.binding &&
     (handed.has(line(row)) || holdsRecord(state, record(row), now, ttlMs) || holdsRecord(state, line(row), now, ttlMs));
-  let notes = 0;
+  const rows = [];
   const blocks = answers.map((answer) => {
     const block = withoutHeld(answer, held);
     for (const row of block.rows) if (!row.binding) handed.add(line(row));
-    notes += block.rows.length;
+    rows.push(...block.rows);
     return block.rendered;
   });
-  return { blocks, records: [...handed], notes };
+  return { blocks, records: [...handed], rows };
 }
 
 function isFile(abs) {
@@ -575,11 +574,12 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
       own: ownRepository(scope, repoIds),
       deadline,
     });
+    const likely = await likelyUsedLib();
     // A file of an answer the launcher no longer waits for stays unseen too: the
     // session is not shown it. Nothing waits after this check, so what is
     // marked shown below is what the answer shows.
     const answered = wait?.aborted ? [] : probe.answered;
-    const { blocks, records, notes } = unheld(
+    const { blocks, records, rows } = unheld(
       sessionId,
       payload.agent_id,
       answered.map((f) => f.answer),
@@ -590,7 +590,8 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
       answered.filter(counts).map((f) => key(f.abs)),
       { reads: ends.filter((end) => answeredCall(end)).length, records },
     );
-    noteAdded(sessionId, { kind: "file", notes });
+    noteAdded(sessionId, { kind: "file", notes: rows.length });
+    likely?.noteServed(sessionId, payload.agent_id, likely.fileRecords(rows, scope.namespace), { call: payload });
     const docs = documentsPart(payload, root, answered, Infinity, probe);
     const files = answered.map(({ rel }, i) => ({ rel, rendered: blocks[i] }));
     return answerOf("PostToolUse", files, teamRulesNamespace(entry, scope), docs);
@@ -636,7 +637,8 @@ async function editLookups(payload, token, checkout, lookups, key) {
   );
   noteCall(sessionId, { kind: "file", answered: answeredCall(...ends) });
   const answered = asked.filter((f) => f.answer);
-  const { blocks, records, notes } = unheld(
+  const likely = await likelyUsedLib();
+  const { blocks, records, rows } = unheld(
     sessionId,
     payload.agent_id,
     answered.map((f) => f.answer),
@@ -646,7 +648,8 @@ async function editLookups(payload, token, checkout, lookups, key) {
   // may have lacked a repository id: the file's next edit or read asks again.
   const counted = answered.filter((f) => printsAny(f.answer) || emptyCounts).map(key);
   remember(sessionId, counted, { records });
-  noteAdded(sessionId, { kind: "file", notes });
+  noteAdded(sessionId, { kind: "file", notes: rows.length });
+  likely?.noteServed(sessionId, payload.agent_id, likely.fileRecords(rows, scope.namespace), { call: payload });
   return {
     answered: answered.map((f, i) => ({ ...f, rendered: blocks[i] })),
     teamNamespace: teamRulesNamespace(entry, scope),

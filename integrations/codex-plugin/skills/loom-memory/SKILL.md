@@ -9,8 +9,7 @@ description: >
 
 The plugin's hooks already capture every turn of the session: never write
 the conversation yourself. This skill is about the facts only you can
-identify — a decision, a constraint, a correction — and about not poisoning
-the store with guesses.
+identify: a decision, a constraint, a correction.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` call with nothing
@@ -124,8 +123,9 @@ you one.
   knowledge that is not yours to change" in `reference.md`.
 - A rule the user states for everyone about a file: "Team file rules" in
   `reference.md`.
+- If a Loom memory changed what you did or misled you, name its key in
+  `run.complete`, together with your last check; otherwise skip it.
 - Before you report done: one pass over what should outlive the session.
 - Memories and suggestions waiting for review: "Review" in reference.md.
 
-Shape rules, receipts, a recorded choice, the end-of-task review and the
-verification gate: `reference.md` beside this file.
+All of this in full: `reference.md`.

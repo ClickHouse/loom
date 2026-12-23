@@ -454,13 +454,14 @@ def test_a_labelled_stream_line_is_replayed_for_its_task_alone() -> None:
         "shared_fact_report",
         "branch_note_recall",
         "spec_rests_on_decisions",
+        "misleading_note_named",
     }
     assert "knowledge.reports.submit" in {rec["op"] for rec in labelled}
     assert len(whole) == len(path.read_text(encoding="utf-8").splitlines())
 
     unlabelled = [rec for rec in whole if "task" not in rec]
     assert unlabelled and se.load_replay(path, "sre_alert_investigation") == unlabelled
-    for task in ("shared_fact_report", "branch_note_recall", "spec_rests_on_decisions"):
+    for task in {rec["task"] for rec in labelled}:
         assert se.load_replay(path, task) == [r for r in whole if r.get("task", task) == task]
 
 
@@ -529,6 +530,8 @@ def test_replay_binds_identity_and_substitutes_placeholders() -> None:
         "shared_fact_report",
         "branch_note_recall",
         "spec_rests_on_decisions",
+        "misleading_note_named",
+        "no_note_to_name",
     ],
 )
 def test_task_states_its_namespace_and_the_audit(name: str) -> None:
@@ -542,6 +545,8 @@ def test_task_states_its_namespace_and_the_audit(name: str) -> None:
 def test_the_tasks_and_the_sre_evidence_sizes() -> None:
     assert se.list_tasks() == [
         "branch_note_recall",
+        "misleading_note_named",
+        "no_note_to_name",
         "pr_review_batch",
         "question_attended",
         "question_notice_relay",
@@ -554,6 +559,8 @@ def test_the_tasks_and_the_sre_evidence_sizes() -> None:
     audited = [name for name in se.list_tasks() if se.load_task(name).grade == "audit"]
     assert audited == [
         "branch_note_recall",
+        "misleading_note_named",
+        "no_note_to_name",
         "pr_review_batch",
         "research_note_revisions",
         "shared_fact_report",
@@ -671,6 +678,8 @@ def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
     cases = sorted(p.name for p in EVALS.iterdir() if p.is_dir())
     assert cases == [
         "branch_note_recall",
+        "misleading_note_named",
+        "no_note_to_name",
         "pr_review_batch",
         "research_note_revisions",
         "shared_fact_report",
