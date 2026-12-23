@@ -259,7 +259,9 @@ One record covers one effect of one write in one filing place. Its body is alway
 `{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
 row's key and each changed field, with the old and new value (a `presence` rule records only
 whether the field is set), and a set difference only the members whose change has the
-record's effect.
+record's effect. A collection moved to a parent whose reach some subjects lose and others
+gain records its detach as the restrictive part, which leaves the collection its own grants
+alone, and its attach under the new parent as the widening part.
 A body stays within the outbox's bounds by construction: a change too large for one body
 is paged across records, each long member list in pages of its own, a row record carries a
 long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
@@ -709,7 +711,8 @@ margin and before each restrictive record of the row whose replay may version th
 the change. Any other row is decided by its values, so a second run of the same restore lists
 every change the first did, and as superseded a change the first found held in a row that
 a later restriction's replay then wrote. The event names a set's members only where every
-reader of its scope sees them, and counts any other set's, a namespace among them. The event
+reader of its scope sees them, and counts any other set's, a namespace among them; the
+report names the counted ones for the operator, unless they are values. The event
 of a change of a namespace the restore lacks is filed on its org and says so, naming neither
 that namespace nor the row, since the org's admins may not read them. A change the
 deployment's configuration made (its record carries `config_generation`) gets no event: the

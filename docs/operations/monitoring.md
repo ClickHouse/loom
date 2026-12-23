@@ -190,7 +190,7 @@ while any copy is not ready, since searches of that namespace still rescore from
 `last_restore` reads the last restore `loom reconcile --apply` recorded for each store:
 `WARN` while one missed its recovery target and no governance backup completed after it,
 naming its store, time and first reason, as the `restore_recovery_target` readiness check
-does; `PASS` otherwise, and with no restore recorded ([backup and recovery](backup-and-recovery.md#the-re-issue-checklist)).
+does; `PASS` otherwise, and with no restore recorded ([backup and recovery](backup-and-recovery.md#journal-coverage-and-the-last-restore)).
 With `LOOM_DOCUMENT_S3_BUCKET` set, `document_bucket_lifecycle` reads the bucket's
 versioning, lifecycle and replication rules and each replica's lifecycle: `FAIL` when a
 versioned bucket or a replica keeps erased originals with no expiry ([backup and

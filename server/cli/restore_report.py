@@ -90,7 +90,8 @@ class NotReapplied(_Out):
     """A widening change the restored store lacks, one row of its record: the report's line
     and its audit event's subject (`subject`). Ids only: the key's columns and the members
     whose change widened a set, named where the event's readers see them and counted
-    otherwise; never a value, a label's text or a hash."""
+    otherwise, with the counted ones named in the report alone (`members`); never a value,
+    a label's text or a hash."""
 
     restore_id: str
     record_id: str
@@ -101,6 +102,9 @@ class NotReapplied(_Out):
     committed_at: datetime
     fields: list[str]  # the fields the change widened
     ids: dict[str, str] = Field(max_length=IDS_KEPT)
+    # The members `ids` counts, by set, which the event's readers may not see: the
+    # operator's to put back.
+    members: dict[str, list[str]] = {}
     label: str = Field(max_length=120)
     control: str = Field(max_length=120)
     redo: str = Field(max_length=300)
@@ -116,12 +120,14 @@ class NotReapplied(_Out):
     event: EventStatus
 
     def subject(self) -> dict[str, Any]:
-        """Its audit event's subject: the row but where the event is filed and what became
-        of it. One filed on its org because the restore lacks its namespace says so and
-        names neither that namespace nor the row's key, which the org's admins may not
-        read, nor its change id: a request id may name the namespace (the configuration's
-        own writes name their entry's)."""
-        out = self.model_dump(mode="json", exclude={"filed", "event", "namespace_missing"})
+        """Its audit event's subject: the row but where the event is filed, what became of
+        it and the members it counts. One filed on its org because the restore lacks its
+        namespace says so and names neither that namespace nor the row's key, which the
+        org's admins may not read, nor its change id: a request id may name the namespace
+        (the configuration's own writes name their entry's)."""
+        out = self.model_dump(
+            mode="json", exclude={"filed", "event", "members", "namespace_missing"}
+        )
         out["namespace_missing"] = bool(self.namespace_missing)
         if self.namespace_missing:
             out["ids"], out["change_id"] = {}, ""
@@ -312,6 +318,9 @@ def _widening_lines(report: RestoreReport) -> list[str]:
             f"{org}/{namespace}" + (f" [{'; '.join(notes)}]" if notes else "")
         )
         lines.append(f"    redo: {w.redo}" + ("" if w.control == NO_CONTROL else f" ({w.control})"))
+        if w.members:
+            sets = "; ".join(f"{name} {', '.join(listed)}" for name, listed in w.members.items())
+            lines.append(f"    members: {sets}")
     for s in report.scim:
         groups = ", ".join(f"{g} +{n}" for g, n in sorted(s.groups.items()))
         lines.append(

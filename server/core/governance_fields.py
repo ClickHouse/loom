@@ -1601,10 +1601,16 @@ def _field_change(
     return effect_of(rule, before, after)
 
 
-def _part(rule: FieldRule, effect: Effect, fragment: dict[str, Any]) -> dict[str, Any]:
+def _part(
+    rule: FieldRule, effect: Effect, fragment: dict[str, Any], *, both: bool
+) -> dict[str, Any]:
     """A field's fragment as one effect's record holds it: of a set difference, only the
-    members whose change has that effect. A change of one side has one effect, which that
-    side holds."""
+    members whose change has that effect. A move that `both` restricts and widens restricts
+    by its detach, which leaves the collection its own grants alone, so no subject reaches
+    it more than before or after, and widens by its attach under the new parent. A change
+    of one side has one effect, which that side holds."""
+    if rule.kind == "parent_reach":
+        return {**fragment, "new_parent": ""} if both and effect == "restrictive" else fragment
     if rule.kind != "set_diff" or len(fragment) == 1:
         return fragment
     restricting, widening = ("added", "removed") if rule.added_restricts else ("removed", "added")
@@ -1666,7 +1672,7 @@ def classify(
             elif removed and row_rule is None and table != "loom.runtime_overrides":
                 effects = effects & {"restrictive"}
         for effect in effects:
-            sides[effect][name or "row"] = _part(rule, effect, fragment)
+            sides[effect][name or "row"] = _part(rule, effect, fragment, both=len(effects) > 1)
             filed[effect] = max(
                 filed.get(effect, "namespace"), rule.filed_on, key=_FILED_ORDER.index
             )

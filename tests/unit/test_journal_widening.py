@@ -66,6 +66,7 @@ SA_KEY = {"org": "acme", "name": "ci-bot"}
 CONSENTS = "loom.delegation_consents"
 CONSENT_KEY = {"org": "acme", "bot_id": "triage", "person_id": "ada", "consent_id": "c-1"}
 AUDIENCE = "loom.code_repo_audience"
+COLLECTIONS = "loom.collections"
 GROUPS = "loom.principal_groups"
 OVERRIDES = "loom.runtime_overrides"
 TYPES = {
@@ -777,25 +778,72 @@ def test_each_event_is_filed_where_its_change_was(
     assert "namespace gone not restored" in restore_report.render_text(run.report)
 
 
-def test_the_widening_part_of_a_mixed_change_names_what_it_let_in(
+def test_the_widening_part_of_each_mixed_change_names_what_it_let_in(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A service account's namespaces {a, s} -> {a, e}: the replay takes `s` out again, and
-    the event names `e`, the widening part of the change."""
-    old = {**SA_KEY, "namespaces": ["a", "s"], "version": _ns(T0 - timedelta(hours=1))}
-    rows = _records(SA, old, {**old, "namespaces": ["a", "e"]}, T0 + timedelta(minutes=1))
-    store = _Store(monkeypatch, (SA, old))
+    """A service account's namespaces {a, s} -> {a, e}, a repository's audience
+    [group:x] -> [group:y], and a collection moved from p1 to p2, whose readers neither
+    hold p1's nor are held by them. The replay makes each restrictive part again (`s` and
+    `group:x` taken out, the collection detached), and each widening part is listed: the
+    collection's event names p2, which its readers see as its parent, and the members an
+    event counts are named in the report alone."""
+    at = T0 + timedelta(minutes=1)
+    before = _ns(T0 - timedelta(hours=1))
+    account = {**SA_KEY, "namespaces": ["a", "s"], "version": before}
+    repo = _audience("app", ["group:x"], source="op", generation=0)
+    collection = {"org": "acme", "namespace": "c", "owner": "", "deleted": 0, "version": before}
+    rows = [
+        *_records(SA, account, {**account, "namespaces": ["a", "e"]}, at),
+        *_records(AUDIENCE, repo, {**repo, "audience_grants": ["group:y"]}, at),
+        *_records(
+            COLLECTIONS,
+            {**collection, "parent": ("p1", {"ada@example.com": 2})},
+            {**collection, "parent": ("p2", {"bo@example.com": 2})},
+            at,
+        ),
+    ]
+    store = _Store(
+        monkeypatch, (SA, account), (AUDIENCE, repo), (COLLECTIONS, {**collection, "parent": "p1"})
+    )
+    store.namespaces |= {("acme", "app"), ("acme", "c")}
     run = _run(_journal(ring, rows))
     assert _reconciled(run) == 0
-    assert [r.status for r in run.report.restrictive] == ["applied"]
-    assert store.rows[(SA, governance_replay.key_of(SA, SA_KEY))]["namespaces"] == ["a"]
-    [listed] = run.report.widening
-    assert (listed.part, listed.ids, listed.filed) == (
-        "widening part",
-        {"name": "ci-bot", "namespaces": "1 added"},
-        ("acme", "-"),
-    )
-    assert listed.self_service and listed.control == "Settings → Tokens"
+    assert {r.kind: r.status for r in run.report.restrictive} == {
+        "service_accounts": "applied",
+        "code_repo_audience": "applied",
+        "collections": "applied",
+    }
+
+    def restored(table: str, namespace: str, column: str) -> Any:
+        key = SA_KEY if table == SA else {"org": "acme", "namespace": namespace}
+        return store.rows[(table, governance_replay.key_of(table, key))][column]
+
+    assert restored(SA, "", "namespaces") == ["a"]
+    assert restored(AUDIENCE, "app", "audience_grants") == []
+    assert restored(COLLECTIONS, "c", "parent") == ""
+    listed = {w.kind: w for w in run.report.widening}
+    assert {kind: (w.part, w.ids, w.members, w.filed) for kind, w in listed.items()} == {
+        "service_accounts": (
+            "widening part",
+            {"name": "ci-bot", "namespaces": "1 added"},
+            {"namespaces": ["e"]},
+            ("acme", "-"),
+        ),
+        "code_repo_audience": (
+            "widening part",
+            {"audience_grants": "1 added"},
+            {"audience_grants": ["group:y"]},
+            ("acme", "app"),
+        ),
+        "collections": ("widening part", {"parent": "p2"}, {}, ("acme", "c")),
+    }
+    assert listed["service_accounts"].self_service
+    assert listed["service_accounts"].control == "Settings → Tokens"
+    subjects = [e["subject"] for e in store.events]
+    assert [s["ids"] for s in subjects if s["kind"] == "collections"] == [{"parent": "p2"}]
+    assert not any("members" in s for s in subjects)
+    text = restore_report.render_text(run.report)
+    assert "members: namespaces e" in text and "members: audience_grants group:y" in text
 
 
 def test_a_release_names_the_hold_it_reverses_and_a_revoked_grant_supersedes_its_grant(
@@ -878,8 +926,8 @@ def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
     where its change was filed, and the report counts them by kind."""
     at = T0 + timedelta(minutes=1)
     before = _ns(T0 - timedelta(days=1))
-    quota = {"kind": "tenant.quota", "key": '["acme", "documents"]', "value": '{"limit": 50}'}
-    quota |= {"deleted": 0, "version": before}
+    quota: dict[str, Any] = {"kind": "tenant.quota", "key": '["acme", "documents"]'}
+    quota |= {"value": '{"limit": 50}', "deleted": 0, "version": before}
     capped = _ns_head(daily_cost_cap_usd=20.0)
     bot = {"name": "triage", "org": "acme", "active": False, "version": before}
     consent = {
@@ -1042,6 +1090,8 @@ def test_a_set_of_digests_is_counted_and_a_long_list_cut() -> None:
         "entry_id": "sx_1",
         "added_sha256": "2 removed",
     }
+    # Values: the report counts them too.
+    assert journal_widening.members("loom.speaker_suppressions", let_back) == {}
     many = {
         "key": {"org": "acme", "group_id": "eng"},
         "fields": {"members": {"added": [f"person-{i:03}@example.com" for i in range(100)]}},
@@ -1103,9 +1153,39 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
     subjects = json.dumps([e["subject"] for e in store.events])
     hidden = ("acme-wiki", "src-2", "acme-billing", "vault-x", "vault-y")
     assert [m for m in hidden if m in subjects] == []
+    # The operator's report names them, for the operator to put back.
+    assert [w.members for w in run.report.widening] == [
+        {"targets": ['["source", "acme-wiki", "src-2"]']},
+        {"members": ["acme-billing"]},
+        {"namespaces": ["vault-x"]},
+        {"ns_roles": ['["vault-y", "viewer"]']},
+    ]
     # Each set an event names is a set a field rule reads, and none holds namespaces.
     assert {GOVERNED_FIELDS[f].kind for f in journal_widening._NAMED} == {"set_diff"}
     assert not {f for _, f in journal_widening._NAMED} & {"namespaces", "ns_roles"}
+
+
+def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> None:
+    """Fails when a field rule adds a set the report neither names nor holds back as
+    values: name it here, or add it to `_VALUES` when its members are values."""
+    sets = {f for f, rule in GOVERNED_FIELDS.items() if rule.kind == "set_diff"}
+    assert journal_widening._VALUES <= sets
+    assert sets - journal_widening._VALUES == {
+        ("loom.namespaces", "released_aliases"),
+        ("loom.legal_holds", "targets"),
+        ("loom.principal_groups", "members"),
+        ("loom.knowledge_group_members", "members"),
+        ("loom.scim_users", "subjects"),
+        ("loom.service_accounts", "roles"),
+        ("loom.service_accounts", "namespaces"),
+        ("loom.service_accounts", "ns_roles"),
+        ("loom.code_repo_audience", "audience_grants"),
+        ("loom.code_repo_groups", "members"),
+        ("loom.machine_identities", "ns_roles"),
+        ("loom.machine_identities", "audience_groups"),
+        ("loom.delegation_consents", "ns_roles"),
+        ("loom.delegation_consents", "audiences"),
+    }
 
 
 # -- coverage ---------------------------------------------------------------------------------
@@ -1178,43 +1258,49 @@ def _changed_store(
     before: Sequence[dict[str, Any]],
     after: Sequence[dict[str, Any]],
     *,
+    previous: journal_store.StoreKind = "postgres",
     covered: str = COVERED,
     head: Mapping[str, Any] | None = None,
-) -> tuple[MemoryJournalStore, JournalPg]:
-    """A journal moved at SWITCH from Postgres, holding `before` and covering from
-    `covered`, to the bucket, holding `after`, whose genesis names Postgres and its head
-    (`head` in its place when given). Each store recorded migration 322 when it started."""
+) -> tuple[journal_store.JournalStore, JournalPg | MemoryJournalStore]:
+    """A journal moved at SWITCH from the `previous` store, holding `before` and covering
+    from `covered`, to the other one, holding `after`, whose genesis names the previous
+    store and its head (`head` in its place when given); and what serves the previous
+    store's reads, which a test can take down. Each store recorded migration 322 when it
+    started."""
     db = JournalPg()
     db.install(monkeypatch)
-    writer = journal_store.PostgresStore()
-    previous = [genesis_pending(ring, store="postgres", coverage_start=covered)]
-    asyncio.run(writer.append([*previous, _coverage(322, T0 - timedelta(days=1))]))
+    bucket = MemoryJournalStore()
+    pg_store = journal_store.PostgresStore()
+    writer, st = (pg_store, bucket) if previous == "postgres" else (bucket, pg_store)
+    first = genesis_pending(ring, store=previous, coverage_start=covered)
+    asyncio.run(writer.append([first, _coverage(322, T0 - timedelta(days=1))]))
     asyncio.run(writer.append([journal_store.Pending.from_row(r) for r in before]))
     last = asyncio.run(writer.head())
     assert last is not None
     named = head or {
-        "store": "postgres",
+        "store": previous,
         "seq": last.seq,
         "record_hash": base64.b64encode(last.record_hash).decode(),
     }
-    reader = journal_store.PostgresStore(read_only=True)
+    reader = (
+        journal_store.PostgresStore(read_only=True)
+        if previous == "postgres"
+        else bucket.twin(read_only=True)
+    )
     monkeypatch.setattr(journal_store, "open_store", lambda kind=None, **_: reader)
     switched = journal_store.format_time(SWITCH)
-    st = MemoryJournalStore()
-    asyncio.run(
-        st.append(
-            [
-                genesis_pending(ring, coverage_start=switched, previous_store=named),
-                _coverage(322, SWITCH),
-            ]
-        )
-    )
+    genesis = genesis_pending(ring, store=st.kind, coverage_start=switched, previous_store=named)
+    asyncio.run(st.append([genesis, _coverage(322, SWITCH)]))
     asyncio.run(st.append([journal_store.Pending.from_row(r) for r in after]))
-    return st, db
+    return st, db if isinstance(reader, journal_store.PostgresStore) else reader
 
 
+SHOWN = {"postgres": "postgres journal", "bucket": journal_store.BucketStore.shown}
+
+
+@pytest.mark.parametrize("previous", ["postgres", "bucket"])
 def test_a_restore_to_before_a_change_of_store_reads_the_store_the_journal_followed(
-    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, previous: journal_store.StoreKind
 ) -> None:
     """Fails when a restore to a point before the journal store changed reads only the
     store configured now: the changes journalled before the change would show as an
@@ -1230,14 +1316,14 @@ def test_a_restore_to_before_a_change_of_store_reads_the_store_the_journal_follo
     granted = {**GRANT_KEY, "role": "viewer", "status": "active"}
     after = [*shortened, *_records(GRANTS, None, granted, SWITCH + timedelta(minutes=1))]
     store = _Store(monkeypatch, (NS, old))
-    st, _ = _changed_store(ring, monkeypatch, before, after)
+    st, _ = _changed_store(ring, monkeypatch, before, after, previous=previous)
     run = _run(st)
     assert _reconciled(run) == 0
     journal = run.report.journal
-    assert (journal.previous_store, journal.coverage_start) == ("postgres", COVERED)
+    assert (journal.previous_store, journal.coverage_start) == (previous, COVERED)
     assert run.report.uncovered == [] and run.report.recovery_target_met
     assert run.report.previous_chain is not None and run.report.previous_chain.ok
-    assert run.report.previous_chain.store == "postgres journal"
+    assert run.report.previous_chain.store == SHOWN[previous]
     [replayed] = run.report.restrictive
     assert (replayed.kind, replayed.source, replayed.status) == (
         "namespaces",
@@ -1249,15 +1335,17 @@ def test_a_restore_to_before_a_change_of_store_reads_the_store_the_journal_follo
         ("namespace_grants", "written"),
     ]
     assert len(store.events) == 2
-    assert "previous store: postgres" in restore_report.render_text(run.report)
+    assert f"previous store: {previous}" in restore_report.render_text(run.report)
 
 
+@pytest.mark.parametrize("previous", ["postgres", "bucket"])
 @pytest.mark.parametrize("fault", ["down", "short", "other"])
 def test_a_store_the_journal_followed_that_does_not_answer_or_verify_stops_the_run(
     ring: AuditKeyRing,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     fault: str,
+    previous: journal_store.StoreKind,
 ) -> None:
     """Fails when a restore to a point before the change of store goes on without the
     changes the store the journal followed holds: one that does not answer refuses, naming
@@ -1266,12 +1354,14 @@ def test_a_store_the_journal_followed_that_does_not_answer_or_verify_stops_the_r
     old = _ns_head()
     before = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
     head = {"short": {"seq": 4}, "other": {"seq": 2}}.get(fault, {})
-    named = {"store": "postgres", "record_hash": base64.b64encode(bytes(32)).decode(), **head}
-    st, db = _changed_store(ring, monkeypatch, before, [], head=named if head else None)
-    db.down = fault == "down"
+    named = {"store": previous, "record_hash": base64.b64encode(bytes(32)).decode(), **head}
+    st, source = _changed_store(
+        ring, monkeypatch, before, [], previous=previous, head=named if head else None
+    )
+    source.down = fault == "down"
     run = _run(st)
     code = asyncio.run(run.prepare("clickhouse"))
-    assert "(postgres journal)" in capsys.readouterr().err  # the store at fault, named
+    assert f"({SHOWN[previous]})" in capsys.readouterr().err  # the store at fault, named
     assert run.records == [] and run.widening == [] and not run.replays
     assert not run.report.recovery_target_met
     if fault == "down":
@@ -1284,22 +1374,63 @@ def test_a_store_the_journal_followed_that_does_not_answer_or_verify_stops_the_r
     chain = run.report.previous_chain
     assert code == 4 and chain is not None
     assert (chain.store, chain.reason) == (
-        "postgres journal",
+        SHOWN[previous],
         "gap" if fault == "short" else "prev_hash",
     )
     assert run.report.chain is not None and run.report.chain.ok
 
 
-@pytest.mark.parametrize("case", ["before its coverage", "restored"])
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"store": "postgres", "seq": 2},  # no head hash
+        {"store": "postgres", "seq": 2, "record_hash": "YWJj"},  # a hash of 3 bytes
+        {"store": "postgres", "seq": 2, "record_hash": "not base64"},
+        {"store": "tape", "seq": 2, "record_hash": base64.b64encode(bytes(32)).decode()},
+    ],
+)
+def test_a_previous_store_named_in_a_form_this_build_does_not_read_refuses_the_run(
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    named: dict[str, Any],
+) -> None:
+    """Fails when a genesis whose previous store names no SHA-256 head hash reads as a
+    chain fault (exit 4): the form is one this build does not read (exit 2), and no store
+    is opened."""
+    st, _ = _changed_store(ring, monkeypatch, [], [], head=named)
+    monkeypatch.setattr(journal_store, "open_store", lambda kind=None, **_: pytest.fail(kind))
+    run = _run(st)
+    assert asyncio.run(run.prepare("clickhouse")) == 2
+    assert journal_replay.PREVIOUS_UNREAD in capsys.readouterr().err
+    assert run.report.previous_chain is None and not run.replays
+
+
+@pytest.mark.parametrize(
+    ("case", "previous"),
+    [
+        ("before its coverage", "postgres"),
+        ("before its coverage", "bucket"),
+        ("restored", "postgres"),
+    ],
+)
 def test_a_restore_the_store_the_journal_followed_does_not_cover_names_the_window(
-    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, case: str
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    previous: journal_store.StoreKind,
 ) -> None:
     """A backup from before the coverage start of the store the journal followed leaves
     the window up to that start; one of the Postgres that holds that store's journal took
     the journal back too, and leaves the window up to the change of store."""
     covered = journal_store.format_time(T0 + timedelta(minutes=1))
     st, _ = _changed_store(
-        ring, monkeypatch, [], [], covered=covered if case != "restored" else COVERED
+        ring,
+        monkeypatch,
+        [],
+        [],
+        previous=previous,
+        covered=covered if case != "restored" else COVERED,
     )
     run = _run(st)
     assert asyncio.run(run.prepare("postgres" if case == "restored" else "clickhouse")) == 0
@@ -1312,7 +1443,7 @@ def test_a_restore_the_store_the_journal_followed_does_not_cover_names_the_windo
         return
     assert len(run.report.uncovered) == 1
     assert (window.start, window.end) == (T0 - MARGIN, T0 + timedelta(minutes=1))
-    assert run.report.journal.previous_store == "postgres"
+    assert run.report.journal.previous_store == previous
 
 
 def test_the_report_says_changes_after_the_journals_last_record_are_not_in_it(

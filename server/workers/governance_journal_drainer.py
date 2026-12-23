@@ -391,7 +391,8 @@ async def _previous_store(st: journal_store.JournalStore) -> dict[str, Any] | No
     once, so a pass whose read of that store fails appends none, and the next pass reads it
     again."""
     kind: journal_store.StoreKind = "postgres" if st.kind == "bucket" else "bucket"
-    if not (settings.document_object_store == "s3" if kind == "bucket" else pg.enabled()):
+    opens = settings.document_object_store == "s3" if kind == "bucket" else pg.enabled()
+    if not opens:
         return None
     former = journal_store.open_store(kind, read_only=True)
     assert former is not None  # a named kind opens

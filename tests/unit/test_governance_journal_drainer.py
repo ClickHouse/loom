@@ -23,6 +23,7 @@ from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import OUTBOX_MIGRATION
 from server.core.governance_journal_store import Pending
 from server.core.store import governance_outbox as outbox
+from server.settings import settings
 from server.workers import governance_journal_drainer as drainer
 from server.workers import pass_context
 from tests.fixtures.governance import (
@@ -136,7 +137,9 @@ class Env:
         asyncio.run(drainer.run_pass())
         return self.counts
 
-    def records(self, st: MemoryJournalStore | None = None) -> list[journal_store.StoredRecord]:
+    def records(
+        self, st: journal_store.JournalStore | None = None
+    ) -> list[journal_store.StoredRecord]:
         async def go() -> list[journal_store.StoredRecord]:
             return [r async for r in (st or self.st).read()]
 
@@ -432,8 +435,9 @@ def test_a_key_made_before_the_genesis_that_signs_later_gets_its_rotation(env: E
     assert asyncio.run(env.st.key_history()).current_kid() == "ak-2"
 
 
+@pytest.mark.parametrize("previous", ["postgres", "bucket"])
 def test_a_genesis_after_a_change_of_store_names_the_previous_store_and_its_head(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, previous: journal_store.StoreKind
 ) -> None:
     """Fails when the journal of a store configured in place of another starts with no link
     to that store's chain: a restore to a point before the change could then read none of
@@ -441,28 +445,39 @@ def test_a_genesis_after_a_change_of_store_names_the_previous_store_and_its_head
     appended, since it is appended once."""
     db = JournalPg()
     db.install(monkeypatch)
-    before = journal_store.PostgresStore(read_only=True)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    # The store written before the change, the one written now, the previous one as the
+    # drainer reads it, and what serves that read.
+    writer: journal_store.JournalStore
+    now: journal_store.JournalStore
+    before: journal_store.JournalStore
+    source: JournalPg | MemoryJournalStore
+    if previous == "postgres":
+        writer, now, source = journal_store.PostgresStore(), env.st, db
+        before = journal_store.PostgresStore(read_only=True)
+    else:
+        bucket = MemoryJournalStore()
+        writer, now = bucket, journal_store.PostgresStore()
+        before = source = bucket.twin(read_only=True)
     monkeypatch.setattr(
-        journal_store, "open_store", lambda kind=None, **_: before if kind == "postgres" else env.st
+        journal_store, "open_store", lambda kind=None, **_: before if kind == previous else now
     )
-    asyncio.run(journal_store.PostgresStore().append([genesis_pending(env.ring, store="postgres")]))
-    asyncio.run(
-        journal_store.PostgresStore().append([Pending.from_row(outbox_row(datetime.now(UTC)))])
-    )
-    db.down = True
+    asyncio.run(writer.append([genesis_pending(env.ring, store=previous)]))
+    asyncio.run(writer.append([Pending.from_row(outbox_row(datetime.now(UTC)))]))
+    source.down = True
     assert env.run()["store_failed"] == 1
-    assert env.st.objects == {}
-    assert "the previous journal store (postgres journal) was not read" in (
+    assert env.records(now) == []
+    assert f"the previous journal store ({before.shown}) was not read" in (
         drainer.state().store_error
     )
 
-    db.down = False
+    source.down = False
     env.run()
     head = asyncio.run(before.head())
     assert head is not None
-    assert journal_store.control_body(env.records()[0])["previous_store"] == {
-        "store": "postgres",
+    assert journal_store.control_body(env.records(now)[0])["previous_store"] == {
+        "store": previous,
         "seq": 2,
         "record_hash": base64.b64encode(head.record_hash).decode(),
     }

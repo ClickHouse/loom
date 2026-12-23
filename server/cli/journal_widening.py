@@ -25,8 +25,10 @@ that namespace nor the row, since the org's admins may not read them; the report
 for the operator. Its request id is the restore's id (`restore_id`) and the row's place, so
 a second run of the same restore finds the events the first wrote and writes none again.
 The subject names ids only (`ids`): the row's key but the scope the event is filed on, the
-record and its change, and the members whose change widened a set where every reader of the
-event's scope sees them (`_NAMED`); any other set's members are counted, never shown.
+record and its change, the parent a collection was moved under, and the members whose
+change widened a set where every reader of the event's scope sees them (`_NAMED`). Any
+other set's members are counted in the event, and named in the operator's report alone
+(`members`) unless they are values (`_VALUES`).
 
 A change the deployment's configuration made (its record carries the configuration
 generation, `governance_journal.configuration`) gets no event: the configuration writes it
@@ -42,7 +44,7 @@ import hashlib
 import json
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import islice
@@ -71,6 +73,7 @@ from server.core.error_summary import error_with_code
 from server.core.governance_fields import (
     GOVERNED_FIELDS,
     TABLE_KEYS,
+    FieldRule,
     holds,
     redo_of,
     widened,
@@ -95,6 +98,18 @@ _NAMED: Final = frozenset(
         ("loom.principal_groups", "members"),
         ("loom.scim_users", "subjects"),
         ("loom.service_accounts", "roles"),
+    }
+)
+# The sets whose members are values, not ids: a bot's keys and return URIs, the label
+# mappings a bot or a source reads as, and the document digests a keep-out entry holds
+# back. The report counts them as an event does.
+_VALUES: Final = frozenset(
+    {
+        ("loom.machine_identities", "public_keys"),
+        ("loom.machine_identities", "redirect_uris"),
+        ("loom.machine_identities", "reads_as"),
+        ("loom.knowledge_sources", "reads_as"),
+        ("loom.speaker_suppressions", "added_sha256"),
     }
 )
 # The most a replay's version of a row runs past its record's commit time: a whole-second
@@ -232,10 +247,32 @@ def _shown(members: Sequence[str]) -> str:
     return ", ".join(out)
 
 
+def _fragments(
+    table: str, entry: Mapping[str, Any], kind: str
+) -> Iterator[tuple[str, FieldRule, Mapping[str, Any]]]:
+    """Each field of a record's entry whose rule is of `kind`, with its rule and fragment."""
+    for name, fragment in (entry.get("fields") or {}).items():
+        rule = GOVERNED_FIELDS.get((table, name))
+        if rule is not None and rule.kind == kind and isinstance(fragment, Mapping):
+            yield name, rule, fragment
+
+
+def _widened_sets(
+    table: str, entry: Mapping[str, Any]
+) -> Iterator[tuple[str, Literal["added", "removed"], list[str]]]:
+    """Each set the entry's change widened: its field, the side whose members widened it
+    (`widened`) and those members."""
+    for name, rule, fragment in _fragments(table, entry, "set_diff"):
+        side = widened(rule, fragment)
+        if listed := [str(m) for m in fragment.get(side) or ()]:
+            yield name, side, listed
+
+
 def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[str, str]:
     """The ids an event filed on `filed` (org, namespace) names: the row's key but the org
-    and namespace it is filed on, and the members whose change widened each set
-    (`widened`), counted unless `_NAMED` lists the set."""
+    and namespace it is filed on, the parent a collection was moved under, which its
+    readers see as its parent (`collection.list`), and the members whose change widened
+    each set, counted unless `_NAMED` lists the set."""
     org, namespace = filed
     key = entry.get("key")
     out = {
@@ -243,14 +280,22 @@ def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[st
         for k, v in (key if isinstance(key, Mapping) else {}).items()
         if not ((k == "org" and v == org) or (k == "namespace" and v == namespace))
     }
-    for name, fragment in (entry.get("fields") or {}).items():
-        rule = GOVERNED_FIELDS.get((table, name))
-        if rule is None or rule.kind != "set_diff" or not isinstance(fragment, Mapping):
-            continue
-        side = widened(rule, fragment)
-        if listed := [str(m) for m in fragment.get(side) or ()]:
-            out[name] = _shown(listed) if (table, name) in _NAMED else f"{len(listed)} {side}"
+    for name, _, fragment in _fragments(table, entry, "parent_reach"):
+        if parent := str(fragment.get("new_parent") or ""):
+            out[name] = parent
+    for name, side, listed in _widened_sets(table, entry):
+        out[name] = _shown(listed) if (table, name) in _NAMED else f"{len(listed)} {side}"
     return dict(islice(out.items(), IDS_KEPT))
+
+
+def members(table: str, entry: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The members `ids` counts, by set, for the operator's report alone: the event's
+    readers may not see them. A set whose members are values (`_VALUES`) stays counted."""
+    return {
+        name: listed
+        for name, _, listed in _widened_sets(table, entry)
+        if (table, name) not in _NAMED | _VALUES
+    }
 
 
 @dataclass(frozen=True)
@@ -492,6 +537,7 @@ async def _listed(
                     committed_at=record.committed_at,
                     fields=sorted(fields),
                     ids=ids(table, row.entry, (org, namespace)),
+                    members=members(table, row.entry),
                     label=redo.label,
                     control=redo.control,
                     redo=redo.how,

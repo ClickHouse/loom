@@ -381,11 +381,11 @@ class JournalRun:
             with query_tag("reconcile.journal.verify"):
                 code = await _verified(self, self.store, restored)
         except BackendUnavailableError as e:
-            return self._unreachable(self.store, e, "was not read")
+            return self.unreachable(self.store, e, "was not read")
         self.replays = code == 0
         return code
 
-    def _unreachable(
+    def unreachable(
         self, st: journal_store.JournalStore, e: Exception, what: str, done: str = ""
     ) -> int:
         """A store that failed before any record was replayed: exit 2. `done` is what the
@@ -460,7 +460,7 @@ class JournalRun:
                     self.report.drain = "to append"
         except BackendUnavailableError as e:
             done = _DRAINED.get(self.report.drain, "")
-            return self._unreachable(st, e, "did not take the outbox", done)
+            return self.unreachable(st, e, "did not take the outbox", done)
         self.records += [
             _pending(p)
             for p in pending
@@ -776,16 +776,22 @@ class _Followed(NamedTuple):
 
 def _followed(named: Any) -> _Followed | None:
     """The store and head a genesis's `previous_store` names; None for a form this build
-    does not read."""
+    does not read, a head hash that is no SHA-256 digest among them."""
     if not isinstance(named, Mapping):
         return None
-    store, seq, digest = named.get("store"), named.get("seq"), named.get("record_hash")
-    if store not in ("bucket", "postgres") or not isinstance(seq, int) or seq < 1:
+    store, seq, encoded = named.get("store"), named.get("seq"), named.get("record_hash")
+    if (
+        store not in ("bucket", "postgres")
+        or not isinstance(seq, int)
+        or seq < 1
+        or not isinstance(encoded, str)
+    ):
         return None
     try:
-        return _Followed(store, seq, base64.b64decode(str(digest), validate=True))
+        digest = base64.b64decode(encoded, validate=True)
     except binascii.Error:
         return None
+    return _Followed(store, seq, digest) if len(digest) == hashlib.sha256().digest_size else None
 
 
 class _Before(NamedTuple):
@@ -815,7 +821,7 @@ async def _previous(run: JournalRun, followed: _Followed, replay_from: datetime)
         coverage = await st.coverage()
         code = await _opened(run, st, kept, run.report.previous_chain, "previous journal")
     except BackendUnavailableError as e:
-        return run._unreachable(st, e, "named as the journal's previous store was not read")
+        return run.unreachable(st, e, "named as the journal's previous store was not read")
     if code:
         return code
     start = journal_store.control_body(genesis).get("coverage_start") if genesis else ""
