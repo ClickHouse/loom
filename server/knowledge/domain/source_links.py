@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack
-from server.knowledge.domain.sources import parse_items
+from server.knowledge.domain.sources import page_store_id, parse_items
 
 _DRIVE_FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?(?:/mobile)?/folders/([^/]+)")
 _DRIVE_FILE_RE = re.compile(r"/file(?:/u/\d+)?/d/([^/]+)")
@@ -145,26 +145,11 @@ def _notion(path: str, query: dict[str, list[str]]) -> tuple[str, dict[str, Any]
 
 def notion_id(value: str) -> str:
     """The dashed lower-case id `value` names: an id with or without its dashes, or the
-    one a page-store link names (`_notion`); '' for anything else, another host's link
-    included."""
-    text = value.strip()
-    if m := _NOTION_ID_RE.fullmatch(text.replace("-", "")):
-        return _dashed(m.group(1))
-    try:
-        url = urlsplit(text if "://" in text else f"https://{text}")
-    except ValueError:
-        return ""
-    if url.scheme not in ("https", "http") or kind_of_host((url.hostname or "").lower()) != (
-        "notion"
-    ):
-        return ""
-    found = _notion(url.path.rstrip("/"), parse_qs(url.query))
-    return "" if isinstance(found, str) else _dashed(found[1]["id"])
-
-
-def _dashed(hexes: str) -> str:
-    h = hexes.lower()
-    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+    one a page-store link names; '' for anything else, another host's link included."""
+    if found := page_store_id(value):
+        return found
+    [link] = parse_links([value])
+    return str(link.item["id"]) if link.kind == "notion" else ""
 
 
 def _linear(path: str) -> tuple[str, dict[str, Any]] | str:

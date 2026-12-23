@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -2463,7 +2463,7 @@ def grant_retries(turn: TurnResult, keep: Callable[[str, str], bool]) -> int:
     up again at once. Answers how many."""
     n = 0
     for file_id, entry in turn.waits.items():
-        if _spent(entry) and keep(file_id, str(entry[2])):
+        if failures.given_up(entry) and keep(file_id, str(entry[2])):
             turn.waits[file_id] = [entry[0], failures.GIVE_UP_PASSES - 1, entry[2]]
             n += 1
     return n
@@ -2829,11 +2829,6 @@ def bound_source_uri(src: KnowledgeSource, uri: str) -> str:
     return mirror_uri(uri, src.source_id) if bound and uri else uri
 
 
-def _spent(entry: Any) -> TypeGuard[list[Any]]:
-    """Whether a wait entry ([revision, passes, reason]) waited all its passes."""
-    return (failures.wait_passes(entry) or 0) >= failures.GIVE_UP_PASSES
-
-
 def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
     """The file's wait entry, dropped when its revision changed since, or when it is not
     an entry (`failures.wait_passes`)."""
@@ -2929,7 +2924,7 @@ async def sync_item(
     entry = _waiting(turn, f)
     # From here a released file is any listed file: a turn that settles it without a
     # write drops its record, so the release makes one full listing and not one a turn.
-    if _spent(entry):
+    if failures.given_up(entry):
         # It waited its passes on this revision: unconverted until it changes.
         turn.unconverted_for(str(entry[2]))
         _forget_held(turn, file_id)
@@ -3171,7 +3166,7 @@ async def sync_file(
 def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
     """Whether the file waited its passes on `revision` and was given up on."""
     entry = turn.waits.get(file_id)
-    return _spent(entry) and entry[0] == revision
+    return failures.given_up(entry) and entry[0] == revision
 
 
 async def _settled_before_fetch(f: dict[str, Any], run: Pass, turn: TurnResult) -> str:
@@ -4078,7 +4073,8 @@ def _recovery_request(
     if not recovered or not isinstance(waits, dict):
         return None
     if not any(
-        _spent(w) and failures.dependency_of_reason(str(w[2])) in recovered for w in waits.values()
+        failures.given_up(w) and failures.dependency_of_reason(str(w[2])) in recovered
+        for w in waits.values()
     ):
         return None
     return source_ops.request_over(detail, full=False, retry=["dependency"])
@@ -4157,7 +4153,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     if turn.waits_read:
         detail["file_waits"] = turn.waits
         # The files given up for their size, kept with the waits until each changes.
-        detail["too_large"] = sum(_spent(w) and w[2] == "too_large" for w in turn.waits.values())
+        detail["too_large"] = sum(
+            failures.given_up(w) and w[2] == "too_large" for w in turn.waits.values()
+        )
         if turn.waits_reset_for:
             detail["waits_reset_for"] = turn.waits_reset_for
         if turn.retry_granted_for is not None:

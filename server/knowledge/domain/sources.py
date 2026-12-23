@@ -697,7 +697,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
         raise BadConfigError(f"config.{key}: a list of ids")
     ids: list[str] = []
     for value in raw:
-        normal = _page_store_id(value) if isinstance(value, str) else ""
+        normal = page_store_id(value) if isinstance(value, str) else ""
         if not normal:
             raise BadConfigError(f"config.{key}: {shown(value)} is not an id (32 hex digits)")
         if normal not in ids:
@@ -705,7 +705,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
     return ids
 
 
-def _page_store_id(value: str) -> str:
+def page_store_id(value: str) -> str:
     """The dashed lower-case form of an id given with or without dashes, or ""."""
     hexes = value.strip().lower().replace("-", "")
     if not re.fullmatch(r"[0-9a-f]{32}", hexes):
@@ -917,7 +917,7 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
             )
         return {"type": item_type, "id": normal}
     if item_type in ("page", "database", "exclude_creator"):
-        normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
+        normal = page_store_id(item_id) if isinstance(item_id, str) else ""
         if not normal:
             raise BadConfigError(f"{where}.id: {shown(item_id)} is not an id (32 hex digits)")
         return {"type": item_type, "id": normal}
@@ -1002,7 +1002,9 @@ def item_data_sets(item: Mapping[str, Any]) -> tuple[str, ...]:
 
 def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
     """The data sets a tracker source's team and workspace items read between them, in
-    LINEAR_DATA_SETS order; none for a source of project items."""
+    LINEAR_DATA_SETS order; none for a source of project items or of another kind."""
+    if src.kind != "linear":
+        return ()
     named = {
         d for i in src.items if i.get("type") in ("team", "workspace") for d in item_data_sets(i)
     }
@@ -2365,6 +2367,7 @@ __all__ = [
     "notion_item_rules",
     "options_in",
     "owner_only",
+    "page_store_id",
     "parse_config",
     "parse_data_sets",
     "parse_include",

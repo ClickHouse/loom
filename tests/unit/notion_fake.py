@@ -376,6 +376,7 @@ class Workspace(PageStore):
     async def source_revisions(
         self, org: str, ns: str, tag: str, *, searchable_only: bool = True, pictures: bool = False
     ) -> list[dict[str, str]]:
+        """The source's copies in address order, as the store reads them."""
         return [
             {
                 "source_uri": uri,
@@ -384,7 +385,7 @@ class Workspace(PageStore):
                 "read_at": d["metadata"].get("read_at", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
             }
-            for uri, d in self.docs.items()
+            for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
         ]
 

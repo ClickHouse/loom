@@ -2199,7 +2199,8 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     """An add's items as its body sends them: a recording source's meetings or config in
     `config`, another kind's links and item objects; None, with the reason printed, for
     items the kind does not take."""
-    if args.kind.strip().lower() == "recording":
+    kind = args.kind.strip().lower()
+    if kind == "recording":
         return _recording_items(args)
     if args.participants_notified:
         print("--participants-notified: recording only", file=sys.stderr)
@@ -2214,7 +2215,8 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     items = _all_items(args)
     if items is None:
         return None
-    items, include = _included(items, args.include)
+    # A tracker source's data sets go into its items; another kind's include is the call's.
+    items, include = _included(items, args.include) if kind == "linear" else (items, args.include)
     return {
         **({"items": items} if items else {}),
         **({"links": args.link} if args.link else {}),

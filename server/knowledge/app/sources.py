@@ -506,11 +506,11 @@ def _include(include: list[str] | None, kind: str) -> list[str] | None:
 
 
 async def _require_customer_requests(
-    org: str, namespace: str, items: Sequence[Mapping[str, Any]]
+    org: str, namespace: str, kind: str, items: Sequence[Mapping[str, Any]]
 ) -> None:
     """A tracker item that names customer requests goes only to a restricted namespace;
     a classification that cannot be read refuses."""
-    if not any(
+    if kind != "linear" or not any(
         i.get("type") in ("team", "workspace") and "customer_requests" in domain.item_data_sets(i)
         for i in items
     ):
@@ -4286,7 +4286,7 @@ async def _update_plan(
     pending, new = change.source, change.added
     if pending.items == src.items and include is None:
         return None  # every added item is held as it is, as a retried call sends them
-    await _require_customer_requests(src.org, src.namespace, new)
+    await _require_customer_requests(src.org, src.namespace, src.kind, new)
     await source_gates.require_fleet(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
@@ -4329,7 +4329,7 @@ async def _resolved_new(
     key, and the store's id is the UUID. Customer requests need a restricted namespace."""
     items = domain.unique_items(await _resolved(kind, items, input.credential))
     _require_count(kind, items, sent)
-    await _require_customer_requests(input.org, input.namespace, items)
+    await _require_customer_requests(input.org, input.namespace, kind, items)
     return items
 
 

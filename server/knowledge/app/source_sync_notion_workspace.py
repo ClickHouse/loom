@@ -147,6 +147,8 @@ class _WorkspaceTurn:
     excluded_now: set[str] = field(default_factory=set)
     # The pages this turn handled or put off to a later turn: not handled again in it.
     seen: set[str] = field(default_factory=set)
+    # The address of each page this turn wrote, which its read of every copy predates.
+    written: dict[str, str] = field(default_factory=dict)
 
     @property
     def generation(self) -> int:
@@ -312,13 +314,8 @@ def _retry_granted(t: _WorkspaceTurn, stored: Any) -> None:
         return
     waits = t.result.waits
     for page_id, entry in stored.items():
-        if _given_up(entry) and page_id in waits and not _given_up(waits[page_id]):
+        if failures.given_up(entry) and page_id in waits and not failures.given_up(waits[page_id]):
             _mark(t, page_id, kind.holder_of(t.children.get(page_id)), RETRY)
-
-
-def _given_up(entry: Any) -> bool:
-    """Whether a `file_waits` entry waited all its passes."""
-    return (failures.wait_passes(entry) or 0) >= failures.GIVE_UP_PASSES
 
 
 def _ends(e: notion.VendorError) -> None:
@@ -606,6 +603,8 @@ async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read:
             if notion.valid_id(database_id) and database_id not in t.queue:
                 t.queue[database_id] = f"db:{f['id']}"
         outcome = await pages.write_page(t.src, t.result, f, uri, (content, skipped), read_at)
+        if outcome == "written":
+            t.written[f["id"]] = uri
     # A stop `sync_item` goes on from is a run of waits whose dependencies answered.
     read.waited = outcome in ("waiting", "stop")
     return outcome
@@ -857,7 +856,7 @@ async def _window(
             t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
         for row in found.results:
             created = str(row.get("created_time") or "")
-            if parse_iso_aware(created) is not None and created > at:
+            if sync.valid_stamp(created) and created > at:  # the form the query's bound takes
                 at = created
             if _cut(t):
                 put_back(f"w:{end}")
@@ -886,15 +885,17 @@ async def _retire(t: _WorkspaceTurn) -> None:
         _finish(t)
         return
     gen = t.generation
-    # Each listed page at its newest copy's address: a page that moved keeps its old copy
-    # while a hold defers that copy's retirement, at an address in any order to the new.
+    # Each listed page at its newest address: where this turn wrote it, else its newest
+    # copy's. A page that moved keeps its old copy while a hold defers that copy's
+    # retirement, at an address in any order to the new.
     copies = sorted(
         t.result.copies or (), key=lambda d: (d["source_revision"], d.get("read_at", ""))
     )
+    newest = {d["file_id"]: d["source_uri"] for d in copies} | t.written
     listed = {
-        d["file_id"]: d["source_uri"]
-        for d in copies
-        if kind.state_in(t.children.get(d["file_id"]), gen) in LISTED
+        page_id: uri
+        for page_id, uri in newest.items()
+        if kind.state_in(t.children.get(page_id), gen) in LISTED
     }
     await sync.retire_absent(
         t.src,

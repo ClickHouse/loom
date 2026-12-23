@@ -48,7 +48,7 @@
             "generation": 2,
             "phase": "listing",
             "started_at": "2026-01-02T10:00:00.000Z",
-            "done_at": "2026-01-01T10:20:00.000Z",
+            "done_at": "",
             "queue": 120,
             "checkpoint_at": "2026-01-02T10:05:00.000Z",
             "incomplete": false,

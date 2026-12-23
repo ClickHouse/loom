@@ -2712,6 +2712,18 @@ def test_a_workspace_s_exclusions_are_given_by_link_or_id(tmp_path: Path, calls:
     assert calls[-1][1]["remove_items"] == [{"type": "exclude_creator", "id": person}]
 
 
+def test_a_page_store_s_workspace_item_takes_no_include_into_it(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "token"
+    key.write_text("ntn_integration_token_for_tests", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "wiki", "--kind", "notion"]
+    add += ["--credential-file", str(key), "--item", "workspace", "--include", "docs"]
+    assert _run(add) == 0
+    body = calls[-1][1]
+    assert (body["items"], body["include"]) == ([{"type": "workspace"}], ["docs"])
+
+
 def test_a_team_is_given_by_key_or_id_and_its_data_sets_go_into_the_item(
     tmp_path: Path, calls: list[Any]
 ) -> None:

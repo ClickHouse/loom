@@ -26,9 +26,9 @@ Its sync state keeps the traversal as ids, counts and times, never titles:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import timedelta
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.domain.kinds.base import (
@@ -42,6 +42,9 @@ from server.knowledge.domain.kinds.base import (
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.sources import ITEM_FIELDS
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 document_id = by_item_id("page_id")
 synced_at = last_complete
@@ -200,6 +203,17 @@ def generation_in(value: Any) -> int:
     return int(digits) if digits.isdigit() and len(digits) < 10 else 0
 
 
+def _read[S: DataclassInstance](fresh: S, raw: Any) -> S:
+    """A stored copy of `fresh`'s dataclass, each field `raw` lacks at `fresh`'s value;
+    `fresh` itself when `raw` is no mapping or holds a field of another type."""
+    if not isinstance(raw, Mapping):
+        return fresh
+    values = {f.name: raw.get(f.name, getattr(fresh, f.name)) for f in fields(fresh)}
+    if any(type(v) is not type(getattr(fresh, k)) for k, v in values.items()):
+        return fresh
+    return replace(fresh, **values)
+
+
 @dataclass
 class Traversal:
     """Where a workspace source's reading stands. A generation lists every page the search,
@@ -227,16 +241,7 @@ class Traversal:
     @classmethod
     def of(cls, raw: Any) -> Traversal:
         """A stored traversal; a fresh one (no generation, done) when it is not one."""
-        if not isinstance(raw, Mapping):
-            return cls()
-        fresh = cls()
-        values: dict[str, Any] = {}
-        for f in fields(cls):
-            value = raw.get(f.name, getattr(fresh, f.name))
-            if type(value) is not type(getattr(fresh, f.name)):
-                return cls()
-            values[f.name] = value
-        found = cls(**values)
+        found = _read(cls(), raw)
         if found.phase not in PHASES or found.search_step not in STEPS or found.generation < 0:
             return cls()
         return found
@@ -263,13 +268,7 @@ class Changes:
     @classmethod
     def of(cls, raw: Any) -> Changes:
         """Stored changes; fresh ones when they are not."""
-        if not isinstance(raw, Mapping):
-            return cls()
-        fresh = cls()
-        values = {f.name: raw.get(f.name, getattr(fresh, f.name)) for f in fields(cls)}
-        if any(type(v) is not type(getattr(fresh, k)) for k, v in values.items()):
-            return cls()
-        return cls(**values)
+        return _read(cls(), raw)
 
     def state(self) -> dict[str, Any]:
         return asdict(self)

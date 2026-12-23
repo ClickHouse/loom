@@ -15,7 +15,10 @@ import pytest
 from server.auth import machines
 from server.clients import notion
 from server.core.errors import BadConfigError, LoomServerError
-from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceListInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain.kinds import notion as kind
@@ -250,6 +253,21 @@ def test_removing_a_data_source_the_source_does_not_exclude_is_refused(
     detail = _refusal(_update(remove_items=[{"type": "exclude_data_source", "id": other}]))
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == f"not an item of the source: exclude_data_source:{other}"
+
+
+def test_a_workspace_source_answers_no_data_sets_as_its_include(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str]
+) -> None:
+    """Fails when a page store's workspace item reads as a tracker's, whose `include` is
+    the data sets it reads."""
+    assert asyncio.run(_added([WORKSPACE])).include == []
+    creator = {"type": "exclude_creator", "id": PERSON}
+    assert asyncio.run(_update(add_items=[creator])).include == []
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    [entry] = listed.sources
+    assert (entry.items, entry.include) == ([WORKSPACE, creator], [])
 
 
 def test_an_add_checks_its_exclusions_apart_from_the_items_its_probe_samples(

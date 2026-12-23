@@ -424,6 +424,21 @@ def test_a_window_s_rows_are_read_a_result_page_at_a_time_across_turns(
     assert {world.block_reads(r) for r in rows} == {1}
 
 
+def test_a_row_s_creation_time_in_another_form_is_no_window_s_resume_point(
+    world: Workspace,
+) -> None:
+    """Fails when a turn cut inside a window puts back the rest from a creation time the
+    query refuses as a bound: every later turn would stop on that entry."""
+    world.add_database(DB1, ROOT, [DS1])
+    rows = [oid(1_000 + i, "6") for i in range(60)]
+    for i, row in enumerate(rows):
+        created = world.now - timedelta(days=30) + timedelta(minutes=i)
+        world.add_row(row, DS1, created=created.isoformat())  # an offset, not a Z
+    world.unlisted.update(rows)
+    assert _generation(world) > 1
+    assert world.written() == {ROOT, *rows}
+
+
 def test_a_window_whose_query_fails_once_is_sent_again_and_the_generation_retires(
     world: Workspace,
 ) -> None:
@@ -779,23 +794,53 @@ def test_a_switch_to_a_page_item_leaves_its_turns_none_of_the_workspace_s_pages(
     assert {u.metadata["ingested_from"] for u in world.upserts[before:]} <= {OTHER}
 
 
-def test_a_page_s_listed_address_is_its_newest_copy_s(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_moved_page_s_held_old_copy_is_deferred_and_its_new_copy_kept(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a generation lists a page that moved at the address of the old copy a
+    hold keeps, in the turn that wrote the new copy or a later one: that copy's deferral
+    is cancelled, or its new copy retired as moved."""
     page_id = oid(3)
-    t = _turn({page_id: f"{ROOT}|1"}, 1)
-    new, held = "https://pages.example.com/a-renamed", "https://pages.example.com/z-before"
-    # In address order: the old copy, which a hold keeps, sorts after the current one.
-    t.result.copies = [
-        {"file_id": page_id, "source_uri": new, "source_revision": "2026-01-03T00:00:00.000Z"},
-        {"file_id": page_id, "source_uri": held, "source_revision": "2026-01-02T00:00:00.000Z"},
-    ]
-    seen: dict[str, str] = {}
+    world.add_page(page_id, under_page(ROOT))
+    _children(world, 30)  # read over a generation's later turns
+    _generation(world)
+    old = world.uri(page_id)
+    deferred: dict[str, str] = {}
+    cancelled: list[str] = []
 
-    async def retire_absent(src: Any, listed: dict[str, str], *args: Any, **kw: Any) -> None:
-        seen.update(listed)
+    async def held(org: str, ns: str, uris: Any, **_: Any) -> dict[str, tuple[int, ...]]:
+        return {uri: (1,) for uri in uris if uri == old}
 
-    monkeypatch.setattr(source_sync, "retire_absent", retire_absent)
-    asyncio.run(walk._retire(t))
-    assert seen == {page_id: new}
+    async def defer(org: str, ns: str, docs: Any, *, decided: Any, **_: Any) -> int:
+        deferred.update(dict.fromkeys(docs, decided.mechanism))
+        return len(docs)
+
+    async def waiting(org: str, ns: str, **_: Any) -> set[str]:
+        return set(deferred)
+
+    async def cancel(src: Any, uris: set[str], pass_id: str) -> None:
+        cancelled.extend(uris)
+        for uri in uris:
+            deferred.pop(uri)
+
+    monkeypatch.setattr(source_sync.legal_holds, "held_documents", held)
+    monkeypatch.setattr(source_sync.document_removals, "defer_restorable", defer)
+    monkeypatch.setattr(source_sync.document_removals, "deferred_uris", waiting)
+    monkeypatch.setattr(source_sync, "_cancel_relisted", cancel)
+    # Renamed: its new address sorts before the old one, as the store reads copies.
+    world.now += timedelta(minutes=1)
+    world.pages[page_id]["url"] = new = "https://pages.example.com/0-renamed"
+    world.edit(page_id, iso_utc_ms(world.now - timedelta(minutes=30)))
+    # One turn writes the new copy, defers the old and retires.
+    assert _generation(world, full=True) == 1
+    # A later edit elsewhere: past the generation's first turn, no reading of the edits
+    # writes the moved page again, and its last turn lists the page from its copies.
+    world.now += timedelta(minutes=1)
+    world.edit(ROOT, iso_utc_ms(world.now - timedelta(minutes=10)))
+    _pace(world, monkeypatch, 15)
+    assert _generation(world, full=True) > 1
+    assert deferred == {old: "lookup"} and cancelled == []
+    assert world.removals == [] and {old, new} <= world.docs.keys()
 
 
 def test_writes_only_home(world: Workspace) -> None:
