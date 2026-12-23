@@ -334,8 +334,8 @@ _config_errors: dict[str, str] = {}
 _config_errors_logged: set[str] = set()
 # The keys of the errors that leave an entry served with no audience grants.
 _AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
-# The keys of the errors the loader reads the entry with: it narrowed what the entry
-# asked for and serves it.
+# The keys of the errors that skip no entry: the loader narrowed what the entry asked
+# for, and reads it unless another check skips it.
 _READ_ENTRY_ERRORS = ("classification:", "restricted_org_readable:", *_AUDIENCE_ERRORS)
 _config_evaluated = False
 
@@ -364,9 +364,9 @@ def _publish_config_errors(errors: dict[str, str]) -> None:
 
 def config_errors_for(namespace: str) -> list[str]:
     """Why this process could not use the entry for `namespace`, as of its last
-    `configured_repos()` call: the reasons the loader skipped it. An error the loader
-    read the entry with (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the
-    reason of an entry skipped for a name another org's entry holds is found too."""
+    `configured_repos()` call: the reasons the loader skipped it. An error that skips
+    no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
+    entry skipped for a name another org's entry holds is found too."""
     out = []
     for key, msg in _config_errors.items():
         if key.startswith(("entry:", *_READ_ENTRY_ERRORS)):  # `entry:<i>` is an index
