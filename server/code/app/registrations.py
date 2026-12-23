@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.api.models_symbol import RegistrationWire
 from server.code.domain.anchor import extension, language
 from server.code.domain.extract.registrations import Registration
-from server.code.domain.index.overlay_merge import bare, norm
+from server.code.domain.index.overlay_merge import bare, norm, one_target
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index.symbols import FUNCTION_KINDS
@@ -255,6 +255,15 @@ class _Seed(NamedTuple):
         which file defines it, so there the path stands before it."""
         return f"{self.path}::{self.name}" if family(self.path) == "c" else self.name
 
+    def may_be(self, other: _Seed) -> bool:
+        """Whether the names can be the two tiers' spellings of one function of a file."""
+        if self.path != other.path:
+            return False
+        if family(self.path) == "c":
+            return one_target(self.name, other.name)
+        # before the `::` is the file's module, which is `pkg.__init__` or `pkg`
+        return self.name.partition("::")[2] == other.name.partition("::")[2]
+
 
 async def _registered(
     facts: _Facts,
@@ -286,9 +295,8 @@ async def _registered(
             unsure.append((row, "several"))
             continue
         meant = {f for f in known[name] if family(f.path) == of}
-        # a seed the compiler tier spells its own way is the function its file already has
-        files = {f.path for f in meant}
-        meant |= {s for s in by_name[name, of] if s.path not in files}
+        # `known` has the parser's functions: a seed can be one that only the compiler tier has
+        meant |= {s for s in by_name[name, of] if not any(s.may_be(f) for f in meant)}
         if len(meant) == 1:
             own.append((row, meant.pop()))
         else:

@@ -360,6 +360,37 @@ async def test_a_function_that_the_compiler_names_differently_is_one_function(li
     assert _texts(found) == [f"{name}{own}", f"{name}{other}"]
 
 
+@pytest.mark.parametrize(
+    ("path", "source", "own", "compiled", "same"),
+    [
+        (
+            "a.cpp",
+            "namespace B { int init(client *c) { return 1; } }\n",
+            "B::init",
+            "A::init",
+            False,
+        ),
+        ("a.cpp", "int init(client *c) { return 1; }\n", "init", "fmt::init", True),
+        ("src/a.js", "export class Box { init(e) {} }\n", "Box::init", "src.a::init", False),
+    ],
+)
+async def test_a_function_only_the_compiler_has_is_not_another_one_of_its_file(
+    path: str, source: str, own: str, compiled: str, same: bool
+) -> None:
+    files = {
+        path: source,
+        "a.h": COMMAND,
+        "t.cpp": f"struct command one = {{ .proc = {own} }};\n",
+        "src/bus.js": BUS,
+        "src/on.js": 'import { bus } from "./bus";\nimport { init } from "./a";\nbus.on("x", init);\n',
+    }
+    repo = _Repo(files)
+    found = await _of_seeds(repo, [{**repo.seed(own), "qualified_name": compiled}])
+    [text] = _texts(found)
+    assert text.endswith("(one of 2 functions named `init`)") is not same
+    assert found.sure is same
+
+
 async def test_an_answer_about_several_functions_says_which_is_registered() -> None:
     a = "namespace A { int parse(int n) { return n; } int parse(char c) { return c; } }\n"
     b = "namespace B { int parse(int n) { return n; } }\nstruct command ops = { .proc = B::parse };\n"
