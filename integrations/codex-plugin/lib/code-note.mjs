@@ -17,18 +17,20 @@ import { holdsSecret, pathUnder, settingWord } from "./loom-client.mjs";
 import { removeFile, sessionStatePath, tmpStatePath } from "./tmp-state.mjs";
 
 /** The source files whose calls the code index reads: a changed one may hold a call that
- *  a list of callers lacks. `tests/unit/test_plugin_source_extensions.py` holds each to
+ *  a list of callers lacks. `tests/unit/test_plugin_source_extensions.py` holds them to
  *  the server's parsers. */
 export const SOURCE_EXTENSIONS = new Set(
   (
-    ".c .h .cc .cpp .cxx .hpp .hxx .py .js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte .go .rs " +
-    ".java .kt .kts .cs .php .rb .swift .scala .sh .bash .proto"
+    ".c .h .cc .cpp .cxx .hpp .hxx .inl .ipp .py .pyi .pyw .ipynb .js .jsx .mjs .cjs .ts .tsx .mts .cts " +
+    ".vue .svelte .astro .go .rs .java .kt .kts .cs .php .rb .rake .gemspec .swift .scala .sc .lua " +
+    ".jsonnet .libsonnet .tpl .tmpl .gotmpl .sh .sh.in .bash .bats .command .dash .ksh .mksh .tmux .tool .zsh .proto"
   ).split(" "),
 );
+const EXTENSION_RE = /\.(?:sh\.in|[^./]+)$/;
 
 /** Whether the code index reads the calls of `p`, by its extension and the indexed prefixes. */
 export const isSource = (p, prefixes) =>
-  SOURCE_EXTENSIONS.has(path.extname(p).toLowerCase()) && underPrefixes(p, prefixes);
+  SOURCE_EXTENSIONS.has(EXTENSION_RE.exec(p.toLowerCase())?.[0]) && underPrefixes(p, prefixes);
 
 const LIST_OPS = new Set(["code.callers", "code.callees", "code.impact"]);
 

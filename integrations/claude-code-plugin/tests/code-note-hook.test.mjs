@@ -169,6 +169,19 @@ test("a file only an example, a caller or a grep by file names gets the line, on
   assert.equal(await only("test_home", { candidates: [{ path: "a.py", score: 2 }] }), "");
 });
 
+test("a task briefing gets the line for the files it gives lines of", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  write(dir, "b.py", "b = 2\n");
+  const pack = (source, context) => ask([], { tool: "context_pack", input: { task: "t" }, body: { source, context } });
+  assert.equal(await pack("task", "# Task briefing: t\n\n## Related tests\n- a.py\n- b.py"), "");
+  assert.equal(await pack("orientation", "- a.py:1-1 `a`"), "");
+  assert.equal(
+    await pack("task", "# Task briefing: t\n- a.py:1-1 `a`\n- `a` ← `b` (b.py:1)"),
+    "Loom: the lines for a.py and b.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.",
+  );
+});
+
 test("an outline of a file the index does not hold gets no line", async (t) => {
   const { dir, ask } = await session(t);
   write(dir, "a.py", "a = 2\n");

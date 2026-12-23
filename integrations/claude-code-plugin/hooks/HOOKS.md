@@ -1626,9 +1626,10 @@ in.
     and PreCompact empties them all.
   - after `loom_code_callers`, `loom_code_callees` and `loom_code_impact`, the
     changed source files under the indexed prefixes that the list does not
-    name, each time: a call added in one of them is not in the index. A deleted
-    file is left out. An answer without a list gets no such line: a summary
-    (`summary_only`) or an ambiguous name.
+    name, each time: a call added in one of them is not in the index. A source
+    file is known by its extension (`SOURCE_EXTENSIONS`), so a script without
+    one is left out, as a deleted file is. An answer without a list gets no
+    such line: a summary (`summary_only`) or an ambiguous name.
   - once a session, that Loom cannot compare the checkout: git did not answer
     in time, over 20,000 files differ, the checkout does not hold the indexed
     commit and no hook asked the server what changed, or it lacks the commit
@@ -1649,11 +1650,12 @@ in.
   names no repository and the server takes its own default, so only a call that
   names its namespace gets a line.
 
-  File names are read from an answer's rows, so one that is a single text
-  (`loom_code_context_pack`, `loom_code_map`) gets no line. Nor does an answer
-  that names files and shows no line of them (`loom_code_files`,
-  `loom_code_history`, `loom_code_bisect_candidates`, `loom_code_test_home`),
-  or a rename plan, which runs with the changed files left out. A file the
+  File names are read from an answer's rows, and from the text of a task
+  briefing (`loom_code_context_pack` with a `task`) where it gives lines of a
+  file. An answer that names files and shows no line of them (`loom_code_map`,
+  a pack without a `task`, `loom_code_files`, `loom_code_history`,
+  `loom_code_bisect_candidates`, `loom_code_test_home`) gets no line, nor does
+  a rename plan, which runs with the changed files left out. A file the
   answer says is not in the index is not named. Git gets 2.4 s; after two
   answers in a row that it did not compare in time, the hook starts no git in
   the session for 10 minutes.

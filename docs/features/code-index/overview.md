@@ -635,7 +635,9 @@ generated from the same schemas.
   | `not_covered`       | a source path the index does not hold                                | true      |
   | `no_match`          | nothing resolved and the index cannot say why                        | true      |
 
-  The first three are answers; no fallback grep is needed.
+  The first three are answers; no fallback grep is needed. `no_static_callers` does not mean
+  unused: `registrations` on `code.symbol` and `code.callers` says whether a table, an event
+  or a list holds the function.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no

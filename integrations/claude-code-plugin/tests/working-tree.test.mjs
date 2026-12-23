@@ -260,6 +260,13 @@ test("source that names a secret without holding one is sent", () => {
   assert.equal(holds(`TOKEN=${value}.x`), false);
   assert.equal(holds(`TOKEN=${value}.x`, "run.sh"), true, "a shell takes a bare word as it is");
   assert.equal(holds('TOKEN="$(read_token 12345678)"', "run.sh"), false);
+  assert.equal(holds(`token: ${value}`, "run.sh.in"), true, "every shell the hook sends");
+  assert.equal(holds(`token: ${value}`, "values.yaml.tmpl"), true, "a template renders YAML");
+  assert.equal(holds("token: {{ .Values.token2024 }}", "values.yaml.tmpl"), false);
+  const notebook = (...source) => JSON.stringify({ cells: [{ cell_type: "code", source }] }, null, 1);
+  assert.equal(holds(notebook("import os\n", `token = "${value}"`), "a.ipynb"), true, "its quotes are escaped");
+  assert.equal(holds(notebook('API_KEY = """\n', `    ${value}\n`, '"""'), "a.ipynb"), true);
+  assert.equal(holds(notebook("token = read()\n", "password: str"), "a.ipynb"), false);
 });
 
 const line = (rows, over = {}, about = {}) =>

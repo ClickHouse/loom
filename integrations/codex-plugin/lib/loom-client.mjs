@@ -1583,6 +1583,13 @@ const PLACEHOLDER_RE = /\$\{|\{\{|<|%s|%\(|example|changeme|placeholder|your-/i;
 const isRealSecret = (value) =>
   value.length >= 8 && /[a-z]/i.test(value) && /\d/.test(value) && !PLACEHOLDER_RE.test(value);
 
+// The files that take a bare word as it is: a shell script, and a Go template, whose text is
+// mostly the YAML or the settings it renders.
+const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|zsh|tpl|tmpl|gotmpl)$/i;
+/** A notebook with its code as the kernel reads it: in the file each line is a JSON string,
+ *  so a quote in it is escaped. */
+const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
+
 /** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
  *  takes out, less what only looks like one in source. That removes a value it is unsure
  *  of (`token = read()`, `password: str`) and costs a word; here the whole file would be
@@ -1590,13 +1597,13 @@ const isRealSecret = (value) =>
  *  and a digit among them, that is no placeholder. Best effort, as redactSecrets is.
  *  sdk/testdata/secret_vectors.json holds the cases. */
 export function holdsSecret(text, { path = "", token = foundToken().token } = {}) {
-  const s = String(text ?? "");
+  const s = /\.ipynb$/i.test(path) ? notebookText(String(text ?? "")) : String(text ?? "");
   if (token && token.length >= 8 && s.includes(token)) return true;
   if (WHOLE_SECRET_RES.some((re) => s.search(re) >= 0) || redactJwts(s) !== s) return true;
   const values = (re) => [...s.matchAll(re)].map((m) => (m[2] ?? m[0].slice(m[1].length)).trim());
   if (SECRET_VALUE_RES.flatMap(values).some(isRealSecret)) return true;
-  // A shell expands what starts with these, and takes any other bare word as it is.
-  const expanded = /\.(?:ba)?sh$/i.test(path) ? /^"?[$(`]/ : null;
+  // A shell expands what starts with these.
+  const expanded = BARE_WORDS_RE.test(path) ? /^"?[$(`]/ : null;
   const literals = values(SECRET_LITERAL_RE)
     .filter((v) => !expanded?.test(v))
     .map((v) => v.replace(/^["'`]+|["'`]$/g, "").trim());

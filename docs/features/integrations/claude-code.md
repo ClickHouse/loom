@@ -3782,8 +3782,9 @@ declaration list ends with the `code.outline` call for the rest.
 ### Lines older than your files
 
 A Loom code tool answers with the text of the indexed commit. After an answer that lists
-source text or lines by file, `loom-code-note` compares those files with the checkout, and
-adds a line for those that differ:
+source text or lines by file, a task briefing (`loom_code_context_pack`) included,
+`loom-code-note` compares those files with the checkout, and adds a line for those that
+differ:
 
 ```text
 Loom: the lines for src/a.py and src/b.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.
@@ -3798,7 +3799,8 @@ the line says "other versions".
 A call you added since the indexed commit is not in a list of callers. So after
 `loom_code_callers`, `loom_code_callees` and `loom_code_impact` another line names the source
 files you changed that the list does not hold, every time (a `summary_only` answer and the
-refusal of an ambiguous name hold no list, and get no such line):
+refusal of an ambiguous name hold no list, and get no such line). It knows a source file by
+its extension, so it does not name a script without one, such as a `Rakefile`:
 
 ```text
 Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep them for retry before you rely on it.
@@ -3807,11 +3809,12 @@ Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep t
 When the hook cannot compare the checkout with the indexed commit, it says so once a session.
 It uses `git` alone and makes no request, so it also runs off the record. An answer about
 another repository, a pull request or a chosen commit gets no line, nor does one that names
-files without a line of them, such as a listing or a list of pull requests. A call that names
-no `namespace` is about the repository the session started in, so its answer gets none while
-the agent works in another repository, or with `LOOM_MCP_CODE_SCOPE=off`, where the server
-picks the repository. An answer that does not name its commit, such as a list of callers, is
-compared with the commit of the last repository lookup, at most ten minutes old.
+files without a line of them, such as a listing, a list of pull requests or the repository
+map. A call that names no `namespace` is about the repository the session started in, so its
+answer gets none while the agent works in another repository, or with
+`LOOM_MCP_CODE_SCOPE=off`, where the server picks the repository. An answer that does not
+name its commit, such as a list of callers, is compared with the commit of the last
+repository lookup, at most ten minutes old.
 
 ### Code answers and your edits
 
@@ -3843,9 +3846,10 @@ own environment, which is the only way under Codex:
 
 - **Sent:** the text of the source files that you changed since the indexed commit, committed
   or not, and of new ones git does not ignore, in the languages whose calls the index reads.
-  The newest change comes first, up to 20 files and 1 MB. An outline is asked again with its
-  own file alone. The files go to the Loom server the plugin is configured with, which keeps
-  the text in memory for up to an hour and writes none of it to its database.
+  A notebook goes whole, its outputs included. The newest change comes first, up to 20 files
+  and 1 MB. An outline is asked again with its own file alone. The files go to the Loom
+  server the plugin is configured with, which keeps the text in memory for up to an hour and
+  writes none of it to its database.
 - **Not sent:** a file in which the plugin finds a secret, which is best effort; a symlink; a
   file that is not UTF-8 text; and anything while the session is off the record.
 - **Only your own word counts.** `send` sends; every other value, `on` and `true` included, does
