@@ -335,7 +335,9 @@ def _bind_token_identity(
     op: Operation, request: Request, auth: AuthInfo | None, request_id: str
 ) -> None:
     """Bind who the verified token names before the body is read, as MCP binds it before
-    validation: a refusal's ledger row reads the token's org and pins from it."""
+    validation: a refusal's ledger row reads the token's org and pins from it. The token's
+    org then takes over what the request holds in the process's pools
+    (`admission.identify`): 429 SERVER_BUSY when a pool's tenant reserve refuses it."""
     from server.auth.context import set_current_auth
     from server.auth.single_user import bind_http_peer
 

@@ -105,9 +105,9 @@ last. An unknown address, a person no consent covers and a member who opted out 
 the same `invalid_grant` with `reason: delegation_required`, with a consent link when the
 bot sent the fields one needs: the bot cannot probe addresses for membership, and only the
 `loom.auth.delegation` outcomes (`person_unknown`, `not_member` and `opted_out`, and,
-below, `audience_not_permitted` and `inactive`) tell them apart. The person's own consent wins: the SDKs exchange a stored refresh grant first, and
-try a person assertion only with none and when no audience is asked, since a group consent
-binds none.
+below, `audience_not_permitted` and `inactive`) tell them apart. The person's own consent
+wins: the SDKs exchange a stored refresh grant first, and try a person assertion only with
+none and when no audience is asked, since a group consent binds none.
 
 A member opts out of one bot's group consents with `delegation.revoke` on a group consent
 that holds them, from their own list of bots that read as them. The opt-out is a row of
@@ -117,11 +117,12 @@ person's own data is erased, past a disable of the bot too. Its id is a parent o
 group-consent token issued for the person, so the revocation written before the row ends
 those tokens on every replica within the revocation list's refresh, and the row refuses
 every exchange after it; a replica that holds the revocation before the row lands refuses
-the exchange too, counted `inactive`. There is no op that undoes an opt-out: a member who wants the bot
-back approves it on the consent page, which gives a person's consent that the bot uses
-first. Only the org admin ends a group consent for everyone
-(`delegation.admin_consent.revoke`); an org admin who sends `delegation.revoke` with its id
-is told to use that op. A disable of the bot ends its group consents as it ends people's.
+the exchange too, counted `inactive`. There is no op that undoes an opt-out: a member who
+wants the bot back approves it on the consent page, which gives a person's consent that
+the bot uses first. Only the org admin ends a group consent for everyone
+(`delegation.admin_consent.revoke`); an org admin who sends `delegation.revoke` with its
+id is told to use that op. A disable of the bot ends its group consents as it ends
+people's.
 
 A person's own list shows each group consent that holds them, with whether they opted out,
 cut to their view as their own consents are, and the org admin lists the org's live group
