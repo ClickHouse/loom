@@ -120,8 +120,11 @@ async def carried_by(
     `stated_now`: what the extractor stated for each row's current value; `hashes`:
     the hashes of the values each successor was written for. Those values are read
     from `loom.memory_versions`, the latest unredacted version with that hash;
-    a hash none still holds (erased or redacted) holds nothing."""
-    from server.identity.app.namespace_ontology import load_relation_cardinality
+    a hash none still holds (erased or redacted) holds nothing. A successor's relation
+    is read under each of its forms (`RelationMap.alias_forms`): the old value may state
+    it with an alias, stored under the verb's name."""
+    from server.identity.app.namespace_ontology import relation_map_or_identity
+    from server.identity.domain.relation_map import IDENTITY
 
     current = {str(h["id"]): str(h.get("content_sha256") or "") for h in heads}
     old = sorted(
@@ -149,7 +152,8 @@ async def carried_by(
             params={"org": org, "ns": namespace, "keys": old},
         )
         old_text = {(str(v["id"]), str(v["sha"])): as_text(v["value"]) for v in versions}
-    declared = await load_relation_cardinality(org, namespace) if old else {}
+    # Only an old value is read for its relation: without one, no map is needed.
+    rmap = await relation_map_or_identity(org, namespace) if old else IDENTITY
     return {
         mid: tfr.carried(
             as_text(h.get("value")),
@@ -159,7 +163,8 @@ async def carried_by(
                 t: {sha: old_text.get((mid, sha), "") for sha in shas}
                 for t, shas in hashes.get(mid, {}).items()
             },
-            declared,
+            rmap.cardinality(),
+            forms=rmap.alias_forms,
         )
         for h in heads
         if (mid := str(h["id"])) in hashes

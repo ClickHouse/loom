@@ -24,6 +24,7 @@ from typing import Any, Final, NamedTuple
 from server.memory.domain import decision_statement, memory_stage, record_kinds
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.event_refs import EventFlag, phrase
+from server.memory.domain.excerpt import readable_excerpt
 from server.settings import settings
 
 UNDECIDED_PART: Final = "undecided: put forward, never decided"
@@ -369,13 +370,19 @@ def lead(text: str) -> str:
     return f"{text} " if text else ""
 
 
-def text(value: str, stage: str, memory_type: str = "", *, json_text: bool) -> str:
+def text(
+    value: str, stage: str, memory_type: str = "", *, json_text: bool, memory_key: str = ""
+) -> str:
     """A memory's text as a printed line serves it. An undecided decision loses the
     "Proposed" verb a proposed decision record's statement opens with: its label already
     says so. A decided row loses the hedge it was stored with while nobody had decided it
     (`memory_stage.decided_value`). Every other text is unchanged. `json_text` says
-    `value` is a stored value's JSON text or a search excerpt of it, whose encoded text is
-    served (`served_json`); otherwise `value` is the plain text, served as it is."""
+    `value` is a stored value's JSON text or a search excerpt of it, ending with
+    ` (#memory_key)`: it is read with its non-ASCII characters as themselves
+    (`readable_excerpt`), and its encoded text is served (`served_json`). Otherwise `value`
+    is the plain text, served as it is."""
+    if json_text:
+        value = readable_excerpt(value, memory_type=memory_type, memory_key=memory_key)
     serve: Callable[[str], str]
     if stage == "undecided" and memory_type == SCHEMA_NAME:
         serve = decision_statement.unproposed
@@ -392,11 +399,11 @@ _JSON: Final = json.JSONDecoder()
 def served_json(stored: str, serve: Callable[[str], str]) -> str:
     """`serve` applied to the text a stored value holds. memory.set stores a string value as
     JSON text, and a search excerpt is that text with ` (#key)` after it (`build_excerpt`):
-    the JSON string it opens with is decoded, served, and encoded again only when `serve`
-    changed it, the rest kept. An object or a list is unchanged, and any other text (one
-    that is no JSON, or a JSON text an excerpt cut short) is served as it is. Only for a
-    text that is a stored value or an excerpt of one: plain text opening with a quote
-    would be read as JSON."""
+    the JSON string it opens with is decoded, served, and encoded again, its non-ASCII
+    characters as themselves, only when `serve` changed it, the rest kept. An object or a
+    list is unchanged, and any other text (one that is no JSON, or a JSON text an excerpt
+    cut short) is served as it is. Only for a text that is a stored value or an excerpt of
+    one: plain text opening with a quote would be read as JSON."""
     try:
         decoded, end = _JSON.raw_decode(stored) if stored[:1] in ('"', "{", "[") else ("", 0)
     except ValueError:
@@ -406,7 +413,7 @@ def served_json(stored: str, serve: Callable[[str], str]) -> str:
     if not isinstance(decoded, str):
         return stored
     served = serve(decoded)
-    return stored if served == decoded else json.dumps(served) + stored[end:]
+    return stored if served == decoded else json.dumps(served, ensure_ascii=False) + stored[end:]
 
 
 def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:

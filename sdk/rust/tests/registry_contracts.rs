@@ -132,6 +132,11 @@ fn memory_set() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.set:chunks_written"
     );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set:ontology_notes"
+    );
 }
 #[test]
 fn memory_pin() {
@@ -230,6 +235,11 @@ fn memory_pin() {
         encoded["chunks_written"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.pin:chunks_written"
+    );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.pin:ontology_notes"
     );
 }
 #[test]
@@ -2045,6 +2055,11 @@ fn memory_set_from_messages() {
         "memory.set_from_messages:cached_tokens_in"
     );
     assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set_from_messages:ontology_notes"
+    );
+    assert_eq!(
         encoded["ontology_warnings"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_from_messages:ontology_warnings"
@@ -2863,6 +2878,11 @@ fn memory_update() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update:idempotent_replay"
     );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.update:ontology_notes"
+    );
 }
 #[test]
 fn memory_update_by_id() {
@@ -2903,6 +2923,11 @@ fn memory_update_by_id() {
         encoded["idempotent_replay"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update_by_id:idempotent_replay"
+    );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.update_by_id:ontology_notes"
     );
 }
 #[test]

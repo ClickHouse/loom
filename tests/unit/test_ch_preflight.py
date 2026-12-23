@@ -91,7 +91,7 @@ def test_replica_discovery_cannot_be_left_to_the_user_s_profile(
     assert "clusterAllReplicas('prod', system.one)" in sql
     assert sql.endswith("SETTINGS skip_unavailable_shards = 0")
     monkeypatch.setattr(settings, "ch_cluster", "")
-    assert preflight.replica_versions_sql() == "SELECT version()"
+    assert preflight.replica_versions_sql() == "SELECT version() FROM system.one"
 
 
 def test_the_oldest_replica_decides_the_version() -> None:
@@ -150,7 +150,7 @@ class _AsyncCH:
         self.replicas, self.error = replicas, error
         self.sent: list[str] = []
 
-    async def query_all(self, sql: str) -> list[dict[str, str]]:
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, str]]:
         self.sent.append(sql)
         if "clusterAllReplicas" in sql:
             if self.replicas is None:
@@ -171,7 +171,7 @@ async def test_the_oldest_replica_decides_the_async_version(
     # A server without the cluster is one node; any other error is raised.
     alone = _AsyncCH(None, "Code: 701. DB::Exception: Requested cluster 'default' not found")
     assert await preflight.oldest_replica_version(alone) == "26.9.1.882"  # type: ignore[arg-type]
-    assert alone.sent[-1] == "SELECT version()"
+    assert alone.sent[-1] == "SELECT version() FROM system.one"
     down = _AsyncCH(None, "Code: 279. DB::Exception: All connection tries failed")
     with pytest.raises(RuntimeError, match="All connection tries failed"):
         await preflight.oldest_replica_version(down)  # type: ignore[arg-type]

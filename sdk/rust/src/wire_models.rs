@@ -13697,6 +13697,51 @@ pub struct MemorySetPeer {
     pub similarity: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyNoteKind {
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "entity_type")]
+    EntityType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyNoteReason {
+    #[serde(rename = "alias")]
+    Alias,
+    #[serde(rename = "unregistered")]
+    Unregistered,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "type_unregistered")]
+    TypeUnregistered,
+    #[serde(rename = "type_pending")]
+    TypePending,
+    #[serde(rename = "type_ambiguous")]
+    TypeAmbiguous,
+    #[serde(rename = "entity_not_named")]
+    EntityNotNamed,
+    #[serde(rename = "endpoint_type")]
+    EndpointType,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyNote {
+    pub kind: OntologyNoteKind,
+    pub name: String,
+    pub reason: OntologyNoteReason,
+    #[serde(default = "default_ontology_note_stored_as")]
+    pub stored_as: String,
+    pub text: String,
+    #[serde(default = "default_ontology_note_suggest")]
+    pub suggest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetOutput {
@@ -13737,6 +13782,8 @@ pub struct MemorySetOutput {
     pub advisories: Vec<String>,
     #[serde(default = "default_memory_set_output_chunks_written")]
     pub chunks_written: Integer,
+    #[serde(default = "default_memory_set_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84431,6 +84478,8 @@ pub struct BulkSetResult {
     pub next: String,
     #[serde(default = "default_bulk_set_result_pinned_blocker_id")]
     pub pinned_blocker_id: String,
+    #[serde(default = "default_bulk_set_result_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105530,6 +105579,8 @@ pub struct MemorySetFromMessagesOutput {
     pub segmenter: String,
     #[serde(default = "default_memory_set_from_messages_output_cached_tokens_in")]
     pub cached_tokens_in: Integer,
+    #[serde(default = "default_memory_set_from_messages_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
     #[serde(default = "default_memory_set_from_messages_output_ontology_warnings")]
     pub ontology_warnings: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_evidence_ids")]
@@ -107808,6 +107859,8 @@ pub struct MemoryUpdateOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108042,6 +108095,8 @@ pub struct MemoryUpdateByIdOutput {
     pub duplicate_of: String,
     #[serde(default = "default_memory_update_by_id_output_idempotent_replay")]
     pub idempotent_replay: String,
+    #[serde(default = "default_memory_update_by_id_output_ontology_notes")]
+    pub ontology_notes: Vec<OntologyNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146272,6 +146327,15 @@ fn default_memory_set_output_advisories() -> Vec<String> {
 fn default_memory_set_output_chunks_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_ontology_note_stored_as() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_note_suggest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_ops_capabilities_output_build_commit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -157759,6 +157823,9 @@ fn default_bulk_set_result_next() -> String {
 fn default_bulk_set_result_pinned_blocker_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_bulk_set_result_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_bulk_set_output_skipped_pinned() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -160695,6 +160762,9 @@ fn default_memory_set_from_messages_output_segmenter() -> String {
 fn default_memory_set_from_messages_output_cached_tokens_in() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_set_from_messages_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_from_messages_output_ontology_warnings() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -161016,6 +161086,9 @@ fn default_memory_update_output_duplicate_of() -> String {
 fn default_memory_update_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_update_by_id_output_new_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -161033,6 +161106,9 @@ fn default_memory_update_by_id_output_duplicate_of() -> String {
 }
 fn default_memory_update_by_id_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_update_by_id_output_ontology_notes() -> Vec<OntologyNote> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_user_corrections_accept_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
