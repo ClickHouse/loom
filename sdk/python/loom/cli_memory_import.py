@@ -15,10 +15,11 @@ The whole file is checked before anything is sent. A line that is not such an ob
 key outside that list, a value past a bound, a source trace memory.import refuses (one
 that starts with a marker Loom's own writes stamp), and a row with the same `value` as an
 earlier row but other fields each stop the command, which prints the line's number and
-what is wrong. A row that repeats an earlier row exactly is a duplicate and is not sent.
-A row whose value, tags, source trace or category hold a credential (a token, a private
-key, a password in a link) is held: it is counted, its line is listed, and it is never
-sent. No row's text is printed.
+what is wrong. A row that repeats an earlier row is a duplicate and is not sent; a field
+given as the op's default, such as empty tags, counts as left out. A row whose value,
+tags, source trace or category hold a credential (a token, a private key, a password in
+a link) is held: it is counted, its line is listed, and it is never sent. No row's text
+is printed.
 
 `--dry-run` sends each batch to memory.import as a dry run, which makes every check and
 writes nothing, then prints the rows, the duplicates (repeats in the file, and items the
@@ -92,7 +93,16 @@ TAG_CHARS: Final = 256
 TRACE_MAX: Final = 512
 CATEGORY_MAX: Final = 256
 SENSITIVITIES: Final = ("", "low", "medium", "high")
-ROW_KEYS: Final = ("value", "tags", "valid_at", "source_trace", "category", "sensitivity")
+# The op's default for each field of an entry but its value: the op reads a row that gives
+# one as the row without it.
+ROW_DEFAULTS: Final[Mapping[str, Any]] = {
+    "tags": [],
+    "valid_at": None,
+    "source_trace": "",
+    "category": "",
+    "sensitivity": "",
+}
+ROW_KEYS: Final = ("value", *ROW_DEFAULTS)
 # The source traces the op refuses (server/memory/domain/delete_marks.py): the prefixes
 # Loom's own writes stamp, and the marker of a moved row's lineage.
 RESERVED_TRACES: Final = (
@@ -112,17 +122,19 @@ ERRORS_SHOWN: Final = 20
 # How long one batch may take: the server embeds and conflict-checks each entry.
 BATCH_TIMEOUT_S: Final = 120.0
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
+# The outcomes as a dry run's progress names them: it writes nothing.
+_WOULD_OUTCOMES: Final = ("would write", "would hold", "would skip", "would refuse")
 # The answers that mean the memory already holds the row: the same fact or text under
 # another key, or the row's own key holding it.
 DUPLICATE_REASONS: Final = frozenset(
     {"held:merge", "held:identity_duplicate", "skipped:unchanged", "skipped:repeated"}
 )
 # What a checkpoint of another import differs in: the file's content, then its identity.
-# An unfinished import also compares its batches, their count and the rows each holds: a
-# resume continues by index, and an SDK whose patterns hold other rows cuts the same file
-# into other batches.
 _SAME_IMPORT: Final = ("file_sha256", "org", "namespace", "agent", "user_id")
-_SAME_BATCHES: Final = (*_SAME_IMPORT, "batches", "plan_sha256")
+# What an unfinished import of the same file also compares, since a resume continues by
+# batch index: the batches and the rows each holds. A version of the command whose
+# credential patterns hold other rows cuts the same file into other batches.
+_SAME_BATCHES: Final = ("batches", "plan_sha256")
 # The preview of merges reads memories at least this old by default; an imported row is new.
 _MIN_AGE: Final = ("--min-age-seconds", "0")
 _CLUSTERS: Final = "clusters.json"
@@ -193,7 +205,7 @@ class ImportPlan:
         body = b"[" + b",".join(row.canonical for row in self.batches[i]) + b"]"
         return hashlib.sha256(body).hexdigest()
 
-    def sha256(self) -> str:
+    def plan_sha256(self) -> str:
         """The SHA-256 over every batch's hash, in order: which rows each batch holds."""
         digests = "\n".join(self.batch_sha256(i) for i in range(len(self.batches)))
         return hashlib.sha256(digests.encode()).hexdigest()
@@ -269,7 +281,9 @@ def _entry(line: str) -> dict[str, Any]:
         raise ValueError(f"sensitivity is one of {', '.join(repr(s) for s in SENSITIVITIES)}")
     if entry.get("valid_at") is not None:
         entry["valid_at"] = _instant(entry["valid_at"])
-    return entry
+    # Without the fields given as their default, so that a repeat spelling one out is a
+    # repeat, as the op reads it.
+    return {k: v for k, v in entry.items() if k not in ROW_DEFAULTS or v != ROW_DEFAULTS[k]}
 
 
 def _holds_secret(entry: Mapping[str, Any]) -> bool:
@@ -358,7 +372,7 @@ def _line_of(batch: Sequence[Row], result: Mapping[str, Any]) -> str:
     return f"entry {_escaped(index)}"
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Tally:
     """The batches' answers folded: the outcome totals, the reasons by outcome, how many
     refused rows were printed, and the answers that carry notes."""
@@ -366,24 +380,28 @@ class Tally:
     totals: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
     refused_shown: int = 0
-    noted: list[Mapping[str, Any]] = field(default_factory=list)
+    noted: tuple[Mapping[str, Any], ...] = ()
 
-    def fold(self, batch: Sequence[Row], out: Mapping[str, Any], *, dry_run: bool) -> None:
-        """Add batch's answer, and print the line and reason of each row it refused."""
+    def fold(self, batch: Sequence[Row], out: Mapping[str, Any], *, dry_run: bool) -> Tally:
+        """This tally with batch's answer added; prints the line and reason of each row the
+        answer refused."""
+        totals, reasons, shown = self.totals.copy(), self.reasons.copy(), self.refused_shown
         given = out.get("totals") or {}
         for outcome in OUTCOMES:
-            self.totals[outcome] += int(given.get(outcome) or 0)
+            totals[outcome] += int(given.get(outcome) or 0)
         verb = "would be refused" if dry_run else "refused"
         for result in out.get("results") or ():
             outcome, reason = str(result.get("outcome", "")), str(result.get("reason") or "")
             if reason:
-                self.reasons[f"{outcome}:{reason}"] += 1
+                reasons[f"{outcome}:{reason}"] += 1
             if outcome == "refused":
-                if self.refused_shown < ERRORS_SHOWN:
+                if shown < ERRORS_SHOWN:
                     print(
                         f"{_line_of(batch, result)}: {verb} ({_escaped(reason)})", file=sys.stderr
                     )
-                self.refused_shown += 1
+                shown += 1
+        noted = (*self.noted, out) if notes(out) else self.noted
+        return Tally(totals, reasons, shown, noted)
 
     def duplicates(self, plan: ImportPlan) -> int:
         return plan.file_duplicates + sum(self.reasons[r] for r in DUPLICATE_REASONS)
@@ -450,7 +468,7 @@ _TEXTS: Final = (
 )
 _COUNTS: Final = ("batches", "next_batch", "secret_holds", "file_duplicates")
 _MAPS: Final = ("totals", "reasons")
-_FIELDS: Final = frozenset((*_TEXTS, *_COUNTS, "complete", *_MAPS))
+_FIELDS: Final = frozenset(("version", *_TEXTS, *_COUNTS, "complete", *_MAPS))
 
 
 def _count(value: object) -> bool:
@@ -460,9 +478,11 @@ def _count(value: object) -> bool:
 
 
 def _well_formed(raw: Mapping[str, Any]) -> bool:
-    """Whether `raw` holds each field of a checkpoint, and no other, with its type."""
+    """Whether `raw` is a checkpoint of this version: each field, and no other, with its type."""
     return (
         raw.keys() == _FIELDS
+        and _count(raw["version"])
+        and raw["version"] == CHECKPOINT_VERSION
         and all(isinstance(raw[n], str) for n in _TEXTS)
         and all(_count(raw[n]) for n in _COUNTS)
         and raw["next_batch"] <= raw["batches"]
@@ -484,12 +504,9 @@ def read_checkpoint(path: Path) -> Checkpoint | None:
         return None
     except (OSError, ValueError):
         raise InputError(unreadable) from None
-    if (
-        not isinstance(raw, dict)
-        or raw.pop("version", None) != CHECKPOINT_VERSION
-        or not _well_formed(raw)
-    ):
+    if not isinstance(raw, dict) or not _well_formed(raw):
         raise InputError(unreadable)
+    del raw["version"]
     return Checkpoint(**raw)
 
 
@@ -511,7 +528,7 @@ def checkpoint_for(args: argparse.Namespace, p: ImportPlan, org: str, path: Path
         run_id=secrets.token_hex(16),
         file=str(Path(args.file).resolve()),
         file_sha256=p.file_sha256,
-        plan_sha256=p.sha256(),
+        plan_sha256=p.plan_sha256(),
         org=org,
         namespace=args.namespace,
         agent=args.agent,
@@ -550,13 +567,19 @@ def checkpoint_for(args: argparse.Namespace, p: ImportPlan, org: str, path: Path
             file=sys.stderr,
         )
         return fresh
-    other = _differs(held, fresh, _SAME_BATCHES)
+    other = _differs(held, fresh, _SAME_IMPORT)
     if other is not None:
         raise InputError(
             f"the checkpoint {shown} holds an unfinished import of other content "
             f"({other} differs): finish that import with --resume on its own file, delete "
             f"the checkpoint {shown} to start this one over, or keep it and give this "
             "import another checkpoint with --checkpoint"
+        )
+    if _differs(held, fresh, _SAME_BATCHES) is not None:
+        raise InputError(
+            f"the checkpoint {shown} was written by a version of the command that cut this "
+            f"file into other batches: delete the checkpoint {shown} to start over; the "
+            "rows it stored are skipped"
         )
     if not args.resume:
         raise InputError(
@@ -575,7 +598,6 @@ async def send(
     args: argparse.Namespace,
     p: ImportPlan,
     i: int,
-    tally: Tally,
     *,
     dry_run: bool,
     key: str | None = None,
@@ -602,13 +624,12 @@ async def send(
         then = THEN_RETRY if dry_run else stored_without(missed, "the batch")
         refuse_unapplied(out, body, then=then)
         return None
-    if notes(out):
-        tally.noted.append(out)
     return out
 
 
-def _progress(i: int, p: ImportPlan, tally: Tally) -> None:
-    counts = ", ".join(f"{o} {tally.totals[o]}" for o in OUTCOMES)
+def _progress(i: int, p: ImportPlan, tally: Tally, *, dry_run: bool) -> None:
+    words = _WOULD_OUTCOMES if dry_run else OUTCOMES
+    counts = ", ".join(f"{w} {tally.totals[o]}" for w, o in zip(words, OUTCOMES, strict=True))
     print(f"batch {i + 1}/{len(p.batches)}: {counts}", file=sys.stderr)
 
 
@@ -708,12 +729,12 @@ async def preview(agent: Any, args: argparse.Namespace, p: ImportPlan) -> int:
     """Every batch as a dry run, summed; 0 once each was answered."""
     tally = Tally()
     for i in range(len(p.batches)):
-        out = await send(agent, args, p, i, tally, dry_run=True)
+        out = await send(agent, args, p, i, dry_run=True)
         if out is None:
             finish(args, p, tally, (), complete=False, checkpoint=None)
             return 1
-        tally.fold(p.batches[i], out, dry_run=True)
-        _progress(i, p, tally)
+        tally = tally.fold(p.batches[i], out, dry_run=True)
+        _progress(i, p, tally, dry_run=True)
     finish(args, p, tally, summary(p, tally, dry_run=True), complete=True, checkpoint=None)
     return 0
 
@@ -759,14 +780,17 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
             ) from None
     for i in range(cp.next_batch, len(p.batches)):
         key = batch_key(cp.run_id, p.file_sha256, i, p.batch_sha256(i))
-        out = await send(agent, args, p, i, tally, dry_run=False, key=key)
-        if out is not None:
-            tally.fold(p.batches[i], out, dry_run=False)
-            cp = cp.after(i + 1, tally)
-        # Recorded only after the answer: a resume sends the batch again otherwise.
-        if out is None or not _recorded(path, cp):
+        out = await send(agent, args, p, i, dry_run=False, key=key)
+        if out is None:
             return _stopped(args, p, tally, path)
-        _progress(i, p, tally)
+        # A batch is recorded only once answered, so a resume sends an unrecorded batch
+        # again under its key; its counts join the tally once recorded.
+        answered = tally.fold(p.batches[i], out, dry_run=False)
+        cp = cp.after(i + 1, answered)
+        if not _recorded(path, cp):
+            return _stopped(args, p, tally, path)
+        tally = answered
+        _progress(i, p, tally, dry_run=False)
     if not _recorded(path, cp.after(len(p.batches), tally, complete=True)):
         return _stopped(args, p, tally, path)
     lines = [*summary(p, tally, dry_run=False), *next_steps(args)]

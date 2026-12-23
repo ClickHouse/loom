@@ -801,7 +801,9 @@ Before anything is sent, the command checks every line:
   stops the command with exit 2. So does a row with the same `value` as an earlier row but
   other fields, since the item's key comes from its text and the later row's fields would
   be lost. The command prints each line's number and what is wrong, never the row's text.
-- A row that repeats an earlier row exactly counts as a duplicate and is not sent.
+- A row that repeats an earlier row counts as a duplicate and is not sent. A field given as
+  the op's default (empty `tags`, a null `valid_at`, an empty text) counts as left out, as
+  the op reads it.
 - A row whose value, tags, source trace or category holds a credential (a token, a private
   key, a password in a link) is held. The command never sends it and lists its line under
   `secret holds`, with the same patterns the coding-agent plugins redact.
@@ -824,17 +826,19 @@ stored twice.
 
 The checkpoint decides what a run may do:
 
-| The checkpoint holds                           | Without `--resume`                           | With `--resume` |
-| ---------------------------------------------- | -------------------------------------------- | --------------- |
-| nothing                                        | a new import                                 | exit 2          |
-| an unfinished import of this file and identity | exit 2: continue it or delete the checkpoint | continues it    |
-| an unfinished import of other content          | exit 2, naming the field that differs        | exit 2          |
-| a finished import of this file and identity    | prints its counts, sends nothing, exits 0    | the same        |
-| a finished import of other content             | a new import that replaces the checkpoint    | exit 2          |
+| The checkpoint holds                               | Without `--resume`                           | With `--resume` |
+| -------------------------------------------------- | -------------------------------------------- | --------------- |
+| nothing                                            | a new import                                 | exit 2          |
+| an unfinished import of this file and identity     | exit 2: continue it or delete the checkpoint | continues it    |
+| an unfinished import of other content              | exit 2, naming the field that differs        | exit 2          |
+| an unfinished import of this file in other batches | exit 2: delete the checkpoint                | exit 2          |
+| a finished import of this file and identity        | prints its counts, sends nothing, exits 0    | the same        |
+| a finished import of other content                 | a new import that replaces the checkpoint    | exit 2          |
 
-Other content includes this file cut into other batches, as an SDK whose credential
-patterns hold other rows cuts it: a resume continues by batch index, so it exits 2 rather
-than skip a row.
+A version of the command whose credential patterns hold other rows cuts the same file
+into other batches. A resume continues by batch index, so it exits 2 rather than skip a
+row. Once the checkpoint is deleted, a new import sends every row again, and the server
+answers the rows already stored `skipped`.
 
 Progress and refusals go to standard error, and the summary to standard output, ending
 with the next step: a `loom memory consolidate` preview with `--min-age-seconds 0`, since

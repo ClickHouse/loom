@@ -5,11 +5,12 @@ for another body.
 
 These tests fail when a batch holds more than 200 rows or shares a key, a dry run writes
 a row or a checkpoint, a resume sends a batch the checkpoint recorded, sends the batch in
-flight under another key or continues batches cut another way, a row is stored twice or
-without its valid_at and source trace, a valid_at is sent in a form the server reads as
-another time, a row holding a credential or a row's text reaches a request, the
-checkpoint or the output, a refused file or checkpoint sends a request, and a refusal, an
-ignored field or a held row exits 0.
+flight under another key or continues batches cut another way, a stopped import counts a
+batch its checkpoint does not record, a row is stored twice or without its valid_at and
+source trace, a valid_at is sent in a form the server reads as another time, a repeat
+the op reads as the same entry stops the file, a row holding a credential or a row's
+text reaches a request, the checkpoint or the output, a refused file or checkpoint sends
+a request, and a refusal, an ignored field or a held row exits 0.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from loom import cli, cli_memory_import
 from loom.cli_memory_import import (
     BATCH_MAX,
     CATEGORY_MAX,
+    ROW_DEFAULTS,
     ROW_KEYS,
     SENSITIVITIES,
     TAG_CHARS,
@@ -165,14 +167,19 @@ def _checkpoint(path: Path) -> dict[str, Any]:
     return dict(json.loads(Path(f"{path}.loom-import.json").read_text(encoding="utf-8")))
 
 
-def _kill_after(monkeypatch: pytest.MonkeyPatch, batch: int) -> None:
-    """End the process at the checkpoint write after `batch`, once the server stored it."""
+def _kill_after(
+    monkeypatch: pytest.MonkeyPatch,
+    batch: int,
+    error: type[BaseException] | BaseException = _Killed,
+) -> None:
+    """End the process at the checkpoint write after `batch`, once the server stored it, or
+    fail that write with `error`."""
     real = cli_memory_import.write_atomic
 
     def write(path: Path, data: bytes, mode: int | None = None) -> None:
         if json.loads(data)["next_batch"] == batch + 1:
             monkeypatch.setattr(cli_memory_import, "write_atomic", real)
-            raise _Killed
+            raise error
         real(path, data, mode=mode)
 
     monkeypatch.setattr(cli_memory_import, "write_atomic", write)
@@ -188,7 +195,16 @@ def test_the_bounds_are_the_server_wire_bounds() -> None:
         models_import.MAX_IMPORT_CATEGORY_CHARS,
     )
     assert SENSITIVITIES == LEVELS
-    assert set(ROW_KEYS) == set(models_import._MemoryImportEntry.model_fields)
+    fields = models_import._MemoryImportEntry.model_fields
+    # An entry field the op gains is one a server a release behind drops without naming
+    # it: the command takes it as a row key only with a dry run of the first batch that
+    # sends it, before any write, checked against the field's applied-fields proof.
+    assert set(ROW_KEYS) == set(fields)
+    assert dict(ROW_DEFAULTS) == {
+        name: f.get_default(call_default_factory=True)
+        for name, f in fields.items()
+        if not f.is_required()
+    }
 
 
 def _refuses(check: Callable[[str], object], trace: str) -> bool:
@@ -315,9 +331,16 @@ def test_a_resume_refuses_the_file_cut_into_other_batches(
             _import(capsys, path)
     # ... and the same count of batches once line 10 is sent, each from another row.
     del server.sent[:]
-    code, _, err = _import(capsys, path, "--resume")
-    assert (code, server.sent) == (2, [])
-    assert "holds an unfinished import of other content (plan_sha256 differs)" in err
+    checkpoint = f"{path}.loom-import.json"
+    for args in ((), ("--resume",)):
+        code, _, err = _import(capsys, path, *args)
+        assert (code, server.sent) == (2, [])
+        assert (
+            f"the checkpoint {checkpoint} was written by a version of the command that cut "
+            "this file into other batches"
+        ) in err
+        assert f"delete the checkpoint {checkpoint} to start over" in err
+        assert "on its own file" not in err
 
 
 def test_valid_at_is_sent_as_the_instant_the_server_reads(
@@ -439,7 +462,12 @@ def test_json_is_one_document_for_the_dry_run_and_the_run(
             "reasons": {},
             "checkpoint": None if dry_run else f"{path}.loom-import.json",
         }
-        assert "batch 2/2: written 249, held 0, skipped 0, refused 0" in err.splitlines()
+        progress = (
+            "would write 249, would hold 0, would skip 0, would refuse 0"
+            if dry_run
+            else "written 249, held 0, skipped 0, refused 0"
+        )
+        assert f"batch 2/2: {progress}" in err.splitlines()
         assert not any(row["value"] in out + err for row in rows)
 
 
@@ -507,6 +535,18 @@ def test_conflicting_repeats_and_unknown_keys_stop_before_any_call(
     assert f"  {refused}" in err
 
 
+def test_a_repeat_that_gives_a_field_its_default_is_a_duplicate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    defaults = {"tags": [], "valid_at": None, "source_trace": "", "category": "", "sensitivity": ""}
+    rows = [{"value": "a"}, {"value": "a", **defaults}, {"value": "b", "tags": []}]
+    code, out, _ = _import(capsys, _write(tmp_path / "store.jsonl", rows))
+    assert code == 0 and "duplicates 1" in out.splitlines()
+    [(body, _)] = server.writes()
+    assert body["entries"] == [{"value": "a"}, {"value": "b"}]
+
+
 def test_only_the_first_errors_are_printed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -562,6 +602,7 @@ def test_the_checkpoint_holds_no_row_text_and_is_private(
 @pytest.mark.parametrize(
     "corrupt",
     [
+        {"version": True},
         {"next_batch": True},
         {"next_batch": -1},
         {"next_batch": 4},
@@ -627,6 +668,26 @@ def test_an_existing_checkpoint_needs_resume(
     assert "an unfinished import of this file has sent 0 of 3 batches" in err
     assert f"delete the checkpoint {path}.loom-import.json to start over" in err
     assert "delete the file" not in err
+
+
+def test_a_checkpoint_write_that_fails_stops_at_the_counts_it_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(450))
+    _kill_after(monkeypatch, 1, OSError(28, "No space left on device"))
+    code, out, err = _import(capsys, path, "--json")
+    held = _checkpoint(path)
+    assert code == 1 and (held["next_batch"], held["complete"]) == (1, False)
+    doc = json.loads(out)
+    assert (
+        doc["totals"] == held["totals"] == {"written": 200, "held": 0, "skipped": 0, "refused": 0}
+    )
+    assert doc["complete"] is False and "No space left on device" in err
+    # The server stored batch 1, which the resume sends again under its key.
+    code, out, _ = _import(capsys, path, "--resume", "--json")
+    assert code == 0 and json.loads(out)["totals"]["written"] == 450
+    assert len(server.stored) == 450 and set(server.stored.values()) == {1}
 
 
 def test_ignored_args_exit_1(
