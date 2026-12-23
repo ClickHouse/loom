@@ -17,9 +17,11 @@ from fastapi.testclient import TestClient
 from loom import Agent, cli
 
 from server.auth.jwt import AuthInfo
-from server.core.errors import NotFoundError
+from server.core.errors import NotFoundError, ValidationError
 from server.erasure.api.erasure import ErasureRequestInput, ScopeType
 from server.erasure.app import handlers, namespace_purge, saga, speaker_saga
+from server.identity.api.models import NamespaceDeleteInput
+from server.identity.app.namespace import handle_namespace_delete
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -138,6 +140,20 @@ def test_mcp_runs_no_removal_that_erases_a_namespace_and_names_where_a_person_do
     assert by_tool["result"]["structuredContent"]["instead"] == instead
     listed = mcp_op.catalog(name.replace(".", " "), limit=500)["ops"]
     assert name not in {row["op"] for row in listed}
+
+
+def test_namespace_delete_refuses_a_collection_with_where_its_admin_deletes_it() -> None:
+    """Fails when `namespace.delete`, which MCP serves, refuses a collection with a text
+    that leaves out the dashboard place or `loom call`, or that names `collection.delete`
+    without the transport that serves it."""
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(handle_namespace_delete(NamespaceDeleteInput(org="org-a", namespace="col-a")))
+
+    text = refused.value.message
+    assert "namespace.delete" not in _MCP_HIDDEN_OPS
+    assert "Delete collection" in text
+    assert f"on the dashboard's {PLACES['collection.delete']}" in text
+    assert "collection.delete over HTTP" in text and "`loom call`" in text
 
 
 def test_the_all_listing_names_neither_removal(monkeypatch: pytest.MonkeyPatch) -> None:
