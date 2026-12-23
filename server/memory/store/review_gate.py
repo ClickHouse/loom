@@ -78,9 +78,16 @@ async def _read_or_refuse(
 
 async def rule_of(ch: _CHClient, org: str, namespace: str) -> dict[tuple[str, str], NamespaceRules]:
     """The rules of one namespace, for an operation that decides on them before its commit.
-    The operation holds the answer in `review_policy.known`, so the commit check of its
-    writes reads them no second time. A failed read refuses the write with 503."""
-    return await _read_or_refuse(ch, org, [namespace])
+    A pass of an operation (`review_policy.known`) holds the answer, so neither a later step
+    nor the commit check of its writes reads them a second time. A failed read refuses the
+    write with 503."""
+    scope = (org, namespace)
+    known = review_policy.known_rules()
+    if scope in known:
+        return {scope: known[scope]}
+    rules = await _read_or_refuse(ch, org, [namespace])
+    review_policy.keep(rules)
+    return rules
 
 
 def _asked(rows: Sequence[Mapping[str, Any]], writer: str) -> set[tuple[str, str]]:

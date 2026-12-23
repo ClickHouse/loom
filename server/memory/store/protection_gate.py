@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain import protection, review_policy
+from server.memory.domain import protection
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.protection import Action, Protection
 from server.settings import settings
@@ -35,6 +35,12 @@ def judges() -> bool:
     return settings.auth_actually_required() and not protection.exempt_now() and not own_call()
 
 
+def holds(head: Any) -> bool:
+    """Whether a write that keeps the text of `head` keeps what a person gave it too, with the
+    rule on or off: a person stands behind it, and the call is not their own."""
+    return judges() and protection.is_protected(head)
+
+
 def asked(rows: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
     """The (org, namespace) pairs whose rule a commit of `rows` is judged by. Which of the
     heads are protected is known only inside the commit section, so every pair is asked."""
@@ -44,16 +50,15 @@ def asked(rows: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
 
 
 async def of(org: str, namespace: str, *, ch: _CHClient | None = None) -> Protection:
-    """The protection a handler's write into the namespace is judged by. Never cached: a
-    rule turned on holds for the next write. A failed read refuses with 503."""
+    """The protection a handler's write into the namespace is judged by, which the commit of
+    the same pass takes from it (`review_gate.rule_of`). Never cached: a rule turned on holds
+    for the next write. A failed read refuses with 503."""
     from server.memory.store import review_gate  # it imports this module for `asked`
 
-    scope = (org, namespace)
     if not judges():
         return protection.NONE
-    rules = review_policy.known_rules()
-    if scope not in rules:
-        rules = await review_gate.rule_of(ch or _default_client(), org, namespace)
+    scope = (org, namespace)
+    rules = await review_gate.rule_of(ch or _default_client(), org, namespace)
     return frozenset({scope}) if protection.rule_on(rules[scope].protection) else protection.NONE
 
 

@@ -47,8 +47,8 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
-from server.memory.domain import fact_scope, memory_stage
-from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
+from server.memory.domain import fact_scope, memory_stage, protection
+from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.request_repo import (
@@ -903,9 +903,8 @@ async def _set_conflict_verdict(
         person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
-    if w.holds and conflict_result.verdict == "duplicate":
-        # A protected row is no duplicate of its peer: only a person retires it.
-        conflict_result = ConflictResult("clear", [], read_ids=conflict_result.read_ids)
+    if w.holds and conflict_result.verdict != "merge":  # a merge leaves the row as it is
+        conflict_result = protection.undemoted(conflict_result, w.existing)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)

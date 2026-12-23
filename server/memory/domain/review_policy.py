@@ -68,7 +68,9 @@ SET_OVER_FACT = (
     "Prepare a correction (`knowledge.corrections.open`) for an admin to accept."
 )
 
-_known: ContextVar[ReadRules | None] = ContextVar("review_policy_known", default=None)
+_known: ContextVar[dict[tuple[str, str], NamespaceRules] | None] = ContextVar(
+    "review_policy_known", default=None
+)
 _restoring: ContextVar[bool] = ContextVar("review_policy_restoring", default=False)
 _judging: ContextVar[bool] = ContextVar("review_policy_judging", default=False)
 _replacing: ContextVar[bool] = ContextVar("review_policy_replacing", default=False)
@@ -122,13 +124,22 @@ def applies(writer: str, user_id: str, session_id: str) -> bool:
 
 
 @contextmanager
-def known(rules: ReadRules) -> Iterator[None]:
-    """Hand the rules an operation already read to the commit check of its writes."""
-    token = _known.set({**known_rules(), **rules})
+def known(rules: ReadRules | None = None) -> Iterator[None]:
+    """One pass of an operation, which reads a namespace's rules once: the ones it already
+    read (`rules`) and the ones a step of it reads (`keep`) are handed to the commit check of
+    its writes."""
+    token = _known.set({**known_rules(), **(rules or {})})
     try:
         yield
     finally:
         _known.reset(token)
+
+
+def keep(rules: ReadRules) -> None:
+    """Hold rules just read until the pass ends (`known`); outside one, nothing holds them."""
+    held = _known.get()
+    if held is not None:
+        held.update(rules)
 
 
 def known_rules() -> ReadRules:

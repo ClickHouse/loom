@@ -27,7 +27,7 @@ from server.memory.app import blacklist_guard, bulk_set, pin_guard, write
 from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_skip_gate, _BulkWriteState
 from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
-from server.memory.domain import review_policy
+from server.memory.domain import fact_scope, review_policy
 from server.memory.domain.conflicts import ConflictResult, pinned_peer_text
 from server.memory.domain.protection import PEOPLE, MemoryProtectedError
 from server.memory.domain.review_policy import NamespaceRules
@@ -257,11 +257,24 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         (_THIRD, {}, {"tags": ["scope:session"]}, False),  # it keeps its own scope
         (_THIRD, {"tags": ["scope:session", "lineage:l1"]}, {}, True),
         (_THIRD, {"pinned": True, "ttl_seconds": 60}, {"expires_at": _PAST}, True),
+        # Neither sends the pin it keeps, nor the second the scope.
+        (_THIRD, {"ttl_seconds": 60}, {"valid_to": _PAST}, True),
+        (_THIRD, {"ttl_seconds": 60}, {"tags": ["scope:session"], "expires_at": _PAST}, True),
         # The commit judges a head a person stands behind.
         (_OTHER, {"pinned": True}, {"pinned_by": ""}, False),
     ],
-    ids=["new-text", "restated", "scope-kept", "new-scope", "expired", "a-persons-own"],
+    ids=[
+        "new-text",
+        "restated",
+        "scope-kept",
+        "new-scope",
+        "expired",
+        "ended",
+        "expired-scope-kept",
+        "a-persons-own",
+    ],
 )
+@pytest.mark.pinned_holders
 async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row(
     monkeypatch: pytest.MonkeyPatch,
     sent: str,
@@ -271,14 +284,29 @@ async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row
 ) -> None:
     """A set and a batch entry over the agent's own pinned row answer alike."""
     head = _head(_THIRD, **({"pinned": True, "pinned_by": "agent"} | own))
-    scope_id = "session|l1" if fields.get("tags") else "everywhere"
+    held_scope = fact_scope.scope_id(head.tags, head.session_id)
+    scope_id = "session|l1" if fields.get("tags") else held_scope
     persons = _holder(held_by="pin", scope_id=scope_id)
+
+    async def holders(
+        _ch: Any, _writer: Any, _keys: Any, scope_ids: Any, *, others: bool
+    ) -> dict[tuple[str, str], PinnedHolder]:
+        """The writer's own pinned row before the person's, but once it expired."""
+        found = [persons]
+        if not others and head.expires_at is None:
+            found.append(_holder(own=True, scope_id=held_scope))
+        return {(_KEY, h.scope_id): h for h in found if h.scope_id in scope_ids}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    monkeypatch.setattr(write, "get_client", lambda: None)
+    again = _set(sent, **fields)
     with review_policy.known(PEOPLE_ONLY):
+        holder = await write._key_holder(again, again.tags, None)
         if refused:
             with pytest.raises(MemoryProtectedError):
-                await _guard_existing_row(head, _set(sent, **fields), "", persons)
+                await _guard_existing_row(head, again, "", holder)
         else:
-            answer = await _guard_existing_row(head, _set(sent, **fields), "", persons)
+            answer = await _guard_existing_row(head, again, "", holder)
             assert answer == (sent == _THIRD, None)
     state = await _batch(
         monkeypatch, {"value": sent, **fields}, stored=head, holder=persons, people_only=True
@@ -311,6 +339,34 @@ async def test_a_pinning_write_asks_for_another_identitys_row(
     )
     await bulk_set._bulk_existing_lookup(None, batch, _BulkWriteState())
     assert asked[2:] == [True, True]
+
+
+async def test_under_postgres_the_policy_is_captured_before_the_guard_asks_for_the_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The commit takes the rule the guard read: one turned on after that read has to move a
+    generation the commit holds."""
+    order: list[str] = []
+
+    async def generations(_org: str) -> dict[tuple[str, str], int]:
+        order.append("policy")
+        return {}
+
+    async def fetched(*_: Any) -> tuple[None, None, None]:
+        return None, None, None
+
+    async def guard(*_: Any) -> tuple[bool, None]:
+        order.append("guard")
+        raise LookupError
+
+    monkeypatch.setattr(write.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "policy_generations", generations)
+    monkeypatch.setattr(write, "_set_fetch_existing", fetched)
+    monkeypatch.setattr(write, "_guard_existing_row", guard)
+    monkeypatch.setattr(write, "get_client", lambda: None)
+    with pytest.raises(LookupError):
+        await write._memory_set_once(_set(_OTHER, pinned=True, dry_run=True))
+    assert order == ["policy", "guard"]
 
 
 @pytest.mark.pinned_holders

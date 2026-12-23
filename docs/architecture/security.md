@@ -1757,15 +1757,17 @@ and in every scope.
   binds. `pinned_by` and `verified_via` say `agent` for a pin and an attestation that an
   agent made, with a service account's token or a person's (`provenance.hold_mark`), and
   neither protects the row. Their `''` reads as a person's, a row older than the columns
-  included.
+  included. A service account's check of a decision stores `''` in `verified_via` and is told
+  apart by its `process:` verifier.
 - **Who may change it.** Only a person's own call (`reviewers.own_call`): their own token
   over the HTTP op transport. The same token over MCP, a service account, a worker and a
   token made from another token are an agent's. A process that wires no such test refuses.
 - **What an agent may not do** (`protection.refused_change`): delete the row, retire or
   reject it, change its text, unpin it, end its verification, lower its confidence, end it
-  sooner, or change its type, scope or repository, reopen it as undecided or set it aside.
-  A use, a conflict mark, a lock, a file, any other tag, a higher confidence and a later
-  end pass. The refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
+  sooner, or change its type, scope or repository, reopen it as undecided, set it aside or
+  label it `high`, which takes it out of search. A use, a conflict mark, a lock, a file, any
+  other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
+  refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
   (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
@@ -1774,7 +1776,9 @@ and in every scope.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
-  row's type, scope, end and higher confidence, with the rule on or off. A
+  row's type, scope, end and higher confidence, and its sensitivity where the write names
+  none, with the rule on or off. That `memory.set`, and a `memory.update` that keeps the text,
+  retire no protected row as a duplicate of a near one (`protection.undemoted`). A
   `memory.bulk_set` entry that repeats the text and changes no pin, expiry, sensitivity,
   scope or stage writes no row. One that changes any of them is stored as sent, and under
   the rule the commit refuses the batch when that weakens the row.
@@ -1792,7 +1796,12 @@ and in every scope.
   fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
   store a review record first, so they ask before it (`protection_gate.refuse_early`): a
   stored record is judged, and the review worker writes what it says inside
-  `protection.exempt("review_record")`, which nothing else enters.
+  `protection.exempt("review_record")`. The sensitivity sweep labels what its detector reads
+  as a secret inside `protection.exempt("sensitivity")`; nothing else is exempt.
+- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
+  read before their commit to it (`review_policy.known`), so one answer judges the write.
+  Under Postgres they take the policy generations before that read, so a rule changed after
+  it stops the commit.
 - **Sign-in off.** No call can be told from a person's, so the rule judges none.
 - **The cost** is the review rule's read, also for the commits that rule does not cover: a
   private write, a person's write through an agent, and an agent's or a worker's delete,

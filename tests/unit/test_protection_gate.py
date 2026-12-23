@@ -87,6 +87,19 @@ async def test_one_statement_for_both_rules(ch: _Namespaces) -> None:
     assert review_gate.orgs_asked([_new("both")], writer="human:ann") == ["o"]
 
 
+async def test_a_pass_judges_its_write_by_one_read(ch: _Namespaces) -> None:
+    """What a guard asked is what the review rule and the commit take."""
+    judged = {("o", "both")}
+    for passes in (1, 2):  # the next pass asks again
+        with review_policy.known():
+            assert await protection_gate.of("o", "both") == judged
+            read = await review_gate.rule_of(ch, "o", "both")  # type: ignore[arg-type]
+            with review_policy.known(read):
+                rules = await _rules(ch, _new("both"))
+        assert (rules.review, rules.protection) == ({("o", "both"): INDEPENDENT}, judged)
+        assert ch.asked == [["both"]] * passes
+
+
 async def test_an_unread_rule_refuses(ch: _Namespaces) -> None:
     ch.down = True
     for refused in (_rules(ch, _new("guarded"), writer="human:ann"), protection_gate.of("o", "x")):

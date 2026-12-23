@@ -76,14 +76,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
-   A restatement that keeps its row's scope reads the pinned row of that scope instead.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead. One
+   that brings back the writer's own pinned row, expired or ended, reads who else holds the
+   key there.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
    between the read and the insert is missed, as by the close-peer check. Where only
    people change [protected memories](security.md#memory-protection), an agent's new pin,
    and a new text or scope under a pin an agent made, beside a pinned row a person stands
    behind answers 423. With that rule on or off, an agent's restatement of a protected row
-   keeps its type, scope, end and higher confidence.
+   keeps its type, scope, end, sensitivity and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the

@@ -406,7 +406,7 @@ def expected_status(records: Sequence[ReviewRecord], row: RowFacts) -> str | Non
 
 def kept_by_another(row: RowFacts, records: Sequence[ReviewRecord], caller: str) -> bool:
     """Another person stands behind the decision: they confirmed its current content, wrote
-    its current version, or it is pinned (a pin records no pinner)."""
+    its current version, or it is pinned (`pinned_by` names no person, so any pin counts)."""
     if row.pinned:
         return True
     if row.head_actor.startswith(trust.HUMAN_PREFIX) and row.head_actor != caller:

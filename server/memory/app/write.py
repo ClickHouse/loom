@@ -73,7 +73,7 @@ from server.memory.store import (
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
-from server.memory.store.rows import Identity, MemoryRow, next_version, version_over
+from server.memory.store.rows import Identity, MemoryRow, next_version, served_now, version_over
 from server.observability import degradations
 from server.settings import settings
 
@@ -130,13 +130,17 @@ def _writer(input: MemorySetInput) -> Identity:
     return Identity(**{field: getattr(input, field) for field in Identity.model_fields})
 
 
-async def _key_holder(input: MemorySetInput, tags: list[str], ch: Any) -> PinnedHolder | None:
+async def _key_holder(
+    input: MemorySetInput, tags: list[str], ch: Any, *, own_pin: bool = False
+) -> PinnedHolder | None:
     """The pinned row that holds the write's key in the scope of `tags`, under any identity,
-    or under another one for a write that pins. A person's write that pins asks for none."""
+    or under another one for a write that pins or says its own pinned row again (`own_pin`).
+    A person's write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
-    guarded = [key] if not input.pinned or protection_gate.judges() else []
+    pins = input.pinned or own_pin
+    guarded = [key] if not pins or protection_gate.judges() else []
     holders = await conflict_candidates.pinned_key_holders(
-        ch, _writer(input), guarded, [scope_id], others=input.pinned
+        ch, _writer(input), guarded, [scope_id], others=pins
     )
     return holders.get((key, scope_id))
 
@@ -175,9 +179,16 @@ async def _guard_existing_row(
         if input.clear_expiry or input.ttl_seconds is not None:
             _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
     own_pin = bool(getattr(existing, "pinned", False))
-    if restated and (kept := _kept_tags(input, existing)) != input.tags:
-        # A pinned row that keeps its scope stands where it stood.
-        holder = None if own_pin else await _key_holder(input, kept, get_client())
+    if restated and (
+        (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
+    ):
+        # A pinned row that reads serve stands where it stood. One they do not comes back to
+        # them, beside whoever else holds the key there.
+        holder = (
+            None
+            if own_pin and served_now(existing)
+            else await _key_holder(input, kept, get_client(), own_pin=own_pin)
+        )
     if input.pinned or (own_pin and restated):
         over = None
         if holder is not None and not pin_guard.pin_stands(
@@ -528,14 +539,17 @@ async def _set_prepare_value(w: _SetWrite) -> None:
             policy=w.policy if pg.enabled() else None,
         )
 
-    # Sensitivity tier: the caller's level, else detected from the value. 'high' rows take
-    # the non-embedded path below.
+    # Sensitivity tier: the caller's level, else a held row's own, as memory.bulk_set keeps it,
+    # else detected from the value. 'high' rows take the non-embedded path below.
     from server.memory.app.sensitivity_level import decoded_text, resolve_level
 
     # Detected on the decoded value: in the stored JSON a token after a newline loses its
     # word boundary.
     decoded_value = await decoded_text(serialized_value)
-    effective_sensitivity = await resolve_level(getattr(input, "sensitivity", ""), decoded_value)
+    if w.holds and not input.sensitivity:
+        effective_sensitivity = existing.sensitivity
+    else:
+        effective_sensitivity = await resolve_level(input.sensitivity, decoded_value)
     # A sensitive row carries its retention window: the caller's or the type's expiry stays
     # when shorter; on_expire defaults to the sensitive post-action when the caller set none.
     from server.memory.domain.sensitive_retention import sensitive_retention
@@ -816,13 +830,15 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
     starts over (HeadMoved), reusing its vectors, at most LOOM_PG_ADMISSION_ROUNDS
     times."""
     if not pg.enabled():
-        return await _memory_set_once(input)
+        with review_policy.known():
+            return await _memory_set_once(input)
     embedder = ReusedVectors(get_embedder())
     spent = blacklist_guard.regex_work_spent()
     for _ in range(settings.pg_admission_rounds):
         blacklist_guard.rewind_regex_work(spent)
         try:
-            return await _memory_set_once(input.model_copy(), embedder=embedder)
+            with review_policy.known():
+                return await _memory_set_once(input.model_copy(), embedder=embedder)
         except HeadMoved:
             continue
     raise ContendedBeforeCommitError(f"{input.memory_key!r} kept changing during this write")
@@ -895,10 +911,13 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     persons_pin = input.pinned and (
         protection_gate.own_call() if carried is None else carried == ""
     )
+    # Before the guards: what they checked, the namespace's rules among it, is what the commit
+    # holds the write to.
+    policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
     _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
-    holds = _restated and protection_gate.judges() and protection.is_protected(existing)
+    holds = _restated and protection_gate.holds(existing)
     if holds and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it
     # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
@@ -939,10 +958,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         hold_mark=await _pin_maker(input),
         head=head,
         evidence_class=await _evidence_class(input, existing if _restated else None),
+        policy=policy,
     )
-    if pg.enabled():
-        # Before the guards: what they checked is what the commit holds the write to.
-        w.policy = await pg_memory.policy_generations(input.org)
     review, rules = await _review_outcome(w, ch)
     # The commit check of this pass reads the rules no second time.
     try:

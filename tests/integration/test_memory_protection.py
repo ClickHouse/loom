@@ -153,6 +153,7 @@ def test_agent_cannot_change_a_pinned_text(team: _Team) -> None:
         ("unpin", "memory.unpin", by_key),
         ("expire", "memory.set", _note(ttl_seconds=60)),
         ("retire", "memory.update", {"memory_key": KEY, "tags": ["scope:person", "person:ann"]}),
+        ("retire", "memory.set", _note(sensitivity="high")),  # no search would serve it
     ]
     for action, op, body in changes:
         team.refused(mid, action, team.post("bot", op, **body))
@@ -179,13 +180,14 @@ def test_agent_cannot_change_a_pinned_text(team: _Team) -> None:
 
 
 def test_a_restatement_never_weakens(team: _Team) -> None:
-    """An agent that sends the text again with a lower confidence, another type and no pin
-    is answered, and the memory keeps what the person gave it."""
-    mid = team.set("ann", pinned=True, confidence=0.9)["memory_id"]
+    """An agent that sends the text again with a lower confidence, another type, no pin and
+    no sensitivity is answered, and the memory keeps what the person gave it."""
+    mid = team.set("ann", pinned=True, confidence=0.9, sensitivity="medium")["memory_id"]
     said = team.set("bot", confidence=0.3, memory_type="episodic")
     assert not [a for a in said["advisories"] if a.startswith("not_searchable")]  # it kept its type
     kept = team.head(mid)
     assert (kept.pinned, kept.expires_at, kept.memory_type) == (True, None, "semantic")
+    assert kept.sensitivity == "medium"
     assert kept.confidence == pytest.approx(0.9)
 
 

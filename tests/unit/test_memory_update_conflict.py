@@ -26,7 +26,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
-from server.memory.store import MemoryRow, key_write_lock
+from server.memory.store import MemoryRow, key_write_lock, protection_gate
 from server.memory.store import conflict_candidates as conflict_candidates
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
@@ -306,6 +306,50 @@ async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, m
     assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK
     # Same-key supersession reads the same stage.
     assert calls.superseded[0][0]["verification"] == "human"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        ConflictResult(verdict="duplicate", peers=[_peer()], duplicate_of_id=_ID_P),
+        ConflictResult(verdict="merge", peers=[_peer()], existing_memory_id=_ID_P),
+    ],
+    ids=["duplicate", "merge"],
+)
+@pytest.mark.parametrize(
+    ("change", "status", "own_call", "stored"),
+    [
+        ({"value": None}, "active", False, "active"),
+        ({"value": None}, "duplicate", False, "duplicate"),  # no read serves it
+        ({"value": None}, "active", True, "duplicate"),  # the person's own call
+        ({}, "active", False, "duplicate"),  # a new text: the commit refuses it as one
+    ],
+    ids=["served", "not-served", "own-call", "new-text"],
+)
+async def test_an_agents_new_tag_retires_no_memory_a_person_stands_behind(
+    wired,
+    monkeypatch,
+    verdict: ConflictResult,
+    change: dict[str, Any],
+    status: str,
+    own_call: bool,
+    stored: str,
+) -> None:
+    """As in memory.set: the text was there before, so its near-duplicate changes nothing."""
+    from server.settings import settings
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: own_call)
+    sha = update_mod._content_sha256("Deploys happen on Tuesday")
+    ch, _ = wired(verdict, row=_row(status=status, pinned=True, content_sha256=sha))
+    out = await update_mod.handle_memory_update(_input(tags=["ci"], **change))
+    ((_, rows),) = ch.inserts
+    assert (rows[0]["status"], rows[0]["tags"]) == (stored, ["ci"])
+    kept = stored == "active"
+    assert (out.conflict_verdict, out.duplicate_of) == (
+        ("clear", "") if kept else (verdict.verdict, _ID_P)
+    )
 
 
 @pytest.mark.asyncio

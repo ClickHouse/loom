@@ -19,9 +19,11 @@ from typing import Any, Final, Literal
 from server.core.datetimes import naive_utc_now, to_naive_utc, to_naive_utc_second
 from server.core.errors import LoomServerError
 from server.memory.domain import fact_scope, trust
+from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.memory_stage import row_stage
 from server.memory.domain.proposal_review import row_field, row_identity
 from server.memory.domain.record_kinds import SET_ASIDE
+from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # The stored values of `loom.namespaces.memory_protection`.
@@ -37,8 +39,9 @@ Action = Literal[
 ]
 HeldBy = Literal["pin", "verification", ""]
 # What a write inside `exempt` does that no agent asked for: `review_record` replays a
-# decision's review records, which were judged when they were stored.
-Cause = Literal["review_record"]
+# decision's review records, which were judged when they were stored, and `sensitivity`
+# labels a text by what the detector reads in it.
+Cause = Literal["review_record", "sensitivity"]
 
 # The (org, namespace) pairs of a batch whose rule is on and judges it: none for a
 # person's own call.
@@ -131,7 +134,7 @@ def is_protected(head: Any, *, now: datetime | None = None) -> bool:
 def refused_change(row: Any, head: Any) -> Action | Literal[""]:
     """The first change `row` makes to the protected `head` that only a person may make;
     '' for one an agent may make: a use, a conflict mark, a lock, a file, any other tag, a
-    higher confidence, a later expiry, `confirmed_at`."""
+    higher confidence, a later expiry, `confirmed_at`, a sensitivity other than `high`."""
     if row_field(row, "tombstoned_at") is not None:
         return "delete"
     status = str(row_field(row, "status") or "active")
@@ -152,7 +155,7 @@ def refused_change(row: Any, head: Any) -> Action | Literal[""]:
 
 def _applies_elsewhere(row: Any, head: Any) -> bool:
     """Whether `row` is no longer the rule `head` is where `head` is one: of another type,
-    scope or repository, no longer decided, or set aside."""
+    scope or repository, no longer decided, set aside, or `high`, which no search serves."""
     tags, head_tags = _tags(row), _tags(head)
     return (
         row_field(row, "memory_type") != row_field(head, "memory_type")
@@ -160,7 +163,18 @@ def _applies_elsewhere(row: Any, head: Any) -> bool:
         or _repos(tags) != _repos(head_tags)
         or (row_stage(head) == "decided" and row_stage(row) == "undecided")
         or (_set_aside(tags) and not _set_aside(head_tags))
+        or (row_field(row, "sensitivity") == HIGH and row_field(head, "sensitivity") != HIGH)
     )
+
+
+def undemoted(result: ConflictResult, head: Any) -> ConflictResult:
+    """The conflict check's `result` for an agent's write that keeps the text of the protected
+    `head`: a row reads serve is no duplicate of its peer, since only a person retires it."""
+    if result.verdict not in ("duplicate", "merge") or (
+        row_field(head, "status") not in SERVED_STATUSES
+    ):
+        return result
+    return ConflictResult("clear", [], read_ids=result.read_ids)
 
 
 def _tags(row: Any) -> list[str]:
