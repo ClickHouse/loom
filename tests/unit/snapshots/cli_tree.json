@@ -220,7 +220,7 @@
            "nargs": null,
            "type": "loom.cli_compliance:_sections",
            "required": false,
-           "help": "the sections, of audit, reads_summary, erasures (default: every section)",
+           "help": "the sections, of audit, reads_summary, erasures, canaries (default: every section)",
            "metavar": "A,B"
           },
           {
@@ -68446,7 +68446,11 @@
         "capacity",
         "capacity_org",
         "capacity_namespace",
-        "token"
+        "token",
+        "security",
+        "last",
+        "remove",
+        "yes"
        ]
       }
      ],
@@ -68480,7 +68484,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit the checks and the problem list as JSON.",
+       "help": "Emit the checks and the problem list as JSON; with --security, the round (or the removal) as one object.",
        "metavar": null
       },
       {
@@ -68616,6 +68620,66 @@
        "type": null,
        "required": false,
        "help": "Override the client's token.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--security"
+       ],
+       "dest": "security",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Run one security canary round on the server, or attach to the one running, and print each check; exit 1 on any failure.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--last"
+       ],
+       "dest": "last",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --security: print the newest finished round without starting one.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--remove"
+       ],
+       "dest": "remove",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --security: disable the canary principal and erase and delete its two namespaces, after a confirmation.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--yes"
+       ],
+       "dest": "yes",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --remove: skip the confirmation; needed off a terminal.",
        "metavar": null
       }
      ]

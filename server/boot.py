@@ -1698,6 +1698,19 @@ async def adopt_runtime_overrides() -> None:
     tenant_slots.adopt(snapshot)
 
 
+def start_health_snapshots() -> list[asyncio.Task[None]]:
+    """The snapshots every serving process keeps for `/v1/health`: the extractor's
+    hidden-text capabilities (none with no extractor configured), and the security
+    canary's newest round, read each minute for Health and the canary's gauges."""
+    from server.insights.app import security_canary
+    from server.knowledge.app.extractors import capabilities_refresh_loop
+
+    return [
+        asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"),
+        security_canary.start_refresh_loop(),
+    ]
+
+
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:
     """Every process clears the instance transfer scratch a dead run left in its work dir,
     now and hourly: a bundle copy holds password hashes and high memories, and only the

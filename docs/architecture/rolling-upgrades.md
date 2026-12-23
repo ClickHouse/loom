@@ -11380,10 +11380,12 @@ in ClickHouse as before.
      upgrade the client, then preview again. N reads a scope N-1
      stored, which has no `preview_id` and lists every selected document, as is. N-1
      reads a scope N stored as unreadable: a saga it resumes fails, and N's
-     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` and
-     `erasure.list` show the erasure only to an org-wide admin, so a namespace admin sees
-     an erasure N started only on N until the rollout ends. Each fails closed and names
-     nothing. A rollback leaves the records to their TTL.
+     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` shows the
+     erasure only to an org-wide admin, so a namespace admin reads its status only on N
+     until the rollout ends. Each fails closed and names nothing. N-1's `erasure.list`
+     reads the namespaces without the parser and lists the erasure, as N does, to an
+     admin of a namespace it names whose view reaches them all. A rollback leaves the
+     records to their TTL.
      `tests/unit/test_speaker_scope.py` and `test_speaker_erasure_request.py` check N's
      side; the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
@@ -15884,7 +15886,31 @@ in ClickHouse as before.
      checks that a document N adds beside N-1 has no copy row and that one N adds once
      N-1 stops has one for each chunk that carries a vector.
 
-695. **A tracker source's changes take turns** (no migration; no stored form; wire
+695. **A build reads a speaker scope's namespaces as its parser does, and a later build
+     that changes a scope below the parts the list checks bumps its version** (no
+     migration, no stored form): N's `erasure.list`, the identifier counts it shows and
+     `erasure.suppressions_list`'s requesters read a stored speaker scope through
+     `scopes.SPEAKER_SCOPE_NAMESPACES`, the parser's checks of its shape, `v`, top-level
+     keys, namespaces and identifier kinds. A scope that fails them is listed, and its
+     status and requester served, to an org-wide admin alone: one whose view reaches
+     every namespace its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD_BY_PATH` in
+     the list, `scopes.SPEAKER_SCOPE_HELD` for the requesters), or, when that key cannot
+     be read, one whose view hides nothing. N-1 read the namespaces whatever else the
+     scope held, so it lists a scope with a key it does not know to an admin of a
+     namespace the scope names, and serves that admin the requester; its status serves
+     the scope to an org-wide admin by role, whatever the view. No build writes such a
+     scope, so both serve the same rows. A later build may add a top-level key or an
+     identifier kind as it is: N refuses the scope whole, as its parser does. A later
+     build that changes what a scope holds below those parts, a `decisions_reach` value,
+     a mirror choice, the form of `preview_id`, of an identifier or of a selection,
+     writes a new `v`, which every earlier build refuses whole: the list's SQL reads
+     none of those parts, and status would refuse the scope where the list still names
+     its namespaces. `tests/unit/test_speaker_scope.py`,
+     `tests/unit/test_erasure_list_authz.py` and
+     `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+696. **A tracker source's changes take turns** (no migration; no stored form; wire
      change: a refusal on `tracker.source.add`, `tracker.source.set_mapping`,
      `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
      N writes a row of `loom.qa_sources` under a claim on the source

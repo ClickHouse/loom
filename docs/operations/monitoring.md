@@ -176,6 +176,52 @@ line graded `WARN` with its fix, and does not repeat a code the host's own list 
 `WARN` or `FAIL`. `loom report` prints the doctor output for a bug
 report's Environment field ([filing an issue](../../CONTRIBUTING.md#filing-an-issue)).
 
+`--security` runs one [security canary](#security-canary) round on the server, or
+attaches to the one running, and prints each check; it needs a platform admin token.
+
+### Security canary
+
+The security canary sends, once per `security_canary_interval_s` (a day by default),
+requests the deployment must refuse to its own `public_base_url`, as the principal
+`sa:loom-canary`, and stores each check as `pass`, `fail` or `not_run` with the answer's
+status and refusal code ([what each check proves](../architecture/security.md#security-canary)).
+To turn it on, set:
+
+- `security_canary_org`: the org that holds the canary's principal and its two namespaces;
+- `security_canary_enabled=true`.
+
+Both are runtime settings (`loom settings set`). The first round makes the two namespaces
+(`security_canary_namespaces`, `loom-canary-a` and `loom-canary-b` by default) and the
+principal. A name that already holds another principal's data, or a namespace someone
+else made, is never used: every check of the round is `not_run` with
+`namespace_taken:<name>`, which `security_canary_failed` names; name two other namespaces
+then. The round after a rename makes the new pair and moves the principal to its first
+namespace. The old pair stays: run `loom doctor --security --remove` before the rename to
+erase it. A change of `security_canary_org` moves the principal to the new org at the
+next round; the old org's namespaces stay, so run `--remove` before the change to erase
+them. The canary needs sign-in on and a `public_base_url` the server itself can reach. On
+a cell deployment, the cell that takes `security_canary_org`'s work runs the rounds and
+reads them for Health; another cell answers the `/v1/admin/security_canary.*` routes with
+409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`.
+
+A round shows on Health as `security_canary_failed` (an error, naming each check) and
+fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
+`security_canary_stale` warns when no round finished in two intervals, when the newest could
+not be read, or when no server takes `security_canary_org`'s work (the org is suspended,
+deleted or on no cell, which the warning names), and `security_canary_org_unset` when the
+canary is on without an org. Only a
+platform admin's `/v1/health` (and Health page) lists these three: `/v1/health` answers
+anonymous callers. The evidence pack's `canaries` section lists the
+rounds of its window to a platform admin. The webhook probes of metadata, private and
+unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
+problem; never add those hosts to `outbound_hosts_allowlist`.
+
+`loom doctor --security` runs a round now, `--last` prints the newest finished one, and
+`--remove` disables the principal and erases the two namespaces, then deletes them once
+their erasure completed (on a terminal it asks first; elsewhere it needs `--yes`). An
+erasure that did not complete leaves them in place and exits 1 with its status. The next
+round with the canary on makes them again.
+
 ### ops.health
 
 `POST /v1/ops.health` (`ORG_ADMIN`) runs deeper checks against ClickHouse. Each check
@@ -445,6 +491,7 @@ chart rule reads are in [Watch](#watch), each with the reason.
 | `loom.signup.orgs_created`                                                                                                          | an hourly increase above `alerts.prometheusRule.signupOrgsPerHour` (500) ([`LoomSignupFlood`](alerts.md#loomsignupflood))                                                                                                                                                                                                                                     | self-service sign-ups create orgs faster than any real onboarding: a scripted sign-up across many mailboxes and domains                                                                                                                                                                                                                                                                                                                         | set `LOOM_SELF_SIGNUP_NEW_ORG=false` (a runtime override), which stops new sign-ups at once and leaves every existing org serving; list the new orgs with `org.list(origin="self_service")`                                                                             |
 | `loom.signin.jit_orgs_created`                                                                                                      | an hourly increase above `alerts.prometheusRule.jitOrgsPerHour` (500) ([`LoomJitOrgFlood`](alerts.md#loomjitorgflood))                                                                                                                                                                                                                                        | platform sign-ins create personal orgs faster than any real onboarding: scripted sign-ins with many verified addresses                                                                                                                                                                                                                                                                                                                          | set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which stops new personal orgs and leaves every existing org serving; list the new orgs with `org.list(origin="jit")`                                                                                     |
 | `loom.auth.delegation`, outcomes `refused`, `inactive`, `unavailable` and `opted_out` over those and `issued` and `member_issued`   | above 0.2 at more than 3 a minute, for 15 minutes ([`LoomDelegationRefusals`](alerts.md#loomdelegationrefusals))                                                                                                                                                                                                                                              | bots that read as people get no token or are refused per request: consents revoked or expired, delegation off or a bot or person disabled, or the reads that decide it failing                                                                                                                                                                                                                                                                  | read which outcome rose: `unavailable` is ClickHouse, `inactive` the setting or a disabled bot or person, `refused` consents the people must approve again, `opted_out` members who opted out of a group consent the bot still asks for                                 |
+| `loom.security_canary.failing_checks`                                                                                               | above 0 ([`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed))                                                                                                                                                                                                                                                                                    | a refusal the deployment must make did not hold in the security canary's newest round, or a check could not run                                                                                                                                                                                                                                                                                                                                 | `loom doctor --security --last` names each check; the runbook says what each one proves                                                                                                                                                                                 |
 | `time() - loom.retention.restamp_oldest_change_time_seconds`                                                                        | above 172800 for 30 minutes ([`LoomRetentionRestampBehind`](alerts.md#loomretentionrestampbehind))                                                                                                                                                                                                                                                            | a retention change is not on the rows written before it                                                                                                                                                                                                                                                                                                                                                                                         | [below](#retention-restamp-behind)                                                                                                                                                                                                                                      |
 | `loom.retention.hold_unapplied_namespaces`                                                                                          | above 0 for 10 minutes ([`LoomRetentionHoldUnapplied`](alerts.md#loomretentionholdunapplied))                                                                                                                                                                                                                                                                 | a lengthened retention is missing from a table's TTL                                                                                                                                                                                                                                                                                                                                                                                            | [below](#retention-restamp-behind)                                                                                                                                                                                                                                      |
 | `loom.retention.ttl_unapplied`                                                                                                      | above 0 for 30 minutes ([`LoomRetentionTtlUnapplied`](alerts.md#loomretentionttlunapplied))                                                                                                                                                                                                                                                                   | a table's planned retention TTL cannot be installed                                                                                                                                                                                                                                                                                                                                                                                             | [below](#retention-restamp-behind)                                                                                                                                                                                                                                      |

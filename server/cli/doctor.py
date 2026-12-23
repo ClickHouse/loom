@@ -1532,6 +1532,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     operator sees the full picture. Exit 0 = nothing failed (warnings are
     listed but do not fail); 1 = at least one FAIL.
     """
+    from server.cli import doctor_security
+
+    if refusal := doctor_security.usage_refusal(_args):
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        return 2
+    if getattr(_args, "security", False):
+        return doctor_security.run_security(_args)
     checks = _run_doctor_checks(tuple(getattr(_args, "pg_allow_role", None) or ()))
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
@@ -1652,7 +1659,10 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
     p_doc.add_argument(
         "--json",
         action="store_true",
-        help="Emit the checks and the problem list as JSON.",
+        help=(
+            "Emit the checks and the problem list as JSON; with --security, the round "
+            "(or the removal) as one object."
+        ),
     )
     p_doc.add_argument(
         "--client",
@@ -1695,3 +1705,25 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         help="The single namespace to observe with --capacity-org.",
     )
     p_doc.add_argument("--token", default=None, help="Override the client's token.")
+    p_doc.add_argument(
+        "--security",
+        action="store_true",
+        help="Run one security canary round on the server, or attach to the one running, "
+        "and print each check; exit 1 on any failure.",
+    )
+    p_doc.add_argument(
+        "--last",
+        action="store_true",
+        help="With --security: print the newest finished round without starting one.",
+    )
+    p_doc.add_argument(
+        "--remove",
+        action="store_true",
+        help="With --security: disable the canary principal and erase and delete its two "
+        "namespaces, after a confirmation.",
+    )
+    p_doc.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --remove: skip the confirmation; needed off a terminal.",
+    )

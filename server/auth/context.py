@@ -183,7 +183,9 @@ creator_grant_memo: ContextVar[dict[tuple[str, str, str], Role | None] | None] =
 )
 
 
-async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[str]:
+async def resolve_my_namespaces(
+    org: str, subject: str | None = None, *, shares: list[str] | None = None
+) -> list[str]:
     """Namespaces the caller may access in `org`.
 
     Two modes:
@@ -211,7 +213,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     read it too: the scoped and delegated lists keep it after its trunk, and the flat
     list stays sorted.
 
-    `subject` lets dev mode pass an explicit identity when no JWT is present.
+    `subject` lets dev mode pass an explicit identity when no JWT is present. `shares` are
+    the collections the request reads (`sharing.readable`), for a caller that read them
+    already and filters by them too: the list then holds those, never a second read's.
     """
     from server.auth import sharing
     from server.auth.authz import CachedGate, may_act_in_org
@@ -255,7 +259,7 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     if pg.enabled():
         # Collections first: their batch reads the subject's map beside the other
         # principals', so a cold map is one wait.
-        shared = await sharing.readable(auth, org)
+        shared = await sharing.readable(auth, org) if shares is None else shares
         if resolved_subject:
             grant_namespaces = await _mapped_grants(org, resolved_subject, gate)
     else:
@@ -264,7 +268,7 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
         if resolved_subject:
             spellings = await _grant_spellings(org, resolved_subject)
             grant_namespaces = await _granted_namespaces(org, spellings)
-        shared = await sharing.readable(auth, org)
+        shared = await sharing.readable(auth, org) if shares is None else shares
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
@@ -624,12 +628,13 @@ class OrgScopeFilter:
         return terms
 
 
-async def rollup_member_namespaces(org: str) -> list[str]:
-    """`resolve_my_namespaces`, sorted, for an org-wide rollup's scope. One that
-    comes back empty because a read failed is the request's answer refused, so
-    it marks the request the server's, as an admin's `*` scope does."""
+async def rollup_member_namespaces(org: str, *, shares: list[str] | None = None) -> list[str]:
+    """`resolve_my_namespaces`, sorted, for an org-wide rollup's scope, with the `shares`
+    the caller read already. One that comes back empty because a read failed is the
+    request's answer refused, so it marks the request the server's, as an admin's `*`
+    scope does."""
     reset()
-    ns_list = sorted(await resolve_my_namespaces(org))
+    ns_list = sorted(await resolve_my_namespaces(org, shares=shares))
     if not ns_list:
         refused_unverified()
     return ns_list
