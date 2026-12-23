@@ -19,6 +19,7 @@ from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
+from server.llm.billing import Usage
 from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -80,7 +81,7 @@ def test_host_context_precedes_the_first_model_request(
             assert "answer-token" not in json.dumps(messages)
             assert len(descriptors) < len(tools.Tools("org", "ns", "t", "r").operations)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -116,7 +117,7 @@ def test_a_question_that_names_a_symbol_reads_it_before_the_first_model_request(
             # A plan the tool bound refuses fails the answer before this request.
             assert offline == [_planned_symbol_request()]
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -191,7 +192,7 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(list(messages))
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -400,7 +401,7 @@ def test_the_roster_is_the_same_whatever_the_question(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(descriptors)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -746,7 +747,7 @@ def test_model_followup_is_adaptive_and_bounded(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
@@ -800,7 +801,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not pages:
                 turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
             elif len(pages) == 1:
@@ -851,7 +852,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             # The page is read from `cut.next` alone: the model is never offered it.
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             assert "page" not in offered["loom_knowledge_search"]["parameters"]["properties"]
@@ -907,7 +908,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             properties = offered["loom_help_search"]["parameters"]["properties"]
             assert not set(RESUME_ARGS) & properties.keys()
@@ -984,7 +985,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not asked:
                 call = '{"name":"authorize_request"}'
                 turn.calls = [model.ToolCall("a", "loom_code_symbol", call)]
@@ -1053,7 +1054,7 @@ def test_model_cannot_expand_the_tool_roster(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("attack", name, "{}")]
             if False:
                 yield ""
@@ -1149,7 +1150,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(0, 0)
+            turn.usage = Usage(0, 0)
             turn.stop, turn.text = "stop", "provisional"
             yield turn.text
 
@@ -1266,7 +1267,7 @@ def test_chat_completions_requires_terminal_marker_and_preserves_usage() -> None
         parser.finish()
     parser.feed(None)
     parser.finish()
-    assert parser.turn.usage == model.Usage(80, 12, cache_read=20, reasoning=5)
+    assert parser.turn.usage == Usage(80, 12, cache_read=20, reasoning=5)
 
 
 @pytest.mark.parametrize("stop", ["length", "content_filter", "refusal", "", "unknown"])
@@ -1322,7 +1323,7 @@ def test_anthropic_stream_preserves_cache_write_ttls() -> None:
     )
     parser.feed({"type": "message_stop"})
     parser.finish()
-    assert parser.turn.usage == model.Usage(100, 10, 20, 20, 10)
+    assert parser.turn.usage == Usage(100, 10, 20, 20, 10)
 
 
 def test_bedrock_stream_and_tool_results_use_converse_contract() -> None:
@@ -1337,7 +1338,7 @@ def test_bedrock_stream_and_tool_results_use_converse_contract() -> None:
         "metadata", {"usage": {"inputTokens": 100, "outputTokens": 10, "cacheReadInputTokens": 20}}
     )
     parser.finish()
-    assert parser.turn.usage == model.Usage(100, 10, 20)
+    assert parser.turn.usage == Usage(100, 10, 20)
     messages = [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "q"},
@@ -1413,7 +1414,7 @@ def test_bedrock_preserves_implicit_text_start_and_multiple_open_deltas(index: i
     parser.feed("metadata", {"usage": {"inputTokens": 100, "outputTokens": 10}})
     parser.finish()
     assert parser.turn.text == "hello world" and parser.turn.calls == []
-    assert parser.turn.usage == model.Usage(100, 10)
+    assert parser.turn.usage == Usage(100, 10)
 
 
 def test_bedrock_preserves_interleaved_blocks_and_chunked_tool_arguments() -> None:
@@ -1447,7 +1448,7 @@ def test_bedrock_preserves_interleaved_blocks_and_chunked_tool_arguments() -> No
         model.ToolCall("a", "tool_a", '{"a":1}'),
         model.ToolCall("b", "tool_b", '{"b":2}'),
     ]
-    assert parser.turn.usage == model.Usage(100, 10)
+    assert parser.turn.usage == Usage(100, 10)
 
 
 def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
@@ -1658,7 +1659,7 @@ def test_bedrock_cache_write_ttls_are_preserved():
             "cacheDetails": [{"ttl": "1h", "inputTokens": 60}, {"ttl": "5m", "inputTokens": 40}],
         }
     )
-    assert usage == model.Usage(10, 2, 0, 40, 60)
+    assert usage == Usage(10, 2, 0, 40, 60)
     with pytest.raises(AssistantUpstreamError, match="breakdown"):
         _usage({"inputTokens": 10, "outputTokens": 2, "cacheWriteInputTokens": 100})
 
@@ -1669,7 +1670,7 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
     class Cut:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10, 20, 5, 2), "length"
+            turn.usage, turn.stop = Usage(100, 10, 20, 5, 2), "length"
             turn.text = "partial"
             yield turn.text
 
@@ -1732,7 +1733,7 @@ def _whole_answer(
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = text
             yield turn.text
 
@@ -1869,7 +1870,7 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
 
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
             earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
             turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
@@ -1930,7 +1931,7 @@ def test_model_step_limit_refuses_a_followup_before_dispatch(offline, monkeypatc
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_search", '{"query":"another"}')]
             yield ""
 
@@ -1956,7 +1957,7 @@ def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 64
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 65), "stop"
+            turn.usage, turn.stop = Usage(100, 65), "stop"
             turn.text = "answer"
             yield turn.text
 
@@ -1971,7 +1972,7 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "x" * 1001
             yield turn.text
 
@@ -2079,7 +2080,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
             if False:
                 yield ""
@@ -2208,7 +2209,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 retrieved = [
                     json.loads(message["content"])
@@ -2416,7 +2417,7 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("population", "loom_namespace_inventory", "{}")]
@@ -2615,7 +2616,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
                 for row in result["items"]
             ]
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = (
                 f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
                 + "; ".join(rows)

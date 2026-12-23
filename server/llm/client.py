@@ -12,6 +12,9 @@ from server.core.llm_provider import KEY_ENV_BY_PROVIDER
 @dataclass(frozen=True)
 class LLMResult:
     text: str
+    # Every reply this client's call was billed for (a starved reply and its re-send),
+    # hidden reasoning included, so not the length of `text`; a fallback model's result
+    # counts that model's replies alone.
     tokens_in: int
     tokens_out: int
     provider: str
