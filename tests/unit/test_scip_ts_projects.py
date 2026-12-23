@@ -5541,9 +5541,10 @@ def test_a_looping_link_of_a_name_the_walk_leaves_out_fails_no_window(
     """`@x/lib` lies in `packages/lib`, a `node_modules/@x/lib` leads back to it, and
     `src/use.ts` imports it under `["/x/native", ""]` the check cannot read. The package
     holds a link named `.x` or `node_modules` that leads to itself, which no stat can
-    follow: the walk of the links below the package lists it among the files and goes
-    on, so the `native.ts` a window adds in the package moves the import, as any module
-    below it does, and the check answers."""
+    follow: the walk of the links below the package lists `.x` among the files and goes
+    on, and the read of the packages its `node_modules` leads to (`_Links`) passes over
+    the loop, so the `native.ts` a window adds in the package moves the import, as any
+    module below it does, and the check answers."""
     _ranged_settings(tmp_path, ["/x/native", ""])
     (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
     _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))

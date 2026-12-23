@@ -3173,13 +3173,13 @@ class _Links:
                         if listed is None
                         else map(leaves.get, leaves.keys() & listed)
                     )
-            # realpath reads a link that loops as it stands, where resolve() raises
-            real = (Path(os.path.realpath(os.path.join(modules, name))) for name in names)
-            out = {
-                pkg_dir
-                for name, at in zip(names, real, strict=True)
-                if (pkg_dir := self.named[name].get(at)) is not None
-            }
+            out: set[Path] = set()
+            for name in names:
+                # realpath reads a link that loops as it stands, where resolve() raises
+                # before Python 3.13
+                real = Path(os.path.realpath(os.path.join(modules, name)))
+                if (pkg_dir := self.named[name].get(real)) is not None:
+                    out.add(pkg_dir)
             found = self.read[directory] = frozenset(out)
         return found
 
