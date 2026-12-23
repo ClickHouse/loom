@@ -15391,12 +15391,13 @@ in ClickHouse as before.
      under both authorities, where N-1's grant writes the row again with a new
      `granted_at` (in ClickHouse, the row's next version); no build reads that time to
      decide anything, each build reads a row either wrote, and with no router both take
-     the org's lease. A bind of an owner claim whose grant may be in force writes an
-     `auth.org_owner_grant_unconfirmed` row on N and none on N-1, so such a bind N-1
-     serves is found by its log line alone. Nothing else is stored, there is no operator
-     step, and a rollback needs none. `tests/unit/test_identity_audit_subjects.py`,
-     `tests/unit/test_governed_write.py` and `tests/unit/test_org_owner_claims.py` check
-     N's side; the mixed-version gate does not check this rule.
+     the org's lease. N writes an `auth.org_owner_grant_unconfirmed` audit row at a bind
+     of an owner claim whose grant may be in force; either build's `audit.list` answers
+     the row as stored, and no build decides anything from it. Nothing else is stored,
+     there is no operator step, and a rollback needs none.
+     `tests/unit/test_identity_audit_subjects.py`, `tests/unit/test_governed_write.py`
+     and `tests/unit/test_org_owner_claims.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
