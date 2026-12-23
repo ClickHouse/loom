@@ -1227,6 +1227,7 @@ def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> N
         ("loom.code_repo_groups", "members"),
         ("loom.machine_identities", "ns_roles"),
         ("loom.machine_identities", "audience_groups"),
+        ("loom.machine_identities", "companion_writer"),
         ("loom.delegation_consents", "ns_roles"),
         ("loom.delegation_consents", "audiences"),
     }
