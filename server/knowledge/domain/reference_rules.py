@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 import sys
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -81,6 +81,11 @@ DROPS: Final = frozenset(
     {"too_long", "invalid", "out_of_range", "unknown_container", "template_invalid", "capped"}
 )
 
+# Loom's shipped rules. A rule's version names the links and digests the records every
+# build derives with it, so a change to one ships with a fleet gate, or two builds of a
+# roll would undo each other's links; a new rule does too, or each build would derive
+# the copies of a profile naming it again at every turn, as their digests differ
+# (docs/architecture/links.md#rolling-upgrade).
 _DEFAULTS_FILE: Final = Path(__file__).with_name("reference_rules_defaults.json")
 # The reference starts its line, after blanks or a list bullet; group 1 is the reference.
 _LINE_START: Final = r"(?m:^)[ \t]*(?:[-*+][ \t]+)?("
@@ -247,25 +252,32 @@ def _context(text: str, start: int, stop: int) -> tuple[bytes, int, int]:
     return head + body + text[stop : stop + 1].encode(), len(head), len(head) + len(body)
 
 
-def _refused(where: str, message: str, reason: str) -> ValidationError:
-    return ValidationError(f"{where}: {message}", reason=reason, field=where)
+def _place(where: str, path: str) -> dict[str, str]:
+    """A refusal's `field`, `where` in words, and its `path`, the refused part's JSON
+    path under its rule, when it has one."""
+    return {"field": where, "path": path} if path else {"field": where}
+
+
+def _refused(where: str, message: str, reason: str, path: str = "") -> ValidationError:
+    return ValidationError(f"{where}: {message}", reason=reason, **_place(where, path))
 
 
 def compile_pattern(
     pattern: str,
     *,
     where: str,
+    path: str = "",
     case_sensitive: bool = True,
     match_only: bool = False,
     advice: str = "shorten it",
 ) -> Any:
     r"""The RE2 program of a pattern a profile carries, or ValidationError (422) that
-    names `where`: `pattern_too_large` past the memory bound or past `PROGRAM_SIZE_MAX`
-    instructions, with `advice`, else `pattern_invalid` with the fragment refused and its
-    position in the pattern. RE2 is linear in the text for any program, and where its DFA
-    outgrows the memory bound, its NFA reads up to the whole program at each character,
-    so the program bound caps that cost. RE2's `\C` is refused too: it matches one byte
-    of a character's UTF-8, so a match could split a character."""
+    names `where`, and `path` with one: `pattern_too_large` past the memory bound or past
+    `PROGRAM_SIZE_MAX` instructions, with `advice`, else `pattern_invalid` with the
+    fragment refused and its position in the pattern. RE2 is linear in the text for any
+    program, and where its DFA outgrows the memory bound, its NFA reads up to the whole
+    program at each character, so the program bound caps that cost. RE2's `\C` is refused
+    too: it matches one byte of a character's UTF-8, so a match could split a character."""
     try:
         regex = compile_caller_regex(
             pattern, case_sensitive=case_sensitive, match_only=match_only, max_mem=PATTERN_MEM_MAX
@@ -275,20 +287,24 @@ def compile_pattern(
             where,
             f"compiles past RE2's memory bound of {PATTERN_MEM_MAX >> 20} MiB; {advice}",
             "pattern_too_large",
+            path,
         ) from None
     except ValidationError as e:
         # `refused` and `position`, where RE2 named the fragment, pass through.
         position = e.extra.get("position")
         suffix = "" if position is None else f" at position {position}"
         raise ValidationError(
-            f"{where}: {e.message}{suffix}", reason="pattern_invalid", field=where, **e.extra
+            f"{where}: {e.message}{suffix}",
+            reason="pattern_invalid",
+            **_place(where, path),
+            **e.extra,
         ) from None
     if (at := next((i for i, letter in _escapes(pattern) if letter == "C"), -1)) >= 0:
         raise ValidationError(
             f"{where}: \\C at position {at} matches one byte, which can split a character; "
             "use . to match one character",
             reason="pattern_invalid",
-            field=where,
+            **_place(where, path),
             refused="\\C",
             position=at,
         )
@@ -297,13 +313,16 @@ def compile_pattern(
             where,
             f"compiles to {size} instructions; the most is {PROGRAM_SIZE_MAX}; {advice}",
             "pattern_too_large",
+            path,
         )
     return regex
 
 
 def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()) -> Compiled:
     """The rule's RE2 programs and its checked template, or ValidationError (422) with
-    `reason` `pattern_invalid`, `pattern_too_large` or `template_field`. `context_fields`
+    `reason` `pattern_invalid`, `pattern_too_large` or `template_field`, its `field` the
+    part refused in words and its `path` that part's JSON path under the rule
+    (`validators[1]`). `context_fields`
     are the container fields the item's address gives (owner and repository, for
     example); a bare reference takes them when its template context is `container`."""
     name = f"extractor {rule.id!r}"
@@ -312,12 +331,14 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     # the line-start wrapper then closes only its own parenthesis.
     advice = "shorten it or split it into two rules"
     plain = compile_pattern(
-        rule.pattern, where=where, case_sensitive=rule.case_sensitive, advice=advice
+        rule.pattern, where=where, path="pattern", case_sensitive=rule.case_sensitive, advice=advice
     )
     line_start = rule.exclusions.line_start
     source = f"{_LINE_START}{_closed(rule.pattern)})" if line_start else rule.pattern
     regex = (
-        compile_pattern(source, where=where, case_sensitive=rule.case_sensitive, advice=advice)
+        compile_pattern(
+            source, where=where, path="pattern", case_sensitive=rule.case_sensitive, advice=advice
+        )
         if line_start
         else plain
     )
@@ -331,16 +352,24 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
             f"group name {twice[0]} appears twice; name the alternatives "
             f"{twice[0]}_1 to {twice[0]}_{SUFFIXES}",
             "pattern_invalid",
+            "pattern",
         )
     if any(plain.fullmatch(a + b, len(a), len(a)) for a in _SIDES for b in _SIDES):
         raise _refused(
-            where, "matches empty text; a reference holds at least one character", "pattern_invalid"
+            where,
+            "matches empty text; a reference holds at least one character",
+            "pattern_invalid",
+            "pattern",
         )
     folds = tuple((stem, tuple(index[g] for g in members)) for stem, members in _folds(names))
     groups = frozenset(stem for stem, _ in folds)
     context = context_fields if rule.address.context == "container" else frozenset()
     fields, literals = _template(
-        rule.address.template, f"{name} address template", groups | context, bool(context)
+        rule.address.template,
+        f"{name} address template",
+        groups | context,
+        bool(context),
+        path="address.template",
     )
     field_set = frozenset(fields)
     for lowered in rule.address.lower:
@@ -349,18 +378,22 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
                 f"{name} address lower",
                 f"{{{lowered}}} is not a field of the template",
                 "template_field",
+                "address.lower",
             )
     # A capture reads a group or a template field: a container field the template does
     # not take is never filled.
-    captures = [(f"{name} validator {i}", v.capture) for i, v in enumerate(rule.validators)]
+    captures = [
+        (f"{name} validator {i}", f"validators[{i}]", v.capture)
+        for i, v in enumerate(rule.validators)
+    ]
     captures += [
-        (f"{name} output {i}", o.capture)
+        (f"{name} output {i}", f"output[{i}]", o.capture)
         for i, o in enumerate(rule.output)
         if not isinstance(o, LinkOutput)
     ]
-    for part, capture in captures:
+    for part, at, capture in captures:
         if capture not in groups and capture not in field_set:
-            raise _refused(part, _unknown_capture(capture, bool(context)), "template_field")
+            raise _refused(part, _unknown_capture(capture, bool(context)), "template_field", at)
     negation = None
     if (window := rule.exclusions.negation_window) is not None:
         for i, term in enumerate(window.terms):
@@ -369,19 +402,25 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
                     f"{name} negation window term {i}",
                     "holds a lone surrogate (half of a UTF-16 pair, which UTF-8 cannot encode)",
                     "pattern_invalid",
+                    f"exclusions.negation_window.terms[{i}]",
                 )
         terms = "|".join(re2.escape(term) for term in window.terms)
         negation = compile_pattern(
             rf"(?i)[^\pL\pN_](?:{terms})[^\pL\pN_]",
             where=f"{name} negation window",
+            path="exclusions.negation_window",
             match_only=True,
             advice="use fewer or shorter terms",
         )
     patterns = rule.exclusions.negative_patterns
     for i, negative_pattern in enumerate(patterns):
-        part = f"{name} negative pattern {i}"
+        part, at = f"{name} negative pattern {i}", f"exclusions.negative_patterns[{i}]"
         checked = compile_pattern(
-            negative_pattern, where=part, case_sensitive=rule.case_sensitive, match_only=True
+            negative_pattern,
+            where=part,
+            path=at,
+            case_sensitive=rule.case_sensitive,
+            match_only=True,
         )
         # RE2 keeps a named group capturing under `never_capture`, and placing it costs a
         # second read of each window searched.
@@ -391,6 +430,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
                 part,
                 f"names group {group}, which nothing fills; write it (?:...)",
                 "pattern_invalid",
+                at,
             )
     # One alternation, so a candidate costs one negative search whatever their number.
     negative = None
@@ -398,6 +438,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         negative = compile_pattern(
             "|".join(f"(?:{_closed(p)})" for p in patterns),
             where=f"{name} negative patterns",
+            path="exclusions.negative_patterns",
             case_sensitive=rule.case_sensitive,
             match_only=True,
             advice="shorten or drop one of them",
@@ -478,27 +519,31 @@ def _unknown_capture(name: str, context: bool) -> str:
 
 
 def _template(
-    template: str, where: str, allowed: frozenset[str], context: bool
+    template: str, where: str, allowed: frozenset[str], context: bool, *, path: str = ""
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(placeholders in order, the text around them), scanned without a regex. A template
     with surrounding blanks, a control character or an unmatched brace, a placeholder
     that is no field name, or one `allowed` does not hold is refused (422
     `template_field`)."""
     if template != template.strip() or not template.isprintable():
-        raise _refused(where, "holds surrounding blanks or a control character", "template_field")
+        raise _refused(
+            where, "holds surrounding blanks or a control character", "template_field", path
+        )
     head, *parts = template.split("{")
     if "}" in head:
-        raise _refused(where, "has an unmatched brace", "template_field")
+        raise _refused(where, "has an unmatched brace", "template_field", path)
     fields: list[str] = []
     literals = [head]
     for part in parts:
         name, closed, text = part.partition("}")
         if not closed or "}" in text:
-            raise _refused(where, "has an unmatched brace", "template_field")
+            raise _refused(where, "has an unmatched brace", "template_field", path)
         if not re.fullmatch(FIELD_NAME, name):
-            raise _refused(where, f"placeholder {{{name}}} is not a field name", "template_field")
+            raise _refused(
+                where, f"placeholder {{{name}}} is not a field name", "template_field", path
+            )
         if name not in allowed:
-            raise _refused(where, _unknown_field(name, context), "template_field")
+            raise _refused(where, _unknown_field(name, context), "template_field", path)
         fields.append(name)
         literals.append(text)
     return tuple(fields), tuple(literals)
@@ -579,6 +624,10 @@ class Prepared:
 
     text: str
     data: bytes = field(repr=False)  # `text` as UTF-8, which every rule's search reads
+    # (character, byte) offsets of `text` converted so far, sorted (`_byte_at`)
+    _offsets: list[tuple[int, int]] = field(
+        default_factory=lambda: [(0, 0)], init=False, repr=False
+    )
     _hidden: _Hidden | None = field(default=None, init=False, repr=False)
     _quotes: _Spans | None = field(default=None, init=False, repr=False)
     # (casefolded heading, body start, body end), by body start
@@ -757,6 +806,30 @@ class Budget:
         return cls(limit, max(2 * limit, SCAN_FLOOR))
 
 
+@dataclass(slots=True)
+class Reads:
+    """The characters the scans that share it may read of one item: the text each one
+    searches and each candidate's exclusion windows, paid in text order as a scan reads
+    them. RE2 bounds a scan's time per character, never in all, so a caller bounds the
+    scans of rules it does not ship by this (docs/architecture/links.md#linear-time)."""
+
+    chars: int
+
+    def spend(self, n: int) -> bool:
+        """Take `n` characters; False, with none left, when fewer than `n` are."""
+        if n > self.chars:
+            self.chars = 0
+            return False
+        self.chars -= n
+        return True
+
+
+# The distinct (address, outputs) a rule's scans of one item accepted.
+Seen = set[tuple[str, tuple["OutputHit", ...]]]
+# `_excluded`'s answer for a candidate whose windows the reads cannot pay for.
+_UNREAD: Final = "unread"
+
+
 @dataclass(frozen=True, slots=True)
 class OutputHit:
     type: Literal["link", "mention", "key"]
@@ -783,7 +856,8 @@ class MatchResult:
     matches: list[Match]  # accepted, distinct by (address, outputs), in text order
     counts: Counter[str]  # every reason, plus "matched", "repeated" and "range_unchecked"
     sample: list[Match]  # the first SAMPLE_MAX candidates that were not accepted
-    saturated: bool = False  # the scan budget ran out
+    # the scan stopped short, at the scan budget or the reads, so text went unread
+    saturated: bool = False
 
     @property
     def links(self) -> list[Match]:
@@ -802,26 +876,42 @@ class MatchResult:
         return sum(self.counts[r] for r in DROPS)
 
 
-def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchResult:
+def match(
+    c: Compiled,
+    p: Prepared,
+    ctx: MatchContext,
+    budget: Budget,
+    *,
+    reads: Reads | None = None,
+    seen: Seen | None = None,
+) -> MatchResult:
     """The rule's matches in the text, or in `ctx.within`. Each candidate spends one of
     `budget.scan_max` and each distinct accepted match one of `budget.limit`; a candidate
-    past the scan budget is not read (`saturated`), one past the limit is `capped`."""
+    past the scan budget is not read (`saturated`), one past the limit is `capped`. With
+    `reads`, the scan pays for what it reads as it reads it: the text up to each
+    candidate, then the candidate's exclusion windows, then the text past the last one.
+    Its search stops where the characters left run out, at the last blank, line end or
+    list separator before that point (`_STOPS`), or at that point without one, and at a
+    window it cannot pay for, both `saturated`; the candidates early in a long text are
+    read with their windows. `seen` holds the matches of the rule's earlier scans of the
+    item, so a reference in two fields or sections is matched once, `repeated` after."""
     res = MatchResult([], Counter(), [])
     text = p.text
     lo, hi = ctx.within or (0, len(text))
+    searched = _Searched.of(p, lo, hi, reads)
     # The container fields the template uses, in the context's order, as the template
     # spells them, so a reference naming the item's own container compares equal.
     own = {f: v.lower() if f in c.lower else v for f, v in ctx.container.items() if f in c.fields}
     context = ctx.container if c.rule.address.context == "container" else {}
     scans: list[tuple[_Spans, str]] | None = None
-    seen: set[tuple[str, tuple[OutputHit, ...]]] = set()
+    seen = set() if seen is None else seen
 
     def note(outcome: str, span: tuple[int, int], caps: Mapping[str, str], got: _Resolved) -> None:
         res.counts[outcome] += 1
         if len(res.sample) < SAMPLE_MAX:
             res.sample.append(_match_of(text, span, caps, got, outcome))
 
-    for start, end, at, stop in _candidates(c, p, lo, hi):
+    for start, end, at, stop in _candidates(c, p, searched, reads):
         if budget.scan_max <= 0:
             res.saturated = True
             break
@@ -835,7 +925,10 @@ def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchR
         span = (start + skip, end)
         if scans is None:
             scans = _scans(c.rule.exclusions, p)
-        if reason := _excluded(c, text, span, scans):
+        if reason := _excluded(c, text, span, scans, reads):
+            if reason == _UNREAD:
+                res.saturated = True
+                break
             note(reason, span, {}, _NONE)
             continue
         if caps is None:
@@ -854,31 +947,115 @@ def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchR
             if got.unchecked:
                 res.counts["range_unchecked"] += 1
             res.matches.append(_match_of(text, span, caps, got, "accepted"))
+    res.saturated = res.saturated or searched.cut
     return res
 
 
-def _candidates(c: Compiled, p: Prepared, lo: int, hi: int) -> Iterator[tuple[int, int, int, int]]:
-    """Each finder match in `p.text[lo:hi]`, as its character span and its byte span in
-    `p.data`: every rule searches the UTF-8 its item encoded once, and each offset is
-    converted once, from the one before it."""
+# Where a scan that runs out of reads may stop before the point they reach, so no
+# reference is read in part: a blank or line end (any Unicode whitespace) or a list
+# separator, ASCII or CJK.
+_STOPS: Final = re.compile(r"[\s,;\u3001\u3002\uff0c\uff1b]")
+
+
+def _byte_at(p: Prepared, chars: int) -> int:
+    """The offset in `p.data` of character `chars` of `p.text`, converted from the
+    nearest offset converted before it and kept: the sections of a text, read in order,
+    cost its length once, and each later rule's scans of them nothing more."""
+    if len(p.data) == len(p.text):  # a byte offset is the character offset
+        return chars
+    if chars == len(p.text):
+        return len(p.data)
+    offsets = p._offsets
+    i = bisect_right(offsets, (chars, sys.maxsize)) - 1
+    at, byte = offsets[i]
+    if at != chars:
+        byte += _CHARS_TO_BYTES(p.data, byte, chars - at)
+        offsets.insert(i + 1, (chars, byte))
+    return byte
+
+
+@dataclass(slots=True)
+class _Searched:
+    """The text a scan's finder searches, `[lo, hi)` in characters and `[lo_byte,
+    hi_byte)` in the item's UTF-8. With `Reads`, `hi` moves back to where the characters
+    left run out (`limit`), and `cut` says text was left unread."""
+
+    lo: int
+    hi: int
+    lo_byte: int
+    hi_byte: int
+    cut: bool = False
+    # `hi` stops inside a word, with no blank or separator within reach: a candidate that
+    # reaches it may run on past it.
+    split: bool = False
+    # Where `hi` may stop (`_STOPS`) in the text every move lies in, found at the first.
+    stops: list[int] | None = None
+
+    @classmethod
+    def of(cls, p: Prepared, lo: int, hi: int, reads: Reads | None) -> _Searched:
+        """`p.text[lo:hi]`, cut within `reads` before its end's offset is converted, so a
+        long text costs no more than the characters left (`_byte_at`)."""
+        searched = cls(lo, hi, 0, 0)
+        if reads is not None and hi - lo > reads.chars:
+            searched.hi, searched.cut = searched.stop(p.text, lo, lo + reads.chars), True
+        searched.lo_byte = _byte_at(p, lo)
+        searched.hi_byte = _byte_at(p, searched.hi)
+        return searched
+
+    def limit(self, text: str, at: int, left: int) -> None:
+        """Move `hi` back within `left` characters of `at` when it lies past them
+        (`stop`). `hi_byte` moves by the UTF-8 of the text skipped, and `hi` only moves
+        back, so the moves convert no more than the text in all."""
+        if self.hi - at > left:
+            end = self.stop(text, at, at + left)
+            self.hi_byte -= len(text[end : self.hi].encode())
+            self.hi, self.cut = end, True
+
+    def stop(self, text: str, at: int, end: int) -> int:
+        """The last place in `text[at:end]` a stop may fall (`_STOPS`), or `end` without
+        one, `split`. The places are found once, at the first stop, over its text: every
+        later one lies in it, since `at` only moves on and `hi` back, so each costs a
+        binary search."""
+        if self.stops is None:
+            self.stops = [m.start() for m in _STOPS.finditer(text, at, end)]
+        i = bisect_left(self.stops, end) - 1
+        self.split = i < 0 or self.stops[i] < at
+        return end if self.split else self.stops[i]
+
+
+def _candidates(
+    c: Compiled, p: Prepared, searched: _Searched, reads: Reads | None
+) -> Iterator[tuple[int, int, int, int]]:
+    r"""Each finder match in the text `searched` holds, as its character span and its byte
+    span in `p.data`: every rule searches the UTF-8 its item encoded once, and each
+    offset is converted once, from the one before it. With `reads`, each search first
+    moves the stop within the characters left, which the windows paid since the last
+    search spent, then pays for the text it read: to the match's end, or to the stop
+    when it finds none. A match that reaches a stop inside a word ends the search
+    unread: the reference may run on past it, and a pattern that ends at `\b` finds
+    none there, since RE2 reads the text past a stop as context."""
     data = p.data
-    if ascii_text := len(data) == len(p.text):  # a byte offset is the character offset
-        at, stop = lo, hi
-    else:
-        at = _CHARS_TO_BYTES(data, 0, lo)
-        stop = at + _CHARS_TO_BYTES(data, at, hi - lo)
-    chars, byte = lo, at  # the last offset converted, in characters and in bytes
-    while (span := c.finder.Match(_UNANCHORED, data, at, stop)[0])[0] >= 0:
-        first, last = span
+    ascii_text = len(data) == len(p.text)
+    chars, byte = searched.lo, searched.lo_byte  # where the next search starts
+    while True:
+        if reads is not None:
+            searched.limit(p.text, chars, reads.chars)
+        first, last = c.finder.Match(_UNANCHORED, data, byte, searched.hi_byte)[0]
+        if first < 0 or (searched.split and last == searched.hi_byte):
+            break
         if ascii_text:
-            yield first, last, first, last
+            start, end = first, last
         else:
             start = chars + _BYTES_TO_CHARS(data, byte, first)
-            chars, byte = start + _BYTES_TO_CHARS(data, first, last), last
-            yield start, chars, first, last
+            end = start + _BYTES_TO_CHARS(data, first, last)
+        if reads is not None:
+            reads.spend(end - chars)
+        chars, byte = end, last
+        yield start, end, first, last
         if last == first:  # never: `compile` refuses a pattern that matches empty text
             return
-        at = last
+    if reads is not None:
+        reads.spend(searched.hi - chars)
 
 
 @dataclass(frozen=True, slots=True)
@@ -988,11 +1165,16 @@ def _scans(exclusions: Exclusions, p: Prepared) -> list[tuple[_Spans, str]]:
 
 
 def _excluded(
-    c: Compiled, text: str, span: tuple[int, int], scans: list[tuple[_Spans, str]]
+    c: Compiled,
+    text: str,
+    span: tuple[int, int],
+    scans: list[tuple[_Spans, str]],
+    reads: Reads | None = None,
 ) -> str:
     """The first exclusion that applies to a reference at `span`, or ''. Past the point a
     structure scan stopped at its bound nothing is read, so no link comes from text whose
-    structure is unknown."""
+    structure is unknown. Each window searched is paid from `reads`, and one it cannot
+    pay for is not searched (`_UNREAD`)."""
     s, e = span
     if any(spans.end is not None and s >= spans.end for spans, _ in scans):
         return "excluded_saturated"
@@ -1011,6 +1193,8 @@ def _excluded(
         line = text.rfind("\n", floor, s)
         cut = line if line >= 0 else floor - 1
         data = text[cut : s + 1].encode() if cut >= 0 else b"\n" + text[: s + 1].encode()
+        if reads is not None and not reads.spend(s + 1 - cut):
+            return _UNREAD
         if _found(c.negation, data, 0, len(data)):
             return "excluded_negation"
     if c.negative is not None:
@@ -1018,9 +1202,12 @@ def _excluded(
         # in context, so a cut inside a word leaves no word boundary there.
         floor = max(0, s - _NEGATIVE_REACH)
         line = text.rfind("\n", floor, s)
+        start = line + 1 if line >= 0 else floor
         stop = text.find("\n", e, e + _NEGATIVE_REACH)
-        stop = stop if stop >= 0 else e + _NEGATIVE_REACH
-        if _found(c.negative, *_context(text, line + 1 if line >= 0 else floor, stop)):
+        stop = min(len(text), stop if stop >= 0 else e + _NEGATIVE_REACH)
+        if reads is not None and not reads.spend(stop - start):
+            return _UNREAD
+        if _found(c.negative, *_context(text, start, stop)):
             return "excluded_pattern"
     return ""
 

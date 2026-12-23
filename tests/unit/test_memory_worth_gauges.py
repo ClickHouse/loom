@@ -184,6 +184,7 @@ def test_state_gauge_probes_name_every_probe_once() -> None:
         "slack_follow_probe",
         "requalify_probe",
         "recording_stall_probe",
+        "permission_recheck_probe",
         "backup_probe",
     }
     # The censuses are wrapped to run where the lease is held.

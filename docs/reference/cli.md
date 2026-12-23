@@ -23,7 +23,10 @@ checkout, `loom` first loads the `.env` in the working directory (or the file
 matters for provider keys: an embedding command run from a checkout without the
 key its embedder needs stops with an error that names the key, and writes nothing.
 A file it cannot read or decode, or with a value the environment refuses (a NUL
-byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`.
+byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`. `loom lite`
+and the Python SDK's commands skip that load: an SDK command reads its session, and Lite
+reads `loom.env` in its data directory (or the file `LOOM_ENV_FILE` names), which stops
+it the same way when it cannot be read or decoded.
 
 Commands fall into three kinds:
 
@@ -804,6 +807,7 @@ python scripts/codegen/docs_reference.py
 | `loom memory health` | print a namespace's memory health report, or with --out-of-date its out-of-date memories | `--namespace`, `--window-days`, `--out-of-date`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.health` |
 | `loom memory consolidations` | list a namespace's consolidation runs, newest first | `--namespace`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |
+| `loom memory prune` | list the memories to consider removing and why; with --apply, expire one group or lower its confidence | `--namespace`, `--group`, `--demote`, `--apply`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory copy` | write a live copy of a memory into another namespace now, with no review | `<KEY>`, `--namespace`, `--to`, `--as`, `--reason`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory apply` | preview one change over a set of memories to a plan file, or apply a plan file | `--namespace`, `--agent`, `--action`, `--reason`, `--key`, `--query`, `--min-score`, `--tag`, `--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`, `--confidence-lte`, `--source-trace`, `--pinned`, `--verified`, `--has-files`, `--limit`, `--expire-ttl-seconds`, `--expire-until`, `--spec`, `--user-id`, `--session-id`, `--out`, `--from`, `--json`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, take a namespace up, join one and decide join requests (`loom namespace --help`). |  |

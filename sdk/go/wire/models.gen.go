@@ -49,6 +49,13 @@ type ActiveRun struct {
 	OldestQuestion Optional[QuestionRef]   `json:"oldest_question,omitempty"`
 }
 
+// AddressSpec is a model used by Loom operations.
+type AddressSpec struct {
+	Template string    `json:"template"`
+	Context  *string   `json:"context,omitempty"`
+	Lower    *[]string `json:"lower,omitempty"`
+}
+
 // AdminConsent is a model used by Loom operations.
 type AdminConsent struct {
 	ConsentID  string   `json:"consent_id"`
@@ -379,6 +386,14 @@ type Applied struct {
 	Setting   Optional[string] `json:"setting,omitempty"`
 	Reason    Optional[string] `json:"reason,omitempty"`
 	LeftOut   Optional[int64]  `json:"left_out,omitempty"`
+}
+
+// AppliesTo is a model used by Loom operations.
+type AppliesTo struct {
+	Kinds    *[]string `json:"kinds,omitempty"`
+	Fields   *[]string `json:"fields,omitempty"`
+	Sections *[]string `json:"sections,omitempty"`
+	Authors  *[]string `json:"authors,omitempty"`
 }
 
 // ApplyDemote is a model used by Loom operations.
@@ -1559,6 +1574,13 @@ type ChecksHeld struct {
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
+// Checksum is a model used by Loom operations.
+type Checksum struct {
+	Type      string `json:"type"`
+	Capture   string `json:"capture"`
+	Algorithm string `json:"algorithm"`
+}
+
 // ChunkModelCount is a model used by Loom operations.
 type ChunkModelCount struct {
 	Model    string `json:"model"`
@@ -1670,6 +1692,28 @@ type CitedDocument struct {
 	Verdict   string  `json:"verdict"`
 	Reason    *string `json:"reason,omitempty"`
 	Missed    *int64  `json:"missed,omitempty"`
+}
+
+// CleanUpGroup is a model used by Loom operations.
+type CleanUpGroup struct {
+	Group string `json:"group"`
+	Total int64  `json:"total"`
+}
+
+// CleanUpRow is a model used by Loom operations.
+type CleanUpRow struct {
+	MemoryKey    string  `json:"memory_key"`
+	MemoryID     string  `json:"memory_id"`
+	VersionText  string  `json:"version_text"`
+	Agent        string  `json:"agent"`
+	UserID       string  `json:"user_id"`
+	SessionID    string  `json:"session_id"`
+	Reason       string  `json:"reason"`
+	Misled       *int64  `json:"misled,omitempty"`
+	Used         *int64  `json:"used,omitempty"`
+	ServedDays   *int64  `json:"served_days,omitempty"`
+	LastServedOn *string `json:"last_served_on,omitempty"`
+	SourceRef    *string `json:"source_ref,omitempty"`
 }
 
 // ClockView is a model used by Loom operations.
@@ -5609,6 +5653,12 @@ type ConsolidationsListOutput struct {
 	Rows        []ConsolidationRunRow `json:"rows"`
 }
 
+// ContainerRule is a model used by Loom operations.
+type ContainerRule struct {
+	Pattern string `json:"pattern"`
+	Prefix  string `json:"prefix"`
+}
+
 // ContextBlock is a model used by Loom operations.
 type ContextBlock struct {
 	Label          string    `json:"label"`
@@ -7754,6 +7804,11 @@ type DedupDuplicate struct {
 	CreatedAt Optional[string] `json:"created_at,omitempty"`
 }
 
+// DefaultExtractor is a model used by Loom operations.
+type DefaultExtractor struct {
+	Default string `json:"default"`
+}
+
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim struct {
 	MemoryKey         string                   `json:"memory_key"`
@@ -8778,6 +8833,16 @@ type ExampleResult struct {
 	CardRank Optional[int64] `json:"card_rank,omitempty"`
 }
 
+// Exclusions is a model used by Loom operations.
+type Exclusions struct {
+	FencedCode       *bool                    `json:"fenced_code,omitempty"`
+	HTMLComments     *bool                    `json:"html_comments,omitempty"`
+	Quotes           *bool                    `json:"quotes,omitempty"`
+	NegationWindow   Optional[NegationWindow] `json:"negation_window,omitempty"`
+	NegativePatterns *[]string                `json:"negative_patterns,omitempty"`
+	LineStart        *bool                    `json:"line_start,omitempty"`
+}
+
 // ExpandLinks is a model used by Loom operations.
 type ExpandLinks struct {
 	Relations Optional[[]string] `json:"relations,omitempty"`
@@ -8961,6 +9026,12 @@ type ExtractionTotals struct {
 	Documents  Optional[int64]  `json:"documents,omitempty"`
 	Incomplete Optional[int64]  `json:"incomplete,omitempty"`
 	Lost       *[]DocumentCount `json:"lost,omitempty"`
+}
+
+// ExtractorDefault is a model used by Loom operations.
+type ExtractorDefault struct {
+	ID      string `json:"id"`
+	Version int64  `json:"version"`
 }
 
 // ExtractorRoute is a model used by Loom operations.
@@ -10651,6 +10722,13 @@ type KeepCallArguments struct {
 type KeptOldEdge struct {
 	Reason          string    `json:"reason"`
 	OtherSuccessors *[]string `json:"other_successors,omitempty"`
+}
+
+// KeyOutput is a model used by Loom operations.
+type KeyOutput struct {
+	Type    string `json:"type"`
+	Kind    string `json:"kind"`
+	Capture string `json:"capture"`
 }
 
 // KindAssessment is a model used by Loom operations.
@@ -12776,6 +12854,7 @@ type KnowledgeSourceEntry struct {
 	AccessMissing           Optional[int64]                      `json:"access_missing,omitempty"`
 	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
 	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
+	Extractors              *[]SourceExtractor                   `json:"extractors,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -13005,18 +13084,19 @@ type KnowledgeSourceListOrgOutput = SourceListOrgOutput
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs          *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored             *bool                      `json:"mirrored,omitempty"`
-	Degraded             *[]string                  `json:"degraded,omitempty"`
-	Audience             Optional[string]           `json:"audience,omitempty"`
-	Sources              *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
-	CopyCounts           *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
-	Enabled              *bool                      `json:"enabled,omitempty"`
-	AcceptsSources       *bool                      `json:"accepts_sources,omitempty"`
-	SelfService          *bool                      `json:"self_service,omitempty"`
-	SlackPrivateChannels *bool                      `json:"slack_private_channels,omitempty"`
-	RevokedSources       *[]KnowledgeSourceRevoked  `json:"revoked_sources,omitempty"`
+	IgnoredArgs          *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                        `json:"mirrored,omitempty"`
+	Degraded             *[]string                    `json:"degraded,omitempty"`
+	Audience             Optional[string]             `json:"audience,omitempty"`
+	Sources              *[]KnowledgeSourceEntry      `json:"sources,omitempty"`
+	CopyCounts           *KnowledgeSourceCopyCounts   `json:"copy_counts,omitempty"`
+	Enabled              *bool                        `json:"enabled,omitempty"`
+	AcceptsSources       *bool                        `json:"accepts_sources,omitempty"`
+	SelfService          *bool                        `json:"self_service,omitempty"`
+	SlackPrivateChannels *bool                        `json:"slack_private_channels,omitempty"`
+	RevokedSources       *[]KnowledgeSourceRevoked    `json:"revoked_sources,omitempty"`
+	ExtractorDefaults    Optional[[]ExtractorDefault] `json:"extractor_defaults,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -14299,6 +14379,14 @@ type KnowledgeVectorSearchStatusInput = VectorSearchStatusInput
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = VectorSearchStatusOutput
 
+// KnownSet is a model used by Loom operations.
+type KnownSet struct {
+	Type          string   `json:"type"`
+	Capture       string   `json:"capture"`
+	Values        []string `json:"values"`
+	CaseSensitive *bool    `json:"case_sensitive,omitempty"`
+}
+
 // LagBoundsInput is a model used by Loom operations.
 type LagBoundsInput struct {
 	ContentS         Optional[int64] `json:"content_s,omitempty"`
@@ -14500,6 +14588,12 @@ type LinkFieldRule struct {
 	EntityKind Optional[string]   `json:"entity_kind,omitempty"`
 	Reverse    *bool              `json:"reverse,omitempty"`
 	Attributes *map[string]string `json:"attributes,omitempty"`
+}
+
+// LinkOutput is a model used by Loom operations.
+type LinkOutput struct {
+	Type     string `json:"type"`
+	Relation string `json:"relation"`
 }
 
 // LinkPatternView is a model used by Loom operations.
@@ -15825,6 +15919,29 @@ type MemoryChangesOutput struct {
 	Truncated   *bool              `json:"truncated,omitempty"`
 	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
 	Coverage    Coverage           `json:"coverage"`
+}
+
+// MemoryCleanUpInput is the request to memory.clean_up.
+type MemoryCleanUpInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Group     Optional[string] `json:"group,omitempty"`
+	Limit     *int64           `json:"limit,omitempty"`
+	Cursor    Optional[string] `json:"cursor,omitempty"`
+}
+
+// MemoryCleanUpOutput is the response from memory.clean_up.
+type MemoryCleanUpOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Groups        *[]CleanUpGroup    `json:"groups,omitempty"`
+	Rows          *[]CleanUpRow      `json:"rows,omitempty"`
+	NextCursor    Optional[string]   `json:"next_cursor,omitempty"`
+	MayExpire     *bool              `json:"may_expire,omitempty"`
+	WhyNot        *string            `json:"why_not,omitempty"`
+	ReceiptsSince Optional[string]   `json:"receipts_since,omitempty"`
 }
 
 // MemoryClearInput is the request to memory.clear.
@@ -19145,6 +19262,13 @@ type MemoryVerifyOutput struct {
 	AttestationKept *bool              `json:"attestation_kept,omitempty"`
 }
 
+// MentionOutput is a model used by Loom operations.
+type MentionOutput struct {
+	Type       string `json:"type"`
+	EntityKind string `json:"entity_kind"`
+	Capture    string `json:"capture"`
+}
+
 // MentorAdoption is a model used by Loom operations.
 type MentorAdoption struct {
 	Code             string `json:"code"`
@@ -20580,6 +20704,12 @@ type NamespaceWorklistOutput struct {
 	FallbackProblem Optional[string]     `json:"fallback_problem,omitempty"`
 }
 
+// NegationWindow is a model used by Loom operations.
+type NegationWindow struct {
+	Terms       []string `json:"terms"`
+	WindowChars *int64   `json:"window_chars,omitempty"`
+}
+
 // NextCall is a model used by Loom operations.
 type NextCall struct {
 	Op        string                      `json:"op"`
@@ -21913,15 +22043,17 @@ type PrecisionBucket struct {
 
 // PreviewItem is a model used by Loom operations.
 type PreviewItem struct {
-	SourceURI string            `json:"source_uri"`
-	Title     *string           `json:"title,omitempty"`
-	Added     *[]PreviewLink    `json:"added,omitempty"`
-	Changed   *[]PreviewLink    `json:"changed,omitempty"`
-	Removed   *[]PreviewLink    `json:"removed,omitempty"`
-	Unchanged *int64            `json:"unchanged,omitempty"`
-	Refused   *map[string]int64 `json:"refused,omitempty"`
-	Invalid   *map[string]int64 `json:"invalid,omitempty"`
-	Dropped   *map[string]int64 `json:"dropped,omitempty"`
+	SourceURI    string                   `json:"source_uri"`
+	Title        *string                  `json:"title,omitempty"`
+	Added        *[]PreviewLink           `json:"added,omitempty"`
+	Changed      *[]PreviewLink           `json:"changed,omitempty"`
+	Removed      *[]PreviewLink           `json:"removed,omitempty"`
+	Unchanged    *int64                   `json:"unchanged,omitempty"`
+	Refused      *map[string]int64        `json:"refused,omitempty"`
+	Invalid      *map[string]int64        `json:"invalid,omitempty"`
+	Dropped      *map[string]int64        `json:"dropped,omitempty"`
+	Matches      Optional[[]PreviewMatch] `json:"matches,omitempty"`
+	MatchesTotal Optional[int64]          `json:"matches_total,omitempty"`
 }
 
 // PreviewLink is a model used by Loom operations.
@@ -21933,6 +22065,18 @@ type PreviewLink struct {
 	Authority     string  `json:"authority"`
 	AuthorityRule *string `json:"authority_rule,omitempty"`
 	Asserter      string  `json:"asserter"`
+}
+
+// PreviewMatch is a model used by Loom operations.
+type PreviewMatch struct {
+	Extractor string   `json:"extractor"`
+	Field     string   `json:"field"`
+	Span      [2]int64 `json:"span"`
+	Text      *string  `json:"text,omitempty"`
+	Before    *string  `json:"before,omitempty"`
+	After     *string  `json:"after,omitempty"`
+	Address   *string  `json:"address,omitempty"`
+	Outcome   string   `json:"outcome"`
 }
 
 // Principal is a model used by Loom operations.
@@ -23085,6 +23229,14 @@ type QuoteOut struct {
 	SectionWindow  *string          `json:"section_window,omitempty"`
 }
 
+// Range is a model used by Loom operations.
+type Range struct {
+	Type    string `json:"type"`
+	Capture string `json:"capture"`
+	Margin  *int64 `json:"margin,omitempty"`
+	Min     *int64 `json:"min,omitempty"`
+}
+
 // Ratio is a model used by Loom operations.
 type Ratio struct {
 	Num int64 `json:"num"`
@@ -23207,6 +23359,19 @@ type ReducePlan struct {
 	Aggregates *[]ReduceAggregate `json:"aggregates,omitempty"`
 	Order      *[]ReduceOrder     `json:"order,omitempty"`
 	Limit      *int64             `json:"limit,omitempty"`
+}
+
+// ReferenceRule is a model used by Loom operations.
+type ReferenceRule struct {
+	ID            string             `json:"id"`
+	Version       *int64             `json:"version,omitempty"`
+	Pattern       string             `json:"pattern"`
+	CaseSensitive *bool              `json:"case_sensitive,omitempty"`
+	AppliesTo     *AppliesTo         `json:"applies_to,omitempty"`
+	Address       AddressSpec        `json:"address"`
+	Validators    *[]json.RawMessage `json:"validators,omitempty"`
+	Exclusions    *Exclusions        `json:"exclusions,omitempty"`
+	Output        []json.RawMessage  `json:"output"`
 }
 
 // RefusedFact is a model used by Loom operations.
@@ -25728,6 +25893,17 @@ type SourceDecisions struct {
 	Frozen   *int64 `json:"frozen,omitempty"`
 }
 
+// SourceExtractor is a model used by Loom operations.
+type SourceExtractor struct {
+	ID         string            `json:"id"`
+	Version    int64             `json:"version"`
+	Origin     string            `json:"origin"`
+	Matched    *int64            `json:"matched,omitempty"`
+	Linked     *int64            `json:"linked,omitempty"`
+	Dropped    *map[string]int64 `json:"dropped,omitempty"`
+	ReadInPart *int64            `json:"read_in_part,omitempty"`
+}
+
 // SourceJobs is a model used by Loom operations.
 type SourceJobs struct {
 	SourceURI       string    `json:"source_uri"`
@@ -25777,10 +25953,12 @@ type SourceNote struct {
 
 // SourceProfile is a model used by Loom operations.
 type SourceProfile struct {
-	LinkEdges   *bool            `json:"link_edges,omitempty"`
-	PersonEdges *bool            `json:"person_edges,omitempty"`
-	Links       *[]LinkFieldRule `json:"links,omitempty"`
-	Trust       *[]TrustEntry    `json:"trust,omitempty"`
+	LinkEdges   *bool                   `json:"link_edges,omitempty"`
+	PersonEdges *bool                   `json:"person_edges,omitempty"`
+	Links       *[]LinkFieldRule        `json:"links,omitempty"`
+	Trust       *[]TrustEntry           `json:"trust,omitempty"`
+	Extractors  *[]json.RawMessage      `json:"extractors,omitempty"`
+	Container   Optional[ContainerRule] `json:"container,omitempty"`
 }
 
 // SourceRef is a model used by Loom operations.

@@ -486,7 +486,7 @@ async def test_a_projection_keeps_the_confirmation_while_somebody_stands_behind_
     ch = _wire(monkeypatch, row)
     _record_mirrors(monkeypatch)
     at = _NOW if actor else None
-    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha)
+    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha, via="")
     ((_, (new,)),) = ch.inserted
     assert (new["verified_by"], new["confirmed_at"]) == (actor, at)
 

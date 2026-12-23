@@ -1,11 +1,12 @@
 # Write links from a source's metadata
 
 A source's link profile says which of its items' metadata fields name other items,
-people or entities, whether the URLs in their text are links, and which of those links
-are strong. Each item's links are derived from its stored copy, so agents can follow an
-issue to the change that fixed it, or a page to the pages it cites, without reading the
-text again. This guide edits a profile on the dashboard, the server CLI and
-HTTP, previews each change before it is written and applies it.
+people or entities, whether the URLs in their text are links, which references in their
+text its extractors read, and which of those links are strong. Each item's links are
+derived from its stored copy, so agents can follow an issue to the change that fixed
+it, or a page to the pages it cites, without reading the text again. This guide edits a
+profile on the dashboard, the server CLI and HTTP, previews each change before it is
+written and applies it.
 
 A profile belongs to a source that the server syncs. A source assigned to a worker takes
 none, and no link of its items is derived from their fields or text: its items are its
@@ -19,6 +20,8 @@ worker's.
 | `person_edges` | `false` | On: a field rule with `to: "person"` links an item to the people the field names |
 | `links`        | `[]`    | Field rules: the metadata fields whose values are links                          |
 | `trust`        | `[]`    | Trust entries: the origins whose links are strong                                |
+| `extractors`   | `[]`    | Reference extractors: rules that find references in each item's title and body   |
+| `container`    | `null`  | How an item's own container and number are read from its address                 |
 
 A change is a patch. Each key sent replaces that part of the stored profile, a key left
 out keeps what is stored, and `[]` clears a list. So a change of one field rule sends
@@ -70,6 +73,115 @@ address in its path or query, plain or percent-encoded (`%40`), is counted under
 item, never written. The contact rule is deliberately broad, so a path that pins a
 version after an `@` (`/npm/pkg@1.2.3/`) reads as one and is dropped too.
 
+## Reference extractors
+
+An extractor reads each item's title and body for references, such as `closes #12` or a
+ticket key, and links the item to each one it accepts. An entry is either a rule Loom
+ships, named by its id, or a [reference rule](../architecture/links.md#reference-rules)
+of your own:
+
+```json
+{
+  "extractors": [
+    { "default": "closing_references" },
+    {
+      "id": "ticket_refs",
+      "pattern": "\\b(?P<project>[A-Z]{2,5})-(?P<number>[0-9]{1,6})\\b",
+      "address": {
+        "template": "https://tracker.example.com/{project}/{number}",
+        "context": "none"
+      },
+      "output": [{ "type": "link", "relation": "references" }]
+    }
+  ]
+}
+```
+
+A shipped rule runs at the version this server ships, so an upgrade that ships a new
+version derives the items again with it; `knowledge.source.list` names the shipped
+rules in `extractor_defaults`. An inline rule names its own `version`: raise it when
+you change the rule, so its counts start again. Each id is used once in the list
+(`extractor_duplicate`) and by no field rule (`rule_id_shared`), and a profile runs at
+most `knowledge_extractors_per_source_max` extractors (64 by default).
+
+The extractors run in the order listed and share each item's
+`knowledge_extractor_matches_per_item_max` matches (500 by default), so an earlier
+extractor's matches are kept first and the rest are counted `capped`. An extractor
+matches a reference once over the item's title and body, so one named in both is one
+link, strong when either field's is. Your own rules read at most 8,192 characters of
+each item in all, its title and body once per rule and the text around each match
+their exclusions read, in text order: a rule within every compile bound may read
+slowly, and this bound keeps one item's scans to about a tenth of a second. So only
+the first of your rules in the list read a longer item whole: at most two read an item
+of 4,096 characters, and on one past 8,192 the first reads its start and the later ones
+little or nothing. Put the rules that matter most first. A scan stops at the last
+blank, line end or list separator before the bound, or at the bound itself in text with
+none, and a match that runs into the stop is not read. A rule cut there reads nothing
+more of the item, is counted `read_in_part` under its rule, in the list's counters and
+the preview's totals, and the item keeps the links that rule holds, since the
+references past the cut are unknown. Loom's shipped rules read each item whole. A
+`link` output links the item to the match's address under its relation, and a
+`mention` output links it to the entity its capture names (`mentions`, to
+`entity:<kind>/<value>`). A match whose end holds a contact, such as an email address,
+is counted `contact_dropped`, and one that names a person while `person_edges` is off
+is counted `person_edges_off`; neither is written. A `key` output is refused: keys are
+not written yet.
+
+A reference that names no container of its own, such as a bare `#12`, takes the item's
+own: set `container` to the pattern that reads it from the item's address and the
+prefix its fields fill.
+
+```json
+{
+  "container": {
+    "pattern": "^https://tracker\\.example\\.com/(?P<project>[A-Z]+)/(?P<number>[0-9]+)$",
+    "prefix": "https://tracker.example.com/{project}/"
+  }
+}
+```
+
+The pattern names each container field as a group, and `number` for the item's own
+number. A `range` validator then reads the highest number stored under the prefix, or
+the item's own when it is larger, and drops a number past it plus the margin
+(`out_of_range`). An item's own container and number are read from its address in
+canonical form (scheme and host lower-cased, a web address's fragment dropped), and the
+stored highest from each address as the source stored it: for a source whose stored
+addresses differ from that form, write the pattern to match both and the prefix as
+stored, or the stored numbers are not counted. `"container": null` removes the rule. A
+bare reference takes the fields its rule's address needs from the container by name, so
+one whose container rule has no group of that name is counted `unknown_container`.
+
+### Shipped rules
+
+Each shipped rule links to an address of the form `github://<owner>/<repo>/...`. A bare
+form, one that names no repository, resolves only in the item's own container, so for
+items stored under `github://<owner>/<repo>/issues/<number>` a profile that runs one
+sets a container rule whose groups are `owner` and `repo`, the fields of the rules'
+addresses:
+
+```json
+{
+  "extractors": [{ "default": "closing_references" }, { "default": "commit_references" }],
+  "container": {
+    "pattern": "^github://(?P<owner>[^/]+)/(?P<repo>[^/]+)/issues/(?P<number>[0-9]+)$",
+    "prefix": "github://{owner}/{repo}/issues/"
+  }
+}
+```
+
+- `closing_references` links an item to each issue it closes, under `fixes`: a line or
+  list item that starts with `close`, `fix` or `resolve` in any form (`closes`, `fixed`,
+  `resolved`), then `#12`, `owner/repo#12` or the issue's URL, so `does not close #12`
+  inside a sentence links nothing. It skips code blocks and spans, HTML comments and
+  quotes, and drops a number more than 500 past the highest known in the container
+  (`out_of_range`). A bare `#12` needs the container rule above; without one it is
+  counted `unknown_container`.
+- `url_references` links an item to each issue URL in its text, under `references`. A
+  URL names its repository, so the rule needs no container rule.
+- `commit_references` links an item to each commit it names by its full 40-character
+  hash, under `references`: bare, as `owner/repo@<hash>` or as the commit's URL. A bare
+  hash needs the container rule above; a short hash matches nothing.
+
 ## Trust
 
 A link is strong when a trust entry matches its origin or, for a field rule's link, when
@@ -79,7 +191,7 @@ one of:
 
 | Field       | Matches                                                          |
 | ----------- | ---------------------------------------------------------------- |
-| `rule`      | The field rule's id, or `text` for a URL link                    |
+| `rule`      | The field rule's or extractor's id, or `text` for a URL link     |
 | `field`     | The metadata field                                               |
 | `container` | A prefix of the item's address, its scheme and host without case |
 | `author`    | The item's author as the source stored it, compared without case |
@@ -96,9 +208,18 @@ A dry run checks the change and previews it on a stable sample of up to 200 of t
 source's stored items that you can read, with nothing written: the rule ids it adds,
 removes and changes, the links each item would gain, keep with a new authority, trust
 entry or attributes, and lose (up to 50 items and 20 links of each), and the counts of
-what the registry refuses and what is dropped. A writer
-of the namespace may preview a change, and a namespace administrator applies it. A
-refused rule names its place, such as `profile.links[1].relation`.
+what the registry refuses and what is dropped. With extractors, each item lists its
+first 10 matches with their text, up to 60 characters either side and the end each
+asserted or why it asserted none, and the totals add what the extractors matched and
+dropped by reason (`match_out_of_range`, for example). A range check in a preview
+reads the highest number among the sampled items you can read. A dry run leaves a
+[read receipt](../architecture/read-receipts.md) of each item it lists, as a read of
+the item would. A writer of the namespace may preview a change, and a namespace
+administrator applies it. A refused rule names its place, such as
+`profile.links[1].relation`. A change that sends neither `extractors` nor `container`
+does not check the stored extractors again, which passed when they were stored: it is
+refused only for a field rule that takes an extractor's id, or for turning
+`person_edges` off while an extractor names people.
 
 Apply writes the profile and records the change in the audit log. A profile equal to the
 stored one writes nothing. Items take the change when they are derived again: at their
@@ -118,11 +239,16 @@ change the profile from a server of that release.
 ## On the dashboard
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
-namespace administrator: the two switches, the **Field rules** and **Trust** lists, and
-**Dry run** and **Apply**. **Add rule** opens the list's template as JSON, and a row's
-menu edits or removes the rule. **Dry run** sends only the keys you changed; **Apply**
-is enabled once a dry run of exactly those changes succeeded, and any edit asks for a new
-one.
+namespace administrator: the two switches, the **Field rules**, **Trust**,
+**Extractors** and **Container** lists, and **Dry run** and **Apply**. **Add rule**
+opens the list's template as JSON, and a row's menu edits or removes the rule; in
+**Extractors** it also offers each rule Loom ships that the profile does not name, added
+by its id. **Container** holds one rule, and removing it clears the key. **Content** also
+lists the extractors the stored profile runs, with what each matched, linked and dropped
+since its version first ran, and the items its scan read in part. **Dry run** sends only
+the keys you changed, and its preview marks each match in its context with its outcome;
+**Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks
+for a new one.
 
 ## With the server CLI
 
@@ -143,6 +269,10 @@ with a new source; a refused profile stores no source. When the source is stored
 profile then fails to be (the rollout check reads closed again, the sources lease is
 busy, or a write fails), the add answers the source without `profile`, `degraded` names
 `profile_not_stored`, and the command exits 1 with the update that sets it.
+`loom knowledge source list` notes one line per extractor a source runs:
+`tickets: extractor default/closing_references@1: 40 matched, 38 linked, 2 dropped since
+this version first ran`, with `, 3 items read in part` before `since` when its scan of
+some items stopped short.
 
 ## Over HTTP
 
@@ -181,6 +311,26 @@ relation):
 {
   "person_edges": true,
   "links": [{ "id": "assignee", "field": "assignee", "relation": "mentions", "to": "person" }]
+}
+```
+
+Link tickets to the tickets their text names by key, strong when the source's own
+rule found them:
+
+```json
+{
+  "extractors": [
+    {
+      "id": "ticket_refs",
+      "pattern": "\\b(?P<project>[A-Z]{2,5})-(?P<number>[0-9]{1,6})\\b",
+      "address": {
+        "template": "https://tracker.example.com/{project}/{number}",
+        "context": "none"
+      },
+      "output": [{ "type": "link", "relation": "references" }]
+    }
+  ],
+  "trust": [{ "id": "own_keys", "rule": "ticket_refs" }]
 }
 ```
 

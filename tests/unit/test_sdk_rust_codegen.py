@@ -538,8 +538,13 @@ def test_registered_factory_defaults_match_server_values() -> None:
                         value = value.model_dump(mode="json")
                     assert prop["default"] == value
                     checked.add((model.__name__, field))
+    # A nested model's field, which no op's own fields reach: checked here.
+    from server.knowledge.domain.reference_rules import AppliesTo
+
+    assert gen.factory_defaults()["AppliesTo", "fields"] == AppliesTo().fields
     assert set(gen.factory_defaults()) <= checked | {
-        ("InspectSettings", "extraction_instructions_refs")
+        ("InspectSettings", "extraction_instructions_refs"),
+        ("AppliesTo", "fields"),
     }
 
 
@@ -660,3 +665,19 @@ def test_one_inserted_field_changes_only_its_own_lines_in_each_model_sdk(monkeyp
     assert helpers(after["rust"]) - helpers(before["rust"]) == {
         "default_knowledge_add_output_probe_stable"
     }
+
+
+def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
+    em = gen.Emitter()
+    em.defs = {
+        "Named": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+        "Counted": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+    }
+    union = {"oneOf": [{"$ref": "#/$defs/Named"}, {"$ref": "#/$defs/Counted"}]}
+    assert em.wire_type(union, "Either") == "Either"
+    assert "Variant0(Named)" in em.declarations["Either"]
+    assert "Variant1(Counted)" in em.declarations["Either"]
