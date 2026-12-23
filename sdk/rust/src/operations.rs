@@ -199,6 +199,24 @@ impl crate::Client {
         self.call("memory.auto_retirements", &request, options)
             .await
     }
+    /// Call `memory.clean_up`.
+    pub async fn memory_clean_up(
+        &self,
+        request: crate::MemoryCleanUpInput,
+    ) -> Result<crate::MemoryCleanUpOutput, crate::Error> {
+        self.memory_clean_up_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.clean_up` with per-request options and metadata.
+    pub async fn memory_clean_up_with_options(
+        &self,
+        request: crate::MemoryCleanUpInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCleanUpOutput>, crate::CallFailure> {
+        self.call("memory.clean_up", &request, options).await
+    }
     /// Call `memory.move`.
     pub async fn memory_move(
         &self,

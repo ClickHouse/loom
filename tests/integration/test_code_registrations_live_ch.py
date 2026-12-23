@@ -36,6 +36,8 @@ static struct command commands[] = {
 int call(struct command *cmd) { return cmd->proc(); }
 """
 EDITED = SOURCE.replace(b'    {"set", set_command},\n', b"")
+EVENTS = "tools/a.py"
+EMIT = b'from .bus import bus\nbus.emit("k")\n'
 
 
 def _text(value: Any) -> str:
@@ -146,7 +148,13 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     await get_client().connect()
     repo = CodeRepo()
     big = b"int x;\n" * (MAX_SOURCE_BYTES // 7 + 1)
-    tree = {CMD: SOURCE, "src/big.c": big, "src/z.cpp": EDITED, "tools/a.py": b"X = 1\n"}
+    tree = {
+        CMD: SOURCE,
+        "src/big.c": big,
+        "src/z.cpp": EDITED,
+        EVENTS: EMIT,
+        "lib/a.go": b"package a\n",
+    }
     git("init", "-q", "-b", "main")
     for path, source in tree.items():
         (tmp_path / path).parent.mkdir(exist_ok=True)
@@ -173,7 +181,7 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     result = CodeIngestResult()
     await registration_fill.fill_registrations(repo, cfg, result)
     assert result.errors == []
-    assert result.registration_files == 4, "the three C and C++ files, and the lost one"
+    assert result.registration_files == 5, "the C, C++ and Python files, and the lost one"
     second = ("table", "command#1", 5, 0, "set_command", "commands", "", "cpp", FACTS_VERSION)
     assert await _facts(repo, org, ns, CMD) == sorted(
         [*_expected(SOURCE, head, call_line=7), (*second, head)]
@@ -185,7 +193,11 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     ):
         (marker,) = await _facts(repo, org, ns, path)
         assert (marker[0], marker[4], marker[8]) == ("file", blob_sha(source), version)
-    assert await _facts(repo, org, ns, "tools/a.py") == []
+    assert await _facts(repo, org, ns, EVENTS) == [
+        ("emit", "k", 2, 0, EVENTS, "bus", "module:tools/bus#bus", "python", FACTS_VERSION, head),
+        ("file", "", 0, 0, blob_sha(EMIT), "", "", "python", FACTS_VERSION, head),
+    ]
+    assert await _facts(repo, org, ns, "lib/a.go") == []
     assert await _facts(repo, org, ns, "src/old.c") == []
     assert len(await _facts(repo, org, ns, "src/young.c")) == 1
     state = await repo.get_state(org, ns, registration_fill.STATE_KEY)
@@ -200,7 +212,11 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     lost = ("src/lost.c", blob_sha(b"int lost;\n"))
     assert await owed(FACTS_VERSION, "", 3600) == []
     assert await owed(FACTS_VERSION, "", 0) == [lost], "tried again once the wait is over"
-    assert await owed(FACTS_VERSION + 1, CMD, 0) == [lost, ("src/z.cpp", blob_sha(EDITED))]
+    assert await owed(FACTS_VERSION + 1, CMD, 0) == [
+        lost,
+        ("src/z.cpp", blob_sha(EDITED)),
+        (EVENTS, blob_sha(EMIT)),
+    ]
     written = await _count(org, ns)
     await _ingest(repo, org, ns, CMD, SOURCE, head)
     assert await _count(org, ns) == written

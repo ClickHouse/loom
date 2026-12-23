@@ -1926,7 +1926,6 @@ async def handle_tracker_source_rotate(
     from datetime import UTC, datetime
 
     from server.tracker.app import registry_sources
-    from server.tracker.store.source import qa_intel
 
     _require_self_service()
     name = str(input.name).strip().lower()
@@ -1955,7 +1954,6 @@ async def handle_tracker_source_rotate(
         )
         await registry_sources.refresh_db_sources(force=True)
         contract_reports.remember(key, report)
-    await qa_intel.forget(key)
     return TrackerSourceRotateOutput(
         name=name,
         contract=_contract_shown(report, name),
@@ -1983,7 +1981,6 @@ async def handle_tracker_source_remove(
     input: TrackerSourceRemoveInput,
 ) -> TrackerSourceRemoveOutput:
     from server.tracker.app import registry_sources
-    from server.tracker.store.source import qa_intel
 
     _require_self_service()
     name = str(input.name).strip().lower()
@@ -2012,7 +2009,6 @@ async def handle_tracker_source_remove(
         if not landed:
             raise
     await registry_sources.refresh_db_sources(force=True)
-    await qa_intel.forget(key)
     await _forget_feed(input.org, name)
     retired: list[str] = []
     held: list[str] = []

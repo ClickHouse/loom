@@ -504,28 +504,34 @@ delegated token, and a subject a trusted caller acts for.
 `has_role` reads `wielded_roles`, so every check that admits `platform_admin`, or a role
 below it such as `org_admin`, applies this one rule: the gate and its org check
 (`authz.may_act_in_org`), the repository read authority, the `/v1/admin` routes
-(`namespace.adopt` and `bots.create` included), the collection gate (`sharing.check`),
-the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and a
-blacklist pattern of `org` or `global` scope. The checks that read the token's own role
-read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
-`top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
-in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
-checks read, so a token that holds `platform_admin` without wielding it is offered no
-platform page. Its `reads_org` says whether the gate admits the token in its own org past
-its claim and grants (`context.reads_past_claims`: an org or platform admin's own reach,
-or a flat `*` claim in a tenant org); the dashboard then opens a link to a namespace its
-list does not hold. A refusal that turns on the role says it counts as `writer` and why. One
-rule decides where (`authz.wielding_admits`): the token
-holds the role without wielding it, and the role wielded would admit the call; a token
-that wields the role or never held it gets no note. Where no namespace binds the check
-(an org-level role, another org, a check `platform_admin` passes anywhere) the role
-alone decides, and so it does on a namespace the token's claim covers, where only the
-role is short. Otherwise the namespace must be a tenant org's (not blank, `-` or `*`)
-and no mirror's or code store's name, and what kind it is decides: platform reach covers
-any but a repository, at writer or above only inside the token's `ns_write` claim
-(`authz._reach_covers`, the shape `_platform_covers` asks with the registry's answer),
-and the repository read authority adds a repository's read.
+(`namespace.adopt` and `bots.create` included), the collection gate (`sharing.check`), the
+org-wide rollups (`context.reads_every_namespace`), the erasure handlers and a blacklist
+pattern of `org` or `global` scope. The checks that read the token's own role read
+`wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search `top_k`
+ceiling, the restricted gate's own-role factor and a collection's claim limit. The
+`/v1/admin` gate judges the identity the op endpoint runs the call as
+(`gateway.effective_auth`), and a call acting for a subject counts as `writer` there
+whatever its token holds, `org_admin` included: an admin route acts and records under its
+caller's own name, so it serves no such call and writes no audit row for one. `/v1/whoami`
+lists the roles as minted in `roles` and the flat roles the checks count in `wielded_roles`
+(a token with `ns_roles` acts by those), which the dashboard's role checks read, so a token
+that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
+says whether the gate admits the token in its own org past its claim and grants
+(`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
+tenant org); the dashboard then opens a link to a namespace its list does not hold.
+`wielded_roles` and `reads_org` describe the identity a call sent with the request's
+`X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
+`platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role
+says it counts as `writer` and why. One rule decides where (`authz.wielding_admits`): the
+token holds the role without wielding it, and the role wielded would admit the call; a token
+that wields the role or never held it gets no note. Where no namespace binds the check (an
+org-level role, another org, a check `platform_admin` passes anywhere) the role alone
+decides, and so it does on a namespace the token's claim covers, where only the role is
+short. Otherwise the namespace must be a tenant org's (not blank, `-` or `*`) and no
+mirror's or code store's name, and what kind it is decides: platform reach covers any but a
+repository, at writer or above only inside the token's `ns_write` claim
+(`authz._reach_covers`, the shape `_platform_covers` asks with the registry's answer), and
+the repository read authority adds a repository's read.
 
 No refusal tells what a namespace is to a caller that cannot read it, except the
 restricted gate's note (below). The gate's other refusals decide the note on the kind,
@@ -1776,15 +1782,16 @@ and in every scope.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
-  row's type, scope and higher confidence and, where the write names neither, its end and
-  sensitivity, with the rule on or off: the sensitive retention window ends no such row
-  sooner. An end that has passed is not kept: the row is served again. A `memory.update`
-  that keeps the text keeps the stored sensitivity too; the sensitivity sweep labels a
-  secret in it. That `memory.set` and that `memory.update` retire no protected row as a
-  duplicate of a near one (`protection.undemoted`). A `memory.bulk_set` entry that repeats
-  the text and changes no pin, expiry, sensitivity, scope or stage writes no row. One that
-  changes any of them is stored as sent, and under the rule the commit refuses the batch
-  when that weakens the row.
+  row's type, scope, repositories and higher confidence and, where the write names neither,
+  its end and sensitivity, with the rule on or off: the sensitive retention window ends no
+  such row sooner. An end that has passed is not kept: the row is served again. A
+  `memory.update` that keeps the text keeps the stored sensitivity too; the sensitivity
+  sweep labels a secret in it. That `memory.set` and that `memory.update` retire no
+  protected row as a duplicate of a near one (`protection.undemoted`). A `memory.bulk_set`
+  entry that repeats the text and changes no pin, expiry, sensitivity, scope or stage writes
+  no row, whatever repository it names. One that changes any of them is stored as sent,
+  except that one with no scope keeps the row's `repo:` tags, and under the rule the commit
+  refuses the batch when that weakens the row.
 - **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
   theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
   that keeps the text (`memory.move`), `decision.outcome` and a correction in
@@ -2100,14 +2107,16 @@ acting for it, `""` when the header is ignored, as it is from a bearer outside
 `impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
 how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
 itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
-`attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
-header only: it refuses no subject the header names for its state, so a revoked or unknown
-subject is reported as sent, and it lists none of that subject's roles, groups or grants. To
-a trusted caller it adds `acted_for_active`, whether a call for that subject passes the
-acted-for check above. A header no trusted caller may send, such as a grant principal, is
-refused 403 as on a call. `loom whoami` sends `--on-behalf-of` and `--audience` as
-`X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's answer unchanged after
-the credential and server it asked, so the two always agree.
+`attribution` for a call that acts for a subject. `wielded_roles` and `reads_org` describe
+that call too, from the bearer's own roles ([who wields
+platform_admin](#who-wields-platform_admin)), and no `/v1/admin` route serves it. Whoami
+answers for the bearer and its own header only: it refuses no subject the header names for
+its state, so a revoked or unknown subject is reported as sent, and it lists none of that
+subject's roles, groups or grants. To a trusted caller it adds `acted_for_active`, whether a
+call for that subject passes the acted-for check above. A header no trusted caller may send,
+such as a grant principal, is refused 403 as on a call. `loom whoami` sends `--on-behalf-of`
+and `--audience` as `X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's
+answer unchanged after the credential and server it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -4729,9 +4738,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   password its row held, sealed again under the sealing root when another root opens
   it. One that no root opens stays in the row as it is, through an audience change too,
   and opens again under the root that sealed it. While it does not open, Loom builds no
-  client for the source: a process that holds none answers its namespaces as unavailable,
-  and `tracker.source.inspect` by name, `tracker.source.check` and
-  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  client for the source and closes the one a process holds at its next read: its
+  namespaces answer as unavailable, and `tracker.source.inspect` by name,
+  `tracker.source.check` and `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED`
+  before the source is asked.
   `tracker.source.rotate` enters the credential again. Every op that writes a source's row
   holds the source's claim and writes two versions or more past the newest stored; a
   change of a registered source carries the row as read under the claim: a row holds the

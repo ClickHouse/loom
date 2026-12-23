@@ -140,7 +140,7 @@ class Head:
 
 @dataclass(frozen=True)
 class StoredRecord:
-    seq: int  # 0 for a pending record of a restored outbox
+    seq: int  # 0 for a pending record of an outbox row
     record_id: str
     note: bytes  # the signed note as stored
     prev_hash: bytes  # hash of record seq-1 as stored (record 1: 32 zero bytes)
@@ -518,7 +518,13 @@ def opened_data_key(sealed: str) -> bytes:
     return base64.b64decode(text)
 
 
-async def open_body(st: JournalStore, record: StoredRecord) -> dict[str, Any]:
+class DataKeys(Protocol):
+    """What opens a sealed value: a store, or a reader that keeps the keys it read."""
+
+    async def existing_data_key(self, period: str) -> bytes | None: ...
+
+
+async def open_body(st: DataKeys, record: StoredRecord) -> dict[str, Any]:
     """The record's JSON with each sealed value opened; DataKeyDestroyed for a month
     whose key no longer exists. A pending record (seq 0) is returned as it is."""
     parsed = json.loads(record.body)
@@ -1620,7 +1626,11 @@ def verify_history(history: KeyHistory) -> Verification:
 
 
 async def verify_range(
-    st: JournalStore, *, first: int = 1, last: int | None = None
+    st: JournalStore,
+    *,
+    first: int = 1,
+    last: int | None = None,
+    on_page: Callable[[Sequence[StoredRecord]], None] | None = None,
 ) -> Verification:
     """The key history whole, then whether the store shows a record of the range written
     over or removed (`overwritten`), then records first..last in pages of VERIFY_PAGE, with
@@ -1628,7 +1638,8 @@ async def verify_range(
     its hash only, by the same read, so the range is placed from the object the store
     checked. An empty journal verifies only while the store shows no fault and holds no
     genesis: a delete marker over the bucket's first object hides every record. Stops at
-    the first fault."""
+    the first fault. `on_page` is given each page once it verified, so a reader keeps what
+    it needs of the range without holding all of it."""
     head = await st.head()
     if head is None:
         if (fault := await st.overwritten(first)) is not None:
@@ -1657,11 +1668,15 @@ async def verify_range(
             result = verify(page, history, prev=prev)
             if not result.ok:
                 return replace(result, first=first, last=until)
+            if on_page is not None:
+                on_page(page)
             prev, page = page[-1], []
         reached = record.seq
     result = verify(page, history, prev=prev)
     if not result.ok:
         return replace(result, first=first, last=until)
+    if on_page is not None and page:
+        on_page(page)
     if reached < until:  # the store ends before its head: a record is missing
         return Verification(False, first, until, reached + 1, "", "gap")
     return Verification(True, first, until)

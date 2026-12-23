@@ -89,10 +89,31 @@ build that does not know it, reads 2.
 
 - `code.repo.add_branch` stores the call's `inherits_trunk_access`, true unless the call
   says otherwise. False closes the new branch to the trunk's readers from creation. True
-  stores 2, decided by the rule below against the trunk, on a repository with no trunk
-  yet, and for a branch added from one registered before its trunk (`newer_trunk`): the
-  trunk's readers never read that source, so they read its copy only where the rule
-  opens it, never on a restricted repository.
+  stores 2, decided by the rule below against the trunk, in five cases
+  (`_branch_inheritance`): on a repository with no trunk yet, or whose trunk was removed
+  since this process listed it; for a branch added from another entry on `master` or
+  `main` than the trunk, which is no branch of it and keeps its own readers whatever
+  value it stores; for a branch added from one registered before its trunk
+  (`newer_trunk`); for a branch added from another branch whose own value is not 1 (0, 2,
+  or an operator entry that sets none); and for a branch registered set apart from its
+  trunk, classified otherwise or under a stricter join rule. The trunk's
+  readers then read the branch only where the rule opens it, never on a restricted
+  repository. A branch stored 1 takes the trunk's readers whenever it is classified as
+  the trunk is under a join rule no stricter, so 1 is stored only where the trunk's
+  readers already read the entry the branch is added from. The add compares the access it
+  registers with the trunk's access as it stands by the trunk's two rows (`_standing`),
+  read in order at the add. The access it registers is the entry's by its two rows, read
+  under the entry's account claim, and restricted where the classification snapshot says
+  so. A name taken back restricted registers the restriction it held, and a true decided
+  for another access than that is stored 2 too. The add holds the account claim of the
+  entry it is added from, not the trunk's, unless that entry is the trunk: a change of
+  the trunk's access that lands after the add read the trunk's rows is not in the
+  comparison. A narrowing writes the trunk's branches before the trunk and is refused
+  where a branch it did not list is registered, so sent again it narrows the new branch.
+  A widening that lands in between leaves the new branch stored 1 under the access it was
+  registered with; where that access is then narrower than its trunk's, it is set apart,
+  and takes the trunk's readers once its own access is changed to the trunk's, as the
+  entry it was added from does.
 - `code.repo.add` stores 2.
 - An operator entry takes its `inherits_trunk_access` key. An entry without the key takes
   the rule below at each read. A maintainer's access row whose value is decided wins over
@@ -130,12 +151,19 @@ no restriction of the trunk reads the branch undecided beside it. A stop of the
 refresher waits for a write in flight until it ends or the claims' time does. A decision
 cut off at its write is left for a later pass, which reads the row.
 
+A write that outlasts the bound of its change is not cut: it runs to its end within the
+claims. The decision then answers as a change cut off at a write, whose outcome the pass
+does not learn. Where the write landed, the value is in force and the journal records it
+as it records any decision, but the pass counts no decision and writes no audit event
+for it. The next pass reads the row decided and writes nothing.
+
 Each decision goes through the governance journal (`governed_write`), as the writer
-`process:code_inheritance`. A 0 is a restrictive record written before the change, and a 1
-is a widening record written after it, only when the write changed a row. In ClickHouse the
-write is an `INSERT … SELECT` of the undecided row, which the decider reads back by its
-version. Each decision also writes the audit event `code.repo.inheritance_decided`, with
-the same actor.
+`process:code_inheritance`, where a journal store is configured. A 0 is a restrictive
+record written before the change, and a 1 is a widening record written after it, only
+when the write changed a row. In ClickHouse the write is an `INSERT … SELECT` of the
+undecided row, which the decider reads back by its version. Each decision whose write
+answered within the bound of its change also writes the audit event
+`code.repo.inheritance_decided`, with the same actor.
 
 ## The fleet gate
 
@@ -210,10 +238,23 @@ its trunk's readers.
   written. A trunk or branch with more than 10,000 live grants is refused
   (`preview_too_large`), since the preview could not count them in one request.
 
+Each write of the value reads the branch's two rows under the branch's account claim and
+stores the registry row no wider than either holds: restricted where either row says so,
+under the stricter of the two rows' join rules, and never `open` where restricted
+(`_kept_join`). The call answers the access the branch stands with (`_standing`):
+restricted where either row says so, under the directory row's join rule. The registry
+row is the newer of the two rows after the write, and the registrar brings a directory
+row to a registry row newer than it. Where the directory row alone restricts the branch,
+or alone holds a stricter join rule, as a narrowing leaves one when it stops between the
+two rows, the registry row written holds that restriction and that rule, and the
+registrar leaves the directory row as it is. Where the registry row alone holds the
+stricter join rule, it keeps it.
+
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record
-written after it. The audit row of each call names whether it turned inheritance off
-and the preview's count.
+written after it. A write that also changes the registry row's classification or join
+rule records that change of the row too, by the journal's rule for each field. The audit
+row of each call names whether it turned inheritance off and the preview's count.
 
 `code.repos` sets `may_turn_on_inheritance` on a restricted branch that is off only by its
 value, for a caller who may turn it on, so the page can tell a switch a grant would unlock
@@ -298,11 +339,26 @@ leaves out and decides the order. Each write checks it again under its claims
   every branch of the trunk again under the trunk's claims, in order
   (`_require_branches_narrowed`), and where one does, the call answers 503 `GRANT_BUSY`
   before it writes the trunk. Every write that opens a branch, changes its join rule or
-  has it take its trunk's readers holds the trunk's account claim, except
-  `namespace.register`, which writes a repository's directory row, its join rule
-  included, under that namespace's account claim alone. So one that landed since the
-  call tried the branch is in that read, and none but a `namespace.register` lands
-  between the read and the trunk's write. Sent again, the call narrows that branch.
+  has it take its trunk's readers holds the trunk's account claim, with two exceptions
+  that hold the branch's account claim alone. `namespace.register` writes a repository's
+  directory row, its join rule included. The registrar
+  (`ensure_registered` in `server/code/app/index/registry.py`), once in each process for
+  each entry, brings a directory row to a registry row newer than it: it sets a standard
+  row's join rule to open where that registry row says open, and widens an operator
+  entry's restricted row where that registry row is standard. With no registry row it
+  sets a standard row open where the operator's entry is public. So a write that landed
+  since the call tried the branch is in that read, and none but those two lands between
+  the read and the trunk's write. Sent again, the call narrows that branch.
+- The registrar follows no registry row to undo a write of a narrowing. The call writes
+  each directory row before its registry row. Where it stops between the two, the
+  registry row is older than the directory row, which the registrar does not follow.
+  Where both land, the registry row holds the narrowed access. A later change of the
+  value writes the registry row no wider than either row holds, and the
+  refresher's decision writes only the undecided row of a branch added from the page,
+  which the call does not reach. One row is set back: where a tightening stops between
+  the two rows of an operator's public entry that has no registry row yet, the entry's
+  configuration still stands, and the registrar sets that branch's directory row open
+  again.
 
 The writes run one target at a time, in the order that never leaves a branch wider than
 its trunk. Each holds the trunk's account claim, and a branch's write holds the branch's

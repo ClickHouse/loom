@@ -57,6 +57,7 @@ from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
     BatchRetry,
     IdentityDupes,
+    Keeper,
     StepOutcome,
     _bulk_build_rows,
     _bulk_embed_rows,
@@ -295,13 +296,12 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
 async def _bulk_identity_dupes(
     ch: Any, input: MemoryBulkSetInput, statuses: Sequence[str] = LIVE_STATUSES
 ) -> IdentityDupes:
-    """Phase 2: (content hash, scope key) -> (keeper key, keeper memory_id) of the keys
-    under this identity (any session, any key) whose current version has one of
-    `statuses` (live by default) and holds an entry's exact bytes; a row judged alone (a
-    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper
-    holds the bytes under its own scope key (`fact_scope.scope_key`), which an entry must
-    share. Empty when the scope is not `identity` or the read failed, which is noted
-    (`memory: identity_dedup_unchecked`)."""
+    """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
+    any key) whose current version has one of `statuses` (live by default) and holds an
+    entry's exact bytes; a row judged alone (a definition, requirement, hypothesis or
+    experiment) is never a keeper, and a keeper holds the bytes under its own scope key
+    (`fact_scope.scope_key`), which an entry must share. Empty when the scope is not
+    `identity` or the read failed, which is noted (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -397,9 +397,8 @@ async def _bulk_identity_dupes(
                 if judged_alone(_r):
                     continue  # its key is its identity: no other entry folds into it
                 scope = fact_scope.scope_key(_r["head_tags"], str(_r["session_id"]))
-                identity_dupes.setdefault(
-                    (hash_text(_r["head_sha"]), scope),
-                    (str(_r["memory_key"]), str(_r["memory_id"])),
+                identity_dupes.setdefault((hash_text(_r["head_sha"]), scope), []).append(
+                    Keeper(str(_r["memory_key"]), str(_r["memory_id"]), tuple(_r["head_tags"]))
                 )
         except Exception as e:  # noqa: BLE001 — a dedup read never blocks an ingest
             log.warning("bulk_set identity-dedup lookup failed (non-fatal): %s", error_summary(e))
@@ -2165,6 +2164,8 @@ async def _bulk_conflict_verdicts(
                         getattr(entry, "valid_at", None), getattr(entry, "valid_to", None)
                     ),
                     write_scope=fact_scope.scope_key(tags, input.session_id),
+                    write_tags=tags,
+                    undecided=memory_stage.row_stage(memory_rows[idx]) == "undecided",
                 )
             except customer.HOLDS:
                 raise  # held, as the batch's own embeds would be: the write answers it

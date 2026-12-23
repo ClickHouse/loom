@@ -11,7 +11,12 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import HEAD_MOVED, NO_GIT_MIRROR, note_may_change
+from server.code.app.index.pr_overlay import (
+    HEAD_MOVED,
+    NO_GIT_MIRROR,
+    brief_note,
+    note_may_change,
+)
 from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
@@ -273,7 +278,7 @@ def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, 
     out: dict[str, Any] = {}
     if not inp.open or impact is None:
         return out
-    note = str(impact.get("overlay_note") or "")
+    note = brief_note(str(impact.get("overlay_note") or ""))
     head = str(impact.get("overlay_head_sha") or "")
     if impact.get("overlay"):
         out["overlay_added"] = int(impact.get("overlay_added") or 0)

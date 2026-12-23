@@ -5,7 +5,7 @@ from __future__ import annotations
 import gc
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
@@ -81,6 +81,31 @@ def configure_repositories(monkeypatch: Any, *entries: RepoConfig) -> None:
     closed = {e.org: frozenset() for e in entries}
     monkeypatch.setattr(namespace_classification, "_closed", closed)
     monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
+
+
+class UnindexedFiles:
+    """The reads a pull request's overlay makes of its changed files' index rows, for a fake
+    repository whose index holds none of those files."""
+
+    async def live_edges_for_paths(
+        self, org: str, ns: str, paths: list[str], tier: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        return {p: [] for p in paths}
+
+    async def live_symbols_for_paths(
+        self, org: str, ns: str, paths: list[str], tier: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        return {p: [] for p in paths}
+
+    async def live_call_misses_for_names(
+        self, org: str, ns: str, names: list[str], **kw: Any
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def ids_defined_outside(
+        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+    ) -> set[str]:
+        return set()
 
 
 def _linear_failure_context() -> dict[str, Any]:

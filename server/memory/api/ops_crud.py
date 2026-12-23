@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
+from server.memory.api.models_clean_up import MemoryCleanUpInput, MemoryCleanUpOutput
 from server.memory.api.models_crud import (
     MemoryAmendInput,
     MemoryAmendOutput,
@@ -53,6 +54,7 @@ from server.memory.app.apply_ops import (
     handle_memory_sweep_expired,
 )
 from server.memory.app.auto_resolution import handle_memory_auto_retirements
+from server.memory.app.clean_up import handle_memory_clean_up
 from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import (
     handle_memory_clear,
@@ -338,6 +340,18 @@ memory_auto_retirements = Operation(
     input_model=MemoryAutoRetirementsInput,
     output_model=MemoryAutoRetirementsOutput,
     handler=handle_memory_auto_retirements,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+
+memory_clean_up = Operation(
+    name="memory.clean_up",
+    maturity="experimental",
+    input_model=MemoryCleanUpInput,
+    output_model=MemoryCleanUpOutput,
+    handler=handle_memory_clean_up,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

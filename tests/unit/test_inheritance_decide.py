@@ -98,6 +98,8 @@ class _World:
         monkeypatch.setattr(nc, "restricted_set", self._restricted_set)
         monkeypatch.setattr(inheritance_decide, "namespace_row", self._directory_row)
         monkeypatch.setattr(inheritance_decide, "CodeRepo", lambda _ch=None: self.store)
+        # The trunk's registry row is read through `repo_registry.live_row`, off this store.
+        monkeypatch.setattr("server.code.store.index.CodeRepo", lambda _ch=None: self.store)
         monkeypatch.setattr(inheritance_decide.leases, "cluster_lease", self._lease)
         monkeypatch.setattr(inheritance_decide, "accounts_change", self._claim)
         monkeypatch.setattr(inheritance_decide.audit, "emit", self._emit)
@@ -486,7 +488,7 @@ def journal(monkeypatch: pytest.MonkeyPatch) -> _Journal:
     monkeypatch.setattr(governance_journal, "record", found.record)
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
     monkeypatch.setattr(governance_journal, "_held", HELD)
-    monkeypatch.setattr(governance_journal, "_stored", _stored)
+    monkeypatch.setattr(governance_journal, "stored_rows", _stored)
     return found
 
 

@@ -23401,7 +23401,7 @@
     "memory": {
      "prog": "loom memory",
      "usage": null,
-     "description": "`loom memory`: write, read and search one namespace's memories, change many at once from\na preview file, make a scoped memory apply everywhere, read and settle user corrections,\nread a namespace's memory health, copy a memory into another namespace, and print what a\nmemory rests on.\n\n  loom memory set deploy-window \"Fridays after 16:00\" tags=ops\n  loom memory get deploy-window\n  loom memory search \"deploy window\" top_k:=5\n\n`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and\n`memory.search`: the same `name=value` fields and options, the namespace `--namespace`\nnames or else the token's default as the server names it, and the operation's answer as\nJSON (`loom memory search --help` prints the operation's reference). A first word with\nno `=` is the key (`set`: the key, then the value) or the query; a value or query that\nholds `=` is sent as `value=...` or `query=...`.\n\n`loom memory apply` previews one change over a set of memories, saves the rows that\nwould change as a plan file, and applies exactly that file\n(`loom memory apply --help`).\n\n`loom memory consolidate` previews the merges of one agent's near-duplicate memories\nto a file, and merges the clusters named by their hash\n(`loom memory consolidate --help`).\n\n`loom memory apply-everywhere` makes a memory kept for one session, branch or person\napply everywhere, or undoes that (`loom memory apply-everywhere --help`).\n\n`loom memory user-corrections` lists the turns where you corrected a coding agent,\ndismisses one, and has a declined offer made again (`loom memory user-corrections --help`).\n\n`loom memory health`, `consolidations` and `extractions` print a namespace's health\nreport or its out-of-date memories, its consolidation runs and its deferred extraction\nbatches (`loom memory health --help`).\n\n`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).\n\n`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per\nedge (`loom memory chain --help`).\n\nWhat the server did not apply or could not read is printed on standard error after the\noutput; with `--json`, only when standard output does not hold the answer, which carries\nboth.\n",
+     "description": "`loom memory`: write, read and search one namespace's memories, change many at once from\na preview file, make a scoped memory apply everywhere, read and settle user corrections,\nread a namespace's memory health, list the memories to consider removing, copy a memory\ninto another namespace, and print what a memory rests on.\n\n  loom memory set deploy-window \"Fridays after 16:00\" tags=ops\n  loom memory get deploy-window\n  loom memory search \"deploy window\" top_k:=5\n\n`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and\n`memory.search`: the same `name=value` fields and options, the namespace `--namespace`\nnames or else the token's default as the server names it, and the operation's answer as\nJSON (`loom memory search --help` prints the operation's reference). A first word with\nno `=` is the key (`set`: the key, then the value) or the query; a value or query that\nholds `=` is sent as `value=...` or `query=...`.\n\n`loom memory apply` previews one change over a set of memories, saves the rows that\nwould change as a plan file, and applies exactly that file\n(`loom memory apply --help`).\n\n`loom memory consolidate` previews the merges of one agent's near-duplicate memories\nto a file, and merges the clusters named by their hash\n(`loom memory consolidate --help`).\n\n`loom memory apply-everywhere` makes a memory kept for one session, branch or person\napply everywhere, or undoes that (`loom memory apply-everywhere --help`).\n\n`loom memory user-corrections` lists the turns where you corrected a coding agent,\ndismisses one, and has a declined offer made again (`loom memory user-corrections --help`).\n\n`loom memory health`, `consolidations` and `extractions` print a namespace's health\nreport or its out-of-date memories, its consolidation runs and its deferred extraction\nbatches (`loom memory health --help`).\n\n`loom memory prune` lists the memories that misled agents, that no agent used and that\nwere not served, and expires one group of them or lowers its confidence\n(`loom memory prune --help`).\n\n`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).\n\n`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per\nedge (`loom memory chain --help`).\n\nWhat the server did not apply or could not read is printed on standard error after the\noutput; with `--json`, only when standard output does not hold the answer, which carries\nboth.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -25195,6 +25195,177 @@
           }
          ]
         },
+        "prune": {
+         "prog": "loom memory prune",
+         "usage": null,
+         "description": "`loom memory prune`: list the memories of a namespace to consider removing and why, then\nexpire one group of them or lower its confidence.\n\n  loom memory prune --namespace team\n  loom memory prune --namespace team --group misleading\n  loom memory prune --namespace team --group misleading --apply\n  loom memory prune --namespace team --group unused --demote --apply\n\nIt lists three groups, each with up to 50 memories, their keys and why each is listed:\n\n  misleading   reported as misleading at least twice, and more often than used\n  unused       served on 10 or more of the last 90 days to agents that report what they\n               use, and never used\n  not_served   written more than 90 days ago and not served for 90 days\n\nPinned, locked, verified and highly sensitive memories are never listed, and one with file\nrules only under `misleading`. The server makes the report once every 10 minutes.\n\nNothing is changed without `--apply`, which takes one `--group`: it prints up to 50 memories\nof the group and changes exactly those, each only while it is still at the version printed.\nThey expire, and each can be restored for 14 days. With `--demote` their confidence is\nhalved instead: a search ranks them lower, and they stay listed. A namespace that removes\nmemories by age takes `--demote` only.\n\n`--namespace` left out reads the token's default. `--json` prints the answer of\n`memory.clean_up` for each group and, with `--apply`, those of `memory.apply`.\n\nExit status: 0 when the groups were listed or memories were changed; 1 when a group could\nnot be read, when none of its memories could be changed, or when the server refused; 2 on\nbad arguments.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "group",
+            "demote",
+            "apply",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace to read (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--group"
+           ],
+           "dest": "group",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this group",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--demote"
+           ],
+           "dest": "demote",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "halve the confidence instead of expiring",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "apply",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "change the memories printed (default: change nothing)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operations' answers",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
         "copy": {
          "prog": "loom memory copy",
          "usage": null,
@@ -26021,6 +26192,7 @@
         "health": "loom memory health",
         "consolidations": "loom memory consolidations",
         "extractions": "loom memory extractions",
+        "prune": "loom memory prune",
         "copy": "loom memory copy",
         "apply": "loom memory apply"
        },
@@ -26074,6 +26246,11 @@
          "dest": "extractions",
          "help": "list a namespace's deferred extraction batches, newest first",
          "metavar": "extractions"
+        },
+        {
+         "dest": "prune",
+         "help": "list the memories to consider removing and why; with --apply, expire one group or lower its confidence",
+         "metavar": "prune"
         },
         {
          "dest": "copy",
@@ -69428,6 +69605,8 @@
         "help",
         "restored",
         "point",
+        "report",
+        "journal_read_only",
         "allow_live",
         "json",
         "dry_run",
@@ -69477,7 +69656,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "the store restored from a backup; the other store's records are run again in it. both is refused: later erasures and redactions are in neither backup",
+       "help": "the store restored from a backup; the other store's records and the governance journal are run again in it. both is refused: reconcile each store in turn",
        "metavar": null
       },
       {
@@ -69485,14 +69664,44 @@
         "--point"
        ],
        "dest": "point",
-       "action": "_StoreAction",
+       "action": "_AppendAction",
        "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "the restored backup's time (ISO 8601, UTC when no offset), from the backup's own metadata",
+       "help": "the restored backup's time (ISO 8601, UTC when no offset): one bare time, or GROUP=TIME for each table group (governance, memory, content) as loom backup restore prints them; a group not named takes the earliest named time",
+       "metavar": "[GROUP=]TIME"
+      },
+      {
+       "option_strings": [
+        "--report"
+       ],
+       "dest": "report",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "write the restore report to FILE as JSON and to FILE.txt as text, owner-only; refused when either exists. Without it the text prints at the end",
+       "metavar": "FILE"
+      },
+      {
+       "option_strings": [
+        "--journal-read-only"
+       ],
+       "dest": "journal_read_only",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "read the governance journal and append nothing to it, as a restore drill does: the outbox rows it lacks are made again from the rows alone",
        "metavar": null
       },
       {
@@ -69507,7 +69716,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored clickhouse, whose bulk republication no erasure waits on, and on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes. With --restored postgres the emptied lease rows let a second process run the workers beside the holder until its next renewal",
+       "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored clickhouse, whose bulk republication no erasure waits on, and on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes, and with a bucket governance journal store, whose live drainer appends while the replay reads. With --restored postgres the emptied lease rows let a second process run the workers beside the holder until its next renewal",
        "metavar": null
       },
       {
@@ -69537,7 +69746,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "run the erasures and redactions again, ask every document vector index to be built again and publish (default: dry run)",
+       "help": "make again the journal's restrictive changes and the other store's erasures and redactions, ask every document vector index to be built again, and publish (default: dry run)",
        "metavar": null
       },
       {
@@ -75584,6 +75793,235 @@
       }
      ]
     },
+    "evaluate": {
+     "prog": "loom evaluate",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "WHAT",
+       "subcommands": {
+        "memory": {
+         "prog": "loom evaluate memory",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.evaluate:_cmd_evaluate_memory",
+          "namespace": null
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "server_url",
+            "token",
+            "profile",
+            "org",
+            "part_two",
+            "keep",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server-url",
+            "--server"
+           ],
+           "dest": "server_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--token"
+           ],
+           "dest": "token",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Org (default: the token's, else dev)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--part-two"
+           ],
+           "dest": "part_two",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Then change code a memory names and wait until the memory says so, usually 5 to 8 minutes. Runs in the server's container",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--keep"
+           ],
+           "dest": "keep",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Leave the namespaces, and print their names",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "One JSON object on standard output",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "memory": "loom evaluate memory"
+       },
+       "choices_help": [
+        {
+         "dest": "memory",
+         "help": "Team memory: two agents share, change and protect one decision, in a throwaway namespace removed at the end. Needs no model key. Exit 1 when a step failed, 2 when the run could not start.",
+         "metavar": "memory"
+        }
+       ]
+      }
+     ]
+    },
     "init": {
      "prog": "loom init",
      "usage": null,
@@ -76778,6 +77216,7 @@
     "version": "loom version",
     "install": "loom install",
     "demo": "loom demo",
+    "evaluate": "loom evaluate",
     "init": "loom init",
     "ingest-transcript": "loom ingest-transcript",
     "memory-search": "loom memory-search",
@@ -76896,7 +77335,7 @@
     },
     {
      "dest": "memory",
-     "help": "Write, read and search memories (`loom memory set|get|search`, as `loom call memory.set|get|search`); preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere; list, dismiss and undecline user corrections; write a live copy of a memory into another namespace now (`loom memory --help`).",
+     "help": "Write, read and search memories (`loom memory set|get|search`, as `loom call memory.set|get|search`); preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere; list, dismiss and undecline user corrections; list the memories to consider removing, and expire them or lower their confidence; write a live copy of a memory into another namespace now (`loom memory --help`).",
      "metavar": "memory"
     },
     {
@@ -77251,7 +77690,7 @@
     },
     {
      "dest": "reconcile",
-     "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
+     "help": "After a restore, make again in the restored store the restrictive changes the governance journal holds past each table group's point, listing those it cannot, and the erasures and redactions the other store records, and (after a ClickHouse restore under the Postgres authority) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
     },
     {
@@ -77368,6 +77807,11 @@
      "dest": "demo",
      "help": "The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. On the stock fake-LLM stack it prints the top knowledge.search hits and says what a real answer needs.",
      "metavar": "demo"
+    },
+    {
+     "dest": "evaluate",
+     "help": "Run a walkthrough against a Loom server and check each step's claim.",
+     "metavar": "evaluate"
     },
     {
      "dest": "init",

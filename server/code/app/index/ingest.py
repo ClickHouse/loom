@@ -239,7 +239,7 @@ async def ingest_file(
     embed_excluded = not is_reference and rules.embed_excluded(path)
     # A SQL test has statement symbols and statement → object edges, but no call guards
     # to derive.
-    is_sql = pf.lang == SQL_LANG and _statement_records_on()
+    is_sql = _is_sql_test(pf)
     run_chunk = scope is None or "chunk" in scope
     run_symbol = (scope is None or "symbol" in scope) and not is_reference
     run_edge = (scope is None or "edge" in scope) and not is_reference
@@ -320,7 +320,7 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql, parsed=parse_ok
+            repo, org, ns, pf, path, source, commit_sha, facets, contracts, parsed=parse_ok
         )
 
     # ---- file row ----------------------------------------------------------
@@ -655,17 +655,22 @@ async def _chunk_stage(
 _STAGES: tuple[str, ...] = STAGES
 
 
+def _is_sql_test(pf: ParsedFile) -> bool:
+    """Whether the file is a SQL test, read as statement records."""
+    return pf.lang == SQL_LANG and _statement_records_on()
+
+
 async def _facet_stage(
     repo: CodeRepo,
     org: str,
     ns: str,
     pf: ParsedFile,
     path: str,
+    source: bytes,
     commit_sha: str,
     facets: list[Facet],
     contracts: list[Facet],
     *,
-    is_sql: bool,
     parsed: bool,
 ) -> bool:
     """Key-diff the file's test facets, contract facts and registration facts; whether a
@@ -677,7 +682,7 @@ async def _facet_stage(
     key-diffed, so a call the file no longer makes is tombstoned. So are registration
     facts, which are read from the file only when its parse worked (`parsed`)."""
     wrote = False
-    if _facets_ride_symbols(pf, path, is_sql, facets):
+    if _facets_ride_symbols(pf, path, _is_sql_test(pf), facets):
         wrote = await _reconcile_facets(
             repo, org, ns, path, facets, commit_sha, table="code_test_facets"
         )
@@ -686,8 +691,7 @@ async def _facet_stage(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
         )
     if settings.code_registration_facts and pf.lang in FACT_LANGS:
-        blob = blob_sha(pf.source)
-        await _reconcile_registrations(repo, org, ns, pf, path, blob, commit_sha, parsed=parsed)
+        await _reconcile_registrations(repo, org, ns, pf, path, source, commit_sha, parsed=parsed)
     return wrote
 
 

@@ -45,6 +45,7 @@ from server.code.app.symbol.coverage import (
     _expanded_stale,
     _has_ctor_seed,
     _marked_stale,
+    _replaced,
     _scip_coverage,
     _scip_stale,
 )
@@ -54,11 +55,12 @@ from server.code.app.symbol.dispatch import (
     _fold_members,
     _widen_dispatch,
 )
-from server.code.app.symbol.edges import _pr_overlay, _walk_edges
+from server.code.app.symbol.edges import _pr_overlay, _walk_edges, _with_overlay_seeds
 from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import Envelope
 from server.code.domain.index.epistemic import envelope as _envelope
+from server.code.domain.index.overlay_merge import OVERLAY_TIER
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN, UNMOVED_APPLY
 from server.settings import settings
@@ -73,6 +75,7 @@ async def handle_code_callers(
     return await _graph_hop(input, direction="callers", check_unsearched=check_unsearched)
 
 
+@reads_post_image
 async def handle_code_callees(input: CodeCallersInput) -> CodeCallersOutput:
     return await _graph_hop(input, direction="callees")
 
@@ -171,6 +174,7 @@ async def _hop(
             direction=direction,
             max_nodes=input.max_nodes,
             virtual=bool(walk.via_for),
+            overlay=overlay,
             min_confidence=min_conf,
         )
         if widen
@@ -251,15 +255,22 @@ def ambiguous_seeds(seeds: list[dict[str, Any]]) -> list[str]:
     walk every one of them, and run dispatch resolution for each, for an answer nobody
     asked for. Rows bound through a registration are the methods of the one class a SQL
     name implements, not an ambiguity to refuse."""
-    distinct = _distinct_names(seeds)
     one_class = resolved_by_of(seeds) == "registration"
-    if len(distinct) > settings.code_callers_max_distinct_seeds and not one_class:
-        return distinct
+    if _counted_names(seeds) > settings.code_callers_max_distinct_seeds and not one_class:
+        return _distinct_names(seeds)
     return []
 
 
 def _distinct_names(seeds: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(str(r["qualified_name"]) for r in seeds))
+
+
+def _counted_names(seeds: list[dict[str, Any]]) -> int:
+    """How many distinct names the limits of a walk count: the index's or the PR's, whichever
+    are more. A definition the PR moves is a seed under its name in each, and counts once."""
+    of_pr = [r for r in seeds if r.get("tier") == OVERLAY_TIER]
+    indexed = [r for r in seeds if r.get("tier") != OVERLAY_TIER]
+    return max(len(_distinct_names(indexed)), len(_distinct_names(of_pr)))
 
 
 async def graph_walk(
@@ -275,7 +286,7 @@ async def graph_walk(
     """The bounded walk from `seeds` (`graph_seeds`, not refused by `ambiguous_seeds`):
     base dispatch and the member fold for callers, the dispatch widening on request, the
     hop walk, then the floor reads and the envelope they give the answer."""
-    few = len(_distinct_names(seeds)) <= 3
+    few = _counted_names(seeds) <= 3
     seed_ids = _seed_ids_of(seeds)
 
     # An override has (almost) no direct callers: call sites bind to the base
@@ -292,7 +303,9 @@ async def graph_walk(
     # Their callers join the walk, each edge tagged `via: member`.
     via_member: dict[str, str] = {}
     if direction == "callers" and few:
-        via_member, seed_ids, note = await _fold_members(repo, org, ns, seeds, seed_ids, note)
+        via_member, seed_ids, note = await _fold_members(
+            repo, org, ns, seeds, seed_ids, note, overlay=overlay
+        )
 
     # On request the walk widens across dispatch: a base seed's overrides join the seeds,
     # and every edge reached through a dispatch seed carries `via_override`.
@@ -309,7 +322,7 @@ async def graph_walk(
             note=note,
         )
 
-    edges_out, truncated, hops, by_hop_counts, expanded = await _walk_edges(
+    edges_out, truncated, hops, by_hop_counts, expanded, _ = await _walk_edges(
         repo,
         org,
         ns,
@@ -335,6 +348,7 @@ async def graph_walk(
         direction,
         dispatch_rows,
         dispatch_attempted,
+        overlay,
     )
     # A constructor with no edge at all: until the tier that answers for it carries
     # constructor calls through factories, the empty answer is a lower bound with a named
@@ -348,7 +362,7 @@ async def graph_walk(
         unresolved=unresolved_n,
         ambiguous=ambiguous_n,
         seed_paths=seed_paths,
-        scip_paths=scip_paths,
+        scip_paths=scip_paths - _replaced(overlay),
         dispatch_missing=dispatch_missing,
         ctor_edges_absent=ctor_absent,
         scip_stale=bool(stale_paths),
@@ -455,6 +469,7 @@ async def _spanned_candidates(
     direction: str,
     max_nodes: int,
     virtual: bool,
+    overlay: Any,
     min_confidence: float,
 ) -> Any:
     """The candidate-sites block of a widened walk, under its own span."""
@@ -468,6 +483,7 @@ async def _spanned_candidates(
             direction=direction,
             max_nodes=max_nodes,
             virtual=virtual,
+            overlay=overlay,
             min_confidence=min_confidence,
         )
         span_attrs(sp, results=block.returned)
@@ -490,6 +506,7 @@ async def _floor_reads(
     direction: str,
     dispatch_rows: Any,
     dispatch_attempted: Any,
+    overlay: Any,
 ) -> tuple[tuple[int, int], set[str], bool, Any]:
     """((unresolved, ambiguous), scip-covered seed paths, dispatch seeds missing, stale
     paths), gathered so a cancelled call takes every read down. The declined count is the
@@ -505,7 +522,7 @@ async def _floor_reads(
     expanded_stale: set[str] = set()
     if direction == "callers":
         declined, scip_paths, dispatch_missing, stale_paths, marked = await asyncio.gather(
-            _declined_safe(repo, org, ns, seeds),
+            _declined_safe(repo, org, ns, seeds, overlay),
             coverage,
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=dispatch_attempted),
             stale,
@@ -513,7 +530,7 @@ async def _floor_reads(
         )
     else:
         declined, scip_paths, stale_paths, expanded_stale = await asyncio.gather(
-            _declined_outgoing_safe(repo, org, ns, seeds),
+            _declined_outgoing_safe(repo, org, ns, seeds, overlay),
             coverage,
             stale,
             _expanded_stale(repo, org, ns, expanded),
@@ -546,8 +563,8 @@ async def graph_seeds(
     direction: str,
 ) -> tuple[list[dict[str, Any]], Any]:
     """(seeds, overlay). With `pr_number` an open PR's post-image is merged over the
-    index: a seed the PR adds resolves here (tier `overlay`), and its call sites inside
-    the PR are edges."""
+    index: a seed the PR adds or moves resolves here (tier `overlay`), and its call sites
+    inside the PR are edges."""
     overlay: Any = None
     if input.pr_number:
         with code_span(f"{direction}.overlay", seeds=input.pr_number) as sp:
@@ -555,8 +572,7 @@ async def graph_seeds(
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
     with code_span(f"{direction}.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
-        if not seeds and overlay is not None and overlay.ok and input.name:
-            seeds = [s.row() for s in overlay.symbols_named(input.name)]
+        seeds = _with_overlay_seeds(seeds, overlay, input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     return seeds, overlay
 
@@ -571,6 +587,7 @@ async def _candidate_block(
     direction: str,
     max_nodes: int,
     virtual: bool,
+    overlay: Any,
     min_confidence: float,
 ) -> Any:
     if direction == "callers":
@@ -582,10 +599,17 @@ async def _candidate_block(
             edges,
             max_nodes=max_nodes,
             virtual=virtual,
+            overlay=overlay,
             min_confidence=min_confidence,
         )
     return await callee_candidates(
-        repo, org, ns, seeds, max_nodes=max_nodes, min_confidence=min_confidence
+        repo,
+        org,
+        ns,
+        seeds,
+        max_nodes=max_nodes,
+        overlay=overlay,
+        min_confidence=min_confidence,
     )
 
 

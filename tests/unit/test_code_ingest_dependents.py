@@ -1008,6 +1008,12 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
         async def flush(self) -> None:
             return None
 
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
     async def nothing(*a: Any, **k: Any) -> None:
         return None
 
@@ -1762,6 +1768,12 @@ async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -
             return None
 
         async def flush(self) -> None:
+            return None
+
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
             return None
 
     from server.code.app.index import round_reads

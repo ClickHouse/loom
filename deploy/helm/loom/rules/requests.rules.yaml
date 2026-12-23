@@ -118,6 +118,23 @@ groups:
           summary: "Namespace degradation ({{ $labels.reason }}) affects {{ $value }} namespaces"
           description: "The last 15 minutes show over 10% server faults or over 10% slow successes. Find the affected namespaces in the request ledger."
           runbook_url: __RUNBOOK_URL__#loomnamespacesdegraded
+      - alert: LoomOrganizationsDegraded
+        expr: |
+          max by (reason) (
+            loom_sli_degraded_orgs{job="__JOB__"}
+            and ignoring(reason) (
+              (loom_sli_namespace_check_time_seconds{job="__JOB__"} > time() - 900)
+              == scalar(max(loom_sli_namespace_check_time_seconds{job="__JOB__"}))
+            )
+          ) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Organization degradation ({{ $labels.reason }}) affects {{ $value }} organizations"
+          description: "Across namespaces in the last 15 minutes, over 10% of requests failed on the server or over 10% of successes exceeded budget. Check the private operator dashboard."
+          runbook_url: __RUNBOOK_URL__#loomorganizationsdegraded
       - alert: LoomNamespaceCheckStale
         expr: |
           (time() - max(loom_sli_namespace_check_time_seconds{job="__JOB__"}) >= 900

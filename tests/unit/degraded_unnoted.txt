@@ -30,6 +30,7 @@ server/code/app/common.py::answer_args::1                                       
 server/code/app/common.py::as_of_columns::1                                            telemetry
 server/code/app/common.py::bounded_args_json::1                                        telemetry
 server/code/app/common.py::record_code_ask_cache::1                                    telemetry
+server/code/app/common.py::record_code_connection::1                                   telemetry
 server/code/app/common.py::record_code_outcome::1                                      telemetry
 server/code/app/common.py::record_code_shunt::1                                        telemetry
 server/code/app/common.py::record_hook_events::1                                       telemetry
@@ -135,6 +136,8 @@ server/code/app/search_memo.py::_ranking_fingerprint::1                         
 server/code/app/search_memo.py::enabled::1                                             settings
 server/code/app/search_memo.py::get::1                                                 cache_fallback
 server/code/app/search_memo.py::put._bg::1                                             write
+server/code/app/source.py::_look_up::1                                                 fail_closed  # the caller's readable repositories, unread: the call takes no default, as for a caller that reads none, and note_answered_unverified makes the request the server's
+server/code/app/source.py::code_names_rate_limit::1                                    fail_closed  # a limiter that fails leaves the names unread, as a spent budget does; limiter_errors.note logs and lists the failure
 server/code/app/spans.py::code_span::1                                                 telemetry
 server/code/app/spans.py::current_otel_ids::1                                          telemetry
 server/code/app/spans.py::set_code_span_attributes::1                                  telemetry
@@ -465,6 +468,7 @@ server/memory/app/chunk_projection.py::_embed_chunks::2                         
 server/memory/app/chunk_projection.py::write_memory_chunks::1                          write
 server/memory/app/code_grounding.py::_authorized_code_target::2                        write
 server/memory/app/code_link_cursors.py::_drop_queue_view::1                            logged_only_nonanswer
+server/memory/app/code_link_deps.py::follow_dependencies::1                            logged_only_nonanswer  # the code-link pass, run by its worker and by code.refresh's settle, which answers for the index alone: callees not followed are noted on the pass, and the next pass resumes them
 server/memory/app/code_link_lag.py::refresh::1                                         logged_only_nonanswer
 server/memory/app/code_link_policy.py::_revise::1                                      logged_only_nonanswer
 server/memory/app/code_link_policy.py::apply_policies::2                               logged_only_nonanswer
@@ -696,6 +700,7 @@ server/memory/app/restore.py::_mirror_landed::1                                 
 server/memory/app/restore.py::_restore_landed::1                                       write
 server/memory/app/restore.py::handle_memory_restore::1                                 write
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
+server/memory/app/run_feedback.py::record_report::1                                    write  # a usage label of a run's report: its failure is logged and left out of the close's event counts
 server/memory/app/run_retention.py::apply::1                                           write
 server/memory/app/scan_ceiling.py::refresh::1                                          logged_only_nonanswer  # the deferred count beside a write
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
