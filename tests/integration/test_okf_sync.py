@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import uuid
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -909,9 +910,9 @@ def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_
         len(left_out) + len(digests),
     ]
     page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
-    served = sorted((c["user_id"], c["session_id"], c["chunk_index"]) for c in page["chunks"])
-    assert served == sorted(
-        (c["user_id"], c["session_id"], c["chunk_index"]) for c in chunks if c not in left_out
+    fields = itemgetter("user_id", "session_id", "chunk_index", "content")
+    assert sorted(fields(c) for c in page["chunks"]) == sorted(
+        fields(c) for c in chunks if c not in left_out
     )
 
 
