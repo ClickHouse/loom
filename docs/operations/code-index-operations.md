@@ -1221,9 +1221,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   extension: `src/index.native.ts` under `.native`, or `src/index/native.ts` under
   `/native`, before `src/index.ts`, and under suffixes with no empty entry, where none
   finds that file, the alias's name with each extension it adds, `src/index.native.tsx`
-  among them, so a file of such a name counts too; where a config or
-  its `extends` chain cannot be read, the suffixes are unknown, and where the compiler
-  resolves the package itself, any module the window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
+  among them, so a file of such a name counts too. The suffixes, the resolution and the
+  output options are those of the configs the compiler reads, each `extends` entry
+  followed as it follows one, through a package's `tsconfig` field, `exports` and
+  `typesVersions`, whatever file a lookup by the entry's path finds; where a config or
+  its `extends` chain cannot be read, or the config an entry names is unknown, as under a
+  `typesVersions` version range, the suffixes are unknown, and where the compiler
+  resolves the package itself, or the rewrite patches a config that takes it, any module
+  the window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
   rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella

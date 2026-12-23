@@ -607,11 +607,17 @@ class InEffect(NamedTuple):
 
 
 def effective_options(
-    cfg: dict[str, Any], cfg_dir: Path, leaf_dir: Path, seen: frozenset[Path] = frozenset()
+    cfg: dict[str, Any],
+    cfg_dir: Path,
+    leaf_dir: Path,
+    seen: frozenset[Path] = frozenset(),
+    extended: Callable[[str, Path], Path | None] = _extends_target,
 ) -> InEffect:
     """The options in effect for a tsconfig (`InEffect`). Each option comes from
-    the last config in the `extends` chain that sets it, whole. `seen` holds
-    the configs being walked: one met again is skipped, as TypeScript's
+    the last config in the `extends` chain that sets it, whole. `extended` finds the
+    config an `extends` entry of a config in a directory names, None where it finds
+    none: the rewrite's own lookup by the entry's path (`_extends_target`) unless given.
+    `seen` holds the configs being walked: one met again is skipped, as TypeScript's
     resolution stack does (TS18000). Raises `ExtendsNotFollowed`."""
     paths: dict[str, Any] | None = None
     paths_dir, base_url, suffixes = cfg_dir, None, None
@@ -621,7 +627,7 @@ def effective_options(
     ext = cfg.get("extends")
     specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
     for spec in specs:
-        target = _extends_target(spec, cfg_dir) if isinstance(spec, str) else None
+        target = extended(spec, cfg_dir) if isinstance(spec, str) else None
         if target is not None and target.resolve() in seen:
             continue
         try:
@@ -630,7 +636,8 @@ def effective_options(
             parent = None
         if target is None or parent is None:
             raise ExtendsNotFollowed(str(spec))
-        inherited = effective_options(parent, target.parent, leaf_dir, seen | {target.resolve()})
+        within = seen | {target.resolve()}
+        inherited = effective_options(parent, target.parent, leaf_dir, within, extended)
         if inherited.paths is not None:
             paths, paths_dir = inherited.paths, inherited.paths_dir
         base_url = inherited.base_url or base_url
@@ -654,19 +661,24 @@ def effective_options(
     return InEffect(paths, paths_dir, base_url, suffixes, resolution, module, emits)
 
 
-def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
+def _read(
+    tsconfig: Path, extended: Callable[[str, Path], Path | None] = _extends_target
+) -> tuple[dict[str, Any], InEffect]:
     """A tsconfig as the project wrote it (`_config_text`), and its options in effect
-    (`effective_options`). Raises `ExtendsNotFollowed`, and `ValueError` where it does not
-    parse."""
+    (`effective_options`, each `extends` entry found by `extended`). Raises
+    `ExtendsNotFollowed`, and `ValueError` where it does not parse."""
     if (cfg := _parse_tsconfig(_config_text(tsconfig))) is None:
         raise ValueError("not parseable")
     return cfg, effective_options(
-        cfg, tsconfig.parent, tsconfig.parent, frozenset({tsconfig.resolve()})
+        cfg, tsconfig.parent, tsconfig.parent, frozenset({tsconfig.resolve()}), extended
     )
 
 
-def in_effect(config: Path) -> InEffect | None:
-    """The options in effect for the tsconfig `config` (`effective_options`). A config
+def in_effect(
+    config: Path, extended: Callable[[str, Path], Path | None] = _extends_target
+) -> InEffect | None:
+    """The options in effect for the tsconfig `config` (`effective_options`), each
+    `extends` entry of its chain found by `extended`, by its path unless given. A config
     that does not exist, such as the one the harness generates for a member with none,
     sets none but `nodenext` resolution, as the harness writes it
     (`run_typescript_delta.sh`). None where `config`, or a config of its chain, cannot be
@@ -675,7 +687,7 @@ def in_effect(config: Path) -> InEffect | None:
     if not os.path.isfile(config):
         return InEffect(None, config.parent, None, None, "nodenext", "nodenext", False)
     try:
-        return _read(config)[1]
+        return _read(config, extended)[1]
     except (OSError, ValueError, ExtendsNotFollowed):
         return None
 

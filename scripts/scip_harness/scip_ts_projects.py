@@ -2176,7 +2176,12 @@ def sources_moved_for(
     alias names under `.native`, and under suffixes with no empty entry, where none finds
     the file, the alias's name with each extension it adds, `src/index.native.tsx` among
     them, so a file it adds or deletes of such a name moves the import too (`_suffixed`,
-    `_each_extension`). The configs read are those of `projects`, or without them the
+    `_each_extension`). A config's suffixes, resolution and output options are those of
+    the configs the compiler reads, each `extends` entry followed as it follows one
+    (`_compiled_extends`), whatever file a lookup by the entry's path finds; where they
+    are unknown, any module the window adds or deletes below a package the config takes
+    moves the import, through an alias or a link. The configs read are those of
+    `projects`, or without them the
     ones the indexer builds with no member list: the checkout's `tsconfig.json`, where
     discovery reads it as one project, whether a `package.json` lies beside it or not,
     and each package's, which a workspace's listing gives it. The rewrite patches the
@@ -2230,7 +2235,8 @@ def sources_moved_for(
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
     # of those, the packages the compiler resolves itself, through a link: from a config the
     # rewrite leaves as it is, each entry (None), or from one it patches, the entries it
-    # can resolve through a link (`_through_link`), with, for each config it patches, the
+    # can resolve through a link (`_through_link`), and each where the suffixes the
+    # compiler tries on its aliases are unknown, with, for each config it patches, the
     # packages a file of it can resolve through a link (`_Links.reaching`), its options in
     # effect and the number of its alias keys and suffixes
     linked: dict[Path, frozenset[str] | None] = {}
@@ -2258,6 +2264,7 @@ def sources_moved_for(
     exporting = real | unaliased
     links = _Links(root, tree.linking, [*packages, *dotted], dots)  # where node_modules lead
     parent_reads: _ParentReads = {}  # what each node_modules gives an `extends` entry
+    extended = _compiled_extends(parent_reads)
     patched = {
         config_file
         for config, config_file, _project in configs
@@ -2279,12 +2286,18 @@ def sources_moved_for(
         if config_file in visited:
             continue
         visited.add(config_file)
+        # the options as the rewrite reads them, each `extends` entry found by its path,
+        # which it writes its aliases over, and as the compiler reads them, which it builds
+        # the project under (`_compiled_extends`)
         options = rewrite.in_effect(config_file)
-        own = None if options is None else options.tried
+        compiled = rewrite.in_effect(config_file, extended)
+        own = None if compiled is None else compiled.tried
         todo += [(ref.parent, ref, project) for ref in _references(config_file)]
         # a config the rewrite cannot read it leaves as it is (`in_effect`)
         left = not paths or config_file not in patched or options is None
         if not left:
+            if compiled is not None:  # the compiler tries its own suffixes on the aliases
+                options = options._replace(suffixes=compiled.suffixes)
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
@@ -2294,7 +2307,7 @@ def sources_moved_for(
         # each package the config reaches by its own name: by its `exports` and `imports`,
         # or through a link alone (True), which the compiler reads by every entry
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
-        if options is None or options.package_scoped:
+        if compiled is None or compiled.package_scoped:
             for top in (config, *elsewhere):
                 dot_scopes = dots.scopes(top)  # in dot-directories in, below or above it
                 fields = [*fielded, *filter(_fielded, dot_scopes)]
@@ -2318,7 +2331,7 @@ def sources_moved_for(
                 reached.setdefault(pkg_dir, (pkg, True))
         for pkg_dir, (pkg, by_link) in reached.items():
             tried = None if own is None else frozenset(own)
-            tries = (tried, _emitted(config, pkg_dir, options), by_link)
+            tries = (tried, _emitted(config, pkg_dir, compiled), by_link)
             named.setdefault(pkg_dir, (pkg, {}))[1].setdefault(tries, set()).add(project)
         # the rewrite gives a config the aliases of each package but its holder (`received`);
         # the compiler resolves one it gives none of through a link alone
@@ -2329,9 +2342,11 @@ def sources_moved_for(
             if through and pkg[1] not in reaching:
                 continue
             aliased[pkg[1]] = pkg
-            if through:
+            if through or own is None:
+                # through a link, or by an alias the compiler tries suffixes unknown here
+                # on, which can then take any module below the package (`unknown`)
                 linked[pkg[1]] = None
-            else:
+            if not through:
                 patching.setdefault(pkg[1], []).append((reaching, options, shape_id))
                 if "" not in options.tried:
                     bare.add(pkg[1])
@@ -2355,7 +2370,8 @@ def sources_moved_for(
 class _Reach(NamedTuple):
     """The packages configs reach through an alias the rewrite writes or a link
     (`sources_moved_for`): each package, those the compiler resolves itself through a
-    link with the keys of the entries it resolves so (None for each), the configs the
+    link with the keys of the entries it resolves so (None for each, as for one a config
+    the rewrite patches takes under suffixes unknown here), the configs the
     rewrite patches that take each, with their options and shape numbers, the module
     suffixes of the configs that take each, the packages a config of unknown suffixes
     takes, and those a config with no empty suffix takes; each config the rewrite patches
@@ -2415,6 +2431,23 @@ def _aliased_moved(
         if any(path.is_file() != at_base.is_file(path) for path in taken):
             return True
     return False
+
+
+def _compiled_extends(memo: _ParentReads) -> Callable[[str, Path], Path | None]:
+    """How the compiler finds the config an `extends` entry of a config in a directory
+    names, for `scip_ts_paths.in_effect`: the one it reads, at the path it reads it at
+    (`_extended_files`), a package's `tsconfig` field, `exports` and `typesVersions`
+    followed, where a lookup by the entry's path finds a file it does not read. None,
+    which leaves the options unknown, where no file the entry can name exists, as in a
+    checkout not installed, or where the one it reads is unknown. The entry resolves from
+    the directory alone, so a `tsconfig.json` there stands for the config that holds it.
+    `memo` keeps what each node_modules gives an entry."""
+
+    def extended(spec: str, directory: Path) -> Path | None:
+        found = _extended_files(directory / "tsconfig.json", spec, memo)
+        return found[0] if found else None
+
+    return extended
 
 
 def _named_entries(
