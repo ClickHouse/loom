@@ -583,7 +583,9 @@ def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_sinc
     since, a private row under the shared identity, another model, a copy whose removal
     lapsed for the reader, a copy of another namespace and a copy not asked for answer
     nothing; a copy in the namespace's shadow under a label set the reader may read
-    answers."""
+    answers. The shadow and removal rows show that the read takes the request's whole
+    label condition: no write puts a shared copy in a shadow, since promotion copies no
+    label, so the read keeps no `LIMIT 1 BY`."""
 
     def put(
         key: str,

@@ -451,8 +451,8 @@ Each hit carries, beside the fields of a hit of today's search:
 
 Every field of a hit comes from the version row, never from today's row, but these: a
 measured `similarity` and `distance` are those of today's stored vector of a text
-unchanged since (`todays` names `vectors`), `rank_score` is the fusion's, and under
-`explain` its `score_components` say when the cap seated the key's newest version, and
+unchanged since (`todays` names `vectors`); `rank_score` is the fusion's, and under
+`explain` its `score_components` say when the cap seated the key's newest version;
 `since` and `superseded_at` say what happened to the key afterwards.
 
 The answer's `coverage` has the shape described above, and three things are particular
