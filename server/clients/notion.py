@@ -236,18 +236,11 @@ async def query_pages(
 
 
 async def query_window(
-    token: Credential,
-    data_source_id: str,
-    *,
-    created_from: str = "",
-    created_before: str = "",
-    edited_after: str = "",
+    token: Credential, data_source_id: str, *, created_from: str, created_before: str
 ) -> tuple[list[dict[str, Any]], bool]:
-    """The pages of a data source created in [`created_from`, `created_before`) and edited
-    after `edited_after`, each bound only when given, oldest creation first (oldest edit
-    first with no creation bound), and whether the store returned them all, as
-    `query_pages` answers."""
-    body = _query_body(edited_after, created_from=created_from, created_before=created_before)
+    """The pages of a data source created in [`created_from`, `created_before`), oldest
+    first, and whether the store returned them all, as `query_pages` answers."""
+    body = _query_body("", created_from=created_from, created_before=created_before)
     return await _every_page(token, data_source_id, body)
 
 

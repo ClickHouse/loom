@@ -144,11 +144,11 @@ async def test_a_window_query_filters_by_creation_time_and_pages_through(
     assert upstream_budgets.grants(KEY) == 2
 
 
-async def test_a_window_query_with_one_bound_sends_it_alone(
+async def test_a_query_of_the_edits_after_a_stamp_sends_its_one_bound_alone(
     monkeypatch: pytest.MonkeyPatch, sent: list[httpx.Request], draw_scope: upstream_draw.DrawScope
 ) -> None:
     _answering(monkeypatch, sent, {"results": [], "has_more": False})
-    rows, whole = await notion.query_window(TOKEN, DS, edited_after="2025-01-01T00:00:00.000Z")
+    rows, whole = await notion.query_pages(TOKEN, DS, edited_after="2025-01-01T00:00:00.000Z")
     assert (rows, whole) == ([], True)
     assert _body(sent[0])["filter"] == {
         "timestamp": "last_edited_time",
@@ -162,5 +162,7 @@ async def test_a_window_bound_that_is_no_time_is_refused_before_any_request(
 ) -> None:
     _answering(monkeypatch, sent)
     with pytest.raises(ValueError, match="created_time before"):
-        await notion.query_window(TOKEN, DS, created_before="yesterday")
+        await notion.query_window(
+            TOKEN, DS, created_from="2025-01-01T00:00:00.000Z", created_before="yesterday"
+        )
     assert sent == []

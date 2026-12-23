@@ -18,6 +18,7 @@ from server.core.errors import BadConfigError, LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
+from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.sources import (
     MAX_NOTION_EXCLUSIONS,
     NOTION_WORKSPACE_MIGRATION,
@@ -155,6 +156,23 @@ def test_an_excluded_data_source_that_names_no_id_is_refused() -> None:
         parse_items("notion", [WORKSPACE, {"type": "exclude_data_source", "id": "rows"}])
 
 
+def test_a_database_s_id_stored_past_the_checked_exclusions_keeps_its_rows_out() -> None:
+    ex = kind.Exclusions.of([{"type": "exclude_data_source", "id": DB}])
+    held = DB_SOURCES[0]
+    row = {
+        "object": "page",
+        "id": PAGE,
+        "parent": {"type": "data_source_id", "data_source_id": held, "database_id": DB},
+    }
+    data_source = {
+        "object": "data_source",
+        "id": held,
+        "parent": {"type": "database_id", "database_id": DB},
+    }
+    assert all(kind.excluded(o, ex) for o in (row, data_source, {"object": "database", "id": DB}))
+    assert not kind.excluded({**row, "parent": {"type": "page_id", "page_id": PAGE}}, ex)
+
+
 def test_the_gate_reads_a_workspace_item_and_each_exclusion() -> None:
     page = [{"type": "page", "id": PAGE}]
     assert source_gates.gate_of("notion", page, {}, {}) < NOTION_WORKSPACE_MIGRATION
@@ -220,6 +238,15 @@ def test_removing_a_data_source_the_source_does_not_exclude_is_refused(
     detail = _refusal(_update(remove_items=[{"type": "exclude_data_source", "id": other}]))
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == f"not an item of the source: exclude_data_source:{other}"
+
+
+def test_an_add_checks_its_exclusions_apart_from_the_items_its_probe_samples(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str]
+) -> None:
+    creator = {"type": "exclude_creator", "id": PERSON}
+    answer = asyncio.run(_added([WORKSPACE, {"type": "exclude_data_source", "id": DS}, creator]))
+    assert (answer.probe.checked, answer.probe.sampled) == (1, False)
+    assert store_answers == [f"/data_sources/{DS}"]
 
 
 def test_a_database_s_id_is_refused_with_its_data_sources(

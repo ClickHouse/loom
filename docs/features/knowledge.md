@@ -372,10 +372,11 @@ operation.
   `exclude_creator` on `knowledge.source.add` and `update`): in the dashboard, Add a
   source's **Workspace: everything shared with the integration** switch with its
   **Excluded data sources** and **Excluded creators** lists, and the same lists in Edit
-  items; `loom knowledge source add --item workspace --exclude-data-source <id or link>
---item exclude_creator:<id>`, and `update` with the same flags or `--remove-item`;
-  `loom call knowledge.source.add`. Its traversal shows in `knowledge.source.inspect`'s
-  `sync.traversal` ([a page store's workspace](#a-page-stores-workspace)).
+  items; `loom knowledge source add --item workspace`, with
+  `--exclude-data-source <id or link>` and `--item exclude_creator:<id>`, and `update`
+  with the same flags or `--remove-item`; `loom call knowledge.source.add`. Its traversal
+  shows in `knowledge.source.inspect`'s `sync.traversal`
+  ([a page store's workspace](#a-page-stores-workspace)).
 - A source's declared upstream rate (`rate_budget` on `knowledge.source.add` and
   `update`): in the dashboard, a source's **Rate…** in its row menu, and the declared
   rate field of **Edit assignment** for a source assigned to a worker;
@@ -759,11 +760,10 @@ A source reads its items, of mixed types, each an object with a `type`: at most 
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` projects and `notion`, whose turns read
 every item on every pass with no pass-time bound on the listing; a `linear` source reads
 up to 100 teams or the one workspace instead, and a `notion` source its one workspace with
-up to 100 exclusions. A `gdrive` turn stops at the
-pass deadline between walk levels and between items and lists only what changed, but
-walks its recursive folders and reads each `file` item's metadata on every pass, one
-request each, so a source of many single files costs more per pass than one folder
-holding them.
+up to 100 exclusions. A `gdrive` turn stops at the pass deadline between walk levels and
+between items and lists only what changed, but walks its recursive folders and reads each
+`file` item's metadata on every pass, one request each, so a source of many single files
+costs more per pass than one folder holding them.
 
 | Kind     | `type`                | Fields                                                                                              | Reads                                                                                                           |
 | -------- | --------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -3525,10 +3525,12 @@ most one workspace item, and up to 100 exclusion items in all, and only a shared
 integration token: a connected account reads its own pages
 (`items: a workspace item reads with a shared integration token; a connected account reads
 its own pages`). An `exclude_data_source` item keeps out every row of a data source; it
-takes the data source's id or a link to it, and an add or update checks it is one: a
-database's id is refused with reason `database_not_data_source`, naming the database's
-data sources in `data_sources` (the dashboard offers to put them in its place), and an id
-the integration does not see is refused `not shared with the integration`. An
+takes the data source's id or a link to it, and an add or update checks the last 20 it
+sends: a database's id is refused with reason `database_not_data_source`, naming the
+database's data sources in `data_sources` (the dashboard offers to put them in its
+place), and an id the integration does not see is refused
+`not shared with the integration`. A database's id stored past those 20 keeps out the
+database's rows all the same. An
 `exclude_creator` item keeps out every page a person or an integration created, and every
 page under one. Removing an exclusion takes its link or either form of its id. An add or
 update that stores a workspace item or an exclusion answers 503 `OVERLOADED`
@@ -3536,27 +3538,35 @@ update that stores a workspace item or an exclusion answers 503 `OVERLOADED`
 build that reads them ([rolling upgrades](../architecture/rolling-upgrades.md)), and any
 change of the items asks for a full sync.
 
-Every turn first reads what changed since its stamp: the search's pages edited after it,
-newest first, and the rows of each known data source edited after it. It then goes on
-with the current generation, one reading of the whole workspace that spans as many turns
-as the pass's budget needs: the search's every page and every data source, then the
-pages, child databases and data sources found on the way. A page whose stored copy has
-its revision is not read again; the child pages and data sources it held when last read
-are visited in its place. A data source's rows are queried by creation time, and a query
-the store answers incomplete is split in two until it answers whole. Each page is handled
-once a generation. A turn that stops on the budget, a rate limit or a refused token keeps
-what is left in the sync state, and the next one resumes from it. A generation starts
-when the last one is done and the full interval has passed, or on a full sync request
-(once a request).
+Every turn first reads what changed since its own stamp: the search's pages edited after
+it, newest first. A data-source row is a page, so the search lists an edited row too. A
+listed page whose stored copy has the listed edit is not read, and a row of an excluded
+data source is not read at all. When the pass's budget runs out first, the next turn
+resumes where this one stopped, and the stamp moves once the whole list is read. The turn
+then goes on with the current generation, one reading of the whole workspace that spans
+as many turns as the pass's budget needs: the search's every page and every data source,
+then the pages, child databases and data sources found on the way. A page whose stored
+copy has its revision is not read again; the child pages and data sources it held when
+last read are visited in its place. A data source's rows are queried by creation time,
+and a query the store answers incomplete is split in two until it answers whole. Each
+page is handled once a generation. A turn that stops on the budget, a rate limit or a
+refused token keeps what is left in the sync state, and the next one resumes from it. A
+page whose read or write fails on what may pass is read again by the next turn, until its
+wait gives up; a query that fails is sent again by a later turn, three times in all. A
+generation starts when the last one is done and the full interval has passed, or on a
+full sync request (once a request).
 
-A page an exclusion keeps out is not written; one whose place cannot be told (a refused or
-failed lookup on the way up, or more than 32 parents above it) is kept as it is and not
-written, and counted. Once a generation has listed everything, each stored page it did
-not list is looked up: one the store no longer has, has in the trash, or an exclusion now
-keeps out is retired, and any other is kept and read in the next generation. A retirement
-by an exclusion records `rule`; one the lookup found gone records `listing`, with the
-generation's count and digest. A generation that met a query still incomplete at a window
-of one second retires nothing (`workspace reading incomplete: nothing retired`).
+A page an exclusion keeps out is not written. One whose place cannot be told (a refused or
+failed lookup on the way up, or more than 32 parents to look up) is kept as it is, not
+written and counted, until the generation reaches it again from a parent it read. Once a
+generation has listed everything, each stored page it did not list is looked up: one the
+store no longer has, has in the trash, or an exclusion now keeps out is retired, and any
+other is kept and read in the next generation. A retirement by an exclusion records
+`rule`; one the lookup found gone records `listing`, with the generation's count and
+digest. A generation that met a query still incomplete at a window of one second, or a
+query that failed its every try, retires nothing
+(`workspace reading incomplete: nothing retired`) and records no full reading, so the
+next one starts once the full interval since the last complete one has passed.
 `knowledge.source.inspect` answers the reading as `sync.traversal`: its `generation`,
 `phase` (`listing`, `retiring` or `done`), `started_at`, `done_at`, the work left in its
 `queue`, `checkpoint_at`, whether it went `incomplete`, and its `search_incomplete`,

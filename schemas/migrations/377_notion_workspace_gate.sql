@@ -3,4 +3,5 @@
 -- `exclude_creator` items (`NOTION_WORKSPACE_MIGRATION` in
 -- server/knowledge/domain/sources.py). knowledge.source.add and knowledge.source.update
 -- write them only once every live process runs this version (`machines.fleet_at`): an
--- older build would rewrite the source without the items it does not know.
+-- older build would read such a source as one with no page or database, and a full turn
+-- of it would retire every copy the source holds.

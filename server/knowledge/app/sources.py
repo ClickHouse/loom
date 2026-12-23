@@ -599,7 +599,8 @@ async def _probe_items(
 ) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]]]:
     """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
     the store names them, each once (a recursive folder the probe found is a shared
-    drive's root becomes that drive). A refusal about one item ends with `suffix`."""
+    drive's root becomes that drive). A refusal about one item ends with `suffix`. A page
+    store source's exclusions are checked apart, and are none of the items it samples."""
     checked = source_probes.sample(items, kind)
     with _store_refusals(suffix):
         found = await source_probes.probe(kind, config, credential, items=checked)
@@ -616,7 +617,8 @@ async def _probe_items(
         raise BadConfigError(message + suffix)
     if found.items:
         items = domain.unique_items(items[: len(items) - len(checked)] + found.items)
-    return _probe_answer(found, len(checked), len(items)), items
+    sampled_from = sum(i["type"] not in domain.NOTION_EXCLUSIONS for i in items)
+    return _probe_answer(found, len(checked), sampled_from), items
 
 
 def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> KnowledgeSourceProbe:

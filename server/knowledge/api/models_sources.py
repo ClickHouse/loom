@@ -1024,16 +1024,19 @@ class KnowledgeSourceTraversal(BaseModel):
     queue: int = 0
     # When the last pass that left work in the queue ended, ISO UTC; '' before one.
     checkpoint_at: str = ""
-    # A query stayed incomplete at its narrowest window, or a map passed
-    # LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS ids: the generation retires nothing.
+    # A query stayed incomplete at its narrowest window, a window's query failed its every
+    # try, or a map passed LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS ids: the generation retires
+    # nothing and records no full reading.
     incomplete: bool = False
-    # Search pages the store answered incomplete; the traversal and the queries read the rest.
+    # Search pages the store answered incomplete, in the generation's listing and in each
+    # pass's read of the edits since its stamp; the traversal and the queries read the rest.
     search_incomplete: int = 0
     # Data-source queries split by creation time because the store answered them incomplete.
     partitioned_queries: int = 0
     # Pages an exclusion item kept out.
     excluded: int = 0
-    # Pages kept unwritten because where they sit could not be told.
+    # Pages found where they sit could not be told, kept unwritten until a later read of
+    # their parent tells.
     ancestry_unknown: int = 0
 
 

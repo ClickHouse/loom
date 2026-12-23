@@ -206,7 +206,8 @@ SOURCE_PAUSE_MIGRATION = 365
 SLACK_MINING_NOTICE_MIGRATION = 359
 # The migration whose build first reads a page store source's `workspace` item and its
 # exclusions (`NOTION_EXCLUSIONS`). Such a source is added or changed only once every live
-# process runs it: an older build would rewrite the row without the items it does not know.
+# process runs it: an older build would read it as a source with no page or database, and
+# a full turn of it would retire every copy the source holds.
 NOTION_WORKSPACE_MIGRATION = 377
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
@@ -1844,8 +1845,8 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
-# `LAST_OK_AT`, and a page store's `child_pages`, `data_sources` and `queue`) is the
-# worker's own bookkeeping, a removed source's `removal` the governance pass's
+# `LAST_OK_AT`, and a page store's `child_pages`, `data_sources`, `changes` and `queue`)
+# is the worker's own bookkeeping, a removed source's `removal` the governance pass's
 # (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate, which
 # inspect answers to an admin. `checks_held` and `checks_held_total` are derived from the
 # stored record of held files, and a page store's `traversal` from its traversal's state

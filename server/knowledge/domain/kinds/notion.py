@@ -8,6 +8,8 @@ Its sync state keeps the traversal as ids, counts and times, never titles:
 
 - `traversal`: the generation (one full reading of the workspace), its phase, the search
   step and cursor, and its counters (`Traversal`).
+- `changes`: the reading of the edits since the source's stamp, which a turn's end leaves
+  for the next turn to resume (`Changes`).
 - `child_pages`: each page the source knows, `<holder>|<mark>`. The holder is the page
   or data source it sits in, '' for a root; the mark says what the generation did with
   it (`MARKS`), and a mark of an older generation says nothing of this one.
@@ -15,8 +17,9 @@ Its sync state keeps the traversal as ids, counts and times, never titles:
   generation that last queried it.
 - `queue`: the work left in the generation. A page is `p:<holder>`, a database
   `db:<holder>`, a data source `ds:<holder>`, and a window of a data source's rows by
-  creation time is keyed `<data source>@<from>` with `w:<before>`. Page entries are
-  bounded by NOTION_QUEUE_MAX; a page found past it waits in `child_pages` (`WAITING`).
+  creation time is keyed `<data source>@<from>` with `w:<before>`, then `|<n>` once its
+  query failed n times. Page entries are bounded by NOTION_QUEUE_MAX; a page found past
+  it waits in `child_pages` (`WAITING`).
 - `checkpoint_at`: when the last turn that left work in the queue ended; '' with none left.
 """
 
@@ -24,9 +27,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any, Final
 
+from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
@@ -73,25 +77,28 @@ SPEC = KindSpec(
 
 # Page entries a workspace source's queue holds, at most.
 NOTION_QUEUE_MAX: Final = 5_000  # not a setting: bounds the detail a turn writes
-TRAVERSAL, QUEUE, DATA_SOURCES, CHECKPOINT, CHILD_PAGES = (
+TRAVERSAL, CHANGES, QUEUE, DATA_SOURCES, CHECKPOINT, CHILD_PAGES = (
     "traversal",
+    "changes",
     "queue",
     "data_sources",
     "checkpoint_at",
     "child_pages",
 )
 # The sync-state keys a source keeps only while it holds a workspace item.
-WALK_KEYS: Final = (TRAVERSAL, QUEUE, DATA_SOURCES, CHECKPOINT)
+WALK_KEYS: Final = (TRAVERSAL, CHANGES, QUEUE, DATA_SOURCES, CHECKPOINT)
 # What a generation did with a page, as its mark's prefix before the generation number:
 # read (written, unchanged or held back), kept out by an exclusion, kept unread because
 # where it sits could not be told, found gone (not found or in the trash), unread (the
-# store refused or failed the read), or found and waiting for a place in the queue.
-HANDLED, EXCLUDED, KEPT, GONE, UNREAD, WAITING = "", "-", "k", "x", "u", "p"
-MARKS: Final = (HANDLED, EXCLUDED, KEPT, GONE, UNREAD, WAITING)
-# The marks a generation is done with: the page is not handled again in it.
-SETTLED: Final = frozenset({HANDLED, EXCLUDED, KEPT, GONE, UNREAD})
+# store refused the read, or failed it twice), found and waiting for a place in the
+# queue, or put off by a failure that may pass, for a later turn to handle again.
+HANDLED, EXCLUDED, KEPT, GONE, UNREAD, WAITING, RETRY = "", "-", "k", "x", "u", "p", "r"
+MARKS: Final = (HANDLED, EXCLUDED, KEPT, GONE, UNREAD, WAITING, RETRY)
+# The marks a generation is done with: the page is not handled again in it. A kept page is
+# handled again when the generation reaches it anew: a parent read since may tell its place.
+SETTLED: Final = frozenset({HANDLED, EXCLUDED, GONE, UNREAD})
 # The marks whose stored copy a generation's end keeps without a lookup.
-LISTED: Final = frozenset({HANDLED, KEPT})
+LISTED: Final = frozenset({HANDLED, KEPT, RETRY})
 PHASES: Final = ("listing", "retiring", "done")
 STEPS: Final = ("pages", "data_sources", "queue")
 # The earliest creation time a data source's first window starts at.
@@ -120,39 +127,39 @@ class Exclusions:
         return cls(ids("exclude_data_source"), ids("exclude_creator"))
 
 
-def excluded(obj: Mapping[str, Any], ex: Exclusions) -> bool:
-    """Whether an exclusion keeps out a page or a data source read whole: an excluded data
-    source, a row of one, or a page an excluded person or integration created."""
-    if obj.get("object") == "data_source" and str(obj.get("id") or "") in ex.data_sources:
+def in_excluded_data_source(obj: Mapping[str, Any], ex: Exclusions) -> bool:
+    """Whether an exclusion keeps out an object with its data source: an excluded data
+    source, or a row or data source of one. An excluded id may also be a database's,
+    stored unchecked past the ones an add or update checks (`check_exclusions`); it keeps
+    out the database, its data sources and their rows. The object's own `id`, `object`
+    and `parent` tell, so a search's partial object answers too: it only keeps a page out."""
+    if obj.get("object") in ("data_source", "database") and str(obj.get("id") or "") in (
+        ex.data_sources
+    ):
         return True
     parent = obj.get("parent")
-    if isinstance(parent, Mapping) and str(parent.get("data_source_id") or "") in ex.data_sources:
+    return isinstance(parent, Mapping) and any(
+        str(parent.get(key) or "") in ex.data_sources for key in ("data_source_id", "database_id")
+    )
+
+
+def excluded(obj: Mapping[str, Any], ex: Exclusions) -> bool:
+    """Whether an exclusion keeps out a page, data source or database read whole: an
+    excluded data source and what it holds (`in_excluded_data_source`), or a page an
+    excluded person or integration created."""
+    if in_excluded_data_source(obj, ex):
         return True
     creator = obj.get("created_by")
     return isinstance(creator, Mapping) and str(creator.get("id") or "") in ex.creators
 
 
-def _parsed(stamp: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else None
-
-
-def stamp_of(at: datetime) -> str:
-    """`at` in UTC, as the store writes its times: RFC 3339 with milliseconds."""
-    utc = at.astimezone(UTC)
-    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
-
-
 def split_window(start: str, end: str) -> str | None:
     """The middle of the creation-time window [`start`, `end`), where it splits in two;
     None when the window is a second or narrower, or either end is no time."""
-    a, b = _parsed(start), _parsed(end)
+    a, b = parse_iso_aware(start), parse_iso_aware(end)
     if a is None or b is None or b - a <= _NARROWEST:
         return None
-    return stamp_of(a + (b - a) / 2)
+    return iso_utc_ms(a + (b - a) / 2)
 
 
 def entry(holder: str, mark: str = "") -> str:
@@ -207,10 +214,13 @@ class Traversal:
     for_request: str = ""
     search_cursor: str = ""
     search_step: str = "pages"
-    # A data-source window stayed incomplete at its narrowest: the generation retires nothing.
+    # A data-source window stayed incomplete at its narrowest or failed its every try, or a
+    # map passed its bound: the generation retires nothing.
     incomplete: bool = False
     search_incomplete: int = 0
     partitioned_queries: int = 0
+    # Pages kept out, and pages whose place could not be told: a page counts when its mark
+    # becomes one, and a row the search shows in an excluded data source when listed.
     excluded: int = 0
     ancestry_unknown: int = 0
 
@@ -232,6 +242,32 @@ class Traversal:
         return found
 
     def state(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Changes:
+    """Where a workspace source's reading of the edits since its stamp stands. A round
+    reads the search from its newest edit back to `since`, less the settle margin; one a
+    turn's end cuts keeps the search cursor it resumes at and the newest edit its first
+    page listed, which becomes `since` once the round ends. The source's own stamp moves
+    only on a turn that ended whole; this one moves on every round's end."""
+
+    since: str = ""
+    cursor: str = ""
+    newest: str = ""
+
+    @classmethod
+    def of(cls, raw: Any) -> Changes:
+        """Stored changes; fresh ones when they are not."""
+        if not isinstance(raw, Mapping):
+            return cls()
+        values = {f.name: raw.get(f.name, "") for f in fields(cls)}
+        if not all(isinstance(v, str) for v in values.values()):
+            return cls()
+        return cls(**values)
+
+    def state(self) -> dict[str, str]:
         return asdict(self)
 
 
@@ -264,6 +300,7 @@ __all__ = [
     "NOTION_QUEUE_MAX",
     "SPEC",
     "WINDOW_FLOOR",
+    "Changes",
     "Exclusions",
     "Traversal",
     "document_id",
@@ -271,10 +308,10 @@ __all__ = [
     "excluded",
     "generation_in",
     "holder_of",
+    "in_excluded_data_source",
     "mark_of",
     "reads_workspace",
     "split_window",
-    "stamp_of",
     "state_in",
     "synced_at",
     "traversal_shown",

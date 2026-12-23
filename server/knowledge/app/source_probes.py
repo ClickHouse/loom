@@ -451,7 +451,8 @@ async def check_exclusions(items: list[dict[str, Any]], credential: Credential) 
     """A page store source's `exclude_data_source` items an add or update sends, the
     SAMPLE_ITEMS last of them, each a data source the integration sees, bounded as a probe
     is: BAD_CONFIG for one it does not see, and with reason `database_not_data_source`
-    for a database's id, naming its data sources (`data_sources`) to exclude instead.
+    for a database's id, naming its data sources (`data_sources`) to exclude instead. A
+    database's id stored past them still keeps its rows out (`kinds.notion.excluded`).
     `exclude_creator` ids are only checked for their form: reading people takes a
     capability an integration may lack."""
     ids = item_ids(items, "exclude_data_source")[-SAMPLE_ITEMS:]

@@ -3,27 +3,31 @@
 those its exclusion items keep out, each written as one document as the page turn
 writes it (`source_sync_notion.read_page`, `write_page`).
 
-Every turn first reads what changed since the stored stamp: the search's pages edited
-after it, newest first, and the rows of each known data source edited after it. Then it
-goes on with the generation, the reading of the whole workspace that spans turns
-(`kinds.notion` tells its state): the search's every page, then its every data source,
-then a queue of the pages, databases, data sources and windows of a data source's rows
-by creation time found on the way. A read page's child pages and child databases join
-the queue; a page whose stored copy has its revision is not read, and the pages and
-data sources it held when last read join the queue in its place. A query the store
-answers incomplete is split by creation time until it answers whole. Each page is
-handled once a generation, and its mark is written after its outcome, so a page a turn
-stops at is handled again. A turn stops between items once the pass's budget is spent;
-the next one resumes from the stored queue. A generation starts when the last one is
-done and a full reading is due, or when a full sync is asked for (once a request).
+Every turn first handles again the pages a failure that may pass put off, then reads what
+changed since the stamp: the search's pages edited after it, newest first, in a round
+that resumes where the last turn's end left it. Rows are pages, so the search lists an
+edited row too. Then it goes on with the generation, the reading of the whole workspace
+that spans turns (`kinds.notion` tells its state): the search's every page, then its
+every data source, then a queue of the pages, databases, data sources and windows of a
+data source's rows by creation time found on the way. A read page's child pages and child
+databases join the queue; a page whose stored copy has its revision is not read, and the
+pages and data sources it held when last read join the queue in its place. A query the
+store answers incomplete is split by creation time until it answers whole; one that fails
+is tried again by a later turn. Each page is handled once a generation, and its mark is
+written after its outcome, so a page a turn stops at is handled again. A turn stops
+between items once the pass's budget is spent; the next one resumes from the stored
+queue. A generation starts when the last one is done and a full reading is due, or when
+a full sync is asked for (once a request).
 
 A page an exclusion keeps out, or one under a page or data source one keeps out, is not
 written and not read further; one whose place cannot be told (a refused or failed
-lookup on the way up, or deeper than `_MAX_ANCESTRY_HOPS`) is kept as it is and not
-written. Once the queue is empty, the generation looks up each stored page it did not
-list: one the store no longer has, has in the trash, or an exclusion now keeps out is
-retired, by its own lookup alone; any other is kept and read in the next generation. A
-generation that met an incomplete window at its narrowest retires nothing.
+lookup on the way up, or more than `_MAX_ANCESTRY_HOPS` lookups) is kept as it is and
+not written until the generation reaches it again from a parent it read. Once the queue
+is empty, the generation looks up each stored page it did not list: one the store no
+longer has, has in the trash, or an exclusion now keeps out is retired, by its own lookup
+alone; any other is kept and read in the next generation. A generation that met an
+incomplete window at its narrowest, or a window that failed its every try, retires
+nothing and records no full reading.
 """
 
 from __future__ import annotations
@@ -39,11 +43,13 @@ from typing import Any, Literal
 
 from server.clients import notion
 from server.clients._checked_access import Credential
+from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
 from server.knowledge.domain import convert
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import (
+    CHANGES,
     CHECKPOINT,
     CHILD_PAGES,
     DATA_SOURCES,
@@ -52,13 +58,16 @@ from server.knowledge.domain.kinds.notion import (
     HANDLED,
     KEPT,
     LISTED,
+    MARKS,
     NOTION_QUEUE_MAX,
     QUEUE,
+    RETRY,
     SETTLED,
     TRAVERSAL,
     UNREAD,
     WAITING,
     WINDOW_FLOOR,
+    Changes,
     Exclusions,
     Traversal,
 )
@@ -67,14 +76,19 @@ from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
-# Parents one page's place is walked up, at most: past it the page is kept unwritten.
+# Parents one page's place is looked up, at most: past them the page is kept unwritten.
 _MAX_ANCESTRY_HOPS = 32  # not a setting: a bound on one page's lookups
 # Pages, data sources and databases one turn keeps as read, the latest used first.
 _OBJECTS_KEPT = 1_000  # not a setting: a bound on one turn's memory
+# Queries one window of a data source's rows is sent, each in a later turn than the last.
+_WINDOW_TRIES = 3  # not a setting: a bound on one window's retries
 # A child database's rows are documents of their own, read by their data source's query.
 _LAYOUT = frozenset({"child_database"})
 # The note of a generation that retires nothing.
 _INCOMPLETE_NOTE = "workspace reading incomplete: nothing retired"
+# The marks a generation's end keeps: all but a page found gone (and a page waiting for a
+# place in the queue, of which none is left once the queue is empty).
+_KEPT_AT_END = frozenset(MARKS) - {GONE, WAITING}
 
 
 def _now() -> datetime:
@@ -92,13 +106,15 @@ class _Verdict(Enum):
 
 @dataclass
 class _Read:
-    """Whether the turn read a page's blocks, so their children are known."""
+    """What the turn's fetch of one page did: whether it read the page's blocks, so their
+    children are known, and whether the page waits on a failure that may pass."""
 
     done: bool = False
+    waited: bool = False
 
 
 @dataclass
-class _W:
+class _WorkspaceTurn:
     """One workspace turn: the source, its token and result, the stored copies, the
     traversal and the maps it keeps, and what the turn read."""
 
@@ -112,17 +128,21 @@ class _W:
     children: dict[str, str]
     data_sources: dict[str, str]
     queue: dict[str, str]
+    changes: Changes = field(default_factory=Changes)
     # Bounds each map's ids (`knowledge_source_max_documents`).
     bound: int = 0
     pages_queued: int = 0
+    # Queue entries a failure put off: the next turn's queue holds them.
+    later: dict[str, str] = field(default_factory=dict)
     # Objects read this turn by id, None for one the store answered 404 for.
     objects: OrderedDict[str, dict[str, Any] | None] = field(default_factory=OrderedDict)
+    # Parents whose verdict a walk told, which holds for every parent it passed.
     verdicts: dict[str, _Verdict] = field(default_factory=dict)
     # The pages and data sources each id held when last read, built once a turn.
     below: dict[str, list[tuple[str, str]]] | None = None
     # The stored pages this turn's retirement found an exclusion keeps out.
     excluded_now: set[str] = field(default_factory=set)
-    # The pages this turn handled: the search and a data source's query can both list one.
+    # The pages this turn handled or put off to a later turn: not handled again in it.
     seen: set[str] = field(default_factory=set)
 
     @property
@@ -138,11 +158,12 @@ async def walk(
     run: sync.Pass,
     result: sync.TurnResult,
 ) -> None:
-    """One workspace turn into `result`: the changes since `stamp`, then the generation
-    as far as the pass's budget lets it go. Its state goes into `result.kind_state`."""
+    """One workspace turn into `result`: the pages a failure put off, the changes since the
+    stamp, then the generation as far as the pass's budget lets it go. Its state goes into
+    `result.kind_state`."""
     stored = await sync.stored_copies_with_room(src, result)
     queue = _stored_map(detail.get(QUEUE))
-    t = _W(
+    t = _WorkspaceTurn(
         src,
         token,
         result,
@@ -153,26 +174,30 @@ async def walk(
         children=_stored_map(detail.get(CHILD_PAGES)),
         data_sources=_stored_map(detail.get(DATA_SOURCES)),
         queue=queue,
+        changes=Changes.of(detail.get(CHANGES)),
         bound=int(settings.knowledge_source_max_documents),
         pages_queued=sum(v.startswith("p:") for v in queue.values()),
     )
     listed_at = _now()
+    # The changes keep a stamp of their own: the source's moves only on a whole turn.
+    since = t.changes.since if sync.valid_stamp(t.changes.since) else stamp
     requested = str(detail.get("requested_at") or "")
     asked = bool(detail.get("full")) and bool(requested) and requested != t.trav.for_request
-    due = t.trav.phase == "done" and (not sync.valid_stamp(stamp) or sync.full_due(detail))
+    due = t.trav.phase == "done" and (not sync.valid_stamp(since) or sync.full_due(detail))
     if asked or due:
         _start(t, detail, listed_at, requested)
     try:
-        if sync.valid_stamp(stamp):
-            await _changes(t, stamp, listed_at)
+        await _retry(t)
+        if sync.valid_stamp(since):
+            await _changes(t, since, listed_at)
         else:
             # The generation reads every page edited before its start.
-            began = _time(t.trav.started_at) or listed_at
+            began = parse_iso_aware(t.trav.started_at) or listed_at
             at = began - timedelta(seconds=pages.SETTLE_S)
-            result.newest = sync.capped(sync.stamp_of(at), at)
-        if t.trav.phase == "listing" and result.status == "ok" and not result.cut:
+            t.changes = Changes(since=sync.capped(iso_utc_ms(at), at))
+        if t.trav.phase == "listing" and _goes_on(t):
             await _advance(t)
-        if t.trav.phase == "retiring" and result.status == "ok" and not result.cut:
+        if t.trav.phase == "retiring" and _goes_on(t):
             await _retire(t)
     except pages.TurnStop as stop:
         pages.fail_turn(result, stop.error)
@@ -186,26 +211,27 @@ def _stored_map(raw: Any) -> dict[str, str]:
     return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
-def _time(value: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else None
+def _goes_on(t: _WorkspaceTurn) -> bool:
+    """Whether the turn goes on: nothing stopped it whole and the pass's bound did not cut
+    it. A page that failed (`failed`) stops only itself."""
+    return t.result.status in ("ok", "failed") and not t.result.cut
 
 
-def _record(t: _W) -> None:
+def _record(t: _WorkspaceTurn) -> None:
     """The traversal's state, as the turn left it, into the turn's kind state."""
     state = t.result.kind_state
     state[TRAVERSAL] = t.trav.state()
+    state[CHANGES] = t.changes.state()
     state[CHILD_PAGES] = t.children
     state[DATA_SOURCES] = t.data_sources
+    t.queue.update(t.later)
     state[QUEUE] = t.queue
     # The turn's state merges into the stored one: an empty queue clears the time.
     state[CHECKPOINT] = _now().replace(microsecond=0).isoformat() if t.queue else ""
+    t.result.newest = t.changes.since
 
 
-def _phase(t: _W, phase: str) -> None:
+def _phase(t: _WorkspaceTurn, phase: str) -> None:
     t.trav.phase = phase
     log.info(
         "knowledge_source_sync: %s generation %d %s queue=%d",
@@ -216,18 +242,18 @@ def _phase(t: _W, phase: str) -> None:
     )
 
 
-def _start(t: _W, detail: dict[str, Any], listed_at: datetime, requested: str) -> None:
+def _start(t: _WorkspaceTurn, detail: dict[str, Any], listed_at: datetime, requested: str) -> None:
     """Begin a generation: every known root page, every known data source and what the
     last generation found and had not handled yet queued (a page found only in a page's
     blocks is known nowhere else), the search from its first page, and the given-up pages
-    one more try."""
+    one more try. A row of an excluded data source stays unread."""
     newest = max(
         (kind.generation_in(v) for v in [*t.children.values(), *t.data_sources.values()]),
         default=0,
     )
     t.trav = Traversal(
         generation=max(t.trav.generation, newest) + 1,
-        started_at=sync.stamp_of(listed_at),
+        started_at=iso_utc_ms(listed_at),
         for_request=requested,
     )
     left = dict(t.queue)
@@ -238,6 +264,8 @@ def _start(t: _W, detail: dict[str, Any], listed_at: datetime, requested: str) -
     _phase(t, "listing")
     for page_id, value in list(t.children.items()):
         holder = kind.holder_of(value)
+        if holder in t.ex.data_sources:
+            continue
         if not holder or (holder not in t.children and holder not in t.data_sources):
             _enqueue_page(t, page_id, holder)
     for data_source_id, value in list(t.data_sources.items()):
@@ -265,7 +293,9 @@ def _ends(e: notion.VendorError) -> None:
 
 
 async def _read(
-    t: _W, object_id: str, read: Callable[[Credential, str], Awaitable[dict[str, Any]]]
+    t: _WorkspaceTurn,
+    object_id: str,
+    read: Callable[[Credential, str], Awaitable[dict[str, Any]]],
 ) -> dict[str, Any] | None:
     """An object by id, read once a turn while it stays among the latest used; None when
     the store answers 404. Any other failure raises."""
@@ -310,24 +340,28 @@ def _holder(obj: dict[str, Any], given: str) -> str:
     return "" if where == "workspace" else given
 
 
-async def _ancestry(t: _W, obj: dict[str, Any]) -> _Verdict:
+async def _ancestry(t: _WorkspaceTurn, obj: dict[str, Any]) -> _Verdict:
     """Whether a page sits under a page, data source or database an exclusion keeps out,
     walking its parents up: a parent this generation handled or kept out answers at once,
     one the store does not share is the top of what the integration sees. A refused or
-    failed lookup, a parent of no known form, or the hop bound cannot tell. Each verdict
-    is kept for the turn, for every parent the walk passed."""
+    failed lookup, a parent of no known form, or more than `_MAX_ANCESTRY_HOPS` lookups
+    cannot tell. A walk that tells keeps its verdict for the turn for every parent it
+    passed, all of which sit where the page does; one that cannot keeps none, since a
+    walk from a parent nearer the top, or the same lookup again, may tell."""
     walked: list[str] = []
     parent = obj.get("parent")
     verdict = _Verdict.UNKNOWN
-    for _ in range(_MAX_ANCESTRY_HOPS):
+    while True:
         where, parent_id = _parent(parent)
         if where == "workspace":
             verdict = _Verdict.CLEAR
             break
         if not notion.valid_id(parent_id):
             break
-        if (known := t.verdicts.get(parent_id)) is not None:
+        if (known := _known(t, where, parent_id)) is not None:
             verdict = known
+            break
+        if len(walked) == _MAX_ANCESTRY_HOPS:
             break
         walked.append(parent_id)
         found = await _parent_of(t, where, parent_id)
@@ -335,13 +369,27 @@ async def _ancestry(t: _W, obj: dict[str, Any]) -> _Verdict:
             verdict = found
             break
         parent = found
-    for parent_id in walked:
-        t.verdicts[parent_id] = verdict
+    if verdict is not _Verdict.UNKNOWN:
+        t.verdicts.update(dict.fromkeys(walked, verdict))
     return verdict
 
 
-async def _parent_of(t: _W, where: str, parent_id: str) -> _Verdict | dict[str, Any]:
-    """One step of `_ancestry`: the verdict a parent gives, or where it sits in turn."""
+def _known(t: _WorkspaceTurn, where: str, parent_id: str) -> _Verdict | None:
+    """What the turn knows of a parent with no lookup: this generation's mark of a page it
+    handled or kept out, an excluded data source or database, or a walk's verdict."""
+    if where == "page":
+        state = kind.state_in(t.children.get(parent_id), t.generation)
+        if state == HANDLED:
+            return _Verdict.CLEAR
+        if state == EXCLUDED:
+            return _Verdict.EXCLUDED
+    elif where in ("data_source", "database") and parent_id in t.ex.data_sources:
+        return _Verdict.EXCLUDED
+    return t.verdicts.get(parent_id)
+
+
+async def _parent_of(t: _WorkspaceTurn, where: str, parent_id: str) -> _Verdict | dict[str, Any]:
+    """One lookup of `_ancestry`: the verdict a parent gives, or where it sits in turn."""
     if where == "block":
         try:
             page_id = await pages.block_page(t.token, parent_id)
@@ -353,16 +401,6 @@ async def _parent_of(t: _W, where: str, parent_id: str) -> _Verdict | dict[str, 
         if not page_id:
             return _Verdict.CLEAR  # the workspace, or a block the store does not share
         return {"type": "page_id", "page_id": page_id}
-    if where == "page":
-        state = kind.state_in(t.children.get(parent_id), t.generation)
-        if state == EXCLUDED:
-            return _Verdict.EXCLUDED
-        if state == HANDLED:
-            return _Verdict.CLEAR
-        if state == KEPT:
-            return _Verdict.UNKNOWN
-    if where == "data_source" and parent_id in t.ex.data_sources:
-        return _Verdict.EXCLUDED
     read = {"page": notion.page, "data_source": notion.data_source, "database": notion.database}
     try:
         found = await _read(t, parent_id, read[where])
@@ -378,12 +416,12 @@ async def _parent_of(t: _W, where: str, parent_id: str) -> _Verdict | dict[str, 
     return up if isinstance(up, dict) else _Verdict.UNKNOWN
 
 
-def _mark(t: _W, page_id: str, holder: str, state: str) -> None:
+def _mark(t: _WorkspaceTurn, page_id: str, holder: str, state: str) -> None:
     """What this generation did with a page, recorded after its outcome."""
     _keep(t, t.children, page_id, kind.entry(holder, kind.mark_of(state, t.generation)))
 
 
-def _keep(t: _W, held: dict[str, str], key: str, value: str) -> bool:
+def _keep(t: _WorkspaceTurn, held: dict[str, str], key: str, value: str) -> bool:
     """Record `key` in one of the maps; past their bound a new id is not recorded and the
     generation retires nothing, its reason `too_many_documents`."""
     if key not in held and len(held) >= t.bound:
@@ -394,13 +432,14 @@ def _keep(t: _W, held: dict[str, str], key: str, value: str) -> bool:
     return True
 
 
-def _enqueue_page(t: _W, page_id: str, holder: str) -> None:
-    """Queue a page this generation has not handled; past the queue's bound it waits in
-    `child_pages` (`_refill`)."""
+def _enqueue_page(t: _WorkspaceTurn, page_id: str, holder: str) -> None:
+    """Queue a page this generation is not done with and that waits for nothing (a place
+    in the queue, or a later turn); past the queue's bound it waits in `child_pages`
+    (`_refill`)."""
     if not notion.valid_id(page_id) or page_id in t.queue:
         return
     state = kind.state_in(t.children.get(page_id), t.generation)
-    if state in SETTLED or state == WAITING:
+    if state in SETTLED or state in (WAITING, RETRY):
         return
     if t.pages_queued < NOTION_QUEUE_MAX:
         t.queue[page_id] = f"p:{holder}"
@@ -409,7 +448,7 @@ def _enqueue_page(t: _W, page_id: str, holder: str) -> None:
         _mark(t, page_id, holder, WAITING)
 
 
-def _enqueue_data_source(t: _W, data_source_id: str, holder: str) -> None:
+def _enqueue_data_source(t: _WorkspaceTurn, data_source_id: str, holder: str) -> None:
     """Queue a data source this generation has not opened, and no excluded one."""
     if not notion.valid_id(data_source_id) or data_source_id in t.ex.data_sources:
         return
@@ -421,7 +460,7 @@ def _enqueue_data_source(t: _W, data_source_id: str, holder: str) -> None:
         t.queue[data_source_id] = f"ds:{holder}"
 
 
-def _refill(t: _W) -> bool:
+def _refill(t: _WorkspaceTurn) -> bool:
     """Move the pages waiting for a place back into the queue, in id order, as many as it
     holds; False when none waits."""
     waiting = sorted(k for k, v in t.children.items() if kind.state_in(v, t.generation) == WAITING)
@@ -431,7 +470,7 @@ def _refill(t: _W) -> bool:
     return bool(waiting)
 
 
-def _descend(t: _W, page_id: str) -> None:
+def _descend(t: _WorkspaceTurn, page_id: str) -> None:
     """Queue what a page held when last read: its page was not read this time."""
     if t.below is None:
         below: dict[str, list[tuple[str, str]]] = {}
@@ -448,7 +487,7 @@ def _descend(t: _W, page_id: str) -> None:
 
 
 async def _handle(
-    t: _W,
+    t: _WorkspaceTurn,
     page_id: str,
     holder: str,
     obj: dict[str, Any] | None = None,
@@ -457,13 +496,15 @@ async def _handle(
 ) -> bool:
     """Handle one page, once a generation unless `again` (an edit found since the stamp),
     and once a turn: its whole object is `obj` (a query's row) or read; a search's object
-    is never used for more than its id. False when the turn must stop listing; the page
+    is never used for more than its id. A page whose read or write fails on what may pass
+    is put off to a later turn (`RETRY`). False when the turn must stop listing; the page
     is then not marked, so it is handled again."""
     gen = t.generation
     if not notion.valid_id(page_id) or page_id in t.seen:
         return True
     known = t.children.get(page_id)
-    if not again and kind.state_in(known, gen) in SETTLED:
+    before = kind.state_in(known, gen)
+    if not again and before in SETTLED:
         return True
     holder = holder or kind.holder_of(known)
     if obj is None or not obj.get("url") or not obj.get("last_edited_time"):
@@ -471,7 +512,10 @@ async def _handle(
             obj = await _read(t, page_id, notion.page)
         except notion.VendorError as e:
             _ends(e)
-            _mark(t, page_id, holder, UNREAD)  # its lookup at the generation's end decides
+            # Refused, or failed again: its lookup at the generation's end decides.
+            _mark(t, page_id, holder, UNREAD if e.refused or before == RETRY else RETRY)
+            t.seen.add(page_id)
+            t.result.note = t.result.note or f"page {page_id}: {sync.client_error(e)}"
             return True
     if obj is None or _gone(obj):
         _mark(t, page_id, holder, GONE)
@@ -479,12 +523,14 @@ async def _handle(
     holder = _holder(obj, holder)
     verdict = _Verdict.EXCLUDED if kind.excluded(obj, t.ex) else await _ancestry(t, obj)
     if verdict is _Verdict.EXCLUDED:
+        if before != EXCLUDED:
+            t.trav.excluded += 1
         _mark(t, page_id, holder, EXCLUDED)
-        t.trav.excluded += 1
         return True
     if verdict is _Verdict.UNKNOWN:
+        if before != KEPT:
+            t.trav.ancestry_unknown += 1
         _mark(t, page_id, holder, KEPT)  # fail closed: not written, its copy kept
-        t.trav.ancestry_unknown += 1
         return True
     f = pages.page_item(obj)
     uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
@@ -500,101 +546,112 @@ async def _handle(
         t.src, f, uri, prior, t.run, t.result, fetch_and_write, refetch=unsettled
     ):
         return False
-    if t.result.status in ("rate_limited", "credential_invalid"):
-        return False
     if not read.done:
         _descend(t, page_id)
-    _mark(t, page_id, holder, HANDLED)
+    _mark(t, page_id, holder, RETRY if read.waited else HANDLED)
     t.seen.add(page_id)
     t.result.documents_seen += 1
     return True
 
 
-async def _fetch_and_write(t: _W, f: dict[str, Any], uri: str, read: _Read) -> str:
+async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read: _Read) -> str:
     """Read a page's blocks, queue the child pages and child databases they hold, and
     write the page, as `sync.sync_item` expects."""
     read_at = _now()
     found = await pages.read_page(t.token, t.result, f, layout=_LAYOUT)
     if isinstance(found, str):
-        return found
-    blocks, content, skipped = found
-    read.done = True
-    for child_id in convert.child_page_ids(blocks):
-        _enqueue_page(t, child_id, f["id"])
-    for database_id in convert.child_database_ids(blocks):
-        if notion.valid_id(database_id) and database_id not in t.queue:
-            t.queue[database_id] = f"db:{f['id']}"
-    return await pages.write_page(t.src, t.result, f, uri, (content, skipped), read_at)
+        outcome = found
+    else:
+        blocks, content, skipped = found
+        read.done = True
+        for child_id in convert.child_page_ids(blocks):
+            _enqueue_page(t, child_id, f["id"])
+        for database_id in convert.child_database_ids(blocks):
+            if notion.valid_id(database_id) and database_id not in t.queue:
+                t.queue[database_id] = f"db:{f['id']}"
+        outcome = await pages.write_page(t.src, t.result, f, uri, (content, skipped), read_at)
+    # A stop `sync_item` goes on from is a run of waits whose dependencies answered.
+    read.waited = outcome in ("waiting", "stop")
+    return outcome
 
 
-async def _changes(t: _W, stamp: str, listed_at: datetime) -> None:
-    """What changed since `stamp`: the search's pages edited after it less the settle
-    margin, newest first, and each known data source's rows edited after it. A search the
-    store answers incomplete, or a query that fails, keeps the stamp."""
-    since = sync.stamp_of((_time(stamp) or listed_at) - timedelta(seconds=pages.SETTLE_S))
-    newest = ""
-    cursor = ""
-    while True:
-        if bound := t.run.cut_by():
-            t.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+async def _retry(t: _WorkspaceTurn) -> None:
+    """Handle again each page a failure that may pass put off (`RETRY`), once a turn and in
+    any phase: a page whose blocks or write keep failing is given up once its wait runs
+    out, and one whose read fails again is left to its lookup at the generation's end."""
+    put_off = f"|{kind.mark_of(RETRY, t.generation)}"
+    for page_id in [k for k, v in t.children.items() if v.endswith(put_off)]:
+        if t.run.cut_by() or not await _handle(t, page_id, ""):
             return
+
+
+async def _changes(t: _WorkspaceTurn, since: str, listed_at: datetime) -> None:
+    """What changed since `since`: the search's pages edited after it less the settle
+    margin, newest first, in a round that the pass's bound, a failed request or a stop
+    leaves for the next turn to resume (`Changes`). A page whose stored copy holds the
+    listed edit costs no read, and a row of an excluded data source none at all. A search
+    page the store answers incomplete is counted: the generation's reading lists what it
+    left out. Once the round meets an edit before the margin, or the search's end, the
+    newest edit its first page listed is the next `since`."""
+    margin = timedelta(seconds=pages.SETTLE_S)
+    after = iso_utc_ms((parse_iso_aware(since) or listed_at) - margin)
+    ch = t.changes
+    while not t.run.cut_by():
         try:
-            found = await notion.search(t.token, object_type="page", cursor=cursor)
+            found = await notion.search(t.token, object_type="page", cursor=ch.cursor)
         except notion.VendorError as e:
             _ends(e)
-            t.result.mark(sync.TurnMark.INCOMPLETE_SEARCH)
-            break
+            if e.status == 400 and ch.cursor:
+                ch.cursor = ""  # an expired cursor: the round starts over
+                continue
+            t.result.fail("failed", sync.client_error(e))
+            return
         if found.incomplete:
-            t.result.mark(sync.TurnMark.INCOMPLETE_SEARCH)
+            t.trav.search_incomplete += 1
+        if not ch.cursor:
+            edits = (str(o.get("last_edited_time") or "") for o in found.results)
+            ch.newest = sync.capped(max(edits, default=""), listed_at - margin)
         older = False
         for obj in found.results:
             edited = str(obj.get("last_edited_time") or "")
-            if edited and edited < since:
+            if edited and edited < after:
                 older = True
                 break
-            newest = max(newest, edited)
-            if not await _handle(t, str(obj.get("id") or ""), _holder(obj, ""), again=True):
+            if t.run.cut_by() or not await _edited(t, obj, edited):
                 return
         if older or not found.next_cursor:
-            break
-        cursor = found.next_cursor
-    for data_source_id in list(t.data_sources):
-        if data_source_id in t.ex.data_sources or not notion.valid_id(data_source_id):
-            continue
-        if bound := t.run.cut_by():
-            t.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+            ch.since, ch.cursor, ch.newest = max(since, ch.newest), "", ""
             return
-        try:
-            rows, whole = await notion.query_window(t.token, data_source_id, edited_after=since)
-        except notion.VendorError as e:
-            _ends(e)
-            if e.refused:
-                t.data_sources.pop(data_source_id, None)  # no longer shared
-            else:
-                t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
-            continue
-        if not whole:
-            t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
-        for row in rows:
-            newest = max(newest, str(row.get("last_edited_time") or ""))
-            if not await _handle(t, str(row.get("id") or ""), data_source_id, row, again=True):
-                return
-    t.result.newest = sync.capped(newest, listed_at - timedelta(seconds=pages.SETTLE_S))
+        ch.cursor = found.next_cursor
 
 
-async def _advance(t: _W) -> None:
+async def _edited(t: _WorkspaceTurn, obj: dict[str, Any], edited: str) -> bool:
+    """One page the search lists as edited since the stamp; False when the turn must stop."""
+    page_id = str(obj.get("id") or "")
+    if kind.in_excluded_data_source(obj, t.ex):
+        return True
+    prior = t.stored.get(page_id)
+    if (
+        prior
+        and edited == prior["source_revision"]
+        and pages.settled(edited, prior.get("read_at", ""))
+    ):
+        return True  # its stored copy holds the edit
+    return await _handle(t, page_id, _holder(obj, ""), again=True)
+
+
+async def _advance(t: _WorkspaceTurn) -> None:
     """Go on with the generation: the search's pages, its data sources, then the queue,
-    until the pass's budget is spent (the turn is not marked, so leg one's stamp moves) or
-    the turn must stop. With nothing left, the generation turns to retiring."""
-    while t.result.status == "ok" and not t.result.cut:
-        if t.run.cut_by():
-            return
+    until the pass's budget is spent (the turn is not marked) or the turn must stop. With
+    nothing left, and nothing put off to the next turn, the generation turns to retiring."""
+    while _goes_on(t) and not t.run.cut_by():
         if t.trav.search_step in ("pages", "data_sources"):
             if not await _search_step(t):
                 return
             continue
         if not t.queue and not _refill(t):
-            _phase(t, "retiring")
+            if not t.later:
+                _phase(t, "retiring")
             return
         key, value = t.queue.popitem()
         if value.startswith("p:"):
@@ -609,7 +666,7 @@ async def _advance(t: _W) -> None:
             return
 
 
-def _requeue(t: _W, key: str, value: str) -> None:
+def _requeue(t: _WorkspaceTurn, key: str, value: str) -> None:
     """Put back an entry the turn stopped at; a window puts back its own rest."""
     if value.startswith("w:"):
         return
@@ -618,8 +675,9 @@ def _requeue(t: _W, key: str, value: str) -> None:
     t.queue[key] = value
 
 
-async def _search_step(t: _W) -> bool:
-    """One page of the search's pages or data sources; False when the turn must stop."""
+async def _search_step(t: _WorkspaceTurn) -> bool:
+    """One page of the search's pages or data sources; False when the turn must stop. A
+    row of an excluded data source is kept out by what the search says of it, unread."""
     object_type: Literal["page", "data_source"] = (
         "page" if t.trav.search_step == "pages" else "data_source"
     )
@@ -636,19 +694,21 @@ async def _search_step(t: _W) -> bool:
         t.trav.search_incomplete += 1  # the traversal and the queries list the rest
     for obj in found.results:
         found_id = str(obj.get("id") or "")
-        if object_type == "page":
+        if object_type == "data_source":
+            where, parent_id = _parent(obj.get("database_parent"))
+            if not kind.excluded(obj, t.ex):
+                _enqueue_data_source(t, found_id, parent_id if where == "page" else "")
+        elif kind.in_excluded_data_source(obj, t.ex):
+            t.trav.excluded += 1
+        else:
             _enqueue_page(t, found_id, _holder(obj, ""))
-            continue
-        where, parent_id = _parent(obj.get("database_parent"))
-        if not kind.excluded(obj, t.ex):
-            _enqueue_data_source(t, found_id, parent_id if where == "page" else "")
     t.trav.search_cursor = found.next_cursor
     if not found.next_cursor:
         t.trav.search_step = "data_sources" if object_type == "page" else "queue"
     return True
 
 
-async def _drain(t: _W, key: str, value: str) -> bool:
+async def _drain(t: _WorkspaceTurn, key: str, value: str) -> bool:
     """Handle one queue entry; False when the turn must stop."""
     what, _, rest = value.partition(":")
     if what == "p":
@@ -661,13 +721,16 @@ async def _drain(t: _W, key: str, value: str) -> bool:
         return True
     if what == "w":
         data_source_id, _, start = key.partition("@")
-        return await _window(t, data_source_id, start, rest)
+        end, _, failed = rest.partition("|")
+        return await _window(t, data_source_id, start, end, int(failed) if failed.isdigit() else 0)
     return True  # an entry of no known form is dropped
 
 
-async def _open_database(t: _W, database_id: str, holder: str) -> None:
-    """A child database: each of its data sources queued. One the store refuses or fails
-    on is left: the search lists its data sources."""
+async def _open_database(t: _WorkspaceTurn, database_id: str, holder: str) -> None:
+    """A child database: each of its data sources queued. One kept out is left unread, and
+    one the store refuses or fails on is left: the search lists its data sources."""
+    if database_id in t.ex.data_sources:
+        return
     try:
         db = await _read(t, database_id, notion.database)
     except notion.VendorError as e:
@@ -678,7 +741,7 @@ async def _open_database(t: _W, database_id: str, holder: str) -> None:
             _enqueue_data_source(t, data_source_id, holder)
 
 
-async def _open_data_source(t: _W, data_source_id: str, holder: str) -> None:
+async def _open_data_source(t: _WorkspaceTurn, data_source_id: str, holder: str) -> None:
     """A data source: its rows queued as one window of creation time, from the floor to the
     generation's start (later rows are edits since the stamp). One gone, in the trash or
     kept out is forgotten; one the store fails on waits for the next generation."""
@@ -700,31 +763,43 @@ async def _open_data_source(t: _W, data_source_id: str, holder: str) -> None:
         t.queue[f"{data_source_id}@{WINDOW_FLOOR}"] = f"w:{t.trav.started_at}"
 
 
-async def _window(t: _W, data_source_id: str, start: str, end: str) -> bool:
+def _window_entry(end: str, failed: int) -> str:
+    """A window's queue value: where it ends, and how many of its queries failed."""
+    return f"w:{end}|{failed}" if failed else f"w:{end}"
+
+
+async def _window(
+    t: _WorkspaceTurn, data_source_id: str, start: str, end: str, failed: int
+) -> bool:
     """A window of a data source's rows by creation time: each row handled, oldest first.
     An answer the store says is incomplete is split in two; at its narrowest the rows it
-    gave are handled and the generation retires nothing. A turn that stops puts back the
-    window from the row it stopped at. False when the turn must stop."""
+    gave are handled and the generation retires nothing. A query that fails is sent again
+    by a later turn, `_WINDOW_TRIES` in all; past them the generation retires nothing. A
+    turn that stops puts back the window from the row it stopped at. False when the turn
+    must stop."""
     if data_source_id in t.ex.data_sources or not notion.valid_id(data_source_id):
         return True
+    key = f"{data_source_id}@{start}"
     try:
         rows, whole = await notion.query_window(
             t.token, data_source_id, created_from=start, created_before=end
         )
     except notion.VendorError as e:
         if pages.ends_turn(e):
-            t.queue[f"{data_source_id}@{start}"] = f"w:{end}"  # the next turn runs it
+            t.queue[key] = _window_entry(end, failed)  # the next turn runs it
             raise pages.TurnStop(e) from e
-        if not e.refused:
-            # Unlisted rows are looked up at the end; a generation that missed a window
-            # retires nothing all the same.
+        if e.refused:
+            return True  # no longer shared: its rows are looked up at the generation's end
+        if failed + 1 < _WINDOW_TRIES:
+            t.later[key] = _window_entry(end, failed + 1)
+        else:
             t.trav.incomplete = True
             t.result.note = t.result.note or f"data source {data_source_id}: query failed"
         return True
     if not whole:
         if (middle := kind.split_window(start, end)) is not None:
             t.trav.partitioned_queries += 1
-            t.queue[f"{data_source_id}@{start}"] = f"w:{middle}"
+            t.queue[key] = f"w:{middle}"
             t.queue[f"{data_source_id}@{middle}"] = f"w:{end}"
             return True
         t.trav.incomplete = True
@@ -732,7 +807,7 @@ async def _window(t: _W, data_source_id: str, start: str, end: str) -> bool:
 
     def rest_from(row: dict[str, Any]) -> None:
         created = str(row.get("created_time") or "")
-        resume = created if _time(created) is not None and created >= start else start
+        resume = created if parse_iso_aware(created) is not None and created >= start else start
         t.queue[f"{data_source_id}@{resume}"] = f"w:{end}"
 
     for row in rows:
@@ -750,14 +825,14 @@ async def _window(t: _W, data_source_id: str, start: str, end: str) -> bool:
     return True
 
 
-async def _retire(t: _W) -> None:
+async def _retire(t: _WorkspaceTurn) -> None:
     """The generation's end: each stored page it did not list is looked up, and retired
     when the store no longer has it, has it in the trash, or an exclusion keeps it out
     (recorded as decided by `rule`); any other is kept, as a root of the next generation
     when it sits where the integration sees it. A generation that went incomplete retires
     nothing. A turn that stops keeps the phase, so the next turn goes on."""
     if t.trav.incomplete:
-        t.result.note = t.result.note or _INCOMPLETE_NOTE
+        t.result.note = _INCOMPLETE_NOTE  # it says more than a page's or a query's note
         _finish(t)
         return
     gen = t.generation
@@ -774,11 +849,11 @@ async def _retire(t: _W) -> None:
         t.result,
         mechanism_of=lambda file_id: "rule" if file_id in t.excluded_now else "listing",
     )
-    if not t.result.cut and t.result.status == "ok":
+    if _goes_on(t):
         _finish(t)
 
 
-async def _page_gone(t: _W, page_id: str) -> bool | None:
+async def _page_gone(t: _WorkspaceTurn, page_id: str) -> bool | None:
     """Whether a stored page the generation did not list is gone, by its own lookup; None
     when the turn must stop. A page this generation kept out answers without one."""
     gen = t.generation
@@ -807,20 +882,22 @@ async def _page_gone(t: _W, page_id: str) -> bool | None:
     return False
 
 
-def _finish(t: _W) -> None:
-    """The generation is done: the maps keep what it handled, kept, kept out or could not
-    read, and the full reading's end is recorded (`full_listed_at`)."""
+def _finish(t: _WorkspaceTurn) -> None:
+    """The generation is done: the maps keep what it handled, kept, kept out, could not
+    read or put off. A generation that retired by its listing records the full reading's
+    end (`full_listed_at`); one that went incomplete records none, so the next one starts
+    once the full interval since the last complete one has passed."""
     gen = t.generation
-    keep = {HANDLED, KEPT, EXCLUDED, UNREAD}
-    t.children = {k: v for k, v in t.children.items() if kind.state_in(v, gen) in keep}
+    t.children = {k: v for k, v in t.children.items() if kind.state_in(v, gen) in _KEPT_AT_END}
     t.data_sources = {k: v for k, v in t.data_sources.items() if k not in t.ex.data_sources}
     t.result.waits = {k: v for k, v in t.result.waits.items() if k in t.children}
     t.queue.clear()
     t.pages_queued = 0
-    now = _now().replace(microsecond=0)
-    t.trav.done_at = now.isoformat()
+    now = _now().replace(microsecond=0).isoformat()
+    t.trav.done_at = now
     t.trav.search_cursor = ""
-    t.result.kind_state["full_listed_at"] = now.isoformat()
+    if not t.trav.incomplete:
+        t.result.kind_state["full_listed_at"] = now
     _phase(t, "done")
 
 

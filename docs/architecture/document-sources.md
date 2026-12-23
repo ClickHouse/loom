@@ -4832,27 +4832,48 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   blocks) and each data source's rows, queried in windows of creation time. A query the
   store answers incomplete is split at the window's middle until it answers whole
   (`partitioned_queries`); one still incomplete at a second marks the generation
-  incomplete. A search answer marked incomplete is counted (`search_incomplete`), since the
-  traversal and the queries list what it left out.
+  incomplete. A query that fails is sent again by a later turn, three times in all, and
+  one that failed them all marks the generation incomplete too. A search answer marked
+  incomplete is counted (`search_incomplete`), since the traversal and the queries list
+  what it left out.
 - **A generation spans turns.** The sync state keeps the traversal as ids, counts and
   times, never titles (`kinds.notion`): `traversal` (the generation, its phase and search
-  cursor, its counters and the request it started for), `child_pages` (each page's holder
-  and the generation's mark of what it did with the page), `data_sources` (each data
-  source's holder and the generation that last queried it), `queue` (the pages,
-  databases, data sources and windows left, at most 5,000 pages; a page found past that
-  waits in its mark) and `checkpoint_at`. A turn first reads the edits since its stamp,
-  then goes on with the generation until the pass's budget is spent, handling each page
-  once a generation and writing its mark after the outcome, so a page a turn stops at is
-  handled again and no unchanged page's blocks are read twice. A page whose stored copy
-  has its revision is not read; what it held when last read joins the queue instead. A
-  generation starts when the last one is done and the full interval has passed, or for a
-  full sync request, once a request; a new one carries the old queue's work.
+  cursor, its counters and the request it started for), `changes` (the reading of the
+  edits since the stamp), `child_pages` (each page's holder and the generation's mark of
+  what it did with the page), `data_sources` (each data source's holder and the
+  generation that last queried it), `queue` (the pages, databases, data sources and
+  windows left, at most 5,000 pages; a page found past that waits in its mark) and
+  `checkpoint_at`. A turn goes on with the generation until the pass's budget is spent,
+  handling each page once a generation and writing its mark after the outcome, so a page
+  a turn stops at is handled again and no unchanged page's blocks are read twice. A page
+  whose stored copy has its revision is not read; what it held when last read joins the
+  queue instead. A page whose read or write fails on what may pass is marked to be
+  handled again by the next turn, in any phase, until its wait gives up (a failed page
+  read gets one more try); its stored copy counts as listed. A generation starts when
+  the last one is done and the full interval has passed, or for a full sync request, once
+  a request; a new one carries the old queue's work.
+- **The edits since the stamp come first.** Each turn first reads the search's pages
+  edited after its stamp, newest first; a data-source row is a page, so the search lists
+  an edited row and no data source is queried for it. A listed page whose stored copy has
+  the listed edit, read past the settle margin, costs no read, and a row the search shows
+  in an excluded data source costs none at all. The reading is a round that keeps its
+  search cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the
+  next; once the round ends, the newest edit its first page listed is the stamp. That
+  stamp is the reading's own: the source's stamp moves only on a turn that ended whole,
+  so a page that failed elsewhere in a turn would hold it, and each round would list a
+  longer window.
 - **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
   excluded data source, an excluded person or integration created it, or a page or data
-  source above it is kept out. Its place is walked up its parents, at most 32 lookups,
-  each verdict kept for the turn. A refused or failed lookup, or the bound, cannot tell:
-  the page is not written, its stored copy is kept, and it is counted
-  (`ancestry_unknown`).
+  source above it is kept out. An excluded id that names a database, stored past the 20
+  an add or update checks, keeps out the database's data sources and rows. A row the
+  search shows in an excluded data source is kept out unread; any other page is read
+  before its exclusion is judged, since a search may answer partial objects. Its place
+  is walked up its parents: a parent this generation handled or kept out answers at once,
+  and at most 32 others are looked up. A walk that tells keeps its verdict for the turn
+  for every parent it passed; one that cannot tell keeps none, so a later walk, nearer
+  the top or past a lookup that failed once, may tell. A refused or failed lookup, or the
+  bound, cannot tell: the page is not written, its stored copy is kept, and it is counted
+  (`ancestry_unknown`) until the generation reaches it again from a parent it read.
 - **Retirement evidence.** Once the queue is empty, each stored page the generation did
   not list is looked up by itself: one the store answers 404 for or has in the trash is
   retired (`listing`, with the generation's count and digest), one an exclusion keeps
@@ -4860,7 +4881,9 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   next generation reads it from where it sits. A refused, failed or rate-limited lookup
   retires nothing; a rate limit leaves the phase `retiring` for the next turn. A
   generation that went incomplete retires nothing. `full_listed_at` is written only when
-  a generation completes; a workspace turn is never a full turn.
+  a generation completes and was not incomplete, so an incomplete one leaves the next
+  generation due as soon as the last complete one makes it; a workspace turn is never a
+  full turn.
 - **The fleet gate.** Workspace and exclusion items need migration 377 on every live
   process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
   743).

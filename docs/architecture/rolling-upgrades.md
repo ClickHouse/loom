@@ -17401,13 +17401,14 @@ in ClickHouse as before.
      live process runs the gate migration (a dry run stores nothing and is answered), and
      no N-1 process is live when the first such row exists. Such a row has no id-list
      form, so its `kind` column is empty and a build before items never reads it. The
-     sync state keys only N writes (`traversal`, `queue`, `checkpoint_at`, the
+     sync state keys only N writes (`traversal`, `changes`, `queue`, `checkpoint_at`, the
      `data_sources` map and the marks in `child_pages` values) belong to workspace
      sources alone; a page source keeps reading `child_pages` values as before, and an
-     update that drops the workspace item drops the traversal's keys. The `sync.traversal` field of
-     `knowledge.source.inspect` is additive: N-1 serves none, and an older SDK ignores
-     it. Rolled back to N-1 with a workspace source stored: replace its workspace item
-     with page and database items, or remove the source, before the rollback.
+     update that drops the workspace item drops the traversal's keys. The
+     `sync.traversal` field of `knowledge.source.inspect` is additive: N-1 serves none,
+     and an older SDK ignores it. Rolled back to N-1 with a workspace source stored:
+     replace its workspace item with page and database items, or remove the source,
+     before the rollback.
      `tests/unit/test_notion_workspace_items.py` checks the gate; the mixed-version gate
      does not check this rule.
 
