@@ -1757,9 +1757,10 @@ class KnowledgeSourceSync(BaseModel):
     )
     summary_withheld: int | None = Field(
         default=None,
-        description="Recording source: meeting summaries the last sync pass did not copy "
-        "because the meeting names a person on the namespace's attribution opt-out list. "
-        "Null for every other source.",
+        description="Recording source: meeting summaries the last sync pass did not copy, "
+        "or retired, because the meeting names a person the namespace's attribution opt-out "
+        "list or a speaker erasure holds, or because a list or the meeting's stored map "
+        "could not be read. Null for every other source.",
     )
     no_transcript: int | None = Field(
         default=None,

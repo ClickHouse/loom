@@ -51,7 +51,7 @@ from itertools import batched
 from typing import Any
 
 from server.clients import recording, upstream_draw
-from server.core.ch import query_tag
+from server.core.ch import own_write_reads, query_tag
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import sync_health
@@ -76,13 +76,17 @@ from server.knowledge.domain.recording_scope import (
     walk_order,
     window_days,
 )
-from server.knowledge.domain.sources import KnowledgeSource, full_request_waits, source_key
+from server.knowledge.domain.sources import KnowledgeSource, full_request_waits, home, source_key
 from server.knowledge.domain.transcripts import parse_time
+from server.knowledge.store import sources as source_store
 from server.workers import pass_context
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
 DISCOVERY_TAG = "knowledge.recording.discovery"
+# The listing item key of a meeting a summaries listing named and the recordings listing
+# did not.
+SUMMARY_ONLY = "summary_only"
 RATE_LIMITED_TEXT = (
     "The meeting store asked Loom to slow down; this source and every source on the same "
     "store account and app pause until {until}, then go on from the last listed user."
@@ -132,8 +136,10 @@ class _Walk:
         self.asked = full_request_waits(detail, cursor)
         gone = detail.get("users_gone")
         self.gone = {k for k in gone if isinstance(k, str)} if isinstance(gone, list) else set()
-        # The meetings handed to the pass this turn, each once.
-        self.seen: set[str] = set()
+        # The meetings handed to the pass this turn, each once, and whether a recordings
+        # listing named them: a meeting a summaries listing alone named is handed again
+        # when a recordings listing names it later in the turn.
+        self.seen: dict[str, bool] = {}
         self.digest = recording_scope.config_sha256(rs)
         changed = detail.get("config_sha256") != self.digest
         window: tuple[date, date] | None = None
@@ -359,17 +365,28 @@ async def _write(
     stored: dict[str, dict[str, str]],
 ) -> bool:
     """Hand one user's listed meetings to the pass, each once a turn, and count them; False
-    when the turn must stop."""
+    when the turn must stop. A meeting a summaries listing alone named is handed again
+    when a recordings listing names it later in the turn, and never replaces the copy
+    stored at its address."""
     result = walk.result
     for f in entries:
-        if f["id"] in walk.seen:
+        summary_only = SUMMARY_ONLY in f
+        recorded = walk.seen.get(f["id"])
+        if recorded or (recorded is not None and summary_only):
             continue  # listed under another user too
-        walk.seen.add(f["id"])
-        result.documents_seen += 1
-        # The start, which a meeting transcript's revision carries with a suffix.
-        result.newest = max(result.newest, sync.capped(f["start"], walk.now))
+        walk.seen[f["id"]] = not summary_only
         meta = listing_meta(f)
         prior = stored.get(f["id"])
+        if recorded is None:
+            result.documents_seen += 1
+            # The start, which a meeting transcript's revision carries with a suffix.
+            result.newest = max(result.newest, sync.capped(f["start"], walk.now))
+        else:  # handed again after a summaries listing's entry: its copy as that left it
+            prior = await _copy_now(src, f["uri"])
+        if summary_only and prior is not None and prior["source_uri"] == f["uri"]:
+            # A summaries listing says nothing of the meeting's recordings: the stored
+            # copy, a cloud transcript among them, stands.
+            f["modifiedTime"] = prior["source_revision"]
         write = functools.partial(
             fetch_and_write, src, source, f, meta, run, result, new=prior is None
         )
@@ -380,8 +397,20 @@ async def _write(
             del source.listed[f["id"]]
         if not handled:
             return False
-        await summary_step(src, source, f, meta, stored, result)
+        # A meeting handed again judges its summary again only after its transcript's write.
+        if (recorded is None or f["id"] in source.written_maps) and not await summary_step(
+            src, source, f, meta, stored, run, result
+        ):
+            return False
     return True
+
+
+async def _copy_now(src: KnowledgeSource, uri: str) -> dict[str, str] | None:
+    """The source's copy at `uri` with this turn's writes in view; None for none."""
+    namespace, tag = home(src)
+    with own_write_reads():
+        found = await source_store.revisions_at(src.org, namespace, tag, [uri])
+    return found[0] if found else None
 
 
 async def _listed(
@@ -490,9 +519,10 @@ def _with_summaries(
     add: bool,
 ) -> list[dict[str, Any]]:
     """Mark each listed meeting whose summary a summaries listing names with the summary's
-    revision (`summary_revision`, '' when the store gave no change time), and, with
-    `add`, answer the meetings it names that the recordings listing does not, as entries
-    with no cloud transcript file."""
+    revision (`summary_revision`; '' when the store gave no change time, which names no
+    change of a stored summary), and, with `add`, answer the meetings it names that the
+    recordings listing does not, as entries with no cloud transcript file marked
+    SUMMARY_ONLY."""
     listed = {f["id"]: f for f in entries}
     added: list[dict[str, Any]] = []
     for summary in summaries:
@@ -507,6 +537,7 @@ def _with_summaries(
                 described={"topic": summary.topic, "share_url": "", "recording_files": []},
                 host_key=key,
             )
+            f[SUMMARY_ONLY] = True
             listed[f["id"]] = f
             added.append(f)
         at = summary.modified_at

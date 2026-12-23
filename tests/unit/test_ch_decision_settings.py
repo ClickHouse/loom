@@ -1922,6 +1922,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=500,
         ch=c,  # type: ignore[arg-type]
     ),
+    "summaries behind their transcript": lambda c: source_store.summaries_moved(
+        "acme",
+        "docs",
+        "source:calls",
+        limit=100,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "summaries a transcript's removal takes": lambda c: removals_app._summaries_of(
         "acme", "docs", _CALLS, ["https://api.example.com/v2/meetings/m1/recordings"]
     ),

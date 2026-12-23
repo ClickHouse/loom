@@ -2459,11 +2459,15 @@ async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
 
 async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
     """Whether a new copy a kind writes beside an item `sync_item` handled (a meeting's
-    summary) fits under the source's bound, as a new item must (`_source_full`); one that
-    does not is counted `held` and waits for room, unfetched. A copy then written takes
-    its room (`took_room`)."""
+    summary) fits under the source's bound and the org's documents limit, as a new item
+    must (`_source_full`, `_org_full`); one that does not is counted `held` or
+    `quota_held` and waits for room, unfetched. A copy then written takes its room
+    (`took_room`)."""
     if await _source_full(src, turn):
         turn.held += 1
+        return False
+    if await _org_full(src.org, turn):
+        turn.quota_held += 1
         return False
     return True
 

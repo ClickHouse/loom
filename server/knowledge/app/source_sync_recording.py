@@ -50,7 +50,7 @@ from urllib.parse import unquote, urlsplit
 from server.auth import machines
 from server.clients import recording
 from server.core.ch import own_write_reads
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, QuotaExceededError, ValidationError
 from server.knowledge.app import (
     discussion_writes,
     recording_summaries,
@@ -619,8 +619,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # and those with no transcript (yet), waiting or given up.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
     result.kind_state["no_transcript"] = result.reasons.get("no_transcript", 0)
-    # The summaries whose transcript a person's delete or a retirement took.
-    await recording_summaries.sweep_orphans(src, run, result, summaries=rs.summaries)
+    # The summaries whose transcript a person's delete, a retirement or an erasure took.
+    await recording_summaries.sweep(src, run, result, summaries=rs.summaries)
     # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
     if links and not applied["applied"] and result.status not in _STORE_STOPPED:
         result.kind_state["links"] = await _links_on_leg(src, source, applied, run)
@@ -679,7 +679,8 @@ async def _listed_turn(
         )
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta):
             break
-        await summary_step(src, source, f, meta, stored, result)
+        if not await summary_step(src, source, f, meta, stored, run, result):
+            break
 
 
 async def _links_first(
@@ -804,41 +805,54 @@ async def summary_step(
     source: ZoomDiscussionSource,
     f: Mapping[str, Any],
     meta: ItemMeta,
-    stored: Mapping[str, Mapping[str, str]],
+    stored: Mapping[str, dict[str, str]],
+    run: sync.Pass,
     result: sync.TurnResult,
-) -> None:
+) -> bool:
     """The summary step of a listed instance, once the pass handled it, so a new summary
-    takes its room under the source's bound after its transcript. The summary of a
-    transcript the pass just wrote is judged on the map it was written from. That of a
+    takes its room under the source's bound after its transcript; False when the turn
+    must stop listing. The summary of a transcript the pass just wrote is judged on the
+    map it was written from, its read admitted with the transcript's fetch. That of a
     transcript stored at its revision is read when the turn's copies hold no summary and
     a dated listing names one or the turn is full, and when they hold one that a dated
-    listing names at another revision or that is built from another revision of the
-    transcript (one a speaker erasure rewrote, for instance)."""
+    listing names at another change time or that is built from another revision of the
+    transcript (one a speaker erasure rewrote, for instance); it is judged on the turn's
+    copies, and only while the pass bound holds (`run.cut_by`: the turn is marked cut
+    and stops). Either step costs one of the pass bound, and a store that stopped the
+    turn (its rate limit, a refused token) stops it too."""
     if not source.summaries:
-        return
+        return True
     written_map = source.written_maps.pop(f["id"], None)
     if result.status in _STORE_STOPPED:
-        return
-    if written_map is not None:
-        await _write_summary(src, source, f, meta, result, turn_map=written_map)
-        return
-    prior = stored.get(f["id"])
-    if prior is None or (prior["source_revision"], prior["source_uri"]) != (
-        f["modifiedTime"],
-        f["uri"],
-    ):
-        return
-    kept = stored.get(f"{f['id']}/summary")
-    listed = f.get("summary_revision")
-    if kept is None:
-        due = listed is not None or result.full
-    else:
-        due = kept["transcript_revision"] != prior["revision"] or listed not in (
-            None,
-            kept["source_revision"],
-        )
-    if due:
-        await _write_summary(src, source, f, meta, result)
+        return False
+    copies = None
+    if written_map is None:
+        prior = stored.get(f["id"])
+        if prior is None or (prior["source_revision"], prior["source_uri"]) != (
+            f["modifiedTime"],
+            f["uri"],
+        ):
+            return True
+        kept = stored.get(f"{f['id']}/summary")
+        # None: no summaries listing named it; '': one did, with no change time.
+        listed = f.get("summary_revision")
+        if kept is None:
+            due = listed is not None or result.full
+        else:
+            due = kept["transcript_revision"] != prior["revision"] or listed not in (
+                None,
+                "",
+                kept["source_revision"],
+            )
+        if not due:
+            return True
+        if bound := run.cut_by():
+            result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+            return False
+        copies = {d["source_uri"]: d for d in (prior, kept) if d is not None}
+    run.left -= 1
+    await _write_summary(src, source, f, meta, result, turn_map=written_map, copies=copies)
+    return result.status not in _STORE_STOPPED
 
 
 async def _write_summary(
@@ -848,14 +862,17 @@ async def _write_summary(
     meta: ItemMeta,
     result: sync.TurnResult,
     *,
-    turn_map: TurnMap | None = None,
+    turn_map: TurnMap | None,
+    copies: Mapping[str, dict[str, str]] | None,
 ) -> None:
     """`recording_summaries.write_summary` of one instance: with no `turn_map`, its stored
     map is judged with the instance's participants read from the store now, when it needs
     them, since the speaker suppression and the opt-out relabel took the people they
-    remove out of it. A summary never undoes its transcript's write: a rate limit fails
-    the turn, so the next request is not sent, and any other failure, participants that
-    cannot be read included, is logged and read again on a later turn."""
+    remove out of it. A summary never undoes its transcript's write: a rate limit or a
+    refused token fails the turn, so the next request is not sent; the org's documents
+    limit, reached since its room was read, holds it back as `sync.room_for_new` does;
+    any other failure, participants that cannot be read included, is logged and read
+    again on a later turn."""
     if meta.starts_at is None:
         return  # no start to date or title the summary by
     uuid = str(f["id"])
@@ -870,13 +887,20 @@ async def _write_summary(
             turn=result,
             turn_map=turn_map,
             people=functools.partial(source.people, uuid) if turn_map is None else None,
+            copies=copies,
         )
     except recording.RateLimited:
         result.fail("rate_limited", "rate_limited")
+    except QuotaExceededError:  # the org reached its limit since its room was read
+        result.quota_held += 1
+        result.org_room = 0
     except Exception as e:  # noqa: BLE001 — a summary's read or write must not undo its transcript's
-        log.warning(
-            "knowledge_source_sync: the summary of %s failed: %s", f["id"], type(e).__name__
-        )
+        if isinstance(e, recording.VendorError) and e.status == 401:
+            result.fail("credential_invalid", sync.client_error(e))
+        else:
+            log.warning(
+                "knowledge_source_sync: the summary of %s failed: %s", f["id"], type(e).__name__
+            )
 
 
 # ======================================================================================

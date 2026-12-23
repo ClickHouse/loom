@@ -2904,6 +2904,45 @@ async def summary_orphans(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def summaries_moved(
+    org: str, namespace: str, tag: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, str]]:
+    """The live meeting summaries the sync wrote under `tag` whose transcript holds a live
+    copy at another revision than the one they were built from
+    (`source_transcript_revision`): each summary's address, its transcript's and that
+    copy's revision, the copies written last first, at most `limit`. Both reads filter
+    on the documents' key prefix and the source's tag. Decision statement: the answer
+    is judged for retirement."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT s.source_uri AS source_uri, s.transcript_uri AS transcript_uri, "
+            "t.revision AS revision FROM ("
+            "SELECT source_uri, "
+            "JSONExtractString(metadata, 'source_transcript_uri') AS transcript_uri, "
+            "JSONExtractString(metadata, 'source_transcript_revision') AS built "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+            "AND JSONExtractString(metadata, 'ingested_format') = {summary:String}) AS s "
+            "INNER JOIN ("
+            f"SELECT source_uri, revision, ingested_at FROM loom.documents FINAL {_TAGGED_COPIES}"
+            ") AS t ON t.source_uri = s.transcript_uri "
+            "WHERE toString(t.revision) != s.built "
+            "ORDER BY t.ingested_at DESC, s.source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "summary": SUMMARY_FORMAT,
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "transcript_uri": str(r["transcript_uri"]),
+            "revision": str(r["revision"]),
+        }
+        for r in rows
+    ]
+
+
 async def written_by_others(
     org: str, namespace: str, tag: str, uris: Collection[str], *, ch: _CHClient | None = None
 ) -> set[str]:
@@ -3531,6 +3570,7 @@ __all__ = [
     "sources_with_gap_above",
     "spliced",
     "state_row",
+    "summaries_moved",
     "summary_orphans",
     "sync_copies",
     "trust_made",

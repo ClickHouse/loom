@@ -2014,8 +2014,8 @@ SYNC_FIELDS: dict[str, type] = {
     "page_token_expired": int,
     "users_not_found": int,
     # A recording source's last turn: the summaries it wrote, found gone at the store and
-    # withheld for a person on the attribution opt-out list, and the meetings it found
-    # with no transcript, waiting or given up.
+    # withheld (a person the opt-out list or a speaker erasure holds, or a list or map it
+    # could not read), and the meetings it found with no transcript, waiting or given up.
     "summaries_written": int,
     "summary_gone": int,
     "summary_withheld": int,

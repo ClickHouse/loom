@@ -13414,7 +13414,7 @@ export interface KnowledgeSourceSync {
   summaries_written?: number | null;
   /** Recording source: meetings the last sync pass found no summary of at the store; a stored summary stays. Null for every other source. */
   summary_gone?: number | null;
-  /** Recording source: meeting summaries the last sync pass did not copy because the meeting names a person on the namespace's attribution opt-out list. Null for eve */
+  /** Recording source: meeting summaries the last sync pass did not copy, or retired, because the meeting names a person the namespace's attribution opt-out list or  */
   summary_withheld?: number | null;
   /** Recording source: meetings the last sync pass found no transcript of, still waiting for one or given up. Null for every other source. */
   no_transcript?: number | null;

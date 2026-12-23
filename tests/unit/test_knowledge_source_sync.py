@@ -257,6 +257,24 @@ class _World:
             and self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri") not in live
         ][:limit]
 
+    async def summaries_moved(
+        self, org: str, ns: str, tag: str, *, limit: int
+    ) -> list[dict[str, str]]:
+        copies = self._copies(ns, tag, searchable_only=False, pictures=False)
+        live = {d["source_uri"]: d["revision"] for d in copies}
+        moved = []
+        for d in copies:
+            transcript = self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri")
+            at = live.get(transcript or "")
+            if d["ingested_format"] == "meeting_summary" and at not in (
+                None,
+                d["transcript_revision"],
+            ):
+                moved.append(
+                    {"source_uri": d["source_uri"], "transcript_uri": transcript, "revision": at}
+                )
+        return moved[:limit]
+
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
 
@@ -340,6 +358,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "every_copy",
         "revisions_at",
         "summary_orphans",
+        "summaries_moved",
         "source_documents",
         "count_documents",
         "container_counts",

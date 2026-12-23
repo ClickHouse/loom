@@ -23,14 +23,19 @@ from server.core.secrets_at_rest import seal
 from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.knowledge.app import recording_summaries, source_sync
-from server.knowledge.domain import recording_copies
+from server.knowledge.app import link_targets, recording_summaries, source_sync, writes
+from server.knowledge.domain import access_list, recording_copies
 from server.knowledge.domain.recording_copies import summary_address, transcript_address
+from server.knowledge.domain.recording_scope import walk_order
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store import sources as source_store
+from server.memory.app.provenance import acting_as
+from server.memory.domain.provenance import pipeline_actor_var
 from server.settings import settings
 from tests.fixtures.recording_store import SCOPES, RecordingStore
 from tests.unit import clickhouse_local
+from tests.unit import test_built_from_writes as built_from_writes
 from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
     MEETING,
     PARTICIPANTS_SCOPE,
@@ -59,6 +64,8 @@ MARKDOWN = (
     "## Next steps\n\nThe team drafts the rollout plan."
 )
 CHANGED = "2026-11-03T15:30:00Z"
+# The write funnel's handler, as each test's world finds it before replacing it.
+_HANDLE_UPSERT = writes.handle_knowledge_upsert
 
 
 def _summarised(stores: _Stores, **config: Any) -> KnowledgeSource:  # noqa: F811
@@ -153,6 +160,47 @@ def test_a_summary_is_written_beside_its_transcript_as_a_derived_machine_copy(
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync(full=True))
     assert world.upserts == [] and _asked(stores, "meeting_summary") == []
+
+
+def test_the_write_funnel_stores_the_summary_derived_and_machine_authored(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The summary's write as the sync sends it, through the write funnel's own handler
+    over documents in memory: the stored row is the sync worker's, of class `derived`
+    (the sync's own class is `imported`) and author kind `bot`, and its `derived_from`
+    names the transcript at the revision it was read after."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    calls: list[tuple[Any, Any, dict[str, Any], str]] = []
+    fake = writes.handle_knowledge_upsert
+
+    async def recorded(inp: Any, permissions: Any = access_list.UNREAD, **kw: Any) -> Any:
+        calls.append((inp, permissions, kw, pipeline_actor_var.get()))
+        return await fake(inp, permissions, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", recorded)
+    asyncio.run(source_sync.run_sync())
+    inp, permissions, kw, actor = calls[1]
+    assert inp.source_uri == SUMMARY
+    funnel = built_from_writes._World(monkeypatch)
+    linked: list[tuple[str, int | None]] = []
+
+    async def resolve(org: str, ns: str, uri: str, *, derived_from: Any, **_: Any) -> Any:
+        linked.extend((d.source_uri, d.revision) for d in derived_from or ())
+        return built_from_writes._plan(derived_from)
+
+    async def ready(_: int) -> bool:
+        return True
+
+    monkeypatch.setattr(link_targets, "resolve", resolve)
+    monkeypatch.setattr(writes, "fleet_at_cached", ready)
+    with acting_as(actor):
+        asyncio.run(_HANDLE_UPSERT(inp, permissions=permissions, **kw))
+    row = funnel.documents[SUMMARY]
+    assert (row.actor, row.source_class, row.author_kind) == (SYNC_WORKER_ACTOR, "derived", "bot")
+    assert linked == [(TRANSCRIPT, 1)]
 
 
 def test_the_summary_is_never_mined_and_the_transcript_is(
@@ -280,6 +328,72 @@ def test_the_orphan_listing_names_the_summaries_whose_transcript_holds_no_live_c
     ]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_moved_listing_names_the_summaries_built_from_another_transcript_revision(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local: a summary built from an earlier revision of its live transcript
+    is listed with that transcript's revision, the latest rewrite first; one built from
+    the live revision is not, nor one whose transcript is gone or is another source's."""
+    meetings = "https://api.zoom.us/v2/meetings"
+
+    def copy(name: str, revision: int, *, built: int = 0, **more: Any) -> dict[str, Any]:
+        metadata: dict[str, str] = {"ingested_format": "transcript"}
+        last = "recordings"
+        if built:
+            last = "meeting_summary"
+            metadata = {
+                "ingested_format": "meeting_summary",
+                "source_transcript_uri": f"{meetings}/{name}/recordings",
+                "source_transcript_revision": str(built),
+            }
+        return {
+            "org": ORG,
+            "namespace": NS,
+            "source_uri": f"{meetings}/{name}/{last}",
+            "content": "x",
+            "tags": ["source:calls"],
+            "metadata": json.dumps(metadata),
+            "version": revision,
+            "revision": revision,
+            "actor": SYNC_WORKER_ACTOR,
+            **more,
+        }
+
+    early, late = datetime(2026, 12, 1, 10, tzinfo=UTC), datetime(2026, 12, 2, 10, tzinfo=UTC)
+    rows = [
+        copy("current", 2),
+        copy("current", 1, built=2),
+        copy("older", 3, ingested_at=early),
+        copy("older", 1, built=2),
+        copy("newer", 2, ingested_at=late),
+        copy("newer", 1, built=1),
+        copy("gone", 1, built=1),
+        copy("theirs", 2, tags=["source:other"]),
+        copy("theirs", 1, built=1),
+    ]
+
+    async def scenario() -> list[dict[str, str]]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+        await ch.insert("loom.documents", rows)
+        return await source_store.summaries_moved(
+            ORG,
+            NS,
+            "source:calls",
+            limit=10,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    assert asyncio.run(scenario()) == [
+        {
+            "source_uri": f"{meetings}/{name}/meeting_summary",
+            "transcript_uri": f"{meetings}/{name}/recordings",
+            "revision": revision,
+        }
+        for name, revision in (("newer", "2"), ("older", "3"))
+    ]
+
+
 def test_a_summary_whose_transcript_a_person_deleted_retires_at_the_next_turn(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
@@ -335,6 +449,66 @@ def test_a_new_summary_waits_for_room_under_the_source_s_bound(
     monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
     asyncio.run(source_sync.run_sync(full=True))
     assert sorted(world.docs) == [SUMMARY, TRANSCRIPT]
+
+
+def test_a_new_summary_waits_while_the_org_holds_its_documents_limit(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A summary new to the source is held back unfetched once the org holds its limit,
+    counted with the files the limit holds, as a new transcript is."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    stores.summaries = {}
+    asyncio.run(source_sync.run_sync())
+    stores.summaries = {"rec1": _summary()}
+
+    async def full(org: str, unit: str, **_: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(source_sync.org_quota, "room", full)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert list(world.docs) == [TRANSCRIPT] and _asked(stores, "meeting_summary") == []
+    assert "quota_exceeded: 1 new files" in _detail(world, "calls")["error"]
+
+
+def _two_meetings(stores: _Stores) -> None:  # noqa: F811
+    stores.instances = [
+        {"uuid": "rec1", "start_time": _ago(5)},
+        {"uuid": "rec2", "start_time": _ago(6)},
+    ]
+    stores.recordings = {
+        u: {**_zoom_recording(), "topic": "Index review"} for u in ("rec1", "rec2")
+    }
+
+
+def test_a_stored_meeting_s_summary_is_read_within_the_pass_bound(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Judging a stored transcript's summary costs one document of the pass bound: with
+    one left, a full turn reads one summary and is cut, and the next reads the other."""
+    world.sources = [_summarised(stores)]
+    _two_meetings(stores)
+    stores.summaries = {}
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, "calls")["summary_gone"] == 2
+    stores.summaries = {u: _summary() for u in ("rec1", "rec2")}
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(_asked(stores, "meeting_summary")) == 1
+    detail = _detail(world, "calls")
+    assert detail["summaries_written"] == 1 and "pass bound reached" in detail["error"]
+    asyncio.run(source_sync.run_sync(full=True))
+    summaries = [
+        summary_address(f"https://api.zoom.us/v2/meetings/{u}/recordings") for u in ("rec1", "rec2")
+    ]
+    assert all(s in world.docs for s in summaries)
+    assert len(_asked(stores, "meeting_summary")) == 2
 
 
 def test_a_full_turn_that_reads_a_meeting_transcript_again_asks_for_its_summary_once(
@@ -574,10 +748,57 @@ def test_a_summary_whose_transcript_a_speaker_erasure_rewrote_retires_at_a_full_
     assert _detail(world, "calls")["summary_withheld"] == 1
 
 
+def _rewritten_without_ana(world: _World) -> None:  # noqa: F811
+    """An erasure's rewrite of the stored transcript, at a new revision: Ana's turn is the
+    placeholder with no speaker, and she leaves the participants."""
+    stored = world.turn_maps[TRANSCRIPT]
+    text = world.docs[TRANSCRIPT]["content"]
+    bodies: list[str] = []
+    turns = []
+    at = 0
+    for t in stored.turns:
+        erased = t.speaker == "Ana Lima"
+        body = PLACEHOLDER if erased else text[t.char_start : t.char_end]
+        turn = replace(t, char_start=at, char_end=at + len(body))
+        turns.append(replace(turn, speaker="", speaker_ref=-1) if erased else turn)
+        bodies.append(body)
+        at += len(body) + 2
+    world.turn_maps[TRANSCRIPT] = replace(
+        stored,
+        participants=tuple(p for p in stored.participants if p.name != "Ana Lima"),
+        turns=tuple(turns),
+    )
+    world.docs[TRANSCRIPT] |= {"content": "\n\n".join(bodies), "revision": 2}
+
+
+def test_a_summary_whose_transcript_an_erasure_rewrote_retires_at_the_next_turn(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where the person spoke, the erasure's rewrite leaves its placeholder in the stored
+    transcript: the next turn, quiet as it is, retires the summary built from the earlier
+    revision as the erasure decided, with no request to the store."""
+    world.sources = [_summarised(stores)]
+    stores.scopes["zoom.us"] += f" {PARTICIPANTS_SCOPE}"
+    _one_meeting(stores, _ago(5))
+    stores.vtt = ANA_VTT
+    asyncio.run(source_sync.run_sync())
+    assert sorted(world.docs) == [SUMMARY, TRANSCRIPT]
+    _rewritten_without_ana(world)
+    _ana_erased(monkeypatch)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert list(world.docs) == [TRANSCRIPT]
+    assert _asked(stores, "meeting_summary") == [] and _asked(stores, "participants") == []
+    assert _detail(world, "calls")["summary_withheld"] == 1
+
+
 # a summary listing of a meeting with no cloud recording
 
 
 ADA = "ada@example.com"
+BO = "bo@example.com"
 
 
 @pytest.fixture
@@ -637,6 +858,50 @@ def test_a_summary_listed_meeting_with_no_recording_writes_its_transcript_then_i
     assert [i.source_uri for i, _ in world.upserts] == [summary]
     assert world.docs[summary]["content"] == "## Decisions\n\nThe rollout waits."
     assert store.asked("transcript") == []
+
+
+def test_a_listed_summary_with_no_change_time_is_read_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A summaries listing that gives no change time names no change of a stored summary:
+    a quiet turn asks for it no more."""
+    world.sources = [_scoped()]
+    store.add_meeting(ADA, store.meeting("m-1", _ago(30)))
+    store.add_summary(ADA, "m-1", _ago(30), MARKDOWN)
+    store.summary_rows[ADA][0]["summary_last_modified_time"] = None
+    asyncio.run(source_sync.run_sync())
+    assert store.asked("meeting_summary") == ["m-1"]
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert store.summary_listings() == [ADA] and store.asked("meeting_summary") == []
+
+
+def test_a_meeting_one_person_s_summaries_name_gives_way_to_another_s_recording(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A meeting only the first person's summaries name, whose recording the second
+    person's listing names, is read again from its cloud transcript in the same turn,
+    counted once, and the cloud transcript stays on later turns."""
+    store.add_user("u-bo", BO)
+    src = _scoped(users=[ADA, BO])
+    world.sources = [src]
+    first, second = (u for _, u in walk_order(src.source_id, [ADA, BO], frozenset()))
+    started = _ago(30)
+    store.add_summary(first, "m-1", started, MARKDOWN)
+    store.add_meeting(second, store.meeting("m-1", started))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
+    asyncio.run(source_sync.run_sync())
+    transcript = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    assert not world.docs[transcript]["metadata"]["source_revision"].endswith("#meeting")
+    assert _detail(world, "team-calls")["documents_seen"] == 1
+    assert summary_address(transcript) in world.docs
+    store.requests.clear()
+    world.upserts.clear()
+    asyncio.run(source_sync.run_sync())
+    assert world.upserts == [] and store.downloads() == []
+    assert store.asked("transcript") == [] and store.asked("meeting_summary") == []
 
 
 def test_a_users_scope_without_summaries_lists_none(

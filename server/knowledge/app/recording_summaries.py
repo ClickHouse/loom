@@ -9,8 +9,9 @@ transcript's write. Its metadata keeps that revision (`source_transcript_revisio
 summary is sent again once its transcript moves to another revision. It is never mined
 (`source_sync.UNMINED_FORMATS`), and it retires with its transcript: a privacy removal of
 the transcript takes it (`document_removals.privacy_remove`), and a recording turn ends by
-retiring the summaries whose transcript holds no live copy (`sweep_orphans`). A new
-summary takes room under the source's document bound as a new transcript does.
+retiring the summaries whose transcript holds no live copy (`sweep`). A new summary takes
+room under the source's document bound as a new transcript does, and judging a
+meeting's summary costs one of the pass bound.
 
 A summary is free text that neither the speaker suppression nor the opt-out relabel can
 rewrite, so a meeting that names a person either list holds has no summary written
@@ -18,17 +19,19 @@ rewrite, so a meeting that names a person either list holds has no summary writt
 meeting's stored summary is then retired as the erasure decided, or a person on the
 attribution opt-out list. A stored transcript keeps neither the turns nor the name of a
 person the suppression took out, so its meeting is also withheld while a turn of it reads
-the suppression's placeholder (`_lost_turns`). Both lists are the ones the turn's
-transcript writes apply (`discussion_writes.turn_suppressor`,
-`discussion_writes.turn_optout`). A summary written before the person joined the opt-out
-list stays until its address is excluded. Neither the summary's text nor either list is
-logged.
+the suppression's placeholder (`_lost_turns`). An erasure's rewrite of a stored
+transcript leaves its summary built from an older revision: while an entry is active,
+each turn's sweep retires such a summary when the rewritten map shows the person
+(`_retire_erased`). Both lists are the ones the turn's transcript writes apply
+(`discussion_writes.turn_suppressor`, `discussion_writes.turn_optout`). A summary written
+before the person joined the opt-out list stays until its address is excluded. Neither
+the summary's text nor either list is logged.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
@@ -57,6 +60,7 @@ from server.knowledge.store import sources as store
 log = logging.getLogger("loom.knowledge.source_sync")
 
 ORPHANS_PER_TURN = 500  # not a setting: the orphaned summaries one turn retires
+MOVED_PER_TURN = 100  # not a setting: the summaries behind their transcript one turn judges
 # The sync-state counts of a turn's summaries: written, read as gone (a 404, the stored
 # copy kept) and withheld for a person a speaker erasure or the opt-out list holds.
 COUNTS = ("summaries_written", "summary_gone", "summary_withheld")
@@ -160,13 +164,16 @@ async def write_summary(
     turn: sync.TurnResult,
     turn_map: TurnMap | None = None,
     people: People | None = None,
+    copies: Mapping[str, dict[str, str]] | None = None,
 ) -> None:
     """Copy the summary of the meeting instance `uuid` beside its live transcript copy at
     `transcript_uri`, titled by the map's topic. `turn_map`: the map the transcript was
     just written from, before the speaker suppression and the opt-out relabel; None reads
     the stored one, from which they took the people they remove, so it is judged with
     `people` too, read only when the map alone does not withhold the summary, a list
-    names anyone, and there is room for a new summary.
+    names anyone, and there is room for a new summary. `copies`: the transcript's and
+    the summary's stored copies by address, as the turn read them; None reads them,
+    with the transcript's own write in view.
 
     In order: no live transcript copy writes nothing; a meeting withheld on its map (a
     stored one also when it holds a turn the suppression took out while an entry is
@@ -183,11 +190,14 @@ async def write_summary(
     if address is None:
         return
     namespace, tag = home(src)
-    with own_write_reads():  # the transcript's revision is the one just written
-        copies = {
-            d["source_uri"]: d
-            for d in await store.revisions_at(src.org, namespace, tag, [transcript_uri, address])
-        }
+    if copies is None:
+        with own_write_reads():  # the transcript's revision is the one just written
+            copies = {
+                d["source_uri"]: d
+                for d in await store.revisions_at(
+                    src.org, namespace, tag, [transcript_uri, address]
+                )
+            }
     transcript = copies.get(transcript_uri)
     if transcript is None:
         return
@@ -244,6 +254,8 @@ async def write_summary(
     ):
         return
     item["modifiedTime"] = changed
+    # The store's number alone, as a transcript's metadata keeps it (`render`).
+    numeric = meeting_id.isascii() and meeting_id.isdigit()
     written = await sync.write_document(
         src,
         item,
@@ -251,7 +263,7 @@ async def write_summary(
         clean(found_summary.markdown),
         ingested_format=SUMMARY_FORMAT,
         extra_metadata={
-            **({"source_meeting_id": meeting_id} if meeting_id.isdigit() else {}),
+            **({"source_meeting_id": meeting_id} if numeric else {}),
             "source_transcript_uri": transcript_uri,
             "source_transcript_revision": built_from,
         },
@@ -267,37 +279,82 @@ async def write_summary(
             sync.took_room(turn)
 
 
-async def sweep_orphans(
+async def sweep(
     src: KnowledgeSource, run: sync.Pass, turn: sync.TurnResult, *, summaries: bool
 ) -> None:
-    """Retire up to ORPHANS_PER_TURN of the source's summaries whose transcript address
-    holds no live copy (a person's delete, a retirement): the store's answer, looked up
-    at the turn's end. Asked with `summaries` on, else only by a turn that read every
-    copy and found a summary among them, so a source that never had summaries sends no
-    statement for them."""
+    """End a turn by retiring the summaries their transcript no longer stands behind,
+    while the pass bound holds, each costing one of it: up to ORPHANS_PER_TURN whose
+    transcript address holds no live copy (a person's delete, a retirement), the store's
+    answer looked up now, then those an erasure's rewrite of their transcript left
+    retelling a person it took out (`_retire_erased`). A bound that stops it marks the
+    turn cut. Asked with `summaries` on, else only by a turn that read every copy and
+    found a summary among them, so a source that never had summaries sends no statement
+    for them."""
     if not summaries and not any(
         d.get("ingested_format") == SUMMARY_FORMAT for d in turn.copies or ()
     ):
         return
+    if run.cut_by():
+        return  # a later turn sweeps
     namespace, tag = home(src)
     orphans = await store.summary_orphans(src.org, namespace, tag, limit=ORPHANS_PER_TURN)
-    if not orphans:
-        return
-    done = await sync.retire_page(
-        src, orphans, cause="store_retired", decided=Decided("lookup"), pass_id=run.pass_id
+    retired, bound = await sync.retire_within(
+        src, orphans, cause="store_retired", decided=Decided("lookup"), run=run
     )
-    turn.removed += len(done)
-    log.info(
-        "recording source %s: %d summaries retired with their transcript", src.source_id, len(done)
-    )
+    turn.removed += retired
+    if retired:
+        log.info(
+            "recording source %s: %d summaries retired with their transcript",
+            src.source_id,
+            retired,
+        )
+    if not bound:
+        bound = await _retire_erased(src, run, turn)
+    if bound:
+        turn.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+
+
+async def _retire_erased(src: KnowledgeSource, run: sync.Pass, turn: sync.TurnResult) -> str:
+    """While a speaker erasure's entry is active in the namespace, judge up to
+    MOVED_PER_TURN summaries built from another revision of their transcript than its
+    live one (`store.summaries_moved`, the latest rewrites first) on the live revision's
+    map: one whose meeting an entry names there, or whose map holds a turn the erasure
+    took out (`_lost_turns`), is retired as the erasure decided and counted
+    `summary_withheld`. One the map does not decide, such as that of a person who never
+    spoke, waits for a listing that reads its summary. Answers the pass bound that
+    stopped it, '' when none did."""
+    try:
+        suppressor = await discussion_writes.turn_suppressor(src)
+    except suppression.SuppressionUnreadable:
+        return ""  # nothing is decided on a list that cannot be read
+    if not suppressor.entries:
+        return ""
+    namespace, tag = home(src)
+    moved = await store.summaries_moved(src.org, namespace, tag, limit=MOVED_PER_TURN)
+    keys = {d["source_uri"]: (namespace, d["transcript_uri"], int(d["revision"])) for d in moved}
+    with decision_reads():  # the answer retires
+        maps = await discussion_turns.turn_maps_many(src.org, list(keys.values()))
+    for address, key in keys.items():
+        turn_map = maps.get(key)
+        if turn_map is None or not (
+            suppressor.named_in(turn_map, "", key[1]) or await _lost_turns(src, key[1], turn_map)
+        ):
+            continue
+        if bound := run.cut_by():
+            return bound
+        run.left -= 1
+        _count(turn, "summary_withheld")
+        await sync.retire_kept_out(src, address)
+    return ""
 
 
 __all__ = [
     "COUNTS",
+    "MOVED_PER_TURN",
     "ORPHANS_PER_TURN",
     "People",
     "Withheld",
     "covered",
-    "sweep_orphans",
+    "sweep",
     "write_summary",
 ]
