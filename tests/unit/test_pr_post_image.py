@@ -2714,7 +2714,7 @@ def _deleted_overlay(index: Any, kind: str, deleted: tuple[str, ...]) -> po.PrOv
 
 @pytest.mark.parametrize("kind", ["pr", "working"])
 @pytest.mark.parametrize("raises", [False, True])
-def test_a_deleted_file_whose_merge_raises_stays_hidden_and_is_counted(
+def test_a_deleted_file_whose_merge_raises_stays_hidden_and_leaves_the_changes_unknown(
     monkeypatch: pytest.MonkeyPatch, raises: bool, kind: str
 ) -> None:
     """Its removed calls are not in `changes`, which a working tree's note says and
