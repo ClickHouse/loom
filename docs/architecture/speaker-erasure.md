@@ -48,10 +48,10 @@ leaves only the caller's own collection): a named namespace the cut view leaves 
 refused with the same words, `["*"]` answers "cannot preview '{org}': your view of its
 namespaces cannot be read yet", as it does when the org's namespace scope it searches is
 cut the same way, and each refusal counts as the server's failure. A named namespace the
-cut view reaches is still previewed. The erasure's own check
-(`erasure.request`) reads the view without the repositories left out: deleting what the
-person wrote in a repository reads none of it. It refuses a namespace a cut view leaves
-out in the same way, as the server's failure.
+cut view reaches is still previewed. The erasure's own check (`erasure.request`) reads the
+view without the repositories left out: deleting what the person wrote in a repository
+reads none of it. It refuses a namespace a cut view leaves out in the same way, as the
+server's failure.
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
@@ -458,9 +458,12 @@ the service-account registry, a repository's check or the caller's shares), no s
 saga is shown by it: `erasure.status` answers as for an unknown id, `erasure.list` lists
 none, and a cut view's answer counts as the server's failure. A `*` claim that is no org
 admin's gets no saga of any type from `erasure.list` while its shares cannot be read,
-since the collections it reads filter its namespace sagas. A scope that does not parse is
-shown to org admins only. `erasure.list` with `person_email` finds the speaker sagas of
-one person by the email's hash; the ledger holds no email.
+since the collections it reads filter its namespace sagas. `erasure.status` serves a scope
+it cannot parse to org admins only, by their role; `erasure.list` decides by the namespaces
+the stored scope names, and lists one that names none to org admins only. A cut view drops
+one that names namespaces from the list though status serves it to an org admin, so the
+list shows less. `erasure.list` with `person_email` finds the speaker sagas of one person
+by the email's hash; the ledger holds no email.
 
 ### Steps
 

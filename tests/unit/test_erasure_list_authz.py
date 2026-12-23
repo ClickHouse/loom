@@ -687,7 +687,7 @@ async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> Non
         reads.append(org)
         return ["eng"]
 
-    async def _view(auth, org, hidden, cut, params):
+    async def _view(auth, org, hidden, cut, params, **_k):
         return ""
 
     monkeypatch.setattr(ctx, "rollup_member_namespaces", _members)
@@ -802,10 +802,33 @@ def _speaker_world(monkeypatch, who: str) -> None:
 
 
 async def _served(namespaces: list[str] | None) -> bool:
+    return await _served_value(_speaker_value(namespaces))
+
+
+async def _served_value(scope_value: str) -> bool:
     from server.erasure.app import handlers as h
 
-    row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(namespaces)}
+    row = {"org": "dev", "scope_type": "speaker", "scope_value": scope_value}
     return await h._authorize_status_read(row)
+
+
+async def _speaker_listed(scope: tuple[str, dict] | None, values: list[str]) -> set[str]:
+    """The speaker scope values of `values` that `_list_scope`'s answer lists, run on
+    clickhouse-local."""
+    from tests.unit.clickhouse_local import LocalCH
+
+    if scope is None:
+        return set()
+    where, params = scope
+    sagas = [("speaker", v, "human:ops") for v in values]
+    rows = await LocalCH().query_all(
+        "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
+        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+        " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
+        f" WHERE 1 {where}",
+        {**params, "sagas": sagas},
+    )
+    return {r["scope_value"] for r in rows}
 
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
@@ -846,23 +869,36 @@ async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(
     """`_list_scope`'s SQL is `saga_visible`'s set form: a saga is listed to a caller
     exactly when erasure.status serves it to them."""
     from server.erasure.app import handlers as h
-    from tests.unit.clickhouse_local import LocalCH
 
     _speaker_world(monkeypatch, who)
-    sagas = [("speaker", _speaker_value(ns), "human:ops") for ns in _SPEAKER_SCOPES]
-    scope = await h._list_scope("dev")
-    listed: set[str] = set()
-    if scope is not None:
-        where, params = scope
-        rows = await LocalCH().query_all(
-            "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
-            " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
-            f" WHERE 1 {where}",
-            {**params, "sagas": sagas},
-        )
-        listed = {r["scope_value"] for r in rows}
-    assert [v in listed for _, v, _ in sagas] == _SERVED[who]
+    values = [_speaker_value(ns) for ns in _SPEAKER_SCOPES]
+    listed = await _speaker_listed(await h._list_scope("dev"), values)
+    assert [v in listed for v in values] == _SERVED[who]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("who", "listed"),
+    [("org_admin", True), ("platform_admin", True), ("org_admin_grant_unread", False)],
+)
+async def test_an_unparsable_scope_is_served_by_role_and_dropped_from_the_list_under_a_cut(
+    monkeypatch, classified, who, listed
+) -> None:
+    """A stored scope that names namespaces but holds a key the parser does not know:
+    status serves it to an org-wide admin by its role (`saga_visible` reads no view for
+    it). The list decides by the namespaces the scope names: it keeps the saga while the
+    view reads whole, and drops it under a cut view, which drops every saga that names a
+    namespace. There the list shows less than status serves: it fails closed."""
+    from server.erasure.app import handlers as h
+    from tests.unit import speaker_world as sw
+
+    unparsable = json.loads(sw.stored(sw.request(namespaces=["A"])))
+    unparsable["added_later"] = True
+    value = json.dumps(unparsable)
+    _speaker_world(monkeypatch, who)
+    assert await _served_value(value)
+    assert (value in await _speaker_listed(await h._list_scope("dev"), [value])) is listed
 
 
 @pytest.mark.asyncio
@@ -919,6 +955,30 @@ async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
     _speaker_world(monkeypatch, "wildcard_admin")
     monkeypatch.setattr(sharing, "readable", own_only)
     assert await h._list_scope("dev") is None and len(marks) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_member_who_administers_nothing_reads_no_shares_for_speaker_sagas(
+    monkeypatch, classified
+) -> None:
+    """A member who administers no namespace binds no speaker term, so a sharing read that
+    fails with no outage neither changes its list nor marks it, as erasure.status reads no
+    view for it."""
+    from server.auth import fail_closed, sharing
+    from server.erasure.app import handlers as h
+
+    marks: list[None] = []
+
+    async def own_only(auth, org):
+        fail_closed.note_unreadable()
+        return []
+
+    _speaker_world(monkeypatch, "viewer_of_a")
+    monkeypatch.setattr(sharing, "readable", own_only)
+    monkeypatch.setattr(h, "note_answered_unverified", lambda: marks.append(None))
+    where, params = await h._list_scope("dev")
+    assert "scope_type = 'speaker'" not in where and params["admin_ns"] == []
+    assert marks == []
 
 
 @pytest.mark.asyncio
