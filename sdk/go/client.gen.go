@@ -6470,6 +6470,9 @@ type VectorClassDefault = wire.VectorClassDefault
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
 
+// VectorIvfStatus is a model used by Loom operations.
+type VectorIvfStatus = wire.VectorIvfStatus
+
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
 

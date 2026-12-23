@@ -260,7 +260,7 @@ async def test_a_type_outside_the_accepted_set_warns_once() -> None:
     )
 
     async def ontology(org: str, namespace: str) -> dict[str, list[str]]:
-        return {"entity_type": ["Service"], "relation_verb": ["owns"]}
+        return {"entity_type": ["Service"], "relation_verb": ["own"]}  # `owns` as stored
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("server.identity.app.namespace_ontology.load_namespace_ontology", ontology)

@@ -2132,7 +2132,7 @@ that listed a namespace also lists each entry, under its kind. No gate holds the
 rollout, and a rollback has nothing to undo.
 
 An older build writes no receipt for `memory.history`, `knowledge.grep`, `live.query`
-or a code read, and over MCP labels none of them with the session's run (rule 698).
+or a code read, and over MCP labels none of them with the session's run (rule 700).
 While both builds serve, such a read has receipts or none by the replica that answered
 it, and a missing receipt means "not recorded". A `code_unit` row has the columns of any
 receipt, so both builds erase it by namespace and by reader, and neither build's

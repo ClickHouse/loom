@@ -9,6 +9,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     ended_verb,
     is_single_valued_relation,
+    lemma_relation,
     order_ended_before_dated,
     triple_interval_repairs,
 )
@@ -108,14 +109,14 @@ def test_triple_interval_repairs_close_conflicting_current_state() -> None:
         existing=[
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2023, 1, 1),
                 "valid_to": None,
             }
         ],
         new_subject="User",
-        new_relation="works at",
+        new_relation="work_at",
         new_object="ClickHouse",
         new_valid_at=datetime(2025, 1, 1),
     )
@@ -137,14 +138,14 @@ def test_a_value_stated_with_its_own_end_is_not_closed_early() -> None:
         existing=[
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2023, 1, 1),
                 "valid_to": datetime(2025, 12, 1),
             }
         ],
         new_subject="user",
-        new_relation="works at",
+        new_relation="work_at",
         new_object="ClickHouse",
         new_valid_at=datetime(2025, 1, 1),
     )
@@ -170,8 +171,8 @@ def test_triple_interval_repairs_do_not_close_multi_valued_relations() -> None:
     )
 
     assert repairs == []
-    assert is_single_valued_relation("works at") is True
-    assert is_single_valued_relation("owns") is False
+    assert is_single_valued_relation("work_at") is True
+    assert is_single_valued_relation("own") is False
 
 
 # ---------------------------------------------------------------------------
@@ -179,26 +180,21 @@ def test_triple_interval_repairs_do_not_close_multi_valued_relations() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_declared_cardinality_folds_surface_forms_into_lemma_space() -> None:
-    from server.memory.domain.graph_quality import declared_cardinality, is_single_valued_relation
+def test_a_declared_cardinality_wins_over_the_seed_list_in_both_directions() -> None:
+    declared = {"mentor": "one", "work_at": "many"}
+    assert is_single_valued_relation("mentor", declared) is True
+    assert is_single_valued_relation("mentor") is False
+    assert is_single_valued_relation("work_at", declared) is False
+    assert is_single_valued_relation("work_at") is True
 
-    declared = declared_cardinality(
-        [
-            ("works_at", "one"),
-            ("addresses", "many"),
-            ("mentors", "ONE"),
-            ("likes", ""),
-            ("x", "bogus"),
-        ]
-    )
-    assert declared.get("work_at") == "one"
-    assert declared.get("address") == "many"
-    assert declared.get("mentor") == "one"
-    assert "like" not in declared and "x" not in declared
-    # Declared wins over the seed list in both directions.
-    assert is_single_valued_relation("mentors", declared) is True
-    assert is_single_valued_relation("mentors") is False
-    assert is_single_valued_relation("addresses", declared) is False
+
+def test_a_stored_form_is_not_stemmed_again() -> None:
+    # `founded_by` is stored `found_by`, whose own stem is `find_by`: a declaration of
+    # `founded_by` is probed with `found_by`, never with `find_by`.
+    assert lemma_relation("found_by") == "find_by"
+    declared = {"found_by": "one"}
+    assert is_single_valued_relation("found_by", declared) is True
+    assert is_single_valued_relation("find_by", declared) is False
 
 
 def test_address_verb_is_not_single_valued_by_default() -> None:
@@ -642,7 +638,7 @@ def test_a_value_seen_again_undated_keeps_its_dated_start() -> None:
     def beta(start: datetime | None, seen: datetime) -> dict:
         return {
             "subject": "alice",
-            "relation": "works_at",
+            "relation": "work_at",
             "object": "beta",
             "valid_from": start,
             "valid_to": None,
@@ -655,7 +651,7 @@ def test_a_value_seen_again_undated_keeps_its_dated_start() -> None:
             beta(None, datetime(2025, 1, 1)),
         ],
         new_subject="alice",
-        new_relation="works_at",
+        new_relation="work_at",
         new_object="acme",
         new_valid_at=datetime(2020, 1, 1),
         new_seen_at=datetime(2026, 10, 1),

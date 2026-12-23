@@ -1,7 +1,13 @@
 import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { vectorSearchSet, vectorSearchStatus, type VectorSearchMethod, type VectorSearchStatus } from "../api";
+import {
+  vectorSearchSet,
+  vectorSearchStatus,
+  type VectorIvfStatus,
+  type VectorSearchMethod,
+  type VectorSearchStatus,
+} from "../api";
 import { toast, toastError } from "../components/Toast";
 import { ListTime } from "../components/ui/ListTime";
 import { parseChTime } from "../lib/chTime";
@@ -59,9 +65,32 @@ function hnswText(status: VectorSearchStatus): string {
   );
 }
 
-/** The state of the namespace's index in words; "" for a namespace with none. What a ready
- *  index is built of is the line under it (`IndexLine`), outside the announced sentence. */
+/** The clusters of a namespace whose method row says `ivf`, in the words the command
+ *  line prints them: the serving generation, or the copy read as one cluster, then the
+ *  probes, the codes multiplier, the last check's recall, the fresh tier and the build's
+ *  phase, and the server's sentence when it has one. */
+function ivfText(ivf: VectorIvfStatus): string {
+  let clusters = "read as one cluster";
+  if (ivf.generation) {
+    clusters = `generation ${fmtInt(ivf.generation)}`;
+    if (ivf.clusters) clusters += `, ${fmtInt(ivf.clusters)} clusters`;
+    if (ivf.clusters_capped_by) clusters += ` (capped by ${ivf.clusters_capped_by})`;
+  }
+  let line = `Clusters of the coded copy (ivf): ${clusters}, probes ${fmtInt(ivf.probes)}, multiplier ${fmtInt(ivf.codes_multiplier)}`;
+  if (typeof ivf.checked_recall === "number") {
+    line += `, recall ${ivf.checked_recall.toFixed(3)}`;
+    if (typeof ivf.checked_recall_strict === "number") line += ` (strict ${ivf.checked_recall_strict.toFixed(3)})`;
+  }
+  line += `, fresh tier ${fmtInt(ivf.fresh_rows)} rows`;
+  if (ivf.phase) line += `; build ${ivf.phase}`;
+  return `${line}.${ivf.detail ? ` ${ivf.detail}` : ""}`;
+}
+
+/** The state of the namespace's index in words; "" for a namespace with none. A namespace
+ *  whose method row says `ivf` shows its clusters in its place. What a ready index is
+ *  built of is the line under it (`IndexLine`), outside the announced sentence. */
 function stateText(status: VectorSearchStatus): string {
+  if (status.ivf) return ivfText(status.ivf);
   // A queued build copies no chunks yet, and a held one keeps its copied chunks while
   // searches scan: each shows its sentence, not a build's progress.
   const waiting = status.reason === "queued" || status.reason === "held";
@@ -135,7 +164,8 @@ type Read = VectorSearchStatus | "absent" | "failed" | null;
 /** A namespace's document vector search method, in the settings dialog: brute force or an
  *  HNSW index, each with what it found and took in the benchmark, and what an index of
  *  this namespace costs. Under the state of a ready index, one line says what it is built
- *  of, when it was built and last verified, its parts and its dead rows. A pick sends
+ *  of, when it was built and last verified, its parts and its dead rows. A namespace
+ *  whose method row says `ivf` shows its clusters in place of the state. A pick sends
  *  nothing; the index is built or removed from its own button, never by the dialog's
  *  saves. A namespace with no documents, a server that does not serve the operations and a
  *  caller who may not read the status show `empty`. */
