@@ -21,7 +21,7 @@ from typing import Any, NamedTuple, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import label_scope
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
 from server.core.nesting import nests_past
@@ -286,7 +286,8 @@ def served_now(row: MemoryRow | Mapping[str, Any]) -> bool:
     if deleted or row_field(row, "status") not in SERVED_STATUSES:
         return False
     now = naive_utc_now()
-    ends = (row_field(row, "expires_at"), row_field(row, "valid_to"))
+    # A stored time is naive UTC; a version not yet written may carry its zone.
+    ends = (to_naive_utc(row_field(row, "expires_at")), to_naive_utc(row_field(row, "valid_to")))
     return all(end is None or end > now for end in ends)
 
 

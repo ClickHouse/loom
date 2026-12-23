@@ -4,7 +4,7 @@ what the refusal says, which writes pass beside a pin, and that both stores name
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -289,6 +289,22 @@ async def test_a_batch_entry_meets_the_pin_over_what_landed_before_it(
         assert {r.pinned_blocker_id for r in state.results[-refused:]} == {"pin-1"}
     assert kept_out.memory_rows == []
     assert [row["content_sha256"] for row in replaced.memory_rows] == [sha256_value(_PINNED)]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [{"ttl_seconds": 3600}, {"valid_to": datetime.now(UTC) + timedelta(days=1)}],
+    ids=["expires", "ends"],
+)
+async def test_a_later_entry_moves_the_expiry_of_a_text_the_batch_wrote_beside_the_pin(
+    monkeypatch: pytest.MonkeyPatch, first: dict[str, Any]
+) -> None:
+    # The times of a row the batch built carry their zone, unlike a stored row's.
+    state = await _batch(
+        monkeypatch, {"value": _PINNED, **first}, {"value": _PINNED, "ttl_seconds": 7200}
+    )
+    assert state.skipped_pinned == []
+    assert state.memory_rows[-1]["expires_at"] == state.now_utc + timedelta(seconds=7200)
 
 
 # ---- the holder of a key and scope, in both stores -----------------------------------
