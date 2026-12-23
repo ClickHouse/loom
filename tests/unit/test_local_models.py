@@ -230,6 +230,17 @@ def test_a_busy_host_is_asked_again_after_its_retry_after(
     assert clock.sleeps == [3.0, 2.0]  # its Retry-After, then the backoff's second pause
 
 
+def test_a_gateway_that_found_the_host_busy_or_slow_is_asked_again(
+    toy: list[str], answers: _Answers
+) -> None:
+    queued, clock = answers
+    queued["model.onnx"] = [_status(504), _status(502)]
+    where = local_models.model_dir("toy")
+    assert (where / "model.onnx").read_bytes() == b"weights"
+    assert sum(u.endswith("/model.onnx") for u in toy) == 3
+    assert clock.sleeps == [1.0, 2.0]  # no Retry-After: the backoff's pauses
+
+
 def test_a_host_busy_every_time_is_asked_a_bounded_number_of_times(
     toy: list[str], answers: _Answers, tmp_path: Path
 ) -> None:
