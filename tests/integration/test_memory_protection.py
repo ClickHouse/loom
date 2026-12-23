@@ -52,8 +52,6 @@ from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import protect_from_agents, unique_org
 from tests.integration._spawn import loom_server
 
-pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
-
 NS, AGENT = "team", "notes"
 ANN = "ann@loom.test"
 KEY = "refund-window"

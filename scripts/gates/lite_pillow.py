@@ -24,12 +24,12 @@ LITE_PYPROJECT = Path(__file__).resolve().parents[2] / "lite" / "pyproject.toml"
 PREFIX = "pillow=="
 
 
-def pinned(pyproject: Path = LITE_PYPROJECT) -> str:
+def pinned() -> str:
     """The Pillow release Lite pins outside the server lockfile."""
-    config = tomllib.loads(pyproject.read_text())["tool"]["hatch"]["metadata"]["hooks"]
+    config = tomllib.loads(LITE_PYPROJECT.read_text())["tool"]["hatch"]["metadata"]["hooks"]
     matches: list[str] = [r for r in config["custom"]["requires"] if r.startswith(PREFIX)]
     if len(matches) != 1:
-        raise SystemExit(f"{pyproject}: expected one {PREFIX}<version> requirement")
+        raise SystemExit(f"{LITE_PYPROJECT}: expected one {PREFIX}<version> requirement")
     return matches[0].removeprefix(PREFIX)
 
 
