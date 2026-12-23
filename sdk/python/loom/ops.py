@@ -13293,6 +13293,7 @@ class CodeRepoSetAccessInput(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13306,6 +13307,7 @@ class CodeRepoSetAccessBody(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13325,6 +13327,11 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     applied_to: NotRequired[list[str]]
     left_unchanged: NotRequired[list[str]]
     preview: NotRequired[Optional["InheritancePreview"]]
+    audience_grants: NotRequired[list[str]]
+    previous_audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
+    audience_preview: NotRequired[Optional["RepoAudiencePreview"]]
+    audience_applied: NotRequired[Optional["RepoAudienceCounts"]]
 
 
 class InheritancePreview(TypedDict, total=False):
@@ -13333,6 +13340,25 @@ class InheritancePreview(TypedDict, total=False):
     trunk: Required[str]
     direct_grant_holders: Required[int]
     preview_sha256: Required[str]
+
+
+class RepoAudiencePreview(TypedDict, total=False):
+    "An audience grants change's dry run: its counts, and the hash that confirms it."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
+    preview_sha256: Required[str]
+
+
+class RepoAudienceCounts(TypedDict, total=False):
+    "What a repository's audience grants reach: its namespaces, code and shared rows."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
 
 
 class CodeRepoSetDocumentsInput(TypedDict, total=False):
@@ -13709,6 +13735,8 @@ class CodeRepoSummary(TypedDict, total=False):
         ]
     ]
     may_turn_on_inheritance: NotRequired[bool]
+    audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
     trunk_namespace: NotRequired[str]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
@@ -14085,6 +14113,7 @@ class CodeSearchOutput(TypedDict, total=False):
     top_similarity: NotRequired[float]
     tracked: NotRequired[dict[str, Any]]
     fanout: NotRequired[dict[str, Any]]
+    coverage: NotRequired[Optional["Coverage"]]
     note: NotRequired[str]
     legs_timed_out: NotRequired[list[str]]
     epistemic: NotRequired[Literal["", "partial"]]

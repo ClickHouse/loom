@@ -5207,6 +5207,12 @@ type ReplacesOut = wire.ReplacesOut
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals = wire.RepoAnchorTotals
 
+// RepoAudienceCounts is a model used by Loom operations.
+type RepoAudienceCounts = wire.RepoAudienceCounts
+
+// RepoAudiencePreview is a model used by Loom operations.
+type RepoAudiencePreview = wire.RepoAudiencePreview
+
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
 

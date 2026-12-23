@@ -417,6 +417,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_SELF_SERVICE_MAX_REPOS` | `int` | `20` |  | Active self-service entries per org (branches count); past it the add refuses with a message. |
 | `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` | `int` | `400` |  | Files indexed per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate). |
 | `LOOM_CODE_REPOS_REFRESH_SECONDS` | `int` | `30` |  | Seconds between re-reads of loom.code_repos; under the Postgres authority each re-read reads only the orgs whose repository entries changed. |
+| `LOOM_CONFIG_GENERATION` | `int` | `0` |  | The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned. |
 | `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S` | `float` | `1800.0` |  | Seconds a bare clone may take before the worker gives up for the pass and retries next pass. |
 
 ### Git history and mirrors

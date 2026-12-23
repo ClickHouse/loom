@@ -49,13 +49,13 @@ read of a token bound to an audience by its `aud_principal` claim is served for 
 audience, and one that names another is refused (403 `audience_bound`). A field and a header that name different
 audiences answer 400 `audience_conflict`.
 
-| Destination                            | Audience                 | A read serves                                                                                                          |
-| -------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| A private conversation with the person | `user:<the person>`      | Everything the person reads: the audience narrows nothing                                                              |
-| A reply to one other person of the org | `user:<handle or email>` | What both people read                                                                                                  |
-| A conversation of one group's members  | `group:<id>`             | What the person reads of the collections the group, `everyone` and `public` read, and of the org-readable repositories |
-| A conversation open to the whole org   | `everyone`               | What the person reads of the collections `everyone` and `public` read, and of the org-readable repositories            |
-| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads                                                                |
+| Destination                            | Audience                 | A read serves                                                                                                                                                                                |
+| -------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A private conversation with the person | `user:<the person>`      | Everything the person reads: the audience narrows nothing                                                                                                                                    |
+| A reply to one other person of the org | `user:<handle or email>` | What both people read                                                                                                                                                                        |
+| A conversation of one group's members  | `group:<id>`             | What the person reads of the collections the group, `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name the group or `public` |
+| A conversation open to the whole org   | `everyone`               | What the person reads of the collections `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name `public`                         |
+| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads, and of the repositories whose audience grants name `public`                                                                         |
 
 ```http
 POST /v1/knowledge.search
@@ -78,6 +78,11 @@ rankings held ahead of the last result served, and stay `searched` unless the au
 also cost them what no count covers: mirrored documents, or memories of one user. An
 answer that lost nothing is complete for the audience. The count is for the host; the
 summary never states it ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)).
+
+A code search over several repositories (`namespaces`, or `repo_group`) searches those
+the audience reads and counts the matches of the rest in `coverage.withheld.audience`,
+without naming them. Each repository's maintainers choose the audiences it is served to
+([audience grants](../features/code-index/repositories.md#audience-grants)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with

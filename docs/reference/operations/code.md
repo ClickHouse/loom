@@ -2050,7 +2050,8 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `join_policy` | `str \| None` | `None` | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
 | `confirm` | `str` | `''` | Must equal `namespace` when the call widens `restricted` to `standard`, which also needs an admin grant of the caller's own there (a copy that does not come from one of the repository's operator entries does not count); else unused. |
 | `inherits_trunk_access` | `bool \| None` | `None` | A branch only, in a call of its own: false stops it taking its trunk's readers; true starts it again where it is classified as its trunk is, with a join policy no stricter. |
-| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository: answer `preview` and change nothing. |
+| `audience_grants` | `list[str] \| None` | `None` | The groups (`group:<id>`), or `public`, that read the repository under an audience, in a call of its own: null keeps the stored list, [] clears it. |
+| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository, or with `audience_grants`: answer the preview and change nothing. |
 | `preview_sha256` | `str` | `''` | The `preview_sha256` of the dry run this call confirms. |
 
 | Output field | Type | Meaning |
@@ -2069,6 +2070,11 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
 | `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
 | `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
+| `audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list after it, as it stays after a dry run. [] on any other call, which changes the list only when a restriction drops `public`; `code.repos` lists it. |
+| `previous_audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list before it; [] on any other call. |
+| `audience_grants_source` | `Literal['', 'op', 'config']` | A call that sends `audience_grants`: who set the list after it (`code.repos`'s `audience_grants_source`); '' on any other call. |
+| `audience_preview` | `RepoAudiencePreview \| None` | An audience grants dry run's answer; nothing was stored. |
+| `audience_applied` | `RepoAudienceCounts \| None` | A confirmed `public` addition's counts, read again as it applied. |
 
 ## `code.repo.set_documents`
 
@@ -2465,6 +2471,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
 | `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
+| `coverage` | `Coverage \| None` | Set when an audience cut namespaces the request named: the code leg read partly (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at most 200 each, left out when the count is zero or did not finish in time. |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |

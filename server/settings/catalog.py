@@ -1547,6 +1547,11 @@ class CodeSettings(BaseModel):
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
+    # The generation of this deployment's configuration (Helm: configGeneration, or the
+    # release revision with configGenerationFromRevision), ordered across replicas: a
+    # replica applies an operator entry's audience_grants only when its generation is newer
+    # than the one stored, and an equal one only as a narrowing. 0 = unversioned.
+    config_generation: int = Field(default=0, ge=0)
     # Seconds a bare clone may take before the worker gives up for the pass
     # and retries next pass.
     code_bootstrap_clone_timeout_s: float = 1800.0

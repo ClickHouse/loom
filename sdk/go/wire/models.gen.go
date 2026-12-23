@@ -3927,36 +3927,42 @@ type CodeRepoRemoveRefused struct {
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
 type CodeRepoSetAccessInput struct {
-	Org                 string           `json:"org"`
-	Namespace           string           `json:"namespace"`
-	Classification      Optional[string] `json:"classification,omitempty"`
-	JoinPolicy          Optional[string] `json:"join_policy,omitempty"`
-	Confirm             *string          `json:"confirm,omitempty"`
-	InheritsTrunkAccess Optional[bool]   `json:"inherits_trunk_access,omitempty"`
-	DryRun              *bool            `json:"dry_run,omitempty"`
-	PreviewSHA256       *string          `json:"preview_sha256,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Classification      Optional[string]   `json:"classification,omitempty"`
+	JoinPolicy          Optional[string]   `json:"join_policy,omitempty"`
+	Confirm             *string            `json:"confirm,omitempty"`
+	InheritsTrunkAccess Optional[bool]     `json:"inherits_trunk_access,omitempty"`
+	AudienceGrants      Optional[[]string] `json:"audience_grants,omitempty"`
+	DryRun              *bool              `json:"dry_run,omitempty"`
+	PreviewSHA256       *string            `json:"preview_sha256,omitempty"`
 }
 
 // CodeRepoSetAccessOutput is the response from code.repo.set_access.
 type CodeRepoSetAccessOutput struct {
-	IgnoredArgs            *[]string                    `json:"ignored_args,omitempty"`
-	DidYouMean             *map[string]string           `json:"did_you_mean,omitempty"`
-	Mirrored               *bool                        `json:"mirrored,omitempty"`
-	Degraded               *[]string                    `json:"degraded,omitempty"`
-	Org                    string                       `json:"org"`
-	Namespace              string                       `json:"namespace"`
-	Repo                   string                       `json:"repo"`
-	Classification         string                       `json:"classification"`
-	JoinPolicy             string                       `json:"join_policy"`
-	PreviousClassification string                       `json:"previous_classification"`
-	PreviousJoinPolicy     string                       `json:"previous_join_policy"`
-	DirectoryUpdated       bool                         `json:"directory_updated"`
-	EffectiveWithinS       int64                        `json:"effective_within_s"`
-	InheritsTrunkAccess    Optional[bool]               `json:"inherits_trunk_access,omitempty"`
-	InheritanceTurnedOff   *bool                        `json:"inheritance_turned_off,omitempty"`
-	AppliedTo              *[]string                    `json:"applied_to,omitempty"`
-	LeftUnchanged          *[]string                    `json:"left_unchanged,omitempty"`
-	Preview                Optional[InheritancePreview] `json:"preview,omitempty"`
+	IgnoredArgs            *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                         `json:"mirrored,omitempty"`
+	Degraded               *[]string                     `json:"degraded,omitempty"`
+	Org                    string                        `json:"org"`
+	Namespace              string                        `json:"namespace"`
+	Repo                   string                        `json:"repo"`
+	Classification         string                        `json:"classification"`
+	JoinPolicy             string                        `json:"join_policy"`
+	PreviousClassification string                        `json:"previous_classification"`
+	PreviousJoinPolicy     string                        `json:"previous_join_policy"`
+	DirectoryUpdated       bool                          `json:"directory_updated"`
+	EffectiveWithinS       int64                         `json:"effective_within_s"`
+	InheritsTrunkAccess    Optional[bool]                `json:"inherits_trunk_access,omitempty"`
+	InheritanceTurnedOff   *bool                         `json:"inheritance_turned_off,omitempty"`
+	AppliedTo              *[]string                     `json:"applied_to,omitempty"`
+	LeftUnchanged          *[]string                     `json:"left_unchanged,omitempty"`
+	Preview                Optional[InheritancePreview]  `json:"preview,omitempty"`
+	AudienceGrants         *[]string                     `json:"audience_grants,omitempty"`
+	PreviousAudienceGrants *[]string                     `json:"previous_audience_grants,omitempty"`
+	AudienceGrantsSource   *string                       `json:"audience_grants_source,omitempty"`
+	AudiencePreview        Optional[RepoAudiencePreview] `json:"audience_preview,omitempty"`
+	AudienceApplied        Optional[RepoAudienceCounts]  `json:"audience_applied,omitempty"`
 }
 
 // CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
@@ -4104,6 +4110,8 @@ type CodeRepoSummary struct {
 	Inheritance          *string                       `json:"inheritance,omitempty"`
 	InheritanceBlockedBy *string                       `json:"inheritance_blocked_by,omitempty"`
 	MayTurnOnInheritance *bool                         `json:"may_turn_on_inheritance,omitempty"`
+	AudienceGrants       *[]string                     `json:"audience_grants,omitempty"`
+	AudienceGrantsSource *string                       `json:"audience_grants_source,omitempty"`
 	TrunkNamespace       *string                       `json:"trunk_namespace,omitempty"`
 	DocsNamespace        *string                       `json:"docs_namespace,omitempty"`
 	PrimaryNamespace     *string                       `json:"primary_namespace,omitempty"`
@@ -4340,6 +4348,7 @@ type CodeSearchOutput struct {
 	TopSimilarity          *float64                      `json:"top_similarity,omitempty"`
 	Tracked                *map[string]json.RawMessage   `json:"tracked,omitempty"`
 	Fanout                 *map[string]json.RawMessage   `json:"fanout,omitempty"`
+	Coverage               Optional[Coverage]            `json:"coverage,omitempty"`
 	Note                   *string                       `json:"note,omitempty"`
 	LegsTimedOut           *[]string                     `json:"legs_timed_out,omitempty"`
 	Epistemic              *string                       `json:"epistemic,omitempty"`
@@ -22931,6 +22940,23 @@ type RepoAnchorTotals struct {
 	OpenMarks *int64                  `json:"open_marks,omitempty"`
 	Trend     *[]MarkTrendDay         `json:"trend,omitempty"`
 	Precision Optional[RepoPrecision] `json:"precision,omitempty"`
+}
+
+// RepoAudienceCounts is a model used by Loom operations.
+type RepoAudienceCounts struct {
+	Namespaces *[]string `json:"namespaces,omitempty"`
+	Chunks     *int64    `json:"chunks,omitempty"`
+	Files      *int64    `json:"files,omitempty"`
+	Rows       *int64    `json:"rows,omitempty"`
+}
+
+// RepoAudiencePreview is a model used by Loom operations.
+type RepoAudiencePreview struct {
+	Namespaces    *[]string `json:"namespaces,omitempty"`
+	Chunks        *int64    `json:"chunks,omitempty"`
+	Files         *int64    `json:"files,omitempty"`
+	Rows          *int64    `json:"rows,omitempty"`
+	PreviewSHA256 string    `json:"preview_sha256"`
 }
 
 // RepoGroup is a model used by Loom operations.

@@ -3270,6 +3270,7 @@ export interface CodeRepoSetAccessInput {
   join_policy?: string | null;
   confirm?: string;
   inherits_trunk_access?: boolean | null;
+  audience_grants?: string[] | null;
   dry_run?: boolean;
   preview_sha256?: string;
 }
@@ -3278,6 +3279,21 @@ export interface InheritancePreview {
   trunk: string;
   direct_grant_holders: number;
   preview_sha256: string;
+}
+
+export interface RepoAudiencePreview {
+  namespaces?: string[];
+  chunks?: number;
+  files?: number;
+  rows?: number;
+  preview_sha256: string;
+}
+
+export interface RepoAudienceCounts {
+  namespaces?: string[];
+  chunks?: number;
+  files?: number;
+  rows?: number;
 }
 
 export interface CodeRepoSetAccessOutput {
@@ -3295,6 +3311,11 @@ export interface CodeRepoSetAccessOutput {
   applied_to?: string[];
   left_unchanged?: string[];
   preview?: InheritancePreview | null;
+  audience_grants?: string[];
+  previous_audience_grants?: string[];
+  audience_grants_source?: "" | "op" | "config";
+  audience_preview?: RepoAudiencePreview | null;
+  audience_applied?: RepoAudienceCounts | null;
 }
 
 export interface CodeRepoSetDocumentsInput {
@@ -3561,6 +3582,8 @@ export interface CodeRepoSummary {
   inheritance?: "" | "inherits" | "from_upgrade" | "off";
   inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown" | "several_trunks" | "newer_trunk";
   may_turn_on_inheritance?: boolean;
+  audience_grants?: string[];
+  audience_grants_source?: "" | "op" | "config";
   trunk_namespace?: string;
   docs_namespace?: string;
   primary_namespace?: string;
@@ -3791,6 +3814,7 @@ export interface CodeSearchOutput {
   top_similarity?: number;
   tracked?: Record<string, unknown>;
   fanout?: Record<string, unknown>;
+  coverage?: Coverage | null;
   note?: string;
   legs_timed_out?: string[];
   epistemic?: "" | "partial";

@@ -13,12 +13,16 @@ What an audience reads, from the cached grant maps and the directory, never per
 namespace:
 
 - `user:P`: the person's own reach: their direct grants, the collections they, their
-  groups, everyone and the public principal read, and the org-readable repositories;
-- `group:G`: the collections the group, everyone and the public principal read, and the
-  org-readable repositories;
-- `everyone`: the collections everyone and the public principal read, and the
-  org-readable repositories;
-- `public`: the collections the public principal reads.
+  groups, everyone and the public principal read, the org-readable repositories, and
+  the repositories whose audience grants name one of their groups or the public
+  principal;
+- `group:G`: the collections the group, everyone and the public principal read, the
+  org-readable repositories, and the repositories whose audience grants name the group
+  or the public principal;
+- `everyone`: the collections everyone and the public principal read, the org-readable
+  repositories, and the repositories whose audience grants name the public principal;
+- `public`: the collections the public principal reads, and the repositories whose
+  audience grants name it.
 
 The public principal reads a collection its grant names and none of its children. An
 org-readable repository is one neither its entry nor its directory row restricts, as the
@@ -44,7 +48,7 @@ import dataclasses
 import logging
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
@@ -433,6 +437,16 @@ def current() -> Reach | None:
     return held.reach if held is not None else None
 
 
+def caller_only(r: Reach | None) -> AbstractContextManager[None]:
+    """The block reads on the caller's own grants: the bound reach `r` with no audience,
+    so a namespace the caller reads and the audience does not is admitted, for a handler
+    that cuts it and counts it itself (a code search's namespace list or repository
+    group, `Operation.audience_split`). Nothing changes when `r` does not narrow."""
+    if r is None or not r.narrowed:
+        return nullcontext()
+    return bound(dataclasses.replace(r, audience=SELF))
+
+
 def narrowed() -> bool:
     """Whether the bound request's audience narrows what it reads."""
     held = _BOUND.get()
@@ -511,15 +525,18 @@ async def _namespaces(org: str, audience: Audience) -> frozenset[str]:
     if audience.kind == "self":
         raise ValueError("the caller alone reads what the caller reads")
     with query_tag(_QUERY_TAG):
-        if audience.kind == "user":
-            found = await _person_reach(org, audience.name)
-        else:
-            found = await sharing.audience_collections(org, audience.principals())
-        if audience.kind == "public":
-            return frozenset(found)  # collections alone, so no trunk and no branch
         namespaces = directory()
         try:
-            found |= await namespaces.org_readable_code_namespaces(org)
+            if audience.kind == "user":
+                found = await _person_reach(org, audience.name)
+            else:
+                principals = audience.principals()
+                found = await sharing.audience_collections(org, principals)
+                # a repository's grants name groups and the public principal, never everyone
+                granted = [p for p in principals if p != EVERYONE]
+                found |= await namespaces.audience_granted(org, granted)
+            if audience.kind != "public":
+                found |= await namespaces.org_readable_code_namespaces(org)
         except ClassificationUnavailable as e:  # an unknown restriction opens nothing
             from server.observability.metrics import record_read_audience
 
@@ -532,17 +549,21 @@ async def _namespaces(org: str, audience: Audience) -> frozenset[str]:
                 reason="audience_directory_unread",
                 retryable=True,
             ) from e
-    # Every trunk at once, from the org's snapshot the restricted read just renewed.
+    # Every trunk at once, from the org's snapshot the restricted reads just renewed (a
+    # repository its grants name renews it as well).
     found.update(*namespaces.inheriting_branches(org, found).values())
     return frozenset(found)
 
 
 async def _person_reach(org: str, handle: str) -> set[str]:
     """What the person `handle` reads, but their personal collection and the org-readable
-    repositories: their direct grants (a restricted namespace only through one), and the
+    repositories: their direct grants (a restricted namespace only through one), the
     collections they, their groups (none past `knowledge_identity_max_groups_per_reader`),
-    everyone and the public principal read."""
+    everyone and the public principal read, and the repositories whose audience grants
+    name one of their groups or the public principal: a person reads what each audience
+    they belong to reads."""
     from server.auth import aliases, sharing
+    from server.auth.directory import directory
     from server.core import grant_cache
     from server.observability.metrics import record_read_audience
     from server.settings import settings
@@ -556,6 +577,7 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     for ns, rank in (await grant_cache.grant_map(org, handle)).ranks.items():
         if rank > 0 and ns and not sharing.collection_kind(ns):
             found.add(ns)
+    found |= await directory().audience_granted(org, [*groups, PUBLIC])
     return found
 
 
@@ -608,6 +630,7 @@ __all__ = [
     "audience_namespaces",
     "audience_role",
     "bound",
+    "caller_only",
     "current",
     "for_token",
     "header_names_audience",

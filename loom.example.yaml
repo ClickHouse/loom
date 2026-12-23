@@ -1629,6 +1629,13 @@ settings:
   # re-read reads only the orgs whose repository entries changed. [restart]
   # code_repos_refresh_seconds: 30
 
+  # The generation of this deployment's configuration (Helm: configGeneration, or the
+  # release revision with configGenerationFromRevision), ordered across replicas: a
+  # replica applies an operator entry's audience_grants only when its generation is
+  # newer than the one stored, and an equal one only as a narrowing. 0 = unversioned.
+  # [restart]
+  # config_generation: 0
+
   # Seconds a bare clone may take before the worker gives up for the pass and retries
   # next pass. [restart]
   # code_bootstrap_clone_timeout_s: 1800.0

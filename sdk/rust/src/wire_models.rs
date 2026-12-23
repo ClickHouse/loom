@@ -28874,6 +28874,44 @@ pub struct InheritancePreview {
     pub preview_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetAccessOutputAudienceGrantsSource {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "op")]
+    Op,
+    #[serde(rename = "config")]
+    Config,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoAudiencePreview {
+    #[serde(default = "default_repo_audience_preview_namespaces")]
+    pub namespaces: Vec<String>,
+    #[serde(default = "default_repo_audience_preview_chunks")]
+    pub chunks: Integer,
+    #[serde(default = "default_repo_audience_preview_files")]
+    pub files: Integer,
+    #[serde(default = "default_repo_audience_preview_rows")]
+    pub rows: Integer,
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoAudienceCounts {
+    #[serde(default = "default_repo_audience_counts_namespaces")]
+    pub namespaces: Vec<String>,
+    #[serde(default = "default_repo_audience_counts_chunks")]
+    pub chunks: Integer,
+    #[serde(default = "default_repo_audience_counts_files")]
+    pub files: Integer,
+    #[serde(default = "default_repo_audience_counts_rows")]
+    pub rows: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoSetAccessOutput {
@@ -28896,6 +28934,16 @@ pub struct CodeRepoSetAccessOutput {
     pub left_unchanged: Vec<String>,
     #[serde(default = "default_code_repo_set_access_output_preview")]
     pub preview: Option<InheritancePreview>,
+    #[serde(default = "default_code_repo_set_access_output_audience_grants")]
+    pub audience_grants: Vec<String>,
+    #[serde(default = "default_code_repo_set_access_output_previous_audience_grants")]
+    pub previous_audience_grants: Vec<String>,
+    #[serde(default = "default_code_repo_set_access_output_audience_grants_source")]
+    pub audience_grants_source: CodeRepoSetAccessOutputAudienceGrantsSource,
+    #[serde(default = "default_code_repo_set_access_output_audience_preview")]
+    pub audience_preview: Option<RepoAudiencePreview>,
+    #[serde(default = "default_code_repo_set_access_output_audience_applied")]
+    pub audience_applied: Option<RepoAudienceCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28940,6 +28988,12 @@ pub struct CodeRepoSetAccessInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience_grants: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -28964,6 +29018,7 @@ impl CodeRepoSetAccessInput {
             join_policy: None,
             confirm: None,
             inherits_trunk_access: None,
+            audience_grants: None,
             dry_run: None,
             preview_sha256: None,
         }
@@ -29002,6 +29057,17 @@ impl CodeRepoSetAccessInput {
     }
     pub fn inherits_trunk_access_null(mut self) -> Self {
         self.inherits_trunk_access = Some(None);
+        self
+    }
+    pub fn audience_grants(
+        mut self,
+        audience_grants: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.audience_grants = Some(Some(audience_grants.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn audience_grants_null(mut self) -> Self {
+        self.audience_grants = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -30014,6 +30080,17 @@ pub enum CodeRepoSummaryInheritanceBlockedBy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeRepoSummaryAudienceGrantsSource {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "op")]
+    Op,
+    #[serde(rename = "config")]
+    Config,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeRepoDocumentsBodyMarks {
     #[serde(rename = "demote")]
     Demote,
@@ -30334,6 +30411,18 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub may_turn_on_inheritance: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub audience_grants: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub audience_grants_source: Option<CodeRepoSummaryAudienceGrantsSource>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -31481,6 +31570,8 @@ pub struct CodeSearchOutput {
     pub tracked: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_search_output_fanout")]
     pub fanout: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_search_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_code_search_output_note")]
     pub note: String,
     #[serde(default = "default_code_search_output_legs_timed_out")]
@@ -144823,6 +144914,46 @@ fn default_code_repo_set_access_output_left_unchanged() -> Vec<String> {
 fn default_code_repo_set_access_output_preview() -> Option<InheritancePreview> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_repo_set_access_output_audience_grants() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_previous_audience_grants() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_access_output_audience_grants_source(
+) -> CodeRepoSetAccessOutputAudienceGrantsSource {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_repo_audience_preview_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_audience_preview_chunks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_preview_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_preview_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_set_access_output_audience_preview() -> Option<RepoAudiencePreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_repo_audience_counts_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_audience_counts_chunks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_counts_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_audience_counts_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_set_access_output_audience_applied() -> Option<RepoAudienceCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_code_repo_set_documents_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -145273,6 +145404,9 @@ fn default_code_search_output_tracked() -> std::collections::HashMap<String, Val
 }
 fn default_code_search_output_fanout() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_search_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_search_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")

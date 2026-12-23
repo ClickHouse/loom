@@ -15327,6 +15327,28 @@ in ClickHouse as before.
      that a labelled memory and document keep their label through a version write by each
      build.
 
+672. **A repository names the audiences it is served to** (`351_repo_audience.sql`): the
+     migration adds `loom.code_repo_audience`, which no earlier build reads or writes. N
+     takes `audience_grants` on `code.repo.set_access`, lists it on `code.repos`, and
+     under an audience serves a repository besides the org-readable ones only when its
+     grants name that audience's group or `public`. N-1 names the field in
+     `ignored_args` and stores nothing, and under an audience serves no repository
+     beyond the org-readable ones, which is narrower. A restriction by N-1 leaves
+     `public` in the stored grants: N serves no restricted repository to `public`, and
+     N's next access change on it, an opening included, drops it. An operator entry's
+     `audience_grants` is written by N alone, once per configuration change, and only
+     from a newer `config_generation` than the stored one, so an N process still on the
+     older configuration never takes a change back; an equal generation with another
+     value applies only what both allow. Operators set audience grants once every
+     replica runs N ([upgrades](../operations/upgrades.md#repository-audience-grants)).
+     A rollback leaves rows nothing reads, holding audience labels and no content, and
+     N-1 serves narrower until N serves again.
+     `tests/unit/test_code_audience_domain.py`,
+     `tests/unit/test_repo_audience_config.py` and
+     `tests/unit/test_code_search_fanout.py` check N's side; the mixed-version gate
+     checks that N-1 names the field in `ignored_args` and stores no audience row, and
+     that N stores it, but not N-1's narrower serving under a group.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -15494,6 +15516,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   audience 400 `audience_required`, and reads one sent with an audience for that
   audience (`audience_required_bots_wait_for_the_fleet`, rule 666; skipped where the base
   build has the gate);
+- a repository's `audience_grants` sent to `code.repo.set_access` is named in
+  `ignored_args` by a base build that does not know the field, which stores no audience
+  row, and this build stores it (`repo_audience_across`, rule 672; skipped where the
+  base build declares the field);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

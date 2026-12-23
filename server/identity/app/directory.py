@@ -7,7 +7,7 @@ would register as new already holds data or grants."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -240,6 +240,11 @@ class IdentityDirectory:
             if taking := _split_branches(index, org, trunk)[0]:
                 found[trunk] = taking
         return found
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        from server.code.app import repo_audience
+
+        return await repo_audience.granted_namespaces(org, grants)
 
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None

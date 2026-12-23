@@ -145,6 +145,10 @@ Then it writes from each build and reads from the other, and checks:
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
   (skipped where N-1 declares the field);
+- a repository's `audience_grants` sent to `code.repo.set_access` on N-1 is named in
+  `ignored_args` and stores no audience row, so the repository is served to no audience
+  past the org-readable code, which is narrower, and N stores it (skipped where N-1
+  declares the field);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -914,6 +918,7 @@ class Scenario:
         self.relation_fields_across()
         self.vocabulary_fields_across()
         self.branch_access_across()
+        self.repo_audience_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -3338,6 +3343,72 @@ class Scenario:
         self.check(
             (new.get("inherits_trunk_access"), stored()) == (True, "1"),
             "N sets a branch's trunk readers alone",
+        )
+
+    def repo_audience_across(self) -> None:
+        """A repository's `audience_grants` sent to `code.repo.set_access` on a standard
+        trunk whose directory and registry rows the gate writes. N-1 does not know the
+        field: it names it in `ignored_args`, applies the access sent beside it and stores
+        no audience row, so the repository is served to no audience past the org-readable
+        code, which is narrower. N stores it. Skipped where N-1's set_access declares the
+        field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "code" / "api" / "models_repos.py"
+        text = models.read_text() if models.is_file() else ""
+        accepted = text.partition("class CodeRepoSetAccessInput")[2].partition("\nclass ")[0]
+        if "audience_grants" in accepted:
+            print("  skip  a repository's audience grants on N-1: N-1 declares the field")
+            return
+        tag = uuid.uuid4().hex[:8]
+        org, repo, trunk = f"mixed-audience-{tag}", f"acme/aud-{tag}", f"code-aud-{tag}"
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        access = {"classification": "standard", "join_policy": "approval"}
+        stamps = {"created_at": now, "updated_at": now}
+        directory = {
+            **access,
+            **stamps,
+            "org": org,
+            "namespace": trunk,
+            "owner_email": "",
+            "description": f"{repo} @ main",
+            "tags": ["code"],
+            "kind": "code",
+        }
+        entry = {
+            **access,
+            **stamps,
+            "org": org,
+            "namespace": trunk,
+            "repo": repo,
+            "git_remote": f"https://example.com/{repo}.git",
+            "git_branch": "main",
+            "row_kind": "page",
+            "inherits_trunk_access": 2,
+            "created_by": "mixed-version",
+            "active": True,
+            "version": time.time_ns(),
+        }
+        for table, row in (("loom.namespaces", directory), ("loom.code_repos", entry)):
+            sql(self.ch_port, f"INSERT INTO {table} FORMAT JSONEachRow\n{json.dumps(row)}")
+
+        def stored() -> str:
+            return sql(
+                self.ch_port,
+                "SELECT arrayStringConcat(audience_grants, ',') FROM loom.code_repo_audience FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": trunk},
+            )
+
+        token, scope = mint(org, trunk), {"org": org, "namespace": trunk}
+        grants = {"audience_grants": ["group:h"]}
+        old = self.call("N-1", "code.repo.set_access", {**scope, **access, **grants}, token)
+        self.check(
+            "audience_grants" in (old.get("ignored_args") or []) and stored() == "",
+            "N-1 names a repository's audience grants in ignored_args and stores none",
+        )
+        new = self.call("N", "code.repo.set_access", {**scope, **grants}, token)
+        self.check(
+            (new.get("audience_grants"), stored()) == (["group:h"], "group:h"),
+            "N stores a repository's audience grants",
         )
 
     def vocabulary_fields_across(self) -> None:

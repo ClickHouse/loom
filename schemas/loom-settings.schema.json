@@ -3045,6 +3045,12 @@
           "type": "string",
           "description": "JSON {label: {\"table\": \"loom.x\", \"dim\": 256}}: where a label's chunk rows live (the coded vector column is fixed-width). Absent label = loom.code_chunks. Inserts and the vector leg route by it."
         },
+        "config_generation": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned."
+        },
         "conflict_resolver_model": {
           "default": "gpt-6.1-sol",
           "type": "string",

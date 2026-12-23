@@ -27,7 +27,7 @@ from server.code.api.models_common import (
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -235,6 +235,13 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
         self.namespaces = _lead_namespaces(self.namespace, self.namespaces)
         return self
 
+    def splits_audience(self) -> bool:
+        """Whether the search names a namespace list or a repository group, which its
+        handler cuts to what the request's audience reads (`Operation.audience_split`):
+        a list or group of one is checked under the audience, as a one-namespace search
+        is."""
+        return bool(self.namespaces or self.repo_group.strip())
+
 
 class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
@@ -242,11 +249,12 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
 
     @model_serializer(mode="wrap")
     def _drop_empty_fanout(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # fanout, legs_timed_out and epistemic are on the wire only when they
-        # fired, so a plain single-namespace response carries none of them
+        # fanout, coverage, legs_timed_out and epistemic are on the wire only when
+        # they fired, so a plain single-namespace response carries none of them
         data: dict[str, Any] = handler(self)
         for name in (
             "fanout",
+            "coverage",
             "legs_timed_out",
             "epistemic",
             "partial",
@@ -358,6 +366,11 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # `repo_group` when the request named one. Empty (and off the wire) unless the
     # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
+    # Set when an audience cut namespaces the request named: the code leg read partly
+    # (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at
+    # most 200 each, left out when the count is zero or did not finish in time. Absent
+    # (off the wire) otherwise.
+    coverage: Coverage | None = None
     # Caller-facing warning when retrieval is unavailable or vector indexing is
     # incomplete; empty when neither limitation applies.
     note: str = ""

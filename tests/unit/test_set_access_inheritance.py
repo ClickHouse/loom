@@ -6,6 +6,7 @@ the branch through its trunk, and confirmed through a preview on a restricted re
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -26,6 +27,7 @@ from server.code.app.index import repo_registry as reg
 from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.inheritance import BranchAccess
+from server.code.store.index import code_repo_audience
 from server.core import request_work
 from server.core.errors import (
     AuthInsufficientError,
@@ -67,7 +69,8 @@ class World:
     the trunk's readers and B1 is set not to. `classes` and `policies` are each namespace's
     access; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
-    what another call changes once a namespace's directory row has been read."""
+    what another call changes once a namespace's directory row has been read;
+    `own_reads` how many times a caller's own admin grant was read."""
 
     classes: dict[str, str] = field(
         default_factory=lambda: dict.fromkeys((TRUNK, B1, B3), "standard")
@@ -84,6 +87,7 @@ class World:
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
+    own_reads: int = 0
 
     def classify(self, classification: str) -> None:
         self.classes = dict.fromkeys(self.classes, classification)
@@ -158,6 +162,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return list(w.grants.get(ns, []))
 
     async def holds_own_admin(*_a: Any) -> bool:
+        w.own_reads += 1
         return w.own_admin
 
     async def listing_gates(_auth: Any, _org: str, names: Any) -> dict[str, bool | None]:
@@ -188,6 +193,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(direct_roles, "namespace_grants", namespace_grants)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "may_act_in_org", lambda auth, org: True)
+    # No repository names an audience until a test stores one (`audiences`).
+    monkeypatch.setattr(code_repo_audience, "read_one", none)
     return w
 
 
@@ -608,3 +615,240 @@ async def test_a_preview_past_its_bound_is_refused(
     _signed_in(monkeypatch)
     detail = await _refused(B1, inherits_trunk_access=True, dry_run=True)
     assert detail["reason"] == "preview_too_large" and world.writes == []
+
+
+# ── audience grants ───────────────────────────────────────────────────────
+
+
+@dataclass
+class Audiences:
+    """The stored audience grants by namespace, each write with the row it replaced (also
+    in the world's `events`), and the counts a dry run reads."""
+
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    writes: list[tuple[dict[str, Any], dict[str, Any] | None]] = field(default_factory=list)
+    counted: list[str] = field(default_factory=list)
+
+    def store(self, ns: str, grants: list[str]) -> None:
+        from server.code.store.index import code_repo_audience as store
+
+        self.rows[ns] = store.new_row(ORG, ns, grants, source="op", generation=0, digest="")
+
+
+@pytest.fixture
+def audiences(world: World, monkeypatch: pytest.MonkeyPatch) -> Audiences:
+    from server.code.api.models_repos import RepoAudienceCounts
+    from server.code.app import repo_audience
+    from server.code.store.index import code_repo_audience as store
+    from server.core import grant_cache
+
+    a = Audiences()
+
+    async def read_one(_org: str, ns: str) -> dict[str, Any] | None:
+        return a.rows.get(ns)
+
+    async def write(row: dict[str, Any], *, held: dict[str, Any] | None) -> None:
+        a.writes.append((row, held))
+        a.rows[row["namespace"]] = row
+        world.events.append(("audience", row["namespace"]))
+
+    async def counts(_org: str, ns: str, branches: Any) -> RepoAudienceCounts:
+        a.counted.append(ns)
+        return RepoAudienceCounts(namespaces=[ns, *branches], chunks=40, files=4, rows=2)
+
+    async def changed(*_a: Any, **_k: Any) -> None:
+        return None
+
+    class _Directory:
+        async def trunk_of(self, _org: str, ns: str) -> str:
+            return TRUNK if ns == B3 and world.fields[B3] == 1 else ""
+
+        async def is_restricted(self, _org: str, ns: str) -> bool:
+            return world.classes[ns] == "restricted"
+
+    monkeypatch.setattr(store, "read_one", read_one)
+    monkeypatch.setattr(store, "write", write)
+    monkeypatch.setattr(repo_audience, "counts", counts)
+    monkeypatch.setattr(repo_audience, "directory", lambda: _Directory())
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    return a
+
+
+@pytest.mark.asyncio
+async def test_a_trunk_s_audience_grants_reach_the_branches_that_take_its_readers(
+    world: World, audiences: Audiences
+) -> None:
+    """Fails when a maintainer's group on a standard trunk is not stored as theirs, when
+    the access changes with it, or when the answer does not name the branch that reads the
+    trunk's grants and the branch that keeps its own."""
+    with request_work.bind(request_work.RequestWork()):
+        out = await _call(TRUNK, audience_grants=["Group:Eng"])
+        notes = request_work.audit_notes()
+    assert (out.audience_grants, out.previous_audience_grants) == (["group:eng"], [])
+    assert out.audience_grants_source == "op" and out.audience_preview is None
+    assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+    assert (out.classification, out.join_policy) == ("standard", "approval")
+    assert world.writes == []  # the access stays as it stands
+    ((row, held),) = audiences.writes
+    assert (row["audience_grants"], row["source"], held) == (["group:eng"], "op", None)
+    assert notes["applied_to"] == [B3]
+    # the same list again writes nothing
+    again = await _call(TRUNK, audience_grants=["group:eng"])
+    assert len(audiences.writes) == 1 and again.applied_to == [] and again.left_unchanged == [B1]
+
+
+@pytest.mark.asyncio
+async def test_each_audience_refusal_names_its_reason_and_writes_nothing(
+    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await _refused(B3, audience_grants=["group:eng"]))["reason"] == (
+        "audience_grants_inherited"
+    )
+    assert (await _refused(TRUNK, audience_grants=["everyone"]))["reason"] == (
+        "audience_grants_everyone"
+    )
+    assert (await _refused(TRUNK, audience_grants=["eng"]))["reason"] == (
+        "audience_grants_spelling"
+    )
+    detail = await _refused(TRUNK, audience_grants=["group:eng"], inherits_trunk_access=True)
+    assert detail["reason"] == "inherit_alone"
+    detail = await _refused(TRUNK, audience_grants=["group:eng"], classification="standard")
+    assert detail["reason"] == "audience_alone"
+    world.classify("restricted")
+    assert (await _refused(TRUNK, audience_grants=["public"]))["reason"] == (
+        "public_grant_restricted"
+    )
+    owned = dataclasses.replace(world.cfg(TRUNK), audience_grants=("group:eng",))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: owned)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(TRUNK, audience_grants=[])
+    detail = e.value.to_detail()
+    assert (detail["reason"], detail["entry"]) == ("audience_grants_entry_owned", f"{ORG}/{TRUNK}")
+    assert audiences.writes == [] and world.writes == []
+
+
+@pytest.mark.asyncio
+async def test_only_an_org_admin_with_a_direct_grant_names_a_group_on_a_restricted_repository(
+    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a group is added to a restricted repository by anyone but an org admin
+    with an admin grant of their own on it, or when that grant is read for a call it
+    cannot decide: a caller who is no org admin, or a removal."""
+    world.classify("restricted")
+    _signed_in(monkeypatch)
+    for org_admin, own_admin, reads in ((False, True, 0), (True, False, 1)):
+        world.org_admin, world.own_admin, world.own_reads = org_admin, own_admin, 0
+        with pytest.raises(AuthInsufficientError):
+            await _call(TRUNK, audience_grants=["group:eng"])
+        assert world.own_reads == reads
+    assert audiences.writes == []
+    world.org_admin, world.own_admin = True, True
+    out = await _call(TRUNK, audience_grants=["group:eng"])
+    assert out.audience_grants == ["group:eng"]
+    # a removal needs nothing past the gate
+    world.org_admin, world.own_reads = False, 0
+    assert (await _call(TRUNK, audience_grants=[])).audience_grants == []
+    assert world.own_reads == 0
+    assert [row["audience_grants"] for row, _ in audiences.writes] == [["group:eng"], []]
+
+
+@pytest.mark.asyncio
+async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
+    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `public` is stored without the hash of a dry run taken again, by
+    anyone but an org admin, or when a stale hash is taken."""
+    _signed_in(monkeypatch)
+    world.org_admin = False
+    with pytest.raises(AuthInsufficientError):
+        await _call(TRUNK, audience_grants=["public"])
+    world.org_admin = True
+    world.grants = {TRUNK: [("dana@example.com", "admin")]}
+    shown = await _call(TRUNK, audience_grants=["group:eng", "public"])
+    assert audiences.writes == [] and shown.audience_grants == []
+    preview = shown.audience_preview
+    assert preview is not None and len(preview.preview_sha256) == 64
+    assert (preview.namespaces, preview.chunks, preview.rows) == ([TRUNK, B3], 40, 2)
+    # the repository's grants changed since the dry run: refused before any count
+    world.grants[TRUNK].append(("eve@example.com", "viewer"))
+    audiences.counted.clear()
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(
+            TRUNK, audience_grants=["group:eng", "public"], preview_sha256=preview.preview_sha256
+        )
+    assert e.value.to_detail()["reason"] == "preview_changed" and audiences.writes == []
+    assert audiences.counted == []
+    sent = {"org": ORG, "namespace": TRUNK, "audience_grants": ["group:eng", "public"]}
+    again = await _call(TRUNK, audience_grants=["group:eng", "public"], dry_run=True)
+    assert again.audience_preview is not None and audiences.writes == []
+    # the audit row of a dry run names the list it previewed, beside the one it left
+    previewed = h.repo_set_access_audit_subject(
+        CodeRepoSetAccessInput.model_validate({**sent, "dry_run": True}),
+        again.model_dump(mode="json"),
+    )
+    assert previewed["audience_grants"] == {
+        "requested": ["group:eng", "public"],
+        "from": [],
+        "to": [],
+        "source": "",
+    }
+    assert previewed["counts"] == {"chunks": 40, "files": 4, "rows": 2}
+    out = await _call(
+        TRUNK,
+        audience_grants=["group:eng", "public"],
+        preview_sha256=again.audience_preview.preview_sha256,
+    )
+    assert out.audience_grants == ["group:eng", "public"] and out.audience_applied is not None
+    assert out.audience_applied.chunks == 40 and out.audience_preview is None
+    # a group on a standard repository needs no dry run
+    assert (await _call(TRUNK, audience_grants=["group:ops"])).audience_preview is None
+
+
+@pytest.mark.asyncio
+async def test_a_restriction_drops_public_first_and_keeps_the_groups(
+    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a restriction keeps `public` or drops a group, or writes the directory
+    or the registry row before it drops `public`; or when a later call on the restricted
+    repository, an opening included, keeps `public` another restriction left stored (a
+    previous build's, an operator entry's, a call cut short), or rewrites a row that
+    holds no `public`."""
+
+    async def directory_write(_ch: Any, cfg: Any, *_a: Any) -> None:
+        world.events.append(("directory", cfg.namespace))
+
+    monkeypatch.setattr(h, "_write_directory_access", directory_write)
+    audiences.store(TRUNK, ["group:eng", "public"])
+    held = audiences.rows[TRUNK]
+    out = await _call(TRUNK, classification="restricted")
+    assert out.classification == "restricted"
+    ((row, replaced),) = [(r, h_) for r, h_ in audiences.writes if r["namespace"] == TRUNK]
+    assert row["audience_grants"] == ["group:eng"] and replaced == held
+    order = [("audience", TRUNK), ("directory", TRUNK), ("write", TRUNK)]
+    assert [e for e in world.events if e in order] == order
+    # a call on the restricted repository writes no row that holds no `public`
+    await _call(TRUNK, join_policy="approval")
+    assert len(audiences.writes) == 1
+    # `public` left stored by another restriction goes at the next call, an opening too
+    for change in ({"join_policy": "closed"}, {"classification": "standard", "confirm": TRUNK}):
+        audiences.store(TRUNK, ["group:eng", "public"])
+        await _call(TRUNK, **change)
+        assert audiences.rows[TRUNK]["audience_grants"] == ["group:eng"]
+    assert len(audiences.writes) == 3 and world.classes[TRUNK] == "standard"
+
+
+def test_no_key_is_named_preview_hash() -> None:
+    from server.code.api.models_repos import CodeRepoSetAccessOutput
+
+    def names(model: Any) -> set[str]:
+        out: set[str] = set()
+        for name, info in model.model_fields.items():
+            out.add(name)
+            inner = getattr(info.annotation, "__args__", (info.annotation,))
+            for arg in inner:
+                if isinstance(arg, type) and hasattr(arg, "model_fields"):
+                    out |= names(arg)
+        return out
+
+    assert "preview_hash" not in names(CodeRepoSetAccessInput)
+    assert "preview_hash" not in names(CodeRepoSetAccessOutput)

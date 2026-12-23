@@ -20,6 +20,7 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 import server.auth.authz as authz
+from server.auth import reach
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
@@ -392,3 +393,347 @@ def test_served_units_carry_their_namespace_on_the_wire_and_the_span_says_fanout
     assert [u["namespace"] for u in wire["results"]] == ["a", "b"]
     assert wire["fanout"]["per_namespace"]["a"]["results"] == 1
     assert stamped and stamped[-1]["fanout"] == 2 and stamped[-1]["fanout_dropped"] == 0
+
+
+# ---- audience ------------------------------------------------------------------------
+
+_GROUP_G = reach.Audience("group", "g", "group:g")
+
+
+class _Counts:
+    """Stands in for the withheld count: records each statement's arguments and answers
+    `found`, raises `fails`, or sleeps `delay` first."""
+
+    def __init__(self, found: dict[str, int], *, fails: bool = False, delay: float = 0.0) -> None:
+        self.found = found
+        self.fails = fails
+        self.delay = delay
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(
+        self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
+    ) -> dict[str, int]:
+        self.calls.append(
+            {"org": org, "namespaces": namespaces, "model": model, "tokens": tokens, **kw}
+        )
+        await asyncio.sleep(self.delay)
+        if self.fails:
+            raise RuntimeError("count failed")
+        return self.found
+
+
+def _narrowed(monkeypatch: pytest.MonkeyPatch, reads: set[str], counts: _Counts) -> list[str]:
+    """Bind nothing yet; make the audience read `reads`, the count answer `counts`, and
+    record the audience each `authorize` runs under."""
+    from server.code.store.index import CodeRepo
+
+    async def _reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset(reads)
+
+    authorized_under: list[str] = []
+
+    async def _authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
+        bound = reach.current()
+        authorized_under.append(bound.audience.kind if bound is not None else "")
+
+    monkeypatch.setattr(reach, "_namespaces", _reads)
+    monkeypatch.setattr(fo, "authorize", _authorize)
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", staticmethod(counts))
+    monkeypatch.setattr(h, "_embedding_model_name", lambda: "model-m")
+    return authorized_under
+
+
+def _fan_under(
+    audience: reach.Audience, inp: CodeSearchInput, single: _Single
+) -> tuple[CodeSearchOutput, frozenset[str]]:
+    async def run() -> tuple[CodeSearchOutput, frozenset[str]]:
+        with reach.bound(reach.Reach(org="acme", audience=audience)):
+            out = await fo.fan_out(inp, single)
+            return out, reach.withheld_namespaces()
+
+    return asyncio.run(run())
+
+
+def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.domain.index import query_trim
+    from server.settings import settings
+
+    counts = _Counts({"s": 3, "b": 200})
+    authorized_under = _narrowed(monkeypatch, {"a"}, counts)
+    single = _Single({"a": _out("a", 2), "s": _out("s", 2), "b": _out("b", 2)})
+    inp = _inp(namespaces=["a", "s", "b"], path_prefix="src/")
+    out, withheld = _fan_under(_GROUP_G, inp, single)
+
+    # the list is authorized on the caller's own grants, and only `a` is searched
+    assert authorized_under == ["self"]
+    assert [c.namespace for c in single.calls] == ["a"]
+    assert [u.namespace for u in out.results] == ["a", "a"] and not out.abstain
+    assert out.fanout["namespaces"] == ["a"]
+    # one count names the withheld namespaces, from the lexical leg's own plan
+    plan = query_trim.plan(inp.query, [], settings.code_search_query_max_tokens, {})
+    assert len(counts.calls) == 1
+    call = counts.calls[0]
+    assert call["namespaces"] == ["s", "b"] and call["org"] == "acme"
+    assert call["model"] == "model-m" and call["tokens"] == list(plan.tokens)
+    assert call["cap"] == 200 and call["path_prefix"] == "src/"
+    assert call["settings"]["timeout_overflow_mode"] == "throw"
+    assert 0 < call["settings"]["max_execution_time"] <= settings.code_search_fanout_timeout_ms
+    # the reply counts what the audience lost and names none of it
+    assert out.coverage is not None and not out.coverage.complete
+    assert out.coverage.withheld == {"audience": 203}
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("code", "partial", "audience")
+    ]
+    wire = out.model_dump_json()
+    assert '"s"' not in wire and '"b"' not in wire
+    assert withheld == {"s", "b"}
+
+
+def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_with_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    single = _Single({"a": _out("a", 2), "s": _out("s", 2)})
+    for counts in (_Counts({}, fails=True), _Counts({"s": 4}, delay=2.0)):
+        monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+        _narrowed(monkeypatch, {"a"}, counts)
+        out, _ = _fan_under(_GROUP_G, _inp(namespaces=["a", "s"]), single)
+        assert len(out.results) == 2 and not out.abstain
+        assert out.coverage is not None and not out.coverage.complete
+        assert out.coverage.withheld == {}
+        assert [(leg.state, leg.reason) for leg in out.coverage.legs] == [("partial", "audience")]
+
+
+def test_an_audience_that_reads_none_of_the_list_searches_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = _Counts({"a": 1, "b": 2})
+    _narrowed(monkeypatch, set(), counts)
+    single = _Single({"a": _out("a", 2), "b": _out("b", 2)})
+    out, _ = _fan_under(
+        reach.Audience("public", sent="public"), _inp(namespaces=["a", "b"]), single
+    )
+    assert single.calls == []
+    assert out.abstain and out.abstain_code == "no_match" and out.results == []
+    assert out.abstain_reason == "the audience reads none of the namespaces named"
+    assert out.coverage is not None and out.coverage.withheld == {"audience": 3}
+
+
+def test_an_audience_that_reads_the_whole_list_is_served_and_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = _Counts({})
+    _narrowed(monkeypatch, {"a", "b"}, counts)
+    single = _Single({"a": _out("a", 1), "b": _out("b", 1)})
+    out, withheld = _fan_under(_GROUP_G, _inp(namespaces=["a", "b"]), single)
+    assert len(single.calls) == 2 and counts.calls == [] and withheld == frozenset()
+    assert out.coverage is None and "coverage" not in out.model_dump()
+
+
+def test_a_query_with_no_lexical_token_counts_nothing_and_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = _Counts({"s": 9})
+    _narrowed(monkeypatch, {"a"}, counts)
+    monkeypatch.setattr(
+        "server.code.domain.index.query_trim.plan",
+        lambda *a, **k: type("P", (), {"tokens": ()})(),
+    )
+    single = _Single({"a": _out("a", 1), "s": _out("s", 1)})
+    out, _ = _fan_under(_GROUP_G, _inp(namespaces=["a", "s"]), single)
+    assert counts.calls == [] and out.coverage is not None
+    assert out.coverage.withheld == {} and not out.coverage.complete
+
+
+def test_an_audience_whose_reach_cannot_be_read_refuses_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    counts = _Counts({})
+    _narrowed(monkeypatch, set(), counts)
+
+    async def _unread(org: str, audience: reach.Audience) -> frozenset[str]:
+        raise BackendUnavailableError("the audience's groups could not be read; retry")
+
+    monkeypatch.setattr(reach, "_namespaces", _unread)
+    single = _Single({"a": _out("a", 1), "b": _out("b", 1)})
+    with pytest.raises(BackendUnavailableError):
+        _fan_under(_GROUP_G, _inp(namespaces=["a", "b"]), single)
+    assert single.calls == [] and counts.calls == []
+
+
+def test_a_namespace_the_caller_cannot_read_is_refused_and_never_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.store.index import CodeRepo
+
+    async def _no_grant(org: str, namespace: str, subject: str) -> Role | None:
+        return None
+
+    async def _reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({"ns-b"})
+
+    counts = _Counts({"ns-a": 5})
+    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+    monkeypatch.setattr(reach, "_namespaces", _reads)
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", staticmethod(counts))
+    single = _Single({"ns-b": _out("ns-b", 2), "ns-a": _out("ns-a", 2)})
+    set_current_auth(
+        AuthInfo(
+            subject="bob@x",
+            org="acme",
+            namespaces=("ns-b",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        with pytest.raises(AuthInsufficientError, match="ns-a"):
+            _fan_under(_GROUP_G, _inp(namespaces=["ns-b", "ns-a"]), single)
+    finally:
+        set_current_auth(None)
+    assert single.calls == [] and counts.calls == []
+
+
+def _group_of(monkeypatch: pytest.MonkeyPatch, members: list[str]) -> list[str]:
+    """Make every repository group hold `members`; record the audience each resolution
+    runs under."""
+    from server.code.app import groups
+
+    scoped_under: list[str] = []
+
+    async def scope_of(inp: CodeSearchInput, *, op: str) -> tuple[str, list[str]]:
+        bound = reach.current()
+        scoped_under.append(bound.audience.kind if bound is not None else "")
+        return "acme", list(members)
+
+    monkeypatch.setattr(groups, "scope_of", scope_of)
+    return scoped_under
+
+
+def test_a_repository_group_under_an_audience_searches_what_it_reads_and_counts_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a group's members are authorized under the audience, which refuses the
+    whole group for a member the audience does not read, instead of on the caller's own
+    grants and then cut by the audience."""
+    counts = _Counts({"s": 4})
+    _narrowed(monkeypatch, {"a"}, counts)
+    scoped_under = _group_of(monkeypatch, ["a", "s"])
+    single = _Single({"a": _out("a", 2), "s": _out("s", 2)})
+    monkeypatch.setattr(h, "handle_code_search", single)
+
+    async def run() -> tuple[CodeSearchOutput, frozenset[str]]:
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await h._code_search(_inp(repo_group="checkout"))
+            return out, reach.withheld_namespaces()
+
+    stamped: list[dict[str, Any]] = []
+    with patch(
+        "server.code.app.spans.set_code_span_attributes",
+        side_effect=lambda **f: stamped.append(f),
+    ):
+        out, withheld = asyncio.run(run())
+    assert scoped_under == ["self"]
+    assert [c.namespace for c in single.calls] == ["a"]
+    assert [c["namespaces"] for c in counts.calls] == [["s"]]
+    assert out.fanout["repo_group"] == "checkout" and out.fanout["namespaces"] == ["a"]
+    assert out.coverage is not None and out.coverage.withheld == {"audience": 4}
+    assert withheld == {"s"} and '"s"' not in out.model_dump_json()
+    # the span keeps the group's size beside the members searched
+    assert (stamped[-1]["group_members"], stamped[-1]["fanout"]) == (2, 1)
+
+
+def test_a_group_left_with_one_member_is_authorized_again_under_the_audience(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the one member of a group is searched alone without the audience's
+    check, which a one-entry list gets, or when a read for the caller alone pays for it."""
+
+    class _Stop(Exception):
+        pass
+
+    def _stop(org: str, ns: str) -> tuple[str, str]:
+        raise _Stop(ns)
+
+    authorized_under = _narrowed(monkeypatch, {"a"}, _Counts({}))
+    scoped_under = _group_of(monkeypatch, ["s"])
+    monkeypatch.setattr(h, "resolve_code_identity", _stop)
+
+    async def run(audience: reach.Audience | None) -> None:
+        if audience is None:
+            await h._code_search(_inp(repo_group="checkout"))
+            return
+        with reach.bound(reach.Reach(org="acme", audience=audience)):
+            await h._code_search(_inp(repo_group="checkout"))
+
+    with pytest.raises(_Stop) as e:
+        asyncio.run(run(None))
+    assert e.value.args[0] == "s" and authorized_under == [] and scoped_under == [""]
+    with pytest.raises(_Stop):
+        asyncio.run(run(_GROUP_G))
+    assert authorized_under == ["group"] and scoped_under == ["", "self"]
+
+
+def test_under_an_audience_the_gate_checks_a_list_or_group_search_for_the_caller_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the transport gate checks a list or repository-group search under the
+    audience: a named or default namespace the audience does not read would refuse the
+    whole search before the handler cuts the list and counts what it withholds. A
+    one-namespace search stays checked under the audience."""
+    from server.auth import tenancy
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    async def _noop(*a: Any, **k: Any) -> None:
+        return None
+
+    async def _reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({"a"})
+
+    monkeypatch.setattr(reach, "_namespaces", _reads)
+    monkeypatch.setattr(authz, "_check_caller", _noop)
+    monkeypatch.setattr(authz, "_missing_words", lambda *a: "cannot access")
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _noop)
+    monkeypatch.setattr(gates, "bot_flags_gate", lambda *a, **k: None)
+    monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
+    op = OPERATIONS_BY_NAME["code.search"]
+    auth = AuthInfo(
+        subject="bob@x",
+        org="acme",
+        namespaces=("s", "a", "b"),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+    async def admitted(**body: Any) -> bool:
+        inp = _inp(**body)
+        target = gates.authz_target(
+            op, org=inp.org, namespace=inp.namespace, auth=auth, payload=inp
+        )
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            try:
+                await gates.authorize(op, auth, target, transport="http")
+            except PermissionError:
+                return False
+            return reach.current() is not None and reach.current().audience == _GROUP_G
+
+    async def run() -> dict[str, bool]:
+        return {
+            "list led by a withheld namespace": await admitted(namespace="s", namespaces=["a"]),
+            "group named by a withheld member": await admitted(namespace="s", repo_group="g"),
+            "one withheld namespace": await admitted(namespace="s"),
+            "one namespace the audience reads": await admitted(namespace="a"),
+        }
+
+    assert asyncio.run(run()) == {
+        "list led by a withheld namespace": True,
+        "group named by a withheld member": True,
+        "one withheld namespace": False,
+        "one namespace the audience reads": True,
+    }

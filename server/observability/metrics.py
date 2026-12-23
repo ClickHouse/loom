@@ -148,6 +148,7 @@ _delegation: Any = None
 _security_events: Any = None
 _read_audience: Any = None
 _members_in: Any = None
+_code_audience_config: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -266,6 +267,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
+        _init_code_audience_instruments(meter)
         _init_egress_instruments(meter)
         _init_assistant_instruments(meter)
         _init_usage_meter_instruments(meter)
@@ -1157,6 +1159,24 @@ def _init_auth_instruments(meter: Any) -> None:
     )
 
 
+def _init_code_audience_instruments(meter: Any) -> None:
+    """The instrument of the operator entries' repository audience grants, applied once
+    per configuration change. A `drift` is a configuration changed without a new
+    generation."""
+    global _code_audience_config
+    _code_audience_config = meter.create_counter(
+        name="loom.code.audience_config",
+        description=(
+            "Passes and entries of the operator configuration's repository audience grants,"
+            " by outcome: applied (an entry written), nothing (a pass wrote none), drift (an"
+            " entry differs from the stored value at the same generation), leasebusy,"
+            " leaseunavailable or leaselost (the pass waits for the next registry read) or"
+            " error"
+        ),
+        unit="1",
+    )
+
+
 def _init_egress_instruments(meter: Any) -> None:
     """The outbound host check's instrument."""
     global _egress_refused
@@ -1657,6 +1677,29 @@ def record_read_audience(outcome: str) -> None:
         return
     try:
         _read_audience.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+CODE_AUDIENCE_CONFIG_OUTCOMES = (
+    "applied",
+    "nothing",
+    "drift",
+    "leasebusy",
+    "leaseunavailable",
+    "leaselost",
+    "error",
+)
+
+
+@public_only
+def record_code_audience_config(outcome: str) -> None:
+    """One tick of `loom.code.audience_config`; `outcome` is one of
+    `CODE_AUDIENCE_CONFIG_OUTCOMES`. Never raises."""
+    if _code_audience_config is None:
+        return
+    try:
+        _code_audience_config.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -1950,7 +1950,7 @@ def register_readiness_checks(ch: Any) -> None:
     the ledger are startup gates, read until they first pass."""
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation, sealing
-    from server.code.app.index import mirrors, repo_registry, sandbox
+    from server.code.app.index import audience_config, mirrors, repo_registry, sandbox
     from server.core import deployment_config, grant_cache, model_work_gate, pg_profile, readiness
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
@@ -1988,6 +1988,7 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
+    readiness.register("code_audience_config", audience_config.readiness_check, required=False)
     readiness.register("runtime_overrides", _overrides_ready)
     readiness.register("calibration", embedder_calibration.readiness_check)
     readiness.register("config_drift", deployment_config.readiness_check)
