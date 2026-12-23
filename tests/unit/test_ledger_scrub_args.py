@@ -177,6 +177,7 @@ def test_the_scrub_list_follows_the_classification() -> None:
         "out_marked_sections",
         "out_document_sections",
         "out_doc_sets",
+        "recall_cause",
     ):
         assert name in listed, name
     for name in (
