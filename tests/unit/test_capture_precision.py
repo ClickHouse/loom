@@ -1798,6 +1798,18 @@ async def test_capture_timeout_s_bounds_every_post(
     assert cp.parse_args([]).capture_timeout_s == cp.CAPTURE_TIMEOUT_S
 
 
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "soon"])
+def test_capture_timeout_s_refuses_a_value_not_above_0(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A timeout of 0 or less makes httpx give up at once, which the preflight would blame
+    on the server's extraction: argparse refuses it, naming the value."""
+    with pytest.raises(SystemExit) as exit_info:
+        cp.parse_args(["--capture-timeout-s", value])
+    assert exit_info.value.code == 2
+    assert f"--capture-timeout-s: {value} is not" in capsys.readouterr().err
+
+
 async def test_preflight_resolver_off_exits_2(
     tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

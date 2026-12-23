@@ -868,17 +868,13 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE` is
 set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
-the provider and model the server runs, that the conflict resolver is on, and that the
-server's price table (`server/observability/cost_accumulator.py`) prices that model under
-the name the server bills it by. On a free local server that name is `local`, at $0, and the
-run refuses a model in `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
-`LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
-`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally. A reply may count
-a verifier's or fallback model's tokens under the local model, and the cap never sees the
-resolver's or link suggestions', which run in workers. A canned capture in a throwaway
-namespace then checks that the token is accepted, that the capture succeeds with no pipeline
-error and spends LLM tokens, and that the table prices the model the extraction ran on. Each
-failure prints one line naming the fix.
+the provider and model the server runs, that the conflict resolver is on, that the server's
+price table (`server/observability/cost_accumulator.py`) prices that model under the name
+the server bills it by, and, on a free local server, that the run can price every model its
+writes may call (below). A canned capture in a throwaway namespace then checks that the
+token is accepted, that the capture succeeds with no pipeline error and spends LLM tokens,
+and that the table prices the model the extraction ran on. Each failure prints one line
+naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -890,32 +886,41 @@ the preflight. Each reply's tokens are priced from the server's price table unde
 the server bills the reply's model by, and `--max-usd` (default 6) stops before the spend
 passes it, counting the captures in flight at the mean cost so far. Captures are posted past
 the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
-carries its tokens; with `--deferred` the run polls each batch and prices it at the mean. A
-model the server runs on its `local` provider, while `LOOM_ENV_FILE` makes that the
-operator's own server (`server.llm.local.is_free_local_server`), is priced as the server
-bills it: `local`, $0. A local base URL or root set at runtime, by a Models & keys
-configuration or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL`, is not in that
-file, so the run can price at $0 a model the server meters. A proxy at the local root that
-adds its own provider key is invisible to the run and to the server's ledger, and both price
-its model at $0. The cap counts the captures' replies only: the conflict resolver and link
-suggestions run in workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and
-`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, so on a hosted run their spend is not counted, and a
-local run refuses either model hosted. A local run therefore runs the resolver on a local
-model or, with `LOOM_CONFLICT_RESOLVER_MODEL` empty, on `LOOM_LLM_MODEL`, while Loom Lite's
-local-LLM preset turns the resolver off: its rates measure that setup, not the preset's, and
-the `server` line names the resolver's model. The run reads
-`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED` from the file too; an Admin → Settings override that
-turns link suggestions on is not there.
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
+The cap counts the captures' replies only: the conflict resolver and link suggestions run in
+workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and
+their spend is not counted.
+
+**A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
+makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
+the server bills it: `local`, $0. The run then refuses a model in
+`LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
+`LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
+`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a reply may count
+a verifier's or fallback model's tokens under the local model, and the cap never sees the
+workers'. An empty verifier or fallback model is off; an empty resolver or link-suggestion
+model runs on `LOOM_LLM_MODEL`. The run needs the resolver on, which Loom Lite's local-LLM
+preset turns off, so a local run's rates measure that setup, not the preset's; the `server`
+line names the resolver's model. The run reads these settings from `LOOM_ENV_FILE`, and what
+the server takes at runtime is not there: a Models & keys configuration's local root or
+per-job models, or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
+`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`. With those, the run can price at $0 a model the
+server meters. A proxy at the local root that adds its own provider key is invisible to the
+run and to the server's ledger, and both price its model at $0.
 
 **Timeouts.** Each POST the run sends may take `--capture-timeout-s` (default 300 seconds),
-an inline capture's included; a capture on a model on a CPU can need far more. With
+an inline capture's included; a capture on a model on a CPU can need far more. Each LLM call
+inside a capture is also bounded by the server's `LOOM_LLM_REQUEST_TIMEOUT_S` (default 300,
+1800 under the local-LLM preset), which must fit one call. The run posts `--concurrency`
+captures at once (default 8) to one model server, so run a slow model one at a time. With
 `--deferred` the run polls each batch for at most 900 seconds whatever the flag says, so run
-a slow model inline. `make bench-capture-precision` does not pass `--capture-timeout-s`; run
-the harness directly to set it:
+a slow model inline. `make bench-capture-precision` does not pass these flags; run the
+harness directly to set them:
 
 ```bash
 LOOM_ENV_FILE=... PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py \
-  --base-url http://localhost:7777 --token ... --capture-timeout-s 3600 --out /tmp/cp.csv
+  --base-url http://localhost:7777 --token ... --concurrency 1 --capture-timeout-s 3600 \
+  --out /tmp/cp.csv
 ```
 
 **Before and after a change.** Two runs of one model at temperature are not comparable

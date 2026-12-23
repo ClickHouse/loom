@@ -1962,11 +1962,8 @@ def server_line(
 ) -> str:
     """The instrument the run measured: two runs compare only when this line matches. The
     resolver shows as its model while it is on, since that model decides retirements."""
-    resolver = (
-        str(settings.get("conflict_resolver_model") or "on")
-        if settings.get("memory_conflict_resolver_enabled")
-        else "off"
-    )
+    on = settings.get("memory_conflict_resolver_enabled")
+    resolver = str(settings["conflict_resolver_model"]) if on else "off"
     return (
         f"  {'server':<17} {url}  llm {health.get('llm_provider')}/{health.get('llm_model')}  "
         f"extraction {extraction_model}  verify {settings.get('memory_extract_verify_models')}  "
@@ -2089,6 +2086,18 @@ async def run(
         return EXIT_SETUP
 
 
+def _positive_seconds(text: str) -> float:
+    """A timeout in seconds above 0: httpx gives up at once on 0, and the preflight would
+    blame the server's extraction for it."""
+    try:
+        seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text} is not a number") from None
+    if not seconds > 0:
+        raise argparse.ArgumentTypeError(f"{text} is not above 0")
+    return seconds
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -2102,7 +2111,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--deferred", action="store_true", help="post defer=true and poll each batch")
     p.add_argument(
         "--capture-timeout-s",
-        type=float,
+        type=_positive_seconds,
         default=CAPTURE_TIMEOUT_S,
         help="seconds each POST may take, an inline capture's included; a model on a CPU "
         "needs more",
