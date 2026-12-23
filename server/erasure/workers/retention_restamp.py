@@ -17,9 +17,10 @@ half of `max_uncompressed_bytes_in_patches`, counting each statement's rows befo
 sends it, and stops when the next statement would pass the guard: the patch fold worker
 (`server/erasure/workers/patch_fold.py`) folds a table past half its limit, and the run's
 entries go on at a later pass. No lightweight UPDATE is sent while `loom backup run` takes
-a backup (a recent `running` row of `loom.backup_points`): `BACKUP` copies no patch part.
-Nor is one sent while the table has a mutation other than a fold unfinished, such as an
-erasure's: a fold runs after it, so the patch would stay unfolded until it ends.
+a backup of the table's group (a recent `running` row of `loom.backup_points`): `BACKUP`
+copies no patch part. Nor is one sent into a partition with a part that an unfinished
+mutation other than a fold, such as an erasure's, has still to do: a fold runs on a part
+only after every older mutation of it, so the patch would stay unfolded until that one ends.
 Nothing in a pass waits on a mutation: it submits and looks again at the next pass
 (docs/architecture/clickhouse.md, "Retention stamps").
 """
@@ -35,6 +36,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import backup_points, patch_parts, replicas
+from server.core.backup_groups import group_of
 from server.core.ch import get_client, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
@@ -71,6 +73,10 @@ _SPLIT_ROWS = 50_000_000  # not a setting: about 1.6 GB of patch at 32 bytes a r
 _BYTES_PER_ROW = 32  # not a setting: measured on ClickHouse for the three stamp columns
 # Seconds a pass spends sending lightweight UPDATEs; the rest go on at the next pass.
 _SEND_BUDGET_S = 300  # not a setting: a third of the supervisor's pass deadline cap
+# Seconds a run sends on one read of the partitions that mutations hold before it reads them
+# again: the read reaches every replica, and a mutation that starts between two reads holds
+# back the fold of the patches written before it too.
+_HELD_READ_S = 30  # not a setting: a tenth of the send budget
 
 # Lightweight UPDATEs refused for patch size, per table, since this process started.
 _refusals: dict[str, int] = defaultdict(int)
@@ -78,11 +84,13 @@ _refusals: dict[str, int] = defaultdict(int)
 
 @dataclass
 class _Patches:
-    """A lightweight run's view of the table's patch parts."""
+    """A lightweight run's view of the table's patch parts, and the partitions where a patch
+    written now would stay unfolded (`_held_partitions`)."""
 
     used: int
     per_row: float
     guard: int
+    held: frozenset[str] = frozenset()
 
     def fits(self, rows: int) -> bool:
         return self.used + rows * self.per_row <= self.guard
@@ -316,9 +324,10 @@ async def _run_lightweight(
 ) -> dict[str, int]:
     """Send each statement as lightweight UPDATEs under the patch guard. The run stops at
     a statement the guard cannot take, and the entries it did not finish go on once the
-    fold worker has folded the table. No statement is sent while a backup runs or a
-    mutation other than a fold is unfinished on the table: one that starts mid-run stops
-    it before the next statement, and the rest wait for a later pass."""
+    fold worker has folded the table. No statement is sent while a backup of the table's
+    group runs: one that starts mid-run stops it before the next statement, since a patch
+    written during the backup makes it take the group again. A statement that writes into
+    a held partition is left for a later pass, and the run goes on with the next one."""
     used, rows = await store.patch_bytes(table, ch=ch)
     patches = _Patches(
         used=used,
@@ -328,29 +337,41 @@ async def _run_lightweight(
     if not patches.fits(0):
         return {"waiting_for_fold": 1}
     cluster = await replicas.cluster(ch)
-    sent = 0
+    group = group_of(table)
+    sent = held = 0
+    stopped: dict[str, int] = {}
     started = time.monotonic()
+    held_read = started - _HELD_READ_S
     for statement in statements:
         if time.monotonic() - started > _SEND_BUDGET_S:
-            return {"restamped": sent, "left_for_next_pass": len(statements) - sent}
-        if await backup_points.backup_running(ch):
-            return {"restamped": sent, "paused_for_backup": 1}
-        if await _mutation_unfinished(ch, table, cluster):
-            return {"restamped": sent, "waiting_for_mutation": 1}
+            stopped = {"left_for_next_pass": len(statements) - sent}
+            break
+        if await backup_points.backup_running(ch, group=group):
+            stopped = {"paused_for_backup": 1}
+            break
+        if time.monotonic() - held_read >= _HELD_READ_S:
+            patches.held = await _held_partitions(ch, table, cluster)
+            held_read = time.monotonic()
         outcome = await _send(ch, table, statement, columns, patches, now)
+        if outcome == "held":
+            held += 1
+            continue
         if outcome == "fold":
-            return {"restamped": sent, "waiting_for_fold": 1}
+            stopped = {"waiting_for_fold": 1}
+            break
         if outcome == "submitted":
-            return {"restamped": sent, "restamp_submitted": 1}
+            stopped = {"restamp_submitted": 1}
+            break
         sent += 1
-    return {"restamped": sent}
+    return {"restamped": sent, **({"waiting_for_mutation": held} if held else {}), **stopped}
 
 
-async def _mutation_unfinished(ch: Any, table: str, cluster: str) -> bool:
-    """Whether a mutation other than a fold is unfinished on `table` on a replica of
-    `cluster`: a fold of a patch written now would run only after it."""
+async def _held_partitions(ch: Any, table: str, cluster: str) -> frozenset[str]:
+    """The partitions of `table` with a part that an unfinished mutation other than a fold
+    has still to do on a replica of `cluster`: a fold of a patch written there would run
+    only after that mutation."""
     pending = await patch_parts.pending_mutations([table], cluster=cluster, ch=ch)
-    return any(m.fold is None for m in pending)
+    return frozenset(p for m in pending if m.fold is None for p in m.partitions)
 
 
 async def _send(
@@ -362,10 +383,10 @@ async def _send(
     now: datetime,
 ) -> str:
     """Send one statement: 'sent', 'fold' when the guard or ClickHouse refused it for
-    patch size until the table's patches are folded, or 'submitted' when it went out as a
-    mutation. A statement that times out is sent again as two halves; one entry alone that
-    still times out, or one partition too large for the guard even with no patches, takes
-    the mutation path."""
+    patch size until the table's patches are folded, 'held' when it would write into a
+    partition of `patches.held`, or 'submitted' when it went out as a mutation. A statement
+    that times out is sent again as two halves; one entry alone that still times out, or
+    one partition too large for the guard even with no patches, takes the mutation path."""
     set_clause, where, params = store.restamp_sql(
         statement, retention=RETENTION in columns, warm=WARM in columns
     )
@@ -402,11 +423,13 @@ async def _guarded(
     ch: Any, table: str, set_clause: str, where: str, params: dict[str, Any], patches: _Patches
 ) -> str:
     """The lightweight UPDATE of one statement, whole or one partition at a time, as the
-    patch guard allows."""
+    patch guard allows; none when it would write into a held partition."""
     counts = await store.matched_rows(table, where, params, ch=ch)
     total = sum(counts.values())
     if not total:
         return "sent"
+    if not patches.held.isdisjoint(counts):
+        return "held"
     if total <= _SPLIT_ROWS and patches.fits(total):
         await store.lightweight_update(table, set_clause, where, params, ch=ch)
         patches.used = (await store.patch_bytes(table, ch=ch))[0]

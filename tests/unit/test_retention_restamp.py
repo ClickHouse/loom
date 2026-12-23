@@ -347,6 +347,7 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, **counts: int) -> None:
         self.counts = counts or {"p1": 10}
+        self.counts_of: dict[str, dict[str, int]] = {}  # a namespace's rows, if not `counts`
         self.patch = (0, 0)
         self.limit = 1_000_000
         self.updates: list[str | None] = []
@@ -357,8 +358,9 @@ class _World:
         self.submitted: list[dict[str, Any]] = []
         self.mutations: dict[str, dict[str, Any]] = {}
         self.killed: list[str] = []
-        self.backup = False
+        self.backups: set[str] = set()  # the table groups a backup runs of
         self.pending: list[Mutation] = []  # the table's unfinished mutations
+        self.pending_reads = 0
         self.recalculated: set[str] = set()
         for module, name in (
             (store, "matched_rows"),
@@ -377,7 +379,8 @@ class _World:
             monkeypatch.setattr(worker, name, getattr(self, name))
 
     async def matched_rows(self, table: str, where: str, params: Any, **_: Any) -> dict[str, int]:
-        return dict(self.counts)
+        ((_, namespace), *_) = params.get("pairs") or [("", "")]
+        return dict(self.counts_of.get(namespace, self.counts))
 
     async def lightweight_update(
         self, table: str, set_clause: str, where: str, params: Any, **kw: Any
@@ -388,7 +391,8 @@ class _World:
             raise BackendTimeoutError("the statement ran past its deadline")
         partition = kw.get("partition")
         self.updates.append(partition)
-        rows = self.counts[partition] if partition else sum(self.counts.values())
+        counts = await self.matched_rows(table, where, params)
+        rows = counts[partition] if partition else sum(counts.values())
         self.patch = (self.patch[0] + rows * 32, self.patch[1] + rows)
 
     async def patch_bytes(self, table: str, **_: Any) -> tuple[int, int]:
@@ -397,14 +401,16 @@ class _World:
     async def patch_limit(self, table: str, **_: Any) -> int:
         return self.limit
 
-    async def backup_running(self, ch: Any = None) -> bool:
-        return self.backup
+    async def backup_running(self, ch: Any = None, *, group: str | None = None) -> bool:
+        assert group == "content"  # the group of TABLE
+        return group in self.backups
 
     async def cluster(self, ch: Any) -> str:
         return "loom"
 
     async def pending_mutations(self, tables: Any, *, cluster: str, **_: Any) -> list[Mutation]:
         assert cluster == "loom"
+        self.pending_reads += 1
         return list(self.pending)
 
     async def record(self, table: str, rows: list[Entry], **_: Any) -> None:
@@ -516,18 +522,19 @@ async def test_a_restamp_refused_for_patch_size_folds_and_is_counted(
 
 
 @pytest.mark.asyncio
-async def test_a_run_sends_no_lightweight_update_while_a_backup_runs(
+async def test_a_run_sends_no_lightweight_update_while_a_backup_of_its_group_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = _World(monkeypatch)
-    world.backup = True
+    world.backups = {"content"}
     run = worker._run_lightweight
     assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {
         "restamped": 0,
         "paused_for_backup": 1,
     }
     assert world.updates == [] and world.ledger == {}
-    world.backup = False
+    # A backup of another group copies none of this table's parts.
+    world.backups = {"governance", "memory"}
     assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
     assert world.updates == [None]
 
@@ -541,7 +548,7 @@ async def test_a_backup_that_starts_mid_run_stops_it_before_the_next_statement(
 
     async def then_a_backup_starts(*args: Any, **kwargs: Any) -> None:
         await update(*args, **kwargs)
-        world.backup = True
+        world.backups = {"content"}
 
     monkeypatch.setattr(store, "lightweight_update", then_a_backup_starts)
     statements = [_statement("a"), _statement("b"), _statement("c")]
@@ -553,22 +560,51 @@ async def test_a_backup_that_starts_mid_run_stops_it_before_the_next_statement(
 
 
 @pytest.mark.asyncio
-async def test_a_run_sends_no_lightweight_update_while_a_mutation_is_unfinished(
+async def test_a_run_writes_no_patch_into_a_partition_an_unfinished_mutation_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A fold of the patch would run only after the erasure's mutation: none is written.
-    world = _World(monkeypatch)
+    # A fold of a patch in p1 would run only after the erasure's mutation: none is written
+    # there, and the statement whose rows are all in p2 goes out.
+    world = _World(monkeypatch, p1=10)
+    world.counts_of = {"b": {"p2": 5}}
     created = NOW - timedelta(minutes=1)
     world.pending = [Mutation(TABLE, "0000000007", created, None, frozenset({"p1"}))]
     run = worker._run_lightweight
-    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {
-        "restamped": 0,
+    statements = [_statement("a"), _statement("b")]
+    assert await run(None, TABLE, statements, COLUMNS, NOW) == {
+        "restamped": 1,
         "waiting_for_mutation": 1,
     }
-    assert world.updates == [] and world.ledger == {}
+    assert world.updates == [None] and set(world.ledger) == {("o", "b")}
     # A fold unfinished holds back no patch: the next fold runs after it.
     world.pending = [Mutation(TABLE, "0000000008", created, "p1", frozenset({"p1"}))]
     assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_run_reads_the_held_partitions_again_only_after_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    update = world.lightweight_update
+    created = NOW - timedelta(minutes=1)
+
+    async def then_an_erasure_starts(*args: Any, **kwargs: Any) -> None:
+        await update(*args, **kwargs)
+        world.pending = [Mutation(TABLE, "0000000009", created, None, frozenset({"p1"}))]
+
+    monkeypatch.setattr(store, "lightweight_update", then_an_erasure_starts)
+    statements = [_statement("a"), _statement("b"), _statement("c")]
+    assert await worker._run_lightweight(None, TABLE, statements, COLUMNS, NOW) == {"restamped": 3}
+    assert world.pending_reads == 1
+    # Read before each statement, the mutation holds back the ones after it.
+    world.pending, world.pending_reads, world.ledger = [], 0, {}
+    monkeypatch.setattr(worker, "_HELD_READ_S", 0)
+    assert await worker._run_lightweight(None, TABLE, statements, COLUMNS, NOW) == {
+        "restamped": 1,
+        "waiting_for_mutation": 2,
+    }
+    assert world.pending_reads == 3 and set(world.ledger) == {("o", "a")}
 
 
 @pytest.mark.asyncio

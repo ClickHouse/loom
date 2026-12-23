@@ -24,7 +24,7 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
 | Method                                                | Covers                                                       | Consistent snapshot                              | Use for                                                                                                      |
 | ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| ClickHouse Cloud backups                              | every table of the service                                   | yes (service-level)                              | disaster recovery on Cloud                                                                                   |
+| ClickHouse Cloud backups                              | every table of the service                                   | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
 | `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
 | `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                 | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
 | `dev/backup_loom.py` portable dump                    | every Loom table (below)                                     | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
@@ -79,11 +79,12 @@ partition once its oldest patch part that no finished fold covers is 10 minutes 
 once when a table's patch parts pass half of `max_uncompressed_bytes_in_patches`, so a patch
 row stays unfolded for less than one 30-minute backup interval. `loom.patch.rows_unfolded`
 and `loom.patch.oldest_unfolded_age_seconds` report each table, and `LoomPatchFoldBehind`
-fires past 30 minutes. While a backup of any group runs, the restamp writes no patch part:
-a pass that is sending when a backup starts stops before its next statement. Nor does it
-write one into a table with an unfinished mutation other than a fold, such as an
-erasure's: a fold runs on a part only after every older mutation of that part, so the patch
-would stay unfolded until the mutation ends.
+fires past 30 minutes. While a backup of a group runs, the restamp writes no patch part into
+that group's tables: a pass that is sending when the backup starts stops before its next
+statement. Nor does it write one into a partition with a part that an unfinished mutation
+other than a fold, such as an erasure's, has still to do: a fold runs on a part only after
+every older mutation of that part, so the patch would stay unfolded until the mutation
+ends. The pass leaves that statement for a later one and sends the next.
 A ClickHouse-only deployment runs no restamp and writes none. The
 [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
 patch parts, and needs no fold.
@@ -144,6 +145,12 @@ restorable set: the newest migration head at which every group with a backup has
 completed one, each group's age from its backup there, and the recovery points. A group
 past its recovery point, or with no backup at that head, fails the check; a deployment with
 no backup row warns. `LoomBackupOld` fires when a group's age passes its recovery point.
+
+The check and the key retirement read only what `loom backup run` records. A deployment that
+relies on ClickHouse Cloud's service backups alone has no row in `loom.backup_points`: its
+`backups` check keeps warning, so `ops.health` reads `overall: warn` for every caller, and
+no month key of the governance journal is ever destroyed. On Cloud, schedule
+`loom backup run` to an `s3:` named collection as well.
 
 After a migration, a governance or memory backup at the new head restores only with a
 content backup at that head, so the restorable set stays at the old head until the content

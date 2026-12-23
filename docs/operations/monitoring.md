@@ -681,9 +681,18 @@ minutes:
    older build; a failing pass names the table and the ClickHouse error.
 2. `loom.retention.backfill_pending_tables` above 0: a table still has the clause that
    names each namespace, and nothing is restamped there yet.
-3. `restamp_running` or `folding` on the pass outcome for days: a restamp mutation or a
-   recalculation does not finish; `system.mutations` for the table names it and its
-   `latest_fail_reason`.
+3. A table's pass outcome that stays the same for days:
+   - `restamp_running` or `recalc_running`: a restamp mutation or a recalculation does not
+     finish. `waiting_for_mutation`: a partition the restamp writes into has a part that an
+     unfinished mutation other than a fold has still to do, such as an erasure's. For
+     either, `system.mutations` for the table names the mutation and its
+     `latest_fail_reason`.
+   - `waiting_for_fold`: the table's patch parts passed half of
+     `max_uncompressed_bytes_in_patches` and wait for the `patch_fold` worker, which
+     [`LoomPatchFoldBehind`](alerts.md#loompatchfoldbehind) reports.
+   - `paused_for_backup`: a backup of the table's group runs at each pass, or a run
+     killed in the last 12 hours left its `running` row with no end, which the last step
+     of the [`LoomBackupOld` runbook](alerts.md#loombackupold) ends.
 4. A hold or a TTL that is not applied: the reconcile pass logs the ALTER ClickHouse
    refused. On a ClickHouse-only deployment a clause past `max_query_size` means too
    many namespaces set their own `retention_days` or `warm_days`: clear the ones that

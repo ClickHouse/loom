@@ -646,10 +646,10 @@ on a table without the block-number columns a patch part names its rows by
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default and run times. The restamp writes no patch part while
-a native backup of any table group runs, or while the table has an unfinished mutation
-other than a fold, which a fold of the patch would wait behind. `BACKUP` copies no patch
-part, so
+holds each table's recorded default and run times. The restamp writes no patch part into a
+table while a native backup of its table group runs, nor into a partition with a part that
+an unfinished mutation other than a fold has still to do, which a fold of the patch would
+wait behind. `BACKUP` copies no patch part, so
 [`loom backup run`](../operations/backup-and-recovery.md#patch-parts) folds and probes a
 group's tables before it backs them up.
 

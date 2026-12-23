@@ -1771,8 +1771,8 @@ each group's age and any group whose backup at a newer head is missing.
 - Every run of a group refuses with `a backup of <group> started at <t> is running` while
   none runs: a run killed mid-backup, such as an evicted CronJob pod, left its `running`
   row with no end. Such a row holds back each run of the group for 12 hours and pauses the
-  retention restamp. Check that no `loom backup run` of the group is alive and that no
-  replica still runs its backup,
+  retention restamp of the group's tables. Check that no `loom backup run` of the group is
+  alive and that no replica still runs its backup,
   `SELECT id, status FROM system.backups WHERE id LIKE 'loom-<group>-%' AND status = 'CREATING_BACKUP'`
   on each server, then end the row with the detail it carries, whose migration head the
   restorable set files it under:
@@ -1789,15 +1789,17 @@ restores the rows that patch changed with their values from before it
 ([patch parts](backup-and-recovery.md#patch-parts)). The `patch_fold` worker reports
 `loom.patch.oldest_unfolded_age_seconds` per table from the workers-lease holder.
 
-First step: look for the fold's mutation of that table,
-`SELECT mutation_id, command, latest_fail_reason FROM system.mutations WHERE table = '<table>' AND NOT is_done`.
+First step: look for the fold's mutation of that table. The alert's `table` label reads
+`loom.<name>`, while `system.mutations` names the table `<name>` in the database
+`LOOM_CH_DATABASE` names (`loom` by default):
+`SELECT mutation_id, command, latest_fail_reason FROM system.mutations WHERE database = '<database>' AND table = '<name>' AND NOT is_done`.
 A fold that keeps failing names its error there, and the worker kills it and submits
 another at its next pass; check the `patch_fold` row on Health → Workers. A fold runs on a
 part only after every older mutation of it, so one behind a long mutation of the same
 partition, such as an erasure's, runs once that ends; until then a `loom backup run` of the
 table's group fails at once and names the mutation, and the restamp writes no patch part
-into the table. Otherwise `loom backup run` folds the group's tables itself before it backs
-them up, so the backups stay whole while the worker is behind.
+into that partition. Otherwise `loom backup run` folds the group's tables itself before it
+backs them up, so the backups stay whole while the worker is behind.
 
 ## LoomUpstreamThrottled
 
