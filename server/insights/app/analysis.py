@@ -839,8 +839,8 @@ def _refusal(e: BaseException) -> ValidationError | None:
     A message that names the scope settings may quote a row policy, so it is
     never quoted; any other is quoted without its `unhex('…')` literals, the
     form a policy holds the key in. ClickHouse quotes the statement as well,
-    so only a refusal of a setting change that names one of them says the
-    statement set the scope settings."""
+    so only a refusal of a setting change that names a scope setting or a
+    profile's stamp says the statement set one of Loom's analysis settings."""
     code = error_code(e)
     if code not in _STATEMENT_CODES:
         return None
@@ -851,7 +851,7 @@ def _refusal(e: BaseException) -> ValidationError | None:
         cause, _ = shown_cause(e)
         return ValidationError(
             f"ClickHouse refused the statement with {cause}: a statement must not set "
-            "the scope settings"
+            "Loom's analysis settings"
         )
     if any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES):
         cause, _ = shown_cause(e)

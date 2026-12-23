@@ -149,7 +149,7 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
         "readonly mode. (READONLY) (version 26.5.1.882 (official build))",
     ],
 )
-def test_a_refused_change_of_a_scope_setting_says_so(
+def test_a_refused_change_of_an_analysis_setting_says_so(
     monkeypatch: pytest.MonkeyPatch, ready: None, message: str
 ) -> None:
     code = message.removeprefix("Code: ").split(".")[0]
@@ -157,7 +157,7 @@ def test_a_refused_change_of_a_scope_setting_says_so(
     monkeypatch.setattr(app.store, "run_statement", _failing(refused))
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
-    assert "a statement must not set the scope settings" in str(caught.value)
+    assert "a statement must not set Loom's analysis settings" in str(caught.value)
     assert "SQL_loom_" not in str(caught.value)
 
 
@@ -174,7 +174,7 @@ def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
         asyncio.run(app.handle_insights_query(_query()))
     answer = str(caught.value)
     assert "Illegal types of arguments (String, UInt8) of function plus" in answer
-    assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "scope settings" not in answer
+    assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
     # A statement's literal looks like a key's: it is cut out all the same.
     assert "SELECT unhex(…) + 1" in answer and "4142" not in answer
 

@@ -1114,8 +1114,8 @@ Loom never passes on a ClickHouse message that names the scope settings, and cut
 `unhex('…')` literal, the form a policy holds its key in, out of a message it quotes.
 ClickHouse quotes the statement in its messages, so a scope setting's name or a hex
 literal in a message does not show what went wrong: Loom answers that a statement must
-not set the scope settings only when ClickHouse refused a setting change that names one
-of them or a profile's stamp.
+not set Loom's analysis settings only when ClickHouse refused a setting change that
+names a scope setting or a profile's stamp.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,
