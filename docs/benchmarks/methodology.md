@@ -698,8 +698,12 @@ lookup), and the recordings that serve them. The arms:
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
 of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
 the ablation arms (the six `b_` arms). Every arm but `a0` adds the parallel-call
-instruction where the cohort records one. An ablation arm offers `b`'s tools, but for
-`b_fanout`'s listing, so the model never sees a switch.
+instruction where the cohort records one. A cohort's optional `arm_text` object ends one
+arm's system prompt with a text of its own, such as `{"a0": "<text>"}` for a text only
+`a0` reads. Its keys are `a0`, `a5` and `b`, and any other key is refused: `aa` and the
+ablation arms send `b`'s prompt, its text included. A cohort without `arm_text` sends the
+prompts above unchanged. An ablation arm offers `b`'s tools, but for `b_fanout`'s
+listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
 `cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
@@ -732,10 +736,11 @@ the items (by a hash of their records, gold included), the strata, the hold-out 
 A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
 `--judge-model`), the budget against the high estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
-offered before a tool search, the surface text, the recordings file, the A5 record, the
-hash of each arm's system prompt, the hashes of `b_fanout`'s listing and tools, and the
-number of planned items, and its goal cohorts (`--goal-cohorts`), each a cohort of the
-cohort file. The instruction is pinned by its hash and length, not its text.
+offered before a tool search, the surface text, each `arm_text` text by its hash, the
+recordings file, the A5 record, the hash of each arm's system prompt, the hashes of
+`b_fanout`'s listing and tools, and the number of planned items, and its goal cohorts
+(`--goal-cohorts`), each a cohort of the cohort file. The instruction is pinned by its
+hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.

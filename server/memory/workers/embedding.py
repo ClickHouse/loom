@@ -31,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -53,8 +55,15 @@ from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
 from server.memory.workers import repair_walk
+from server.observability import cost_accumulator
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.cost_event import (
+    SpendPart,
+    emit_split_cost_events,
+    one_value,
+    parts_of_rows,
+)
 from server.workers.holds import UNREAD_HOLD_S, Held, hold_seconds
 from server.workers.status import record_pass
 
@@ -271,15 +280,60 @@ async def _embed_group(
     HELD."""
     texts = [f.embed_text if f else r["content_excerpt"] for r, f in zip(rows, fills, strict=True)]
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
+    # Cut once, before a failed batch is halved.
+    sent = await fit_inputs(embedder, texts + key_texts, path="memory")
     embedded: list[_Embedded] = []
     try:
-        # Cut once, before a failed batch is halved.
-        sent = await fit_inputs(embedder, texts + key_texts, path="memory")
-        await _embed_batch(embedder, sent, embedded, outage)
+        with _billed_batch(rows, fills, key_texts, sent, embedded):
+            await _embed_batch(embedder, sent, embedded, outage)
     except (asyncio.CancelledError, ProviderUnavailableError):
         _settle(rows, fills, key_texts, embedded, got)
         raise
     _settle(rows, fills, key_texts, embedded, got)
+
+
+@contextmanager
+def _billed_batch(
+    rows: list[dict[str, Any]],
+    fills: list[_Fill | None],
+    key_texts: list[str],
+    sent: list[str],
+    embedded: list[_Embedded],
+) -> Iterator[None]:
+    """Write what one provider batch spent as ledger rows of the scopes and runs whose texts
+    came back: `sent` holds each row's text and then `key_texts`, `embedded` the results so
+    far. A text the provider refused, or had not answered when the batch was cut, adds
+    nothing to the bill. When none came back, the spend is a probe's or that of an answer
+    that could not be used, and every row takes a share.
+
+    The accumulator is the batch's own: batches run at once, and one they shared would bill
+    a tenant for another's."""
+    started = time.monotonic()
+    namespace = one_value(str(r.get("namespace") or "") for r in rows) or "-"
+
+    def parts() -> list[SpendPart]:
+        back = {k for k, (vector, _) in enumerate(embedded) if vector is not None}
+        back = back or set(range(len(sent)))
+        key_at = {t: k for k, t in enumerate(key_texts, start=len(rows))}
+
+        def billed(i: int) -> list[str]:
+            fill = fills[i]
+            own = (i, key_at[fill.key_text]) if fill and fill.key_text else (i,)
+            return [sent[k] for k in own if k in back]
+
+        return parts_of_rows(rows, billed)
+
+    with cost_accumulator.isolated_op():
+        try:
+            yield
+        finally:
+            # Also when the pass is cut: the provider billed what it had answered.
+            emit_split_cost_events(
+                parts,
+                whole=SpendPart(str(rows[0]["org"]), namespace),
+                operation="worker.embedding",
+                started=started,
+            )
 
 
 def _settle(

@@ -17,6 +17,8 @@ import logging
 import re
 import time
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,12 +35,13 @@ from server.memory.domain.repair_walk import Key, key_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, identity_key
 from server.memory.workers import repair_walk
+from server.observability import cost_accumulator
 from server.observability.budget import namespaces_over_cap
 from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 from server.workers import pass_context
-from server.workers.cost_event import emit_worker_cost_event_for
+from server.workers.cost_event import SpendPart, emit_split_cost_events, parts_of_rows
 from server.workers.status import record_pass
 
 _HEAL_LAST_RUN: dict[str, float] = {"at": 0.0}
@@ -213,6 +216,15 @@ def _parse_batch(text: str, count: int) -> list[list[str] | None]:
     return [_entity_list(answer.get(str(i + 1))) for i in range(count)]
 
 
+# not a setting: bounds what one value adds to a call.
+_SENT_CHARS = 2000
+
+
+def _sent(value: str) -> str:
+    """The part of `value` a call carries, by which its row's share of the bill is weighed."""
+    return value[:_SENT_CHARS]
+
+
 @staged("entity_extract")
 async def _extract(value_str: str) -> list[str] | None:
     from server.llm.client import get_llm_client
@@ -221,7 +233,7 @@ async def _extract(value_str: str) -> list[str] | None:
     client = get_llm_client()
     result = await client.complete(
         with_strict_examples_preamble(_EXTRACT_PROMPT),
-        value_str[:2000],
+        _sent(value_str),
         max_tokens=llm_max_tokens("entity_extract"),
     )
     return _parse_entities(result.text)
@@ -234,7 +246,7 @@ async def _extract_batch(values: list[str]) -> list[list[str] | None]:
     from server.llm.client import get_llm_client
     from server.memory.app.extract import with_strict_examples_preamble
 
-    keyed = {str(i + 1): v[:2000] for i, v in enumerate(values)}
+    keyed = {str(i + 1): _sent(v) for i, v in enumerate(values)}
     client = get_llm_client()
     result = await client.complete(
         with_strict_examples_preamble(_BATCH_PROMPT),
@@ -449,6 +461,27 @@ def _fail(rows: list[dict[str, Any]], e: Exception, result: EntityExtractorResul
         )
 
 
+@contextmanager
+def _billed_call(rows: list[dict[str, Any]]) -> Iterator[None]:
+    """Write what one model call for the values of `rows` spent as a ledger row for each agent
+    and run among them (`_call_key` keeps the rest of the scope one). Billed call by call, a
+    value pays for no call that did not carry it. The accumulator is the call's own, since
+    calls run at once."""
+    started = time.monotonic()
+    org, namespace, user_id, session_id = _call_key(rows[0])
+    with cost_accumulator.isolated_op():
+        try:
+            yield
+        finally:
+            # Also when the pass is cancelled: the provider billed what was already sent.
+            emit_split_cost_events(
+                lambda: parts_of_rows(rows, lambda i: [_sent(rows[i]["value"])]),
+                whole=SpendPart(org, namespace, user_id=user_id, session_id=session_id),
+                operation="worker.entity_extractor",
+                started=started,
+            )
+
+
 async def _extract_one(
     who: customer.Attribution,
     r: dict[str, Any],
@@ -458,7 +491,7 @@ async def _extract_one(
     """A call of its own for the value of `r`; the outcome goes on `result`, the entities
     on `updates`."""
     try:
-        with customer.attributed(who):
+        with _billed_call([r]), customer.attributed(who):
             entities = await _extract(r["value"])
     except customer.HOLDS:
         # Switched off since the scan, or the switch unread: left for later, no sentinel.
@@ -490,7 +523,7 @@ async def _extract_group(
         await _extract_each(who, rows, result, updates)
         return
     try:
-        with customer.attributed(who):
+        with _billed_call(rows), customer.attributed(who):
             answers = await _extract_batch([r["value"] for r in rows])
     except asyncio.CancelledError:
         _defer(rows, result)
@@ -538,16 +571,14 @@ async def _extract_each(
             raise
 
 
-async def _extract_billed_group(
+async def _extract_unless_off(
     who: customer.Attribution,
     rows: list[dict[str, Any]],
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
 ) -> None:
-    """The model calls for one group of `rows` (`_extract_group`), their spend on a cost
-    event of its own."""
-    from server.observability import cost_accumulator
-
+    """The model calls for one group of `rows` (`_extract_group`), unless their org's model
+    calls are switched off."""
     try:
         off = await customer.switched_off(who.org)
     except asyncio.CancelledError:
@@ -557,18 +588,7 @@ async def _extract_billed_group(
         # Backlog keys queued before the switch: left for later, no sentinel.
         result.skipped_switched_off += len(rows)
         return
-    started = time.monotonic()
-    cost_accumulator.begin_op()
-    try:
-        await _extract_group(who, rows, result, updates)
-    finally:
-        # Also when the pass is cancelled: the provider billed what was already sent.
-        emit_worker_cost_event_for(
-            org=rows[0]["org"],
-            namespace=rows[0]["namespace"],
-            operation="worker.entity_extractor",
-            started=started,
-        )
+    await _extract_group(who, rows, result, updates)
 
 
 async def _run_calls(
@@ -591,9 +611,8 @@ async def _run_calls(
             if time.monotonic() >= stop_at or settings.llm_disabled():
                 _defer(group, result)
             else:
-                await _extract_billed_group(who, group, result, updates)
+                await _extract_unless_off(who, group, result, updates)
 
-    # Each runs as a task of its own, so each call's spend has its own accumulator.
     width = min(int(settings.entity_extract_call_concurrency), len(groups))
     try:
         async with asyncio.timeout(cut_at - time.monotonic()) as cut:

@@ -33,14 +33,15 @@ class _Source:
     # What the draw reads of a source's declared rate: none.
     credential_mode: str = "shared"
     rate_budget: dict[str, Any] = field(default_factory=dict)
+    paused: bool = False
 
 
 # Two served chat sources of two namespaces holding one token; "s-a" has the lower id.
 SOURCES = (_Source("ops", "random", "s-b"), _Source("eng", "general", "s-a"))
 
 
-def _srcs() -> docs.SpeakerSources:
-    return docs.SpeakerSources("acme", SOURCES, {}, frozenset())  # type: ignore[arg-type]
+def _srcs(sources: tuple[_Source, ...] = SOURCES) -> docs.SpeakerSources:
+    return docs.SpeakerSources("acme", sources, {}, frozenset())  # type: ignore[arg-type]
 
 
 @pytest.fixture
@@ -82,6 +83,23 @@ async def test_erasure_lookup_draws_token_key_once(
         ("ana@example.com", ("U0123ABC",)),
         ("bo@example.com", ("U0456DEF",)),
     ]
+
+
+async def test_a_token_draws_on_a_source_not_paused_when_one_holds_it(
+    fake: FakeSlack, drawn: list[BudgetKey], upstream_budgets: FakeBudgets
+) -> None:
+    """Fails when a paused source's budget is drawn on while a source not paused holds the
+    same token, or when the paused source's namespace loses its finds."""
+    paused = (replace(SOURCES[0]), replace(SOURCES[1], paused=True))
+    out = await docs.resolve_slack_org(_srcs(paused), EMAILS, deadline=math.inf)
+    assert {k.credential_id for k in drawn} == {"source:s-b"}
+    for ns in ("eng", "ops"):
+        found, missed = out.of_namespace(ns)
+        assert [(f.email, f.member_ids) for f in found] == [
+            ("ana@example.com", ("U0123ABC",)),
+            ("bo@example.com", ("U0456DEF",)),
+        ]
+        assert missed == ()
 
 
 async def test_a_refused_budget_leaves_the_workspace_unreachable_with_nothing_sent(

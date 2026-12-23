@@ -207,6 +207,29 @@ async def test_a_stream_carries_the_audience_only_to_a_route_that_takes_one(
     assert sent == [("/v1/compliance/pack", None), ("/v1/assistant/chat/completions", GROUP)]
 
 
+async def test_a_callers_own_audience_header_goes_with_no_stream_but_the_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an audience header the caller passes itself, in any letter case, goes
+    with the evidence pack's stream, which refuses it, or is left off the assistant's
+    chat."""
+    seen = _server(monkeypatch, _streamed_routes)
+    async with _agent(audience="") as a:
+        async with a.transport.stream(
+            "/v1/compliance/pack",
+            json={"org": "acme"},
+            headers={"x-loom-audience": GROUP},
+            accept="application/zip",
+        ) as resp:
+            assert await resp.aread() == PACK
+        with pytest.raises(AuthInsufficient):
+            await a.assistant.ask(
+                "When are deploys frozen?", extra_headers={"X-LOOM-AUDIENCE": GROUP}
+            )
+    sent = [(r.url.path, r.headers.get("X-Loom-Audience")) for r in seen]
+    assert sent == [("/v1/compliance/pack", None), ("/v1/assistant/chat/completions", GROUP)]
+
+
 async def test_one_scope_entered_by_concurrent_tasks_ends_in_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

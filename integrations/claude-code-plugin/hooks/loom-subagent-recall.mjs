@@ -9,7 +9,8 @@
 // under its switches and LOOM_PROMPT_RECALL_* bounds. What the main thread was
 // shown is not in the subagent's context, so the subagent has its own list of
 // shown records (lib/shown-records.mjs). Under `first` a subagent's task is
-// its own first prompt, so every start asks; `off` asks at none. A record given
+// its own first prompt, so every start asks; `off` asks at none, nor does a type
+// that `no_recall_agents` names (lib/recall-gate.mjs). A record given
 // whole is held for the subagent, so its read of the record's file does not
 // print it again (loom-file-context).
 //
@@ -46,7 +47,7 @@ import {
   renderRecall,
   subagentQuery,
 } from "../lib/prompt-recall.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { mayRecall } from "../lib/recall-gate.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import {
@@ -112,9 +113,7 @@ async function recall() {
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
-  // Off the record or under `loom: no-recall`: no request.
-  const view = offView(payload);
-  if (view.off || noRecallNow(payload, view, "SubagentStart")) return undefined;
+  if (!mayRecall({ payload, kind: "subagent" }).ok) return undefined;
   // Only that the session holds terms: the server matches the task.
   const vocabulary = vocabularyMode() !== "off" && hasVocabularyMatch(payload.session_id);
   if (!recallOn && !vocabulary) return undefined;

@@ -803,10 +803,10 @@ def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
     )
 
 
-# The fields of a links read (`knowledge.get` with `links`) its row keeps: knobs, and how
-# many relations it named; never a relation name, an address or the cursor. A knob is
-# kept only with a value `LinksRequest` takes, one of its choices or a whole number, so a
-# refused request's text never reaches the row.
+# The fields of a links read (`knowledge.get` with `links`, a search's `expand.links`) its
+# row keeps: knobs, and how many relations it named; never a relation name, an address or
+# the cursor. A knob is kept only with a value `LinksRequest` takes, one of its choices or
+# a whole number, so a refused request's text never reaches the row.
 _LINKS_CHOICES: dict[str, tuple[str, ...]] = {
     "authority": ("strong", "all"),
     "direction": ("out", "in", "both"),
@@ -860,6 +860,8 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             rendered: str | None
             if key == "links":
                 rendered = _links_arg(value)
+            elif key == "expand":  # a search's links request, under `links`
+                rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
             elif key in IDENTIFIER_KEYS:
                 rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:
