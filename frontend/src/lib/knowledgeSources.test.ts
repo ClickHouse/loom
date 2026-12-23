@@ -12,6 +12,8 @@ import {
   burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
+  CONTAINER_STATE_WORDS,
+  containerStateWords,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -2196,5 +2198,29 @@ describe("the largest burst a declared rate takes", () => {
     expect(burstMax([2, 0.5])).toBe(50);
     // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
     expect(burstMax([0.29])).toBe(29);
+  });
+});
+
+describe("a private channel's listing state and members read", () => {
+  it("has words for every code the server answers", () => {
+    for (const code of ["fresh", "stale", "unknown", "ok", "unread", "members_over_limit"]) {
+      expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
+      expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
+    }
+  });
+
+  it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
+    expect(containerStateWords("unknown")).toMatch(/could not be read/);
+    expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
+  it("says when a channel's members read leaves its copies admitting nobody", () => {
+    expect(containerStateWords("ok")).toBe("Members read");
+    expect(containerStateWords("unread")).toMatch(/could not be read: nobody is admitted/);
+    expect(containerStateWords("members_over_limit")).toMatch(/limit: nobody is admitted/);
+  });
+
+  it("shows a code this build does not know as it is", () => {
+    expect(containerStateWords("withheld")).toBe("withheld");
   });
 });

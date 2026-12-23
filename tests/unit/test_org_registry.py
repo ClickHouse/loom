@@ -155,6 +155,7 @@ def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(org_registry, "_holds", True)
     monkeypatch.setattr(pg, "fetchval", fake.fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", fake.fetchval)
 
     @contextlib.asynccontextmanager
     async def _transaction() -> AsyncIterator[_Orgs]:
@@ -672,7 +673,7 @@ def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> 
     tenancy._elsewhere.clear()
     tenancy._absent.clear()
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(return_value=("eu-1", "dep-a")))
-    monkeypatch.setattr(pg, "execute", AsyncMock(return_value="INSERT 0 1"))
+    monkeypatch.setattr(pg, "execute_in_transaction", AsyncMock(return_value="INSERT 0 1"))
     monkeypatch.setattr(cell, "_deployment_id", "dep-a")
     return orgs
 
@@ -1022,7 +1023,10 @@ async def test_a_cli_declaring_an_org_the_registry_refuses_is_refused_and_places
         return 1 if args[0] == "held" else None
 
     monkeypatch.setattr(pg, "fetchval", _fetchval)
-    monkeypatch.setattr(pg, "execute", AsyncMock(side_effect=AssertionError("written")))
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
+    monkeypatch.setattr(
+        pg, "execute_in_transaction", AsyncMock(side_effect=AssertionError("written"))
+    )
     with pytest.raises(_ch.OrgNotHeld, match=f"^refusing: .*{refusal}"):
         await _ch.check_orgs([org])
     assert reads == ([] if answer.suspended else [tenancy._HOLDS])

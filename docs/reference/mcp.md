@@ -51,13 +51,17 @@ bounds its replies:
   `coding` that names one of those two lists it and each runs through `loom_op`;
   all three stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
-  plane, for a plugin installed in that mode. `memory` lists that listing without
-  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
-  alone, with the repository header or without it, and no prompt and no
-  resource. The startup paragraph says that plane's sentence, and in `code` it is
-  the whole of the instructions: the caller's authored profile is not read. The
-  value is trimmed and read in any case. `both`, any other value, and a `mode`
-  beside another profile change nothing.
+  plane, for a plugin installed in that mode. `mode` narrows every part but
+  `context`: on a toolset with a `context` part, such as `coding+context`, the
+  `context` tools (`loom_search`, `loom_fetch`, `loom_query` and `loom_op`) stay in
+  either plane, each as the listing of both planes describes it. `memory` lists that
+  listing without its `code.*` tools, whichever part holds them, and loads none up
+  front. `code` lists the `code.*` tools alone, or beside the `context` tools, with
+  the repository header or without it, and no prompt and no resource. The startup
+  paragraph says that plane's sentence, and in `code` it is the whole of the
+  instructions: the caller's authored profile is not read. The value is trimmed and
+  read in any case. `both`, any other value, and a `mode` beside another profile
+  change nothing.
 - The `X-Loom-Tool-Loading: on-demand` request header asks a `plugin` connection
   to mark no tool schema for up-front loading: every tool stays listed for the
   client's tool search, and the startup paragraph says nothing about the code
@@ -104,11 +108,12 @@ The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
 memory tools; the Claude Code plugin's connection declares no `resources`
-capability and answers `resources/list` with no entry, and installed in code
-mode (`?mode=code`) it lists the code tools alone and its `initialize` and
-`server/discover` answers declare the `tools` capability alone. The lists of a `coding` connection whose URL carries
-`schema_profile=compact` follow that header, so their `cacheScope` is `private`
-with the header or without it.
+capability and answers `resources/list` with no entry, and installed in code mode
+(`?mode=code`) it lists the code tools alone, or beside the `context` tools on a
+toolset with a `context` part, and its `initialize` and `server/discover` answers
+declare the `tools` capability alone. The lists of a `coding` connection whose URL
+carries `schema_profile=compact` follow that header, so their `cacheScope` is
+`private` with the header or without it.
 
 With the automatic loading policy, a connection on the `coding` toolset loads
 `code.edit_context` and `code.grep` up front, and `code.symbol` outside the
@@ -430,7 +435,12 @@ What a client gets with and without a plugin is in
   search there. Under an `audience` that narrows the call, a `loom_fetch` of `items`
   that names no `namespace`, each item naming its own, is addressed to the first item's
   namespace both the caller and the audience read, else the first item's; an item that
-  names no namespace reads in the default one.
+  names no namespace reads in the default one. A grants-only bot's content read reads for
+  no audience: its `audience` is not looked up and does not address the call, so the gate
+  refuses it on the namespace it names or the one filled in, in the words of a namespace
+  that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
+  audience. `loom_erasure_speaker_preview` and `loom_erasure_export` are refused
+  `reason: grants_only` by name instead.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
@@ -763,64 +773,65 @@ does.
 
 #### `loom_search` on `context`
 
-| Option               | Listed | Does                                                                                              |
-| -------------------- | ------ | ------------------------------------------------------------------------------------------------- |
-| `query`              | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
-| `top_k`              | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
-| `contains`           | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
-| `contains_whole`     | yes    | With `contains`, a match only as a whole identifier.                                              |
-| `match`              | yes    | `all` keeps document passages holding every query word.                                           |
-| `order`              | yes    | `relevance` or `recent`.                                                                          |
-| `since`              | yes    | Memory and documents dated at or after this ISO time.                                             |
-| `until`              | yes    | Memory and documents dated at or before this ISO time.                                            |
-| `date`               | yes    | The document date `since` and `until` compare: `modified` or `created`.                           |
-| `tags`               | yes    | Memory and documents carrying any one of these tags.                                              |
-| `page`               | yes    | The page of an earlier answer's `cut.next`.                                                       |
-| `sources`            | yes    | Documents from these sources, by name.                                                            |
-| `kinds`              | yes    | Documents from sources of these kinds.                                                            |
-| `sections`           | yes    | The corpora to search.                                                                            |
-| `exclude`            | yes    | Refs not to serve again.                                                                          |
-| `collapse_documents` | yes    | One knowledge hit per document.                                                                   |
-| `fields`             | yes    | Only these hit fields.                                                                            |
-| `bodies`             | yes    | What each memory hit carries: `excerpt`, `full`, `unit` or `none`.                                |
-| `snippet_chars`      | yes    | Each document hit's text cut around the match.                                                    |
-| `reply_chars`        | yes    | At most this many characters in the reply.                                                        |
-| `format`             | yes    | `table` sends each section's hits as columns and rows.                                            |
-| `live`               | yes    | Also search the asker's connected sources.                                                        |
-| `uri_prefix`         | hidden | Documents whose address starts with one of these prefixes.                                        |
-| `literal`            | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
-| `min_similarity`     | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
-| `tags_every`         | hidden | Every one of `tags`, not any one.                                                                 |
-| `exclude_tags`       | hidden | Leave out memory and documents carrying any of these tags.                                        |
-| `kinds_first`        | hidden | Memory rows of these `kind:` tags first on the first page.                                        |
-| `namespace_scope`    | hidden | `this` or `all_mine`.                                                                             |
-| `namespaces`         | hidden | Only these namespaces; one the caller cannot read is counted, never named.                        |
-| `known_as_of`        | hidden | Answer from what was recorded by this ISO time.                                                   |
-| `as_of`              | hidden | Answer about what held on this ISO date, from memory.                                             |
-| `recipe`             | hidden | A memory retrieval preset.                                                                        |
-| `explain`            | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
-| `live_deadline_ms`   | hidden | Milliseconds `live` may take.                                                                     |
-| `reviewed_only`      | hidden | Only memory a person other than its writer verified.                                              |
-| `include_scoped`     | hidden | Also memories kept for one session, branch or person.                                             |
-| `include_turns`      | hidden | Every cited turn of a meeting or chat document hit.                                               |
-| `coverage`           | hidden | `full` lists every leg, source and namespace.                                                     |
-| `lifecycle`          | hidden | How hits of archived sources rank.                                                                |
-| `dedupe`             | hidden | Fold copies of one passage into one hit.                                                          |
-| `prefer`             | hidden | Bounded ranking preferences.                                                                      |
-| `rewrite`            | hidden | Also rank by a model's hypothetical answer, where the deployment allows it.                       |
-| `search_mode`        | hidden | The knowledge leg's mode: `hybrid`, `semantic` or `lexical`.                                      |
-| `lexical_weight`     | hidden | The lexical leg's weight in hybrid fusion.                                                        |
-| `rerank`             | hidden | The knowledge section's reranker; `none` turns it off for this call.                              |
-| `narrow_spans`       | hidden | Each knowledge hit's two-sentence window nearest the query.                                       |
-| `collapse_sections`  | hidden | One knowledge hit per document section.                                                           |
-| `session_ids`        | hidden | Only documents written in these sessions.                                                         |
-| `source_classes`     | hidden | Only document passages of these classes.                                                          |
-| `formats`            | hidden | Only documents in these formats.                                                                  |
-| `block_types`        | hidden | Only document passages of these block types.                                                      |
-| `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
-| `body_budget_tokens` | hidden | Tokens of whole memory values under `bodies: unit`.                                               |
-| `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
-| `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                            |
+| Option                | Listed | Does                                                                                              |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------- |
+| `query`               | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
+| `top_k`               | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
+| `contains`            | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
+| `contains_whole`      | yes    | With `contains`, a match only as a whole identifier.                                              |
+| `match`               | yes    | `all` keeps document passages holding every query word.                                           |
+| `order`               | yes    | `relevance` or `recent`.                                                                          |
+| `since`               | yes    | Memory and documents dated at or after this ISO time.                                             |
+| `until`               | yes    | Memory and documents dated at or before this ISO time.                                            |
+| `date`                | yes    | The document date `since` and `until` compare: `modified` or `created`.                           |
+| `tags`                | yes    | Memory and documents carrying any one of these tags.                                              |
+| `page`                | yes    | The page of an earlier answer's `cut.next`.                                                       |
+| `sources`             | yes    | Documents from these sources, by name.                                                            |
+| `kinds`               | yes    | Documents from sources of these kinds.                                                            |
+| `sections`            | yes    | The corpora to search.                                                                            |
+| `exclude`             | yes    | Refs not to serve again.                                                                          |
+| `collapse_documents`  | yes    | One knowledge hit per document.                                                                   |
+| `fields`              | yes    | Only these hit fields.                                                                            |
+| `bodies`              | yes    | What each memory hit carries: `excerpt`, `full`, `unit` or `none`.                                |
+| `snippet_chars`       | yes    | Each document hit's text cut around the match.                                                    |
+| `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
+| `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
+| `live`                | yes    | Also search the asker's connected sources.                                                        |
+| `uri_prefix`          | hidden | Documents whose address starts with one of these prefixes.                                        |
+| `literal`             | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
+| `min_similarity`      | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
+| `tags_every`          | hidden | Every one of `tags`, not any one.                                                                 |
+| `exclude_tags`        | hidden | Leave out memory and documents carrying any of these tags.                                        |
+| `kinds_first`         | hidden | Memory rows of these `kind:` tags first on the first page.                                        |
+| `namespace_scope`     | hidden | `this` or `all_mine`.                                                                             |
+| `namespaces`          | hidden | Only these namespaces; one the caller cannot read is counted, never named.                        |
+| `known_as_of`         | hidden | Answer from what was recorded by this ISO time.                                                   |
+| `as_of`               | hidden | Answer about what held on this ISO date, from memory.                                             |
+| `recipe`              | hidden | A memory retrieval preset.                                                                        |
+| `explain`             | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
+| `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
+| `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
+| `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
+| `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
+| `lifecycle`           | hidden | How hits of archived sources rank.                                                                |
+| `dedupe`              | hidden | Fold copies of one passage into one hit.                                                          |
+| `prefer`              | hidden | Bounded ranking preferences.                                                                      |
+| `rewrite`             | hidden | Also rank by a model's hypothetical answer, where the deployment allows it.                       |
+| `search_mode`         | hidden | The knowledge leg's mode: `hybrid`, `semantic` or `lexical`.                                      |
+| `lexical_weight`      | hidden | The lexical leg's weight in hybrid fusion.                                                        |
+| `rerank`              | hidden | The knowledge section's reranker; `none` turns it off for this call.                              |
+| `narrow_spans`        | hidden | Each knowledge hit's two-sentence window nearest the query.                                       |
+| `collapse_sections`   | hidden | One knowledge hit per document section.                                                           |
+| `session_ids`         | hidden | Only documents written in these sessions.                                                         |
+| `source_classes`      | hidden | Only document passages of these classes.                                                          |
+| `formats`             | hidden | Only documents in these formats.                                                                  |
+| `block_types`         | hidden | Only document passages of these block types.                                                      |
+| `brute_force`         | hidden | Rank documents by brute force where an index is on.                                               |
+| `body_budget_tokens`  | hidden | Tokens of whole memory values under `bodies: unit`.                                               |
+| `include_per_item`    | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
+| `recheck_permissions` | hidden | Recheck live the caller's access to this many top per-item document hits.                         |
+| `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 
 #### `loom_fetch` on `context`
 
@@ -1265,8 +1276,9 @@ arguments."` followed by each field error, every unknown key with the field
   namespace the token neither names nor holds a grant on answers
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
-  A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in. A
+  A mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits,
+  or a name ending in `~derived`) takes no grant, so its refusal gives the reason HTTP
+  gives and no way in. A
   `namespace`, `from_namespace`, `to_namespace` or `target_namespace` argument longer than
   128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, is refused
   `VALIDATION_FAILED` on every tool, `loom_search` and `loom_op` included, before the

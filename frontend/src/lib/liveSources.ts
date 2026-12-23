@@ -7,12 +7,14 @@ import type {
   CredentialMode,
   LiveCheckItem,
   LiveLimits,
+  LiveMatcher,
   LiveOpChange,
   LiveOperationRow,
   LiveParam,
   LiveSourceAddBody,
   LiveSourceRow,
   LiveSpecDiff,
+  PromqlOptions,
 } from "../api/live";
 import { ApiError, isLostConnection } from "./errors";
 import { breakerCell } from "./sourceHealthWords";
@@ -220,8 +222,8 @@ export interface DiffBlock {
 }
 
 // The fields a reader of a spec change reads first: who may run it, then what it runs.
-const FIRST_FIELDS = ["audience", "sql", "view", "endpoint", "params", "columns"];
-const STATEMENTS = new Set(["sql", "view"]);
+const FIRST_FIELDS = ["audience", "sql", "view", "promql", "query", "endpoint", "params", "columns"];
+const STATEMENTS = new Set(["sql", "view", "promql"]);
 // A value worded as compact JSON is cut here, as `loom live source` cuts it.
 const VALUE_CHARS = 200;
 
@@ -303,12 +305,14 @@ export function lines(text: string): string[] {
 export const ENGINE_DEFAULTS: Readonly<Record<string, { port?: number; database?: string }>> = {
   clickhouse: { port: 8443, database: "default" },
   postgres: { port: 5432 },
+  promql: { port: 443 },
 };
 
 /** The engines a person registers in the dialog, by their labels. */
-export const ADDED_ENGINES: readonly { engine: "clickhouse" | "postgres"; label: string }[] = [
+export const ADDED_ENGINES: readonly { engine: "clickhouse" | "postgres" | "promql"; label: string }[] = [
   { engine: "clickhouse", label: "ClickHouse" },
   { engine: "postgres", label: "Postgres" },
+  { engine: "promql", label: "PromQL (Prometheus-compatible API)" },
 ];
 
 /** How a table of the engine is written: its database or schema, then its name. */
@@ -320,6 +324,45 @@ export function tableShape(engine: string): string {
  *  required filters and value columns. The server refuses them for any other. */
 export function takesClickHouseFields(engine: string): boolean {
   return engine === "clickhouse";
+}
+
+/** How a PromQL source signs in; the server derives its credential mode from this. */
+export const AUTH_LABELS: Readonly<Record<PromqlOptions["auth"], string>> = {
+  bearer: "Bearer token",
+  basic: "Login and password",
+  none: "No credential",
+};
+
+export const MATCHER_OPS: readonly LiveMatcher["op"][] = ["=", "!=", "=~", "!~"];
+/** A copy of the server's label name pattern; `__name__` is refused there too. */
+export const LABEL_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,127}$/;
+export const MATCHERS_LINE =
+  "Loom adds each matcher to every selector of every query and withholds a returned series that contradicts one. The credential or a tenant header is the boundary; the matchers are a second guard.";
+/** The caps a PromQL query is checked against before it is sent. */
+export const PROMQL_CAPS = ["max_range_s", "min_step_s", "max_points_per_series", "max_series"] as const;
+// The limits that bound a PromQL source besides its caps: it estimates no rows.
+const PROMQL_OTHER_LIMITS: readonly (keyof LiveLimits)[] = ["max_execution_s", "max_in_flight", "permission_lag_s"];
+
+/** The limit fields the Advanced section shows for an engine. */
+export function advancedLimits(engine: string): readonly (keyof LiveLimits)[] {
+  return engine === "promql" ? PROMQL_OTHER_LIMITS : LIMIT_FIELDS;
+}
+
+export function emptyPromql(): PromqlOptions {
+  return {
+    path_prefix: "",
+    auth: "bearer",
+    tenant_header: "",
+    tenant_value: "",
+    enforced_matchers: [],
+  };
+}
+
+/** What is wrong with one matcher line, or null; the server checks a regular expression. */
+export function matcherProblem(m: LiveMatcher): string | null {
+  const label = m.label.trim();
+  if (!LABEL_RE.test(label)) return "Use a label name";
+  return label === "__name__" ? "A matcher cannot name __name__" : null;
 }
 
 /** The credential modes a person chooses per engine. A control is shown only where there is
@@ -401,6 +444,7 @@ export interface LiveSourceForm {
   requiredFilters: string;
   valueColumns: string;
   adHocSql: boolean;
+  promql: PromqlOptions;
 }
 
 export function emptyForm(engine = "clickhouse"): LiveSourceForm {
@@ -420,6 +464,7 @@ export function emptyForm(engine = "clickhouse"): LiveSourceForm {
     requiredFilters: "",
     valueColumns: "",
     adHocSql: false,
+    promql: emptyPromql(),
   };
 }
 
@@ -466,6 +511,23 @@ export function formOf(row: LiveSourceRow): LiveSourceForm {
       .join("\n"),
     valueColumns: (row.value_columns ?? []).join("\n"),
     adHocSql: row.ad_hoc_sql_stored ?? false,
+    promql: row.promql
+      ? { ...row.promql, enforced_matchers: row.promql.enforced_matchers.map((m) => ({ ...m })) }
+      : emptyPromql(),
+  };
+}
+
+// The PromQL options as sent: each text trimmed, a matcher with no label left out.
+function promqlOf(form: LiveSourceForm): PromqlOptions {
+  const p = form.promql;
+  return {
+    path_prefix: p.path_prefix.trim(),
+    auth: p.auth,
+    tenant_header: p.tenant_header.trim(),
+    tenant_value: p.tenant_value.trim(),
+    enforced_matchers: p.enforced_matchers
+      .filter((m) => m.label.trim())
+      .map((m) => ({ label: m.label.trim(), op: m.op, value: m.value })),
   };
 }
 
@@ -495,8 +557,13 @@ export function formFields(
     ) as unknown as LiveLimits,
     ad_hoc_sql: form.adHocSql,
     credential_mode: form.credentialMode as CredentialMode,
+    promql: promqlOf(form),
   };
 }
+
+// The fields of `formFields` an engine stores; a PromQL source reads no tables, no
+// database and no replicas, and the server refuses them.
+const PROMQL_KEYS = new Set(["host", "port", "secure", "login", "limits", "promql"]);
 
 // Equal as the server stores them: an object's keys and a list of names in order, so two
 // maps or two lists that hold the same entries are the same.
@@ -510,8 +577,9 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
-/** What an Edit sends besides the source's org, namespace and name: each field whose
- *  value differs from the row's, `limits` whole when any limit changed, a cleared Port or
+/** What an Edit sends besides the source's org, namespace and name: each field of the
+ *  source's engine whose value differs from the row's, `limits` and a PromQL source's
+ *  `promql` whole when any part of them changed, a cleared Port or
  *  Database as null (the server stores the engine default then), never the ad hoc SQL
  *  switch while the caller cannot turn it, and the credential only when typed. Every other
  *  field keeps its stored value on the server. */
@@ -530,10 +598,13 @@ export function changedFields(row: LiveSourceRow, form: LiveSourceForm): Partial
     value_columns: row.value_columns ?? [],
     limits: row.limits ?? LIMIT_DEFAULTS,
     credential_mode: row.credential_mode,
+    promql: row.promql ?? emptyPromql(),
   };
+  const applies = (key: string) => (row.engine === "promql" ? PROMQL_KEYS.has(key) : key !== "promql");
   const out: Partial<LiveSourceAddBody> = {};
   for (const key of Object.keys(stored) as (keyof typeof stored)[]) {
     if (key === "credential_mode" && !choosesMode(row.engine)) continue;
+    if (!applies(key)) continue;
     if (!same(sent[key], stored[key])) Object.assign(out, { [key]: sent[key] });
   }
   if (!row.ad_hoc_sql_off && form.adHocSql !== (row.ad_hoc_sql_stored ?? false)) out.ad_hoc_sql = form.adHocSql;
@@ -546,6 +617,22 @@ export function changedFields(row: LiveSourceRow, form: LiveSourceForm): Partial
  *  asks for one. */
 export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "namespace"> {
   const f = formFields(form);
+  if (form.engine === "promql") {
+    const p = f.promql ?? emptyPromql();
+    const body: Omit<LiveSourceAddBody, "org" | "namespace"> = {
+      name: f.name,
+      engine: "promql",
+      host: f.host,
+      secure: f.secure,
+      promql: p,
+    };
+    if (f.port != null) body.port = f.port;
+    if (p.auth === "basic") body.login = f.login;
+    if (p.auth !== "none" && form.credential) body.credential = form.credential;
+    if (!same(f.limits, LIMIT_DEFAULTS)) body.limits = f.limits;
+    if (f.ad_hoc_sql) body.ad_hoc_sql = true;
+    return body;
+  }
   const body: Omit<LiveSourceAddBody, "org" | "namespace"> = {
     name: f.name,
     engine: form.engine as LiveSourceAddBody["engine"],
@@ -582,7 +669,16 @@ export function formProblems(form: LiveSourceForm): {
   objects: (string | null)[];
   valueColumns: string | null;
   filters: string | null;
+  matchers: (string | null)[];
 } {
+  if (form.engine === "promql")
+    return {
+      port: portProblem(form.port),
+      objects: [],
+      valueColumns: null,
+      filters: null,
+      matchers: form.promql.enforced_matchers.map((m) => (m.label.trim() || m.value ? matcherProblem(m) : null)),
+    };
   const tables = form.objects.map((o) => o.table.trim());
   const read = form.objects.filter((o) => !o.attestOnly && o.table.trim()).map((o) => o.table.trim());
   const first = (kind: LineKind, text: string) =>
@@ -594,5 +690,6 @@ export function formProblems(form: LiveSourceForm): {
     objects: tables.map((t) => (t ? lineProblem("object", t, [], form.engine) : null)),
     valueColumns: first("value_column", form.valueColumns),
     filters: first("filter", form.requiredFilters),
+    matchers: [],
   };
 }

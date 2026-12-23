@@ -69,6 +69,12 @@ class LiveReach:
     )
     _view: asyncio.Task[ReachView | None] | None = field(default=None, repr=False)
 
+    def list_reader(self) -> tuple[str, str]:
+        """Who an item's current access list is checked for
+        (`source_access.current_access_admits`): `reader`, and with none `bot`. A
+        permission recheck's outcome holds for this pair alone."""
+        return self.reader, self.bot
+
     async def admits(self, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         """Whether the caller holds `role` on `namespace`; None when that could not be
         verified. Each (namespace, role) is read once for the request, also when legs ask

@@ -3158,7 +3158,11 @@ org's, and those of every org that admits a platform admin, whose rows also name
 Each row shows the bot's ceiling, the namespaces and roles it is registered with; its
 flags in the words `loom bot list` uses, with a line for each flag this build does not
 know; its use within your view, the requests and spend the ledger counts for it over the
-last 24 hours in the namespaces you can read; and whether it is active or disabled.
+last 24 hours in the namespaces you can read; and whether it is active or disabled. A
+bot whose `assistant.ask` answers (the op or the chat route) over the last 30 days, in the
+namespaces you can read, went to people it could not match to a Loom account carries
+**Answers unmapped people**, with a link to what that means
+([chat app identity](../architecture/security.md#chat-app-identity)).
 **Details** opens what the bot acts as, its audience groups, its key or issuer, its quota
 as set, the sources that map its identity labels, and its delegations, read when the
 detail first opens: **Find** filters them by a person, **Show more** reads the next page,
@@ -3166,17 +3170,17 @@ and **Revoke** ends one after a confirmation.
 
 Every per-namespace field keeps to the reader's view. An org admin who cannot read a
 restricted namespace sees none of the bot's role there, of the sources there that map its
-labels, of its use there, or of a consent that names that namespace alone, and nothing on
-the page marks what was left out. A platform admin sees every role a bot is registered
-with: a role on a restricted namespace admits no bot without a live direct grant. The
-mappings, use and delegations follow a platform admin's view too. Only a platform admin
-sets or clears a quota there, disables a bot (**Disable**, after a confirmation: its
-tokens are revoked and its next request is refused), and sees the `loom bot create`
-command, which offers `--read-only`, `--grants-only` and `--acting-for` once every replica
-enforces them. While a replica of the release before answers, an org admin's listing is
-refused, and the tab says bots are listed once every replica runs this release; any other
-refusal, such as an org that refuses the subject the token acts for, shows the server's
-reason.
+labels, of its use there, of its unmapped answers there, or of a consent that names that
+namespace alone, and nothing on the page marks what was left out. A platform admin sees
+every role a bot is registered with: a role on a restricted namespace admits no bot without
+a live direct grant. The mappings, use, unmapped answers and delegations follow a platform
+admin's view too. Only a platform admin sets or clears a quota there, disables a bot
+(**Disable**, after a confirmation: its tokens are revoked and its next request is
+refused), and sees the `loom bot create` command, which offers `--read-only`,
+`--grants-only` and `--acting-for` once every replica enforces them. While a replica of the
+release before answers, an org admin's listing is refused, and the tab says bots are listed
+once every replica runs this release; any other refusal, such as an org that refuses the
+subject the token acts for, shows the server's reason.
 
 ### The Review queue
 

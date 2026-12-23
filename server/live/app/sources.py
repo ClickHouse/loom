@@ -353,11 +353,13 @@ async def _checked(
 
 def _moved(a: EngineAdapter, candidate: Candidate, head: SourceRow) -> bool:
     """Whether `candidate` connects to another target than `head`: another credential
-    mode, host, port, TLS, login or replica hosts, or another database where the engine
-    logs in to one (`EngineAdapter.database_moves`)."""
+    mode, host, port, TLS, login or replica hosts, another database where the engine logs
+    in to one (`EngineAdapter.database_moves`), or another of what the engine's options
+    send the secret to (`EngineAdapter.target_of`), such as a PromQL source's tenant."""
     if a.database_moves and candidate.database != head.database:
         return True
-    return checklist.target(candidate) != checklist.target(head)
+    moved = checklist.target(candidate) != checklist.target(head)
+    return moved or a.target_of(candidate.engine_json) != a.target_of(head.engine_json)
 
 
 def _kept_golden(head: SourceRow, results: list[CheckResult], *, moved: bool) -> list[CheckResult]:
@@ -690,7 +692,7 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
     if (needed and not secret) or (
         c.credential_mode == "obo" and _opened_key(head.credential_enc) is None
     ):
-        return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
+        return [checks.credential_unopened(head.engine)], "", ""
     try:
         async with asyncio.timeout(CHECKLIST_S):
             return await a.checklist(c, secret, principal=checklist.SERVICE_PRINCIPAL)

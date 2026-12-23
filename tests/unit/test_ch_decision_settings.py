@@ -24,8 +24,22 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
+from server.auth import (
+    alias_rows,
+    aliases,
+    authz,
+    ceiling_access,
+    consent,
+    namespace_labels,
+    revocation,
+    scim,
+    scim_people,
+)
 from server.auth.alias_rows import AliasClaim
+
+# Imported before the unit suite's stand-in replaces the module's function for every gate
+# check (`_no_label_state`).
+from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.reader_identity import ReaderIdentity
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
@@ -481,6 +495,18 @@ async def _scim_deactivation(client: _SettingsRecorder) -> None:
     assert "loom.scim_users" in client.sent[-1][0]
 
 
+async def _group_consents_covering(client: _SettingsRecorder) -> None:
+    """The group consents of a person's groups and their opt-outs: read only for a person
+    in some group, so the membership read answers one."""
+
+    async def groups_of(org: str, principal: str) -> list[str]:
+        return ["group:support-team"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.auth.sharing.groups_of", groups_of)
+        await consent.covering("acme", "ada", ["ada"], bot="helpdesk")
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -721,6 +747,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).
+    "ceiling people or groups granted": lambda c: (
+        ceiling_access.namespaces_granted_to_people_or_groups("acme", ["team"])
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
@@ -758,6 +788,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "orgs holding a live consent": lambda c: consent.live_orgs(),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
+    # An org admin's group consents: the live one of a bot and group a set or a revoke
+    # changes, the org's count a set caps, the ones that hold a person (and their opt-out)
+    # an exchange, a person's listing and an opt-out read, and the admin's listing.
+    "group consent of a bot and group": lambda c: consent.admin_live(
+        "acme", "helpdesk", "support-team"
+    ),
+    "group consents of an org": lambda c: consent.admin_count("acme"),
+    "group consents covering a person": _group_consents_covering,
+    "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -1116,6 +1155,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["billing"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The gate's label step decides every request on the first; a label check on the second.
+    "namespace label settings": lambda c: load_label_settings("acme"),
+    "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

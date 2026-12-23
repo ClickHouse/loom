@@ -272,7 +272,9 @@ class Operation:
     # Seconds a result may be served from a process's cache; None or 0: never cached.
     cache_ttl_s: float | None = None
     tags: tuple[str, ...] = ()
-    # What runs: one of {"sql": ...}, {"view": "<db>.<view>"} or {"endpoint": ...}.
+    # What runs, in its engine's terms: one of {"sql": ...}, {"view": "<db>.<view>"} or
+    # {"endpoint": ...} for ClickHouse, {"promql": ..., "query": "range" | "instant"} for
+    # PromQL.
     body: Mapping[str, str] = field(default_factory=dict, repr=False)
     params: tuple[Param, ...] = ()
     # The (name, type) of each column it answers, in order, as the target reports them.
@@ -356,6 +358,8 @@ class Estimate:
     # operation kind that has none.
     estimable: bool
     counts_withheld: bool
+    # A series engine's points per series, which `ceiling` then bounds; None for rows.
+    points: int | None = None
 
     @classmethod
     def unestimated(cls, ceiling: int) -> Estimate:
@@ -519,6 +523,10 @@ class Leg:
     # The ad hoc statement as the guard's text rules passed it when the call resolved, so
     # the runner never reads the text again.
     lexed: Lexed | None = field(default=None, repr=False)
+    # An ad hoc PromQL query's (range, resolution) of each `[range]` and
+    # `[range:resolution]`, in seconds, read with its selectors when the call resolved, so
+    # the runner never reads the text again.
+    ranges: tuple[tuple[float, float | None], ...] = ()
     # A search leg's query.
     query: str | None = field(default=None, repr=False)
     # The rows the call reads at most; None: the operation's own bound.
@@ -542,6 +550,10 @@ class Leg:
     locator: str = ""
     # Answer the call's estimate and read no data; never answered from or kept in the cache.
     estimate_only: bool = False
+    # The namespace the leg's `live.leg` audit row is filed under; '' files it under the
+    # registration's. A permission recheck files it under the copy's mirror, which no
+    # token reads.
+    audit_namespace: str = ""
 
 
 @dataclass(frozen=True, slots=True)

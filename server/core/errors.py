@@ -98,6 +98,15 @@ class ValidationError(LoomServerError):
     those shown any more, and nothing was written; `delegation.consent_link` with `field`
     `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
     client state that make a link longer than a sign-in carries.
+    `delegation.admin_consent.set` answers it with `field` `bot` and `reason`
+    `not_delegation_bot` for a bot not registered to read as people or `no_ceiling` for
+    one that reads no namespace, `field` `expires_at` and `reason` `expires_at` for an end
+    not after now or past `auth_delegation_max_days` ahead, `field` `group` and `reason`
+    `group_unknown` for an id no group with members holds, and `reason`
+    `too_many_group_consents` when the org holds 1000 live group consents; nothing was
+    written. `delegation.revoke` answers it with `reason` `use_admin_consent_revoke` to an
+    org admin who names a group consent that does not hold them:
+    `delegation.admin_consent.revoke` ends it.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description or a text of an example
     that instructs agents, names an operation or a `loom_` word, links to another origin
@@ -494,9 +503,8 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one
-    this op issued: start again without a cursor."""
+    """422 — the `cursor` of a paged read cannot be read as one this op issued, such as a
+    `next_cursor` of another op: start again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
@@ -573,7 +581,11 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops,
+    outright, or a cutoff of theirs is later than their sign-in.
+    `delegation.admin_consent.set` answers it with `reason: delegation_disabled` too, and
+    the three `delegation.admin_consent.*` ops with `reason: person_required` for a token
+    the org admin does not use themselves (a bot reading as them, a token minted from
+    another, an impersonation or a service account). The connected-account ops,
     `knowledge.source_add` of a connected source and a non-admin owner's sync and retirement
     controls on a connected or worker source answer it with `reason:
     sign_in_session_required` to a caller with no sign-in session of its own (a password
@@ -584,14 +596,20 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `LOOM_AUTH_REQUIRED=true` instead.
     A content read answers it with `reason: audience_bound` when the request names
     another audience than the one its token is bound to (`aud_principal`), and with
-    `reason: audience_user_rows` when it names an audience and a user's rows (a `user_id`,
-    a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
-    answer to an audience, and a route outside the op endpoint called with an
-    audience-bound token or `X-Loom-Audience` (an MCP request with the header among
-    them), answer `reason: audience_unsupported`: send it without an audience, or read
-    through an op that takes one. `assistant.ask` and the chat route answer
-    `reason: assistant_audience_unsupported` for any audience while
-    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
+    `reason: audience_user_rows` when it names an audience and a user's rows (a
+    `user_id`, `read_scope` `own_session`), and for a token pinned to a user under any
+    audience but the person it reads as, spelled as the request names that person (the
+    token's subject, or `X-Loom-On-Behalf-Of`); an op that cannot keep its answer to an
+    audience, and a route outside the op endpoint called with an audience-bound token or
+    `X-Loom-Audience` (an MCP request with the header among them), answer
+    `reason: audience_unsupported`: send it without an audience, or read through an op
+    that takes one. `assistant.ask` and the chat route answer
+    `reason: assistant_audience_unsupported` while `ops.capabilities.assistant_audience`
+    reads `unsupported`, for an audience that narrows, an audience-bound token, and on
+    the chat route any `X-Loom-Audience` header; an audience naming the caller is
+    served, but to a bot registered with `require_audience`, refused whatever it names
+    (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
+    Ask without one; such a bot cannot ask yet.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -855,6 +873,9 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
+    `namespace.snapshot` answers it for a namespace holding a memory with a label or a
+    removal, which a snapshot from this release does not carry (`reason:
+    "labels_not_in_release"`): take the snapshot on a later release.
     `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
     `preview_sha256` that no longer matches what the change lets run (`reason:
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
@@ -1660,11 +1681,13 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
-    links or aliases before every live replica runs the link writers, and a live source's
-    add, rotate or remove while a live replica lacks the live source tables; a live
-    source's add, rotate or remove while another change of the namespace's live sources
-    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
-    org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    links or aliases before every live replica runs the link writers, a live source's
+    add, rotate or remove while a live replica lacks the live source tables, and a group
+    consent (`delegation.admin_consent.set`) or a member's opt-out of one
+    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    written); an archive import while the org already runs
+    `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
@@ -1910,6 +1933,10 @@ class BackendUnavailableError(LoomServerError):
     and `retry_after_s` is the claim's TTL; after a cut statement it is the statement's
     bound. The write is read before the call is sent again. An op that answers a claim's
     expiry with an error of its own carries that error's fields instead.
+
+    Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
+    org's namespace label settings could not be read, or hold more rows than one read takes
+    (docs/architecture/labels.md): nothing was decided, so resend the call.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

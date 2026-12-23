@@ -11,18 +11,22 @@ This build enforces `read_only`, `grants_only`, `acting_for` and `require_audien
 (`ENFORCED`). A read-only bot's token is read with every role at viewer, whichever build
 minted it (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for
 persons up to its maximum role (`check_grant_change`), its content read is answered as a
-missing namespace, every other op is refused 403 `grants_only` (`refuses_op`,
-`refusal`), and so is every route outside the op endpoint (`refuses`, `route_refusal`).
-A strict bot acting for a person reads only what that person may read, within its own
-roles (`server.auth.gateway.effective_auth`). A bot that requires an audience is refused
-a call that answers content and names none, 400 `audience_required`
-(`server.auth.reach.resolve`), and 403 `audience_unsupported` on a route outside the op
-endpoint that serves content and cannot take one
-(`server.auth.bearer.verify_bearer_header`). A token carrying any other flag, or a key
-or value this build cannot read, is refused when it is authenticated with 503
-`AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica never
-serves a bot wider than its flags allow. No flag is set before every replica enforces
-it (`state`, and `REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
+missing namespace but for the person erasure's preview and export, which are refused 403
+`grants_only` by name (`PERSON_ERASURE_OPS`), every other op is refused 403
+`grants_only` (`refuses_op`, `refusal`), and so is every route outside the op endpoint but
+`/v1/whoami` and `/v1/health` (`refuses`, `route_refusal`). A strict bot acting for a
+person reads only what that person may read, within its own roles
+(`server.auth.gateway.effective_auth`). A bot that
+requires an audience is refused a call that answers content and names none, 400
+`audience_required` (`server.auth.reach.resolve`), and 403 `audience_unsupported` on a
+route outside the op endpoint that serves content and cannot take one
+(`server.auth.bearer.verify_bearer_header`). One that is grants-only too is refused as
+grants-only first whatever it names, its audience unread by the op gate
+(`server.transport.gates.audience`). A token carrying any other flag, or a key or value
+this build cannot read, is refused when it is authenticated with 503 `AUTH_UNAVAILABLE`,
+reason `bot_flags_pending` (`check_enforced`), so a replica never serves a bot wider
+than its flags allow. No flag is set before every replica enforces it (`state`, and
+`REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
 """
 
 from __future__ import annotations

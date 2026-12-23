@@ -287,7 +287,7 @@ def _text_digest(hit: _SearchHit) -> str:
 
 def alternate(hit: _SearchHit, why: FoldReason) -> Alternate:
     """`hit` as an alternate of the hit it folded into, for `why`."""
-    return Alternate(
+    copy = Alternate(
         ref=hit.ref,
         namespace=hit.namespace,
         source_uri=hit.source_uri,
@@ -297,6 +297,8 @@ def alternate(hit: _SearchHit, why: FoldReason) -> Alternate:
         synced_from=hit.synced_from,
         why=why,
     )
+    copy._stored_at = hit._stored_at
+    return copy
 
 
 def folds(hits: Iterable[_SearchHit]) -> dict[FoldReason, int]:

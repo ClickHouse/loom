@@ -1042,7 +1042,8 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Requests refused for their bearer token (none, one that failed"
             " verification, or one that could not be checked yet), by reason, transport"
-            " (http, mcp, or scim for the SCIM provider's token) and loom.surface (op|other)"
+            " (http, mcp, or scim for a refusal a SCIM route answers itself) and"
+            " loom.surface (op|other)"
         ),
         unit="1",
     )
@@ -1078,7 +1079,9 @@ def _init_auth_instruments(meter: Any) -> None:
         unit="1",
     )
     # Bots that read as people: a burst of hint_mismatch is a link forwarded to, or opened
-    # by, someone else; refused, inactive and unavailable feed LoomDelegationRefusals.
+    # by, someone else; refused, opted_out, inactive and unavailable feed
+    # LoomDelegationRefusals, and person_unknown and not_member, a bot's first contact with
+    # a person no group consent covers, feed nothing.
     _delegation = meter.create_counter(
         name="loom.auth.delegation",
         description=(
@@ -1086,9 +1089,12 @@ def _init_auth_instruments(meter: Any) -> None:
             " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
             " (the link was opened by another account than the one it was made for),"
             " issued (a code redemption or an exchange minted a"
-            " token), refused (the consent, code or grant does not hold), inactive"
-            " (delegation off, or the bot or the person not active) or unavailable (what"
-            " decides it could not be read)"
+            " token), member_issued (an exchange for a group consent's member did),"
+            " refused (the consent, code or grant does not hold), person_unknown,"
+            " not_member and opted_out (a person assertion named no person, one no group"
+            " consent of the bot holds, or one who opted out), inactive"
+            " (delegation off, the bot or the person not active, or the person left the"
+            " group) or unavailable (what decides it could not be read)"
         ),
         unit="1",
     )
@@ -1112,11 +1118,11 @@ def _init_auth_instruments(meter: Any) -> None:
     _read_audience = meter.create_counter(
         name="loom.read.audience",
         description=(
-            "Content reads that named an audience, by outcome: served (nothing was cut),"
-            " withheld (a namespace the caller reads was cut), refused (the audience was"
-            " refused), unreadable (its membership could not be read, and the read was"
-            " refused) or groups_capped (a person past the group limit was read without"
-            " their groups)"
+            "Content reads that named an audience, by outcome: served (a reply was built or"
+            " replayed and nothing was cut), withheld (a namespace the caller reads was"
+            " cut), refused (the audience was refused), unreadable (its membership could"
+            " not be read, and the read was refused) or groups_capped (a person past the"
+            " group limit was read without their groups)"
         ),
         unit="1",
     )
@@ -1410,9 +1416,11 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `dpop_proof_required`: a token bound to a proof key sent without `Authorization: DPoP` and
 # a proof; `dpop_proof_invalid`: its proof refused, or a bearer token sent under DPoP.
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
-# grants-only bot's op or route; `grants_only_read`: its content read, answered as a
-# missing namespace (server/auth/bot_flags.py). `delegation_inactive`: a delegation token
-# while delegation is off or its bot or person is no longer active (server/auth/consent.py);
+# grants-only bot's op or route, the person erasure's preview and export included;
+# `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
+# included, answered as a missing namespace (server/auth/bot_flags.py).
+# `delegation_inactive`: a delegation token while delegation is off or its bot or person is
+# no longer active (server/auth/consent.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
@@ -1620,7 +1628,8 @@ def record_agent_provisioned(*, outcome: str) -> None:
 @public_only
 def record_delegation(*, outcome: str) -> None:
     """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
-    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    denied, hint_mismatch, issued, member_issued, refused, not_member, opted_out,
+    person_unknown, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:

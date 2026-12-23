@@ -359,6 +359,13 @@ A leg run under [private work](#private-work) leaves the same row with only the 
 that name its registration and operation (`source_id`, `source_name`, `engine`,
 `credential_mode`, `operation_id`, `digest`) and `private: true`.
 
+A leg that names an audit namespace (`Leg.audit_namespace`) files its row there instead of
+under its registration's namespace, naming no item. A search's permission recheck
+(`recheck_permissions`) files each `verify` leg's row under the copy's mirror, which no
+token reads, so a reader of the collection cannot set its request's rechecks against the
+hits it was served. Such a row keeps its `state` and `reason` under private work too: only
+an operator's own query and the `LoomPermissionRecheckFailing` gauge read it.
+
 Each reduction leaves one `live.reduce` row per namespace its input was stored in, with
 the caller's writer actor, in fail-open inserts awaited through a shield, so a late
 cancel never drops one: `handle_id`, `op_address`, `plan_digest`, `receipt_digest`,
@@ -376,10 +383,11 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 `broker.leg_states(org, namespaces)` reads each registration's state across the
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
-out). A private leg's row holds no outcome and is left out. Legs in flight are per process
-and not served. `live.source.list` keeps a namespace's states for 15 seconds in each
-process, half the dashboard's 30-second poll, so tabs open on one namespace share a read; a
-read that fails is not kept and is noted `leg_states_unread`.
+out). A private leg's row holds no outcome and is left out, and a row filed under a
+mirror is not read. Legs in flight are per process and not served. `live.source.list`
+keeps a namespace's states for 15 seconds in each process, half the dashboard's 30-second
+poll, so tabs open on one namespace share a read; a read that fails is not kept and is
+noted `leg_states_unread`.
 
 ## Reach
 
@@ -632,8 +640,11 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   `shared` source reads under its own credential, as a `service` leg. A `connected`
   source reads only for its owner, under the owner's own account, checked again around
   the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
-  credential mode, a kind with no reader, an address its reader does not bind, and a
-  mirrored copy of an earlier source of the same name read `no_binding`.
+  credential mode, a kind with no reader, an address its reader does not bind, a
+  mirrored copy of an earlier source of the same name, and a `shared` source's mirrored
+  copy of a kind whose reader reads no access list (every kind but `gdrive`) read
+  `no_binding`, the last with no upstream call, since no list read could admit the
+  caller.
 - **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
   and each is judged on the copy as stored (`read_item.excluded`, through
   `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
@@ -656,10 +667,18 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
   identity passes only a list open to anyone. A connected source's list also
   admits its owner, whose own account read it, even when the store withholds the share
-  list; any other withheld list, and evidence that cannot be read, admit nobody.
-  Otherwise the answer is `no_access` with every other field empty. A mirrored or
-  connected item is read as [private work](#private-work), in a request that carries the
-  privacy flag.
+  list. A list that leaves the caller out answers `no_access` with every other field
+  empty, as does a connected source's item its owner's account is refused. Any other
+  withheld list and evidence that cannot be read end the leg
+  `unavailable: reach_unverified`, and a shared source's item the upstream refuses the
+  source's own credential ends it `unavailable: upstream_error` (class
+  `access_denied`): none shows that the caller lost access, so each answers
+  `unavailable`, and the access step runs inside the leg, so its audit row records it.
+  Its evidence reads therefore hold the source's upstream slot and count as the
+  request's provider wait, which the op's latency budget and `request_time_left_s`
+  leave out: keyed reads of the directory and the group evidence, the cost of a row that
+  says why the item gave no answer. A mirrored or connected item is read as
+  [private work](#private-work), in a request that carries the privacy flag.
 - **Budget and failures.** The leg draws on the budget its source's sync turns draw on
   (`source_draw.key_parts`), so a sync's pause holds the read too. On the state call, an
   upstream 429 or a budget that refuses reads `rate_limited` with `retry_after_s`, and an
@@ -757,6 +776,18 @@ stops the read. The plan's text counts against the process's live results
 (`broker.reserve_result_bytes`) as rows do, more than the reader holds. A failed leg
 counts the statements it sent before the one that failed (`LegFailure.sent_before`), an
 estimate's included. The broker caches no ad hoc leg.
+
+A Prometheus-compatible API registers as engine `promql` through its own adapter
+(`server/live/app/engines/promql.py`, [guide](../guides/live-promql-registration.md)):
+its checklist reads the API's build information and one query through the pinned
+address, its runner sends one request per leg after `server/live/domain/promql.py` has
+added the source's enforced matchers to every selector and checked the range, step and
+points, and its `golden` check sends one request of each operation's kind outside any
+leg. The adapter derives the mode from the options' `auth`, refuses every table field,
+and draws each request on `promql.range` or `promql.instant`. An answer's body counts
+against the result lease as it is read (`broker.reserve_result_bytes`), so a body the
+process has no room for reads `skipped: budget`, and the rows built from it take that
+reservation over, with only the bytes past it held on top.
 
 A namespace admin adds a ClickHouse target with `live.source.add`
 ([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist

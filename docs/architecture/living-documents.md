@@ -727,8 +727,9 @@ The dashboard guards every write of one document on the Documents page through o
   [the guard](#the-guard) asks.
 - **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
   no revision and can be older than the revision read. `changedSinceListed` compares the
-  row's `ingested_at`, title and tags with the read's: a write of the text renews
-  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  row's `ingested_at`, title and tags with the read's: a write of new text or of a new
+  original and a draft's publish renew `ingested_at`, and an edit of details or any other
+  write of the same text keeps it but can change the title or tags, so a
   difference means the document changed since the list was read, and the dialog or the
   delete sends nothing. The check does not compare the description, so it does not see
   an edit of the description alone, and the guard sees no edit of details, which keeps
@@ -1172,7 +1173,12 @@ writes a second audit row; rejecting it leaves the links.
 **Expiry and erasure.** The `knowledge_retired_purge` pass deletes, org by org, every
 version of the drafts decided or outdated more than 30 days ago and of the stored-open
 ones a revision or a delete overtook that long ago (`drafts.expire`), going on from the
-org after the last one a pass finished (its cursor). The overtaking is read from
+org after the last one a pass finished (its cursor). A stored-open draft counts its 30
+days from when the document's newest row was stored or deleted, whatever the time of the
+text that row keeps. A row stored after the overtaking revision without a new revision
+(an edit of details, a protection, a retag, a source worker's put of the same text) is
+the newest row, so the draft counts from it and is kept until 30 days after the
+document's row was last stored. The overtaking is read from
 ClickHouse's `loom.documents`, as are the counts behind the limits and `has_open_draft`:
 under the Postgres memory authority they trail a commit by its publication, which the
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a

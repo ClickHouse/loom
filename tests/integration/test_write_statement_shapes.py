@@ -829,6 +829,11 @@ _REFRESH_READS = frozenset(
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
+        # An org's label settings, read again once its copy is older than the grant cache
+        # TTL or its watermark moved (`server/auth/namespace_labels.py`).
+        "SELECT namespace, default_label, working_for, declassify_role, label_person_writes,"
+        " declassify_review FROM loom.namespace_label_settings FINAL WHERE org = 'o'"
+        " ORDER BY namespace ASC LIMIT _CAST(1, 'UInt64')",
     )
 )
 # The blacklist's version watermark, read at most once a check interval

@@ -14,6 +14,27 @@ type AccessListIn = wire.AccessListIn
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
+// AdminConsent is a model used by Loom operations.
+type AdminConsent = wire.AdminConsent
+
+// AdminConsentListInput is a model used by Loom operations.
+type AdminConsentListInput = wire.AdminConsentListInput
+
+// AdminConsentListOutput is a model used by Loom operations.
+type AdminConsentListOutput = wire.AdminConsentListOutput
+
+// AdminConsentRevokeInput is a model used by Loom operations.
+type AdminConsentRevokeInput = wire.AdminConsentRevokeInput
+
+// AdminConsentRevokeOutput is a model used by Loom operations.
+type AdminConsentRevokeOutput = wire.AdminConsentRevokeOutput
+
+// AdminConsentSetInput is a model used by Loom operations.
+type AdminConsentSetInput = wire.AdminConsentSetInput
+
+// AdminConsentSetOutput is a model used by Loom operations.
+type AdminConsentSetOutput = wire.AdminConsentSetOutput
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput = wire.AdminUsersInput
 
@@ -1654,6 +1675,24 @@ type DefinitionEntry = wire.DefinitionEntry
 
 // DefinitionException is a model used by Loom operations.
 type DefinitionException = wire.DefinitionException
+
+// DelegationAdminConsentListInput is the request to delegation.admin_consent.list.
+type DelegationAdminConsentListInput = wire.DelegationAdminConsentListInput
+
+// DelegationAdminConsentListOutput is the response from delegation.admin_consent.list.
+type DelegationAdminConsentListOutput = wire.DelegationAdminConsentListOutput
+
+// DelegationAdminConsentRevokeInput is the request to delegation.admin_consent.revoke.
+type DelegationAdminConsentRevokeInput = wire.DelegationAdminConsentRevokeInput
+
+// DelegationAdminConsentRevokeOutput is the response from delegation.admin_consent.revoke.
+type DelegationAdminConsentRevokeOutput = wire.DelegationAdminConsentRevokeOutput
+
+// DelegationAdminConsentSetInput is the request to delegation.admin_consent.set.
+type DelegationAdminConsentSetInput = wire.DelegationAdminConsentSetInput
+
+// DelegationAdminConsentSetOutput is the response from delegation.admin_consent.set.
+type DelegationAdminConsentSetOutput = wire.DelegationAdminConsentSetOutput
 
 // DelegationConsentLinkInput is the request to delegation.consent_link.
 type DelegationConsentLinkInput = wire.DelegationConsentLinkInput
@@ -3398,6 +3437,9 @@ type MarkedWrong = wire.MarkedWrong
 // MatchKeySpec is a model used by Loom operations.
 type MatchKeySpec = wire.MatchKeySpec
 
+// Matcher is a model used by Loom operations.
+type Matcher = wire.Matcher
+
 // MemoriesWrittenLeft is a model used by Loom operations.
 type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
 
@@ -4987,6 +5029,9 @@ type ProjectionFailureRetryRow = wire.ProjectionFailureRetryRow
 
 // ProjectionFailureRow is a model used by Loom operations.
 type ProjectionFailureRow = wire.ProjectionFailureRow
+
+// PromqlOptions is a model used by Loom operations.
+type PromqlOptions = wire.PromqlOptions
 
 // ProposalAdviceReason is a model used by Loom operations.
 type ProposalAdviceReason = wire.ProposalAdviceReason
@@ -8824,6 +8869,32 @@ func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[Decisio
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
+}
+
+// AdminConsentList calls delegation.admin_consent.list.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) AdminConsentList(ctx context.Context, opts ...Option[DelegationAdminConsentListInput]) (*DelegationAdminConsentListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationAdminConsentListOutput](s.client, ctx, "delegation.admin_consent.list", in)
+}
+
+// AdminConsentRevoke calls delegation.admin_consent.revoke.
+func (s DelegationService) AdminConsentRevoke(ctx context.Context, in DelegationAdminConsentRevokeInput) (*DelegationAdminConsentRevokeOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationAdminConsentRevokeOutput](s.client, ctx, "delegation.admin_consent.revoke", in)
+}
+
+// AdminConsentSet calls delegation.admin_consent.set.
+func (s DelegationService) AdminConsentSet(ctx context.Context, in DelegationAdminConsentSetInput) (*DelegationAdminConsentSetOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationAdminConsentSetOutput](s.client, ctx, "delegation.admin_consent.set", in)
 }
 
 // ConsentLink calls delegation.consent_link.
@@ -14836,6 +14907,9 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.record":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},
+	"delegation.admin_consent.list":          {idempotent: true, readOnly: false, replays: true},
+	"delegation.admin_consent.revoke":        {idempotent: true, readOnly: false, replays: true},
+	"delegation.admin_consent.set":           {idempotent: true, readOnly: false, replays: true},
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
@@ -15397,7 +15471,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}, {"audience", "audience"}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}, {"reply_offset", ""}, {"audience", "audience"}},
-	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"machine_authored", ""}, {"page", ""}, {"reply_chars", ""}, {"sources", ""}, {"audience", "audience"}},
+	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"machine_authored", ""}, {"page", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"audience", "audience"}},
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", ""}, {"lag_bounds", ""}, {"terms", ""}, {"deletion_lag_action", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}, {"audience", "audience"}},
@@ -15414,7 +15488,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"ops.capabilities":                       {{"cursor", ""}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}, {"audience", "audience"}},
-	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"order", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
+	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
@@ -15514,6 +15588,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"help.get":                               {{"reply_offset", ""}},
 	"help.search":                            {{"reply_offset", ""}},
 	"hypothesis.record":                      {{"audience", "audience"}},
+	"identity.members_in":                    {{"reply_offset", ""}},
 	"inbox.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"inbox.policy_list":                      {{"reply_offset", ""}},
 	"inbox.register":                         {{"audience", "audience"}},
