@@ -548,7 +548,7 @@ APP = "acme/app"
 ISSUE_URL = "https://code.example.com/acme/app/issues/100"
 PR77 = "https://code.example.com/acme/app/pull/77"
 TICKET = "tickets/100.md"
-VERDICT = "block:triage/verdict@1"
+VERDICT = "block:notes/cause@1"
 
 
 @pytest.fixture
@@ -624,6 +624,8 @@ def _cause_source(issue: dict[str, Any], *, edge: bool = False) -> _Source:
             "repo": APP,
             "number": 77,
             "is_pr": 1,
+            "is_merged": 1,
+            "closed_at": datetime(2026, 3, 9),
             "title": "Refactor part loading",
             "author": "alice",
             "minor_version": "26.3",
@@ -697,6 +699,57 @@ async def test_a_caused_by_edge_alone_is_a_lead_ranked_below_the_hit_it_ties(wir
     out = await h.handle_code_bisect_candidates(_bisect())
     assert [(c["pr_number"], c["score"]) for c in out.candidates][-1] == (77, 0.0)
     assert out.candidates[-1]["named_by"] == "caused_by_lead"
+    assert out.verdict == "candidates"
+    # and is no hit: a scan that found nothing still answers so
+    src = _cause_source(_cause_issue(), edge=True)
+    src.prs = []
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect())
+    assert out.verdict == "no_candidates" and src.pr_calls
+    assert [(c["pr_number"], c["named_by"]) for c in out.candidates] == [(77, "caused_by_lead")]
+
+
+@pytest.mark.asyncio
+async def test_a_lead_merged_after_the_issue_opened_is_not_brought_back(wired, links) -> None:
+    """The scan drops a PR merged after the report; a lead names it in vain."""
+    _, use = wired
+    src = use(_cause_source(_cause_issue(opened_at=datetime(2026, 3, 5)), edge=True))
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    assert [c["pr_number"] for c in out.candidates] == [9] and out.dropped_after_report == 1
+    # an open PR is no lead's to append either: it has no merge to bound a search
+    src.prs = src.prs[:1]
+    src.pr_rows[77] |= {"is_merged": 0, "closed_at": None}
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect())
+    assert [c["pr_number"] for c in out.candidates] == [9]
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_commit_answers_without_reading_the_causes(wired, links) -> None:
+    _, use = wired
+    src = use(_cause_source(_cause_issue(introduced_commit="abc123"), edge=True))
+    reads: list[list[int]] = []
+    rows = src.items_by_number
+
+    async def counted(org: str, ns: str, nums: list[int]) -> dict[int, Any]:
+        reads.append(list(nums))
+        return await rows(org, ns, nums)
+
+    src.items_by_number = counted  # type: ignore[method-assign]
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    assert out.verdict == "already_bisected" and out.candidates == []
+    assert out.named_by_graph == [] and out.fix_candidate is None
+    assert reads == [[100]] and links.pages == []  # the issue's row alone
+    # a re-scan reads them, and the edge's PR is a lead the scan ranks
+    reads.clear()
+    out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
+    assert out.verdict == "candidates" and [77] in reads
+    assert [c["pr_number"] for c in out.candidates[:2]] == [9, 77]
+    assert out.candidates[1]["named_by"] == "caused_by_lead"
 
 
 @pytest.mark.asyncio

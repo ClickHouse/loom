@@ -538,8 +538,8 @@ export function trackerGraphFrom(
   };
   const q = seedItem.tracker;
   if (seed.kind === "issue") {
-    // A `caused_by` edge IS the graph naming the culprit; `named_by_graph`, when a bisect
-    // answer rode along, names the same PRs.
+    // The tracker graph's `caused_by` edges, drawn as recorded. A bisect reads such an edge
+    // as a lead: its `named_by_graph` holds only the PRs a strong `caused_by` link names.
     for (const n of q.caused_by ?? []) add(n, "cause", "pr", "caused_by", "n", "caused", true);
     for (const n of q.fixed_by ?? []) add(n, "fix", "pr", "fixed_by", "n", "fixes");
   } else {

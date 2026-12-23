@@ -1,34 +1,47 @@
 """An issue's causes as code.bisect_candidates reads them: its `caused_by` links through
-the one paged end read a fetch makes, with every authority, their other ends kept as
-stored, each number kept only once the tracker answers it as a pull request, and the
-tracker's `caused_by` edges as leads. A defect these fail on: a link whose owner the
-caller cannot read naming a cause, a downgraded extractor link counted strong, a pull
-request that is no stored document dropped, a number the tracker does not answer used,
-or a busy link read past its pages or counted twice."""
+the paged end read a fetch makes, once for the strong links alone and once with every
+authority, their other ends kept as stored, each number kept only once the tracker
+answers it as a pull request, and the tracker's `caused_by` edges as leads. A defect
+these fail on: a link whose owner the caller cannot read naming a cause, a downgraded
+extractor link counted strong, a pull request that is no stored document dropped, a
+number the tracker does not answer used or crowding out one it answers, leads at the
+issue cutting a strong link out, a busy link read past its pages or counted twice, or a
+failed or slow read taking the tracker's edges with it."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import time
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
 from server.code.app import bisect_causes
+from server.code.app.bisect_facts import _CUT, _DEADLINE
 from server.knowledge.app import item_links_read
+from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AuthorityTerms, EndRow, RowPosition
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain.errors import TrackerUnavailable
-from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.fixtures.links.link_world import AT, ORG, LinkWorld
 
 TRACKER = "tracker-app"
 APP = "acme/app"
 ISSUE = "https://code.example.com/acme/app/issues/100"
 TICKET = "tickets/100.md"
-BLOCK = "block:triage/verdict@1"
+BLOCK = "block:notes/cause@1"
 
 
 def pr(n: int) -> str:
     return f"https://code.example.com/acme/app/pull/{n}"
+
+
+def _key(n: int) -> int:
+    """The key of pull request `n`'s address: the order a read cut short keeps."""
+    return key(ORG, canonical(pr(n)))
 
 
 # The authority term with every row at its stored authority: `LinkWorld` serves that one.
@@ -36,17 +49,21 @@ _STORED = AuthorityTerms("", "if(0, 'lead', toString(authority))")
 
 
 class Downgrading(LinkWorld):
-    """A world whose end read serves an `extractor:` row as a lead when the authority
-    term downgrades every extractor, as the statement's served expression does."""
+    """A world whose end read, when the authority term downgrades every extractor, serves
+    an `extractor:` row as a lead, or leaves it out of a strong read, as the statement's
+    terms do."""
 
     async def end_rows(self, org: str, keys: Any, owners: Any, **kw: Any) -> list[EndRow]:
         terms: AuthorityTerms = kw.pop("terms")
-        rows = await super().end_rows(org, keys, owners, terms=_STORED, **kw)
+        rows = await super().end_rows(
+            org, keys, owners, terms=dataclasses.replace(_STORED, where=terms.where), **kw
+        )
         if "startsWith(asserter, 'extractor:')" not in terms.served:
             return rows
-        return [
-            r._replace(authority="lead") if r.asserter.startswith("extractor:") else r for r in rows
-        ]
+        down = [r for r in rows if r.asserter.startswith("extractor:")]
+        if terms.where:
+            return [r for r in rows if r not in down]
+        return [r._replace(authority="lead") if r in down else r for r in rows]
 
 
 class Tracker:
@@ -116,15 +133,18 @@ async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_req
     got = await causes(tracker, 81, 77)
 
     # No stored document holds a pull request's address: each still reaches the tracker.
-    assert (got.strong, got.leads) == ([77], [78, 81])
+    # The tracker's own edge leads the leads.
+    assert (got.strong, got.leads) == ([77], [81, 78])
     assert sorted(got.rows) == [77, 78, 81] and got.rows[78]["title"] == "Change 78"
     (asked,) = tracker.reads
-    assert sorted(asked) == [77, 78, 79, 80, 81]
-    (read,) = reads
-    assert read["pairs"] == (("caused_by", "out"),) and read["ends"] == "stored"
-    assert read["terms"] == item_links_read.authority_terms(read["scope"], "all")
-    assert read["want"] == bisect_causes.CAUSES_READ
-    assert TRACKER in read["scope"].namespaces
+    assert sorted(asked) == [77, 78, 79, 80, 81] and set(asked[:2]) == {77, 79}
+    strong, every = sorted(reads, key=lambda r: r["terms"].where == "")
+    for read, authority in ((strong, "strong"), (every, "all")):
+        assert read["pairs"] == (("caused_by", "out"),) and read["ends"] == "stored"
+        assert read["terms"] == item_links_read.authority_terms(read["scope"], authority)
+        assert read["want"] == bisect_causes.CAUSES_READ
+        assert TRACKER in read["scope"].namespaces
+    assert {link.other_address for link in strong["links"]} == {pr(77), pr(79)}
 
 
 async def test_a_downgraded_extractor_link_is_a_lead_as_a_fetch_shows_it(
@@ -178,12 +198,34 @@ async def test_a_busy_cause_reads_whole_in_pages_each_past_the_last(
     got = await causes(Tracker(50, 77))
 
     assert (got.strong, got.leads) == ([50], [77])
-    busy = [link for link in reads[0]["links"] if link.other_address == pr(50)]
-    assert len(busy) == 1 and len(busy[0].asserters) == 100
+    for read in reads:  # the strong read and the one with every authority
+        busy = [link for link in read["links"] if link.other_address == pr(50)]
+        assert len(busy) == 1 and len(busy[0].asserters) == 100
     per_end = max(bisect_causes.CAUSES_READ, 10) + 1
-    assert len(world.pages) <= -(-101 // per_end) + 1
+    assert len(world.pages) <= 2 * (-(-101 // per_end) + 1)
     assert all(p.per_end == per_end for p in world.pages)
-    assert all(isinstance(a, RowPosition) for p in world.pages[1:] for a in p.after.values())
+    assert all(isinstance(a, RowPosition) for p in world.pages for a in p.after.values())
+
+
+async def test_leads_at_the_issue_however_many_cut_no_strong_link_out(
+    world: Downgrading, reads: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read cut short keeps its first links in key order: the strong read holds every
+    strong link however many leads the issue carries, a strong one keyed past them all
+    included."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    strong = max(range(1, 1000), key=_key)
+    below = (n for n in range(1000, 3000) if _key(n) < _key(strong))
+    leads = [next(below) for _ in range(2 * (bisect_causes.CAUSES_READ + 1) + 10)]
+    for n in leads:
+        world.link(TICKET, ISSUE, pr(n), relation="caused_by", authority="lead")
+    world.link(TICKET, ISSUE, pr(strong), relation="caused_by", asserter=BLOCK)
+
+    got = await causes(Tracker(strong, *leads))
+
+    assert got.strong == [strong] and len(got.leads) == bisect_causes.CAUSES_MAX
+    every = next(r for r in reads if r["terms"].where == "")
+    assert pr(strong) not in {link.other_address for link in every["links"]}  # cut there
 
 
 async def test_an_unanswered_tracker_drops_every_cause(world: Downgrading) -> None:
@@ -200,7 +242,82 @@ async def test_each_authority_keeps_its_first_eight(world: Downgrading) -> None:
     got = await causes(tracker, *range(11, 21))
 
     assert len(got.strong) == len(got.leads) == bisect_causes.CAUSES_MAX
-    assert got.leads == list(range(11, 19)) and len(tracker.reads[0]) == 16
+    assert got.leads == list(range(11, 19)) and len(tracker.reads[0]) == 20
+
+
+async def test_numbers_the_tracker_answers_with_no_pull_request_crowd_out_none(
+    world: Downgrading,
+) -> None:
+    """Eight lead links to issues come before a ninth to a pull request in served order:
+    the row read drops them before the cut, and the tracker's edge comes first."""
+    for n in range(31, 40):
+        at = AT - timedelta(minutes=n)  # newest first: 31 to 39
+        world.link(TICKET, ISSUE, pr(n), relation="caused_by", authority="lead", at=at)
+
+    got = await causes(Tracker(39, 40, issues=tuple(range(31, 39))), 40)
+
+    assert (got.strong, got.leads) == ([], [40, 39])
+
+
+async def test_one_row_read_asks_strong_numbers_then_edges_then_links(
+    world: Downgrading,
+) -> None:
+    for n in range(200, 270):
+        world.link(TICKET, ISSUE, pr(n), relation="caused_by", authority="lead")
+    for n in (1, 2, 3):
+        world.link(TICKET, ISSUE, pr(n), relation="caused_by", asserter=BLOCK)
+    tracker = Tracker(1, 2, 3, 100, *range(200, 270))
+
+    got = await causes(tracker, 100)
+
+    (asked,) = tracker.reads
+    assert len(asked) == bisect_causes.ROWS_READ
+    assert set(asked[:3]) == {1, 2, 3} and asked[3] == 100
+    assert sorted(got.strong) == [1, 2, 3] and got.leads[0] == 100
+
+
+async def test_a_failed_link_read_leaves_the_trackers_edges(
+    world: Downgrading, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("link store down")
+
+    monkeypatch.setattr(item_links_read, "node_links", broken)
+    with degradations.scoped():
+        got = await causes(Tracker(77, 81), 81)
+        notes = degradations.current()
+
+    assert (got.strong, got.leads) == ([], [81])
+    assert any("knowledge: cause_links_dropped" in n for n in notes), notes
+
+
+async def test_a_slow_link_read_leaves_the_trackers_edges_within_the_budget(
+    world: Downgrading, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
+
+    async def slow(*_: Any, **__: Any) -> Any:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(item_links_read, "node_links", slow)
+    monkeypatch.setattr(settings, "tracker_live_bisect_budget_ms", 20)
+    with degradations.scoped():
+        got = await causes(Tracker(77, 81), 81)
+        notes = degradations.current()
+    assert (got.strong, got.leads) == ([], [81])
+    assert any("knowledge: cause_links_timed_out" in n for n in notes), notes
+
+    # The call's deadline, nearer than the budget, cuts the read and names it
+    monkeypatch.setattr(settings, "tracker_live_bisect_budget_ms", 6000)
+    deadline, cut = _DEADLINE.set(time.monotonic() + 0.02), _CUT.set([])
+    try:
+        got = await causes(Tracker(77, 81), 81)
+        assert got.leads == [81] and _CUT.get() == ["causes"]
+    finally:
+        _DEADLINE.reset(deadline)
+        _CUT.reset(cut)
 
 
 async def test_no_link_is_read_before_the_tables_or_for_an_address_no_link_names(

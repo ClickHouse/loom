@@ -2457,6 +2457,27 @@ def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
             assert shown(op, {**named, **body}, seed.ns_a) == shown(op, {**named, **body}, nobody)
 
 
+@pytest.mark.usefixtures("ch_target_required")
+@pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
+async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect_as_with_none(
+    bisect_world: Any,
+) -> None:
+    """A strong `caused_by` link from a tracker issue to a pull request, owned by a
+    document in namespace `restricted`, leaves the bisect of a caller who reads `pub`, the
+    code namespace and the tracker namespace, but not `restricted`, equal to its answer
+    without the link, field for field: no culprit named, no lead marked, nothing counted.
+    The same link names the culprit for a reader of `restricted`, so the equal answer is
+    not vacuous. In this process (`tests/integration/_bisect_links.py`)."""
+    from tests.integration._bisect_links import PR, answer, blame
+
+    db = bisect_world
+    plain = await answer(db)
+    await blame(db, "restricted")
+    assert await answer(db) == plain and plain["verdict"] != "graph_named"
+    named = await answer(db, "restricted")
+    assert named["verdict"] == "graph_named" and named["named_by_graph"] == [PR]
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"

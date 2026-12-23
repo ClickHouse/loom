@@ -9007,7 +9007,8 @@ class TrackerSettings(BaseModel):
     # Kill switch: off = every tracker read answers `tracker_unavailable`.
     tracker_live_serve: bool = True
     # Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate
-    # reads among them, ms: triage steps, not interactive ones.
+    # reads among them, and of the bisect's read of an issue's `caused_by` links, ms:
+    # triage steps, not interactive ones.
     tracker_live_bisect_budget_ms: int = 6000
     # Budget of the tracker reads that ask for it, the text-index and graph reads among
     # them, ms; above the 300 ms default.

@@ -164,11 +164,15 @@ def _edge_prs(edges: list[dict[str, Any]], rel: str, direction: str) -> list[int
     return [n for n in dict.fromkeys(nums) if n > 0][:8]
 
 
-async def _issue_range(source: Any, org: str, tracker_ns: str, number: int) -> IssueFacts:
+async def _issue_range(
+    source: Any, org: str, tracker_ns: str, number: int, *, rescan: bool
+) -> IssueFacts:
     """The issue's facts from its QA row, its edges and its `caused_by` links, read before
     any scan: a strong link names the culprit where the triage columns hold no commit, a
     lead or a `caused_by` edge marks a PR the scan ranks, and a `fixes` edge names the fix
-    whose files may seed a frameless scan."""
+    whose files may seed a frameless scan. A recorded introducing commit answers without
+    any scan unless the caller re-scans, so the causes are not read then: the answer
+    would hold the leads alone."""
     from server.tracker.app.facts import fact_of
 
     rows, edges = await asyncio.gather(
@@ -186,16 +190,18 @@ async def _issue_range(source: Any, org: str, tracker_ns: str, number: int) -> I
         bad = bi.oldest([str(v) for v in (row.get("affected_versions") or [])])
     good = bi.newest([str(v) for v in (row.get("clean_on") or []) if bi.is_older(str(v), bad)])
     opened = row.get("opened_at") or row.get("created_at")
-    causes = await bisect_causes.issue_causes(
-        source, org, tracker_ns, row, _edge_prs(edges, "caused_by", "out")
-    )
+    introduced = str(row.get("introduced_commit") or "")
+    causes = bisect_causes.IssueCauses()
+    if rescan or not introduced:
+        edge_leads = _edge_prs(edges, "caused_by", "out")
+        causes = await bisect_causes.issue_causes(source, org, tracker_ns, row, edge_leads)
     return IssueFacts(
         fact=fact,
         bad=bad,
         good=good,
         master=bi.master_reproduces(repro),
         opened_at=opened if isinstance(opened, datetime) else None,
-        introduced=str(row.get("introduced_commit") or ""),
+        introduced=introduced,
         caused=causes.strong,
         caused_leads=causes.leads,
         cause_rows=causes.rows,
@@ -362,6 +368,7 @@ async def _issue_inputs(
     *,
     frames: list[str],
     patterns: list[str],
+    rescan: bool,
 ) -> IssueFacts:
     """The issue's facts, text and vocabulary; the report's own identifiers join `patterns`,
     rarest × most frequent first. A tracker outage answers empty with qa_ok False."""
@@ -369,7 +376,7 @@ async def _issue_inputs(
 
     try:
         got, text, stats = await asyncio.gather(
-            _issue_range(source, org, tracker_ns, number),
+            _issue_range(source, org, tracker_ns, number, rescan=rescan),
             source.issue_text(org, tracker_ns, number),
             _vocabulary(source, org, tracker_ns),
         )
@@ -401,7 +408,9 @@ async def _issue_stage(
     """The issue's inputs and, when neither a strong `caused_by` link nor an introducing
     commit names the culprit (or the caller re-scans), the link pass's probable fix above
     the floor. A caller's stated range wins over the issue's."""
-    facts = await _issue_inputs(source, org, tracker_ns, number, frames=frames, patterns=patterns)
+    facts = await _issue_inputs(
+        source, org, tracker_ns, number, frames=frames, patterns=patterns, rescan=rescan
+    )
     facts.bad, facts.good = bad or facts.bad, good or facts.good
     cand = None
     if facts.qa_ok and (rescan or (not facts.caused and not facts.introduced)):
@@ -631,9 +640,11 @@ async def _rank_pool(
     )
     if fusion.get("window_prs"):
         pool = fu.lead_suspects(pool, list((fusion.get("suspects") or {}).get("named") or []))
-    if facts.caused_leads and not named and (input.rescan or not facts.introduced):
+    if facts.caused_leads and not named:
         # last, after every stage that reorders the pool: none lifts a lead past a tie
-        pool = bi.place_lead_causes(pool, facts.caused_leads, facts.cause_rows)
+        pool = bi.place_lead_causes(
+            pool, facts.caused_leads, facts.cause_rows, report_at=facts.opened_at or before
+        )
     return pool, dropped, stage, fusion, blame_summary
 
 

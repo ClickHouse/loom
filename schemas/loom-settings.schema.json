@@ -9843,7 +9843,7 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, and of the bisect's read of an issue's `caused_by` links, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,

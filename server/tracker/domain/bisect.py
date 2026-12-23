@@ -545,6 +545,8 @@ class Candidate:
     # caused_by_edge when a strong `caused_by` link, not the scan, put the PR here;
     # caused_by_lead when a lead names it, ranked by its scan score
     named_by: str = ""
+    # in the answer only because a lead names it: the scan did not reach it
+    lead_only: bool = False
     # frame names in the diff's hunk headers (the change lands inside them)
     hunk_symbols: list[str] = field(default_factory=list)
     # The blame marks (None when the caller asked for none, so
@@ -860,7 +862,7 @@ def graph_candidates(rows: dict[int, dict[str, Any]], numbers: list[int]) -> lis
 def lead_candidate(row: Mapping[str, Any], n: int) -> Candidate:
     """PR `n`, which a lead names and the scan did not reach: scored below every hit."""
     c = _named_candidate(row, n, score=0.0, named_by=LEAD_NAMED)
-    c.why = [LEAD_NAMED]
+    c.why, c.lead_only = [LEAD_NAMED], True
     return c
 
 
@@ -892,22 +894,32 @@ def cause_numbers(links: Iterable[tuple[str, str]], repos: Sequence[str]) -> dic
 
 
 def place_lead_causes(
-    pool: list[Candidate], leads: Sequence[int], rows: Mapping[int, Mapping[str, Any]]
+    pool: list[Candidate],
+    leads: Sequence[int],
+    rows: Mapping[int, Mapping[str, Any]],
+    *,
+    report_at: datetime | None,
 ) -> list[Candidate]:
     """`pool` with each PR a lead names marked (`named_by` caused_by_lead, `caused_by_lead`
     first in `why`, its score kept), each lead the pool lacks appended at 0.0 when `rows`
-    holds it, and each lead then placed below every other candidate of its run of equal
-    rounded scores. No lead gains a score, so none sits above a scan hit it ties."""
+    holds it as merged at a known time no later than `report_at` (as the scan holds its
+    candidates: a PR merged after the report is not its cause), and each lead then placed
+    below every other candidate of its run of equal rounded scores. No lead gains a
+    score, so none sits above a scan hit it ties."""
     named = set(leads)
     for c in pool:
         if c.pr_number in named:
             c.named_by = LEAD_NAMED
             c.why = [LEAD_NAMED, *(w for w in c.why if w != LEAD_NAMED)]
     held = {c.pr_number for c in pool}
-    unscanned = [n for n in dict.fromkeys(leads) if n not in held and n in rows]
-    pool = pool + [lead_candidate(rows[n], n) for n in unscanned]
+    merged = [
+        lead_candidate(rows[n], n)
+        for n in dict.fromkeys(leads)
+        if n not in held and n in rows and int(rows[n].get("is_merged") or 0) == 1
+    ]
+    kept, _later = split_after_report([c for c in merged if _ordinal(c.merged_at) > 0], report_at)
     out: list[Candidate] = []
-    for _, tied in groupby(pool, key=lambda c: round(c.score, 3)):
+    for _, tied in groupby(pool + kept, key=lambda c: round(c.score, 3)):
         run = list(tied)
         out += [c for c in run if c.named_by != LEAD_NAMED]
         out += [c for c in run if c.named_by == LEAD_NAMED]
@@ -937,11 +949,12 @@ def verdict_of(
     widened: bool = False,
     time_window: bool = False,
 ) -> tuple[str, list[str]]:
-    """The verdict and its causes. `already_bisected` when the issue's QA row
-    already names the introducing commit; `graph_named` when a strong `caused_by` link names
-    the PR and no commit is recorded; `unknown` names what was
-    missing. A scan bounded by directories or patterns instead of paths (`widened`) is a
-    scope: `no_resolved_paths` is not a cause then."""
+    """The verdict and its causes. `already_bisected` when the issue's QA row already
+    names the introducing commit; `graph_named` when a strong `caused_by` link names the PR
+    and no commit is recorded; `unknown` names what was missing. A scan bounded by
+    directories or patterns instead of paths (`widened`) is a scope: `no_resolved_paths` is
+    not a cause then. A lead the scan did not reach is no hit: with nothing else,
+    `no_candidates`."""
     causes: list[str] = []
     if introduced_commit:
         return ALREADY_BISECTED, ["introduced_commit_known"]
@@ -955,7 +968,7 @@ def verdict_of(
         causes.append("no_resolved_paths")
     if causes:
         return UNKNOWN, causes
-    return (CANDIDATES if candidates else NO_CANDIDATES), []
+    return (CANDIDATES if any(not c.lead_only for c in candidates) else NO_CANDIDATES), []
 
 
 __all__ = [

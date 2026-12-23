@@ -71,9 +71,9 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # only touched the file; a rare one outranks a common one (IDF over the
     # issue corpus).
     patterns: list[str] = Field(default_factory=list, max_length=12)
-    # A tracker issue number: Loom reads but does not verify its previously recorded
-    # triage observations for the release range, its text for patterns, its `caused_by`
-    # links and edges for the culprit or leads, and its `fixes` edges for the fix. 0 = none.
+    # A tracker issue number: Loom reads but does not verify its recorded triage
+    # observations for the release range, its text for patterns, its `caused_by` links
+    # and edges for culprits and leads, and its `fixes` edges for the fix. 0 = none.
     issue_number: int = Field(default=0, ge=0)
     # The report's own words (title, body, error) when there is no tracker
     # issue to read them from — they feed the fusion's vector and lexical
@@ -201,7 +201,7 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # {pr_number, title, author, merged_at, minor_version, matched_paths,
     #  matched_symbols, matched_patterns, added_patterns, kind change|meta,
     #  has_test, url, score, merge_commit_sha, merge_sha_source stored|mirror|"",
-    #  named_by? (caused_by_edge|caused_by_lead)}; with `marks`:
+    #  named_by?: caused_by_edge|caused_by_lead}; with `marks`:
     #  demoted? (backport|revert|reverted|whitespace_only|rename_only|meta_title),
     #  promoted?[] (touches_symbol|names_symbol|reland_inherits_symbol),
     #  touches_symbol? (true|named|false), reland_of?, reland_via?, relanded_by?
@@ -209,8 +209,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # what the marks stage did: {status ok|skipped|ledger_failed,
     # git_calls, demoted, promoted, relands}
     marks: dict[str, Any] = Field(default_factory=dict)
-    # PR numbers a strong `caused_by` link names for the issue;
-    # when set, the candidates are these and no scan ran
+    # PR numbers a strong `caused_by` link names (`named_by: caused_by_edge` on their
+    # candidates); when set, the candidates are these and no scan ran; else the scan
+    # ranks a PR a lead names below the hits it ties (`named_by: caused_by_lead`)
     named_by_graph: list[int] = Field(default_factory=list)
     # What blaming the fix's rewritten lines found — the fix, its parent, the ranges
     # blamed and the PRs they name; absent without a fix
