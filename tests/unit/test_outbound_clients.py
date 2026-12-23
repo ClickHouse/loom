@@ -17,8 +17,9 @@ commands under server/cli/ run on an operator's machine, not in a server process
   host or address or a target's pin or base, and no builder call sits outside a function.
   The builders and the target class are only called and `Pinned` only annotates; none of
   them, nor `replace`, is passed as a value or imported under another name. No other module
-  reads the engine's private names, through an import or any chain of module-level names
-  other modules bind, or holds a module that leads to the engine other than to read from it.
+  reads, writes or deletes the engine's private names, through an import or any chain of
+  module-level names other modules bind, or holds a module that leads to the engine other
+  than to reach a name in it.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -599,8 +600,8 @@ def _prefixes(path: str) -> set[str]:
 
 
 def _reaching(module: str, reexports: Mapping[str, str]) -> set[str]:
-    """The modules and packages a read can reach `module` through: the packages above it,
-    and each module that re-exports one of these, with the packages above that module."""
+    """The modules and packages a read can reach `module` through: `module`, the packages
+    above it, and each module that re-exports one of these, with its packages."""
     out = _prefixes(module)
     for key in reexports:
         out |= _prefixes(key.rpartition(".")[0])
@@ -632,28 +633,33 @@ def _reexports(modules: Sequence[tuple[str, ast.Module]], module: str) -> dict[s
             return found
 
 
-def _resolve(expr: ast.expr, local: Mapping[str, str], reexports: Mapping[str, str]) -> str | None:
-    """The dotted path a name or attribute chain names, through this module's imports
-    (`local`) and the names other modules re-export; None for anything else."""
+def _resolve(
+    expr: ast.expr, local: Mapping[str, set[str]], reexports: Mapping[str, str]
+) -> set[str]:
+    """The dotted paths a name or attribute chain may name, through this module's imports
+    (`local`, every path an import binds the name to, in any scope) and the names other
+    modules re-export; empty for anything else."""
     if isinstance(expr, ast.Name):
-        return local.get(expr.id)
+        return set(local.get(expr.id, ()))
     if isinstance(expr, ast.Attribute):
-        base = _resolve(expr.value, local, reexports)
-        if base is not None:
-            path = f"{base}.{expr.attr}"
-            return reexports.get(path, path)
-    return None
+        paths = (f"{base}.{expr.attr}" for base in _resolve(expr.value, local, reexports))
+        return {reexports.get(path, path) for path in paths}
+    return set()
+
+
+_ACCESS = {ast.Load: "reads", ast.Store: "writes", ast.Del: "deletes"}
 
 
 def _private_reach(
     name: str, tree: ast.Module, module: str, reexports: Mapping[str, str]
 ) -> list[str]:
     """Each line of the module file `name` that reaches a private name of `module`: imports
-    it from `module`, reads it through any chain of names that resolves to `module` (this
-    module's imports and the names other modules re-export, `reexports`), or holds a module
-    or package that leads to `module` other than to read a name from it (an assignment, an
-    argument, a dict value), which the reads would not follow."""
-    local: dict[str, str] = {}
+    it from `module`; reads, writes or deletes it through any chain of names that may
+    resolve to `module` (this module's imports, in any scope, and the names other modules
+    re-export, `reexports`); or holds a module or package that leads to `module` other than
+    to reach a name in it (an assignment, an argument, a dict value), which the chains would
+    not follow."""
+    local: dict[str, set[str]] = {}
     found = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Import | ast.ImportFrom):
@@ -664,17 +670,20 @@ def _private_reach(
                 for a in node.names
                 if _is_private(a.name)
             ]
-        local.update(_named_paths(name, node, reexports))
+        for text, path in _named_paths(name, node, reexports):
+            local.setdefault(text, set()).add(path)
     reaching = _reaching(module, reexports)
-    if not reaching & set(local.values()):
+    if not any(reaching & paths for paths in local.values()):
         return [f for _line, f in sorted(found)]
     parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Name | ast.Attribute) or not isinstance(node.ctx, ast.Load):
+        if not isinstance(node, ast.Name | ast.Attribute):
             continue
         parent = parents.get(id(node))
-        if _resolve(node, local, reexports) in reaching and not (
-            isinstance(parent, ast.Attribute) and parent.value is node
+        if (
+            isinstance(node.ctx, ast.Load)
+            and _resolve(node, local, reexports) & reaching
+            and not (isinstance(parent, ast.Attribute) and parent.value is node)
         ):
             found.append(
                 (node.lineno, f"{name}:{node.lineno} holds {ast.unparse(node)} as a value")
@@ -682,16 +691,19 @@ def _private_reach(
         if (
             isinstance(node, ast.Attribute)
             and _is_private(node.attr)
-            and _resolve(node.value, local, reexports) == module
+            and module in _resolve(node.value, local, reexports)
         ):
-            found.append((node.lineno, f"{name}:{node.lineno} reads {node.attr}"))
+            access = _ACCESS[type(node.ctx)]
+            found.append((node.lineno, f"{name}:{node.lineno} {access} {node.attr}"))
     return [f for _line, f in sorted(found)]
 
 
 # Each way another module could reach a live engine's private names: imported by name; read
 # through the module or a package above it, imported by name, by dotted path, with an alias,
-# relatively, or through names other modules re-export, one or two deep; or a module that
-# leads to the engine held in a local, a dict or an argument, whose reads are not followed.
+# relatively, or through names other modules re-export, one or two deep; a private name
+# written or deleted; a read kept when a function imports another module under the same name;
+# or a module that leads to the engine held in a local, a dict or an argument, whose reads
+# are not followed.
 _PLANTED_IMPORTER = """
 from server.live.app.engines.promql import _Target, check
 from server.live.app.engines import promql as p
@@ -718,6 +730,12 @@ server.live.app.query.engines.promql._target
 from server.live.app import query as qq
 qq.source_handlers.engines.promql._send
 helper(qq)
+promql._literal = str
+del promql._CLIENTS
+
+def shadow():
+    from server.live.domain import promql
+    return promql.parse
 """
 
 
@@ -742,6 +760,8 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
         f"{name}:23 reads _target",
         f"{name}:25 reads _send",
         f"{name}:26 holds qq as a value",
+        f"{name}:27 writes _literal",
+        f"{name}:28 deletes _CLIENTS",
     ]
 
 
