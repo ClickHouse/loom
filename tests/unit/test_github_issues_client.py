@@ -113,7 +113,9 @@ OTHER_LEVELS: dict[str, Any] = {
     "forty_letters": "w" * 40,
     "empty": "",
     "number": 7,
+    "true": True,
     "list": ["write"],
+    "object": {"write": "admin"},
     "none": None,
 }
 
@@ -124,6 +126,24 @@ async def test_a_level_of_another_shape_is_refused_and_never_named(
 ) -> None:
     """Fails when a refusal holds any of a level the answer states in another shape."""
     fake.permissions = {**READ, "contents": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
+    assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
+
+
+@pytest.mark.parametrize("level", ["NaN", "Infinity"])
+async def test_a_level_stated_as_a_bare_nan_or_infinity_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    """Fails when a refusal names `nan` or `inf`, the text of a value that is no string."""
+    # The answer's bytes, queued: the writer `FakeGitHub` answers through states no such
+    # word, and the client's reader takes one as a number.
+    stated = f'{{"issues": "read", "metadata": "read", "contents": {level}}}'
+    body = f'{{"token": "{TOKEN}", "permissions": {stated}}}'
+    assert isinstance(json.loads(body)["permissions"]["contents"], float)
+    path = f"/app/installations/{INSTALLATION}/access_tokens"
+    fake.queue(path, httpx.Response(201, content=body.encode()))
     with pytest.raises(github_issues.PermissionRefused) as refused:
         await github_issues.installation(app)
     assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)

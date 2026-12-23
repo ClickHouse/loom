@@ -4278,13 +4278,15 @@ installation of a GitHub App that the deployment's operator creates and installs
   read is refused, naming each one, and so is one without `issues: read` and
   `metadata: read`: a source never holds a credential that could write. A permission
   whose name has another shape is refused whatever its level, named
-  `unrecognised_permission`, since what it grants is unknown. A level is named only as
-  1 to 16 lower-case letters and underscores, as `write` and `admin` are; one of
-  another shape is named `unrecognised_level` after its permission, so a refusal holds
-  none of the answer's other text. An add or a rotate is refused `CREDENTIAL_REFUSED`
-  with reason `permission_refused` and `permissions`, a check answers
-  `reachable: false` with the refusal as its summary, and a turn fails
-  `credential_invalid`.
+  `unrecognised_permission`, since what it grants is unknown. A level is named only
+  where the answer states it as a string of 1 to 16 lower-case letters and underscores,
+  as `write` and `admin` are; any other, a value that is no string among them, is named
+  `unrecognised_level` after its permission, so a refusal holds none of the answer's
+  other text. An add or a rotate is refused `CREDENTIAL_REFUSED` with reason
+  `permission_refused` and `permissions`, and so is an update that probes, which it
+  does with the stored credential when it adds a repository or changes a held one, or
+  gives `private_repositories_attested`. A check answers `reachable: false` with the
+  refusal as its summary, and a turn fails `credential_invalid`.
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
   case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
