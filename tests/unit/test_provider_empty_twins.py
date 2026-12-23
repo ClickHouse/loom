@@ -34,7 +34,7 @@ def plan(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("table", ["embedding_cache", "chunk_ivf"])
-async def test_invalidation_never_truncates_live_cache(plan, table):
+async def test_emptying_a_twin_never_truncates_the_live_table(plan, table):
     """The cache's twin and the vector copy's are emptied, never the live table."""
     args, client, source, staged = plan
     names = StagingNames(args[0].job_id, table)

@@ -84,14 +84,14 @@ async def test_full_page_does_not_prematurely_finish_table(plan):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("table", ["embedding_cache", "chunk_ivf"])
-async def test_cache_uses_invalidation_without_embedding_or_row_copy(plan, monkeypatch, table):
+async def test_a_twin_is_emptied_without_embedding_or_row_copy(plan, monkeypatch, table):
     args, read, embed, write = plan
     args = (StagingNames(args[0].job_id, table), *args[1:])
-    invalidate = AsyncMock()
-    monkeypatch.setattr(page, "empty_staged_twin", invalidate)
+    empty = AsyncMock()
+    monkeypatch.setattr(page, "empty_staged_twin", empty)
     result = await page.rebuild_snapshot_page(*args, after=0)
     assert result == page.BatchCheckpoint(0, 0, True)
-    invalidate.assert_awaited_once_with(*args[:5], ch=None)
+    empty.assert_awaited_once_with(*args[:5], ch=None)
     read.assert_not_awaited()
     embed.assert_not_awaited()
     write.assert_not_awaited()
@@ -99,14 +99,14 @@ async def test_cache_uses_invalidation_without_embedding_or_row_copy(plan, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cursor", [True, -1, 1])
-async def test_cache_rejects_a_row_cursor(plan, monkeypatch, cursor):
+async def test_a_twin_rejects_a_row_cursor(plan, monkeypatch, cursor):
     args, *_ = plan
     args = (StagingNames(args[0].job_id, "embedding_cache"), *args[1:])
-    invalidate = AsyncMock()
-    monkeypatch.setattr(page, "empty_staged_twin", invalidate)
+    empty = AsyncMock()
+    monkeypatch.setattr(page, "empty_staged_twin", empty)
     with pytest.raises(ValueError, match="no row cursor"):
         await page.rebuild_snapshot_page(*args, after=cursor)
-    invalidate.assert_not_awaited()
+    empty.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -159,7 +159,7 @@ async def test_backend_cannot_operate_on_another_job(setup):
 
 
 @pytest.mark.asyncio
-async def test_failed_cache_verification_never_publishes(setup):
+async def test_failed_twin_verification_never_publishes(setup):
     backend, manifest, effects, _, writes, current = setup
     current.update(
         state="validating",

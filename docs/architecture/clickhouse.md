@@ -1908,8 +1908,8 @@ unless this process has already seen the gate open, or a namespace it writes has
 slot (`copy/documents` in `chunk_vector_state`) or a state that cannot be read: then
 the write refuses with the same 503 and stores nothing. A workers child writes no
 instance row and reads no replica list, so a process with no recent read of the list
-reads it itself, and that read serves its chunk writes for one live window and opens no
-other gate of the process.
+reads it itself, and that read serves its chunk writes for one heartbeat interval and
+opens no other gate of the process.
 
 **Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
 partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's

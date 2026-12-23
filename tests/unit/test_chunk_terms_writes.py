@@ -138,6 +138,7 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     chunk_delete, copy_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
     assert chunk_delete.startswith("DELETE FROM loom.chunks WHERE")
+    assert chunk_delete.endswith(_WAITED)
     assert copy_delete == chunk_delete.replace("loom.chunks", "loom.chunk_ivf", 1)
     versions = {"ns": "n", "rows": [("guide/setup", 41)]}
     ids_read = (
@@ -154,8 +155,6 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     assert rows_left == f"DELETE FROM {scope} {ids} {_NOT_WAITED}"
     of_versions = {"org": "o", **versions}
     assert [params for _, params, _ in ch.executed] == [of_versions, of_versions, bound, bound]
-    waited = {"lightweight_deletes_sync": 2}
-    assert [settings for _, _, settings in ch.executed[:2]] == [waited, waited]
 
     # A term row left: the chunk rows are not deleted.
     ch = _Recorder(term_rows=1)

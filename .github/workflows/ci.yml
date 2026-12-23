@@ -1207,7 +1207,7 @@ jobs:
           LOOM_PROVIDER_STAGING_LIVE_TEST: "1"
         run: >-
           pytest -q
-          tests/integration/test_provider_cache_live_ch.py
+          tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py

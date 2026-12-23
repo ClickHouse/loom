@@ -1,4 +1,4 @@
-"""Cache rebuild clears staging without touching currently served cache rows."""
+"""Emptying the cache's twin clears staging without touching currently served cache rows."""
 
 import os
 from uuid import UUID, uuid4
@@ -18,7 +18,7 @@ from server.insights.store.provider_target import ensure_target
 
 
 @pytest.mark.asyncio
-async def test_cache_rebuild_is_empty_idempotent_and_keeps_live_rows():
+async def test_a_cache_twin_rebuild_is_empty_idempotent_and_keeps_live_rows():
     if os.environ.get("LOOM_PROVIDER_STAGING_LIVE_TEST") != "1":
         pytest.skip("Set LOOM_PROVIDER_STAGING_LIVE_TEST=1 for a disposable migrated database")
     client = _default_client()

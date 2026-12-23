@@ -981,8 +981,6 @@ _OF_DOC_VERSIONS = (
     "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND (source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))}"
 )
-# Each of their deletes returns once every replica holds its mask.
-_DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
 
 
 async def delete_versions(
@@ -1001,10 +999,12 @@ async def delete_versions(
     ch = ch or _default_client()
     params = {"org": org, "ns": namespace, "rows": [(u, int(v)) for u, v in versions]}
     await ch.execute(
-        f"DELETE FROM loom.chunks {_OF_DOC_VERSIONS}", params=params, settings=_DELETE_SETTINGS
+        f"DELETE FROM loom.chunks {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
+        params=params,
     )
     await ch.execute(
-        f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS}", params=params, settings=_DELETE_SETTINGS
+        f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
+        params=params,
     )
     await chunk_terms.delete_versions(org, namespace, versions, ch=ch)
 
