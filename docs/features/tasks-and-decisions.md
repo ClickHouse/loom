@@ -187,8 +187,8 @@ it to the same 256 KiB. `task.accept` takes `constraints` of up to 8,000 charact
 A poster name is at most 512 characters, in `inbox.register`'s `posters`, `inbox.policy_set`'s `poster`, the dev-mode
 `from_subject` of `task.create` and `task.updates`, and `task.list`'s `posted_by`. A task stored with a larger brief
 or outcome still reads, moves and finishes, and an inbox that lists a longer poster name still takes posts from a
-token with that subject; an edit that sends such a value back, or an accept that adds constraints to a brief past the
-bound without them, is refused (422).
+token with that subject; an edit that sends such a value back is refused (422), as is an accept with constraints on a
+brief that has no room for even empty ones.
 
 The kind `namespace_reminder` is reserved for the
 [reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for

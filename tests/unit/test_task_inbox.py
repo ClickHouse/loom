@@ -779,6 +779,7 @@ async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
     assert e.value.status_code == 422
     assert e.value.detail["code"] == "VALIDATION_FAILED"
     assert e.value.detail["field"] == "constraints"
+    assert e.value.detail["message"].startswith("with these constraints the brief is")
     assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
     out = await transitions.handle_task_accept(
         wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="ok")
@@ -798,10 +799,11 @@ async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
 async def test_accept_names_a_stored_brief_already_past_its_cap(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an accept with constraints on a brief stored past the cap blames the
-    constraints, which no shorter value would fit, or moves the task, when an accept
-    without constraints does not move it, or when a brief past the cap only by the
-    constraints the accept replaces refuses constraints that fit."""
+    """Fails when an accept with constraints on a brief with no room for even empty ones,
+    stored past the cap or a few bytes under it, blames the constraints, which no shorter
+    value would fit, or moves the task, when an accept without constraints does not move
+    it, or when a brief past the cap only by the constraints the accept replaces refuses
+    constraints that fit."""
     await _register(fake)
     t = (await _post(fake)).task
     big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
@@ -813,7 +815,7 @@ async def test_accept_names_a_stored_brief_already_past_its_cap(
             wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="")
         )
     assert e.value.status_code == 422 and e.value.detail["field"] == "constraints"
-    assert "the stored brief is" in e.value.detail["message"]
+    assert e.value.detail["message"].startswith("even empty constraints take the brief to")
     assert "accept without constraints" in e.value.detail["message"]
     assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
     out = await transitions.handle_task_accept(
@@ -827,6 +829,21 @@ async def test_accept_names_a_stored_brief_already_past_its_cap(
         wire.TaskAcceptInput(**_caller("private", "alice"), task_id=other.task_id, constraints="ok")
     )
     assert out.task.status == "todo" and out.task.brief == {"objective": "o", "constraints": "ok"}
+    full = (await _post(fake)).task
+    at_cap = {"objective": "x" * (wire.TASK_OBJECT_MAX_BYTES - len('{"objective":""}'))}
+    assert wire.task_object_bytes(at_cap) == wire.TASK_OBJECT_MAX_BYTES
+    fake.tasks[full.task_id]["brief"] = json.dumps(at_cap)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(
+                **_caller("private", "alice"), task_id=full.task_id, constraints="a"
+            )
+        )
+    empty = wire.TASK_OBJECT_MAX_BYTES + len(',"constraints":""')
+    assert e.value.detail["message"].startswith(
+        f"even empty constraints take the brief to {empty} bytes"
+    )
+    assert fake.tasks[full.task_id]["status"] == "triage"
 
 
 @pytest.mark.asyncio

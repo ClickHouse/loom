@@ -328,13 +328,14 @@ async def handle_task_accept(input: TaskAcceptInput) -> TaskOutput:
         # the stored brief back whole.
         size = task_object_bytes(brief)
         if size > TASK_OBJECT_MAX_BYTES:
-            # A brief stored before the bound, or by an older replica, may be past it
-            # without its constraints, which this accept replaces, and then none fit.
-            rest = task_object_bytes({**brief, "constraints": ""})
-            if rest > TASK_OBJECT_MAX_BYTES:
+            # A brief stored past the bound, before it or by an older replica, or one a
+            # few bytes under it has no room for constraints, the ones this accept replaces
+            # aside, and then none fit.
+            empty = task_object_bytes({**brief, "constraints": ""})
+            if empty > TASK_OBJECT_MAX_BYTES:
                 raise _invalid(
-                    f"without constraints the stored brief is {rest} bytes of compact JSON in"
-                    f" UTF-8, past the {TASK_OBJECT_MAX_BYTES} a brief is held to, so no"
+                    f"even empty constraints take the brief to {empty} bytes of compact JSON"
+                    f" in UTF-8, past the {TASK_OBJECT_MAX_BYTES} a brief is held to, so no"
                     " constraints fit: accept without constraints, or shorten the brief with"
                     " task.update first",
                     field="constraints",

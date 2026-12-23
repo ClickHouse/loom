@@ -488,7 +488,7 @@ async def triage_waiting(org: str, inbox: str) -> int:
 # 089_task_questions.sql): written from its brief, never changed after.
 _INSERTED = [*(c for c in COLUMNS if c not in ("version", "updated_at")), *QUESTION_COLUMNS]
 # The text columns of `tasks_key`, the widest index on a task's poster, the key last.
-_KEY = ("org", "inbox", "from_subject", "idempotency_key")
+KEY_COLUMNS = ("org", "inbox", "from_subject", "idempotency_key")
 _CREATE = (
     f"INSERT INTO loom.tasks AS t ({', '.join(_INSERTED)}, version, updated_at, ended_at) "
     f"VALUES ({', '.join(f'${n}' for n in range(1, len(_INSERTED) + 1))}, "
@@ -544,7 +544,7 @@ async def create(w: Write, row: Mapping[str, Any]) -> TaskRow | None:
     # them: past the btree entry limit Postgres would refuse the insert. The refusal names
     # the key when a shorter one fits, else the poster, which a keyless create, a reassign
     # or a question cannot shorten.
-    key = [str(row.get(c) or "") for c in _KEY]
+    key = [str(row.get(c) or "") for c in KEY_COLUMNS]
     if pg.unstorable_key(key[:-1]):
         raise ValidationError(
             f"the task's org, inbox and poster take more than {pg.KEY_MAX_BYTES} bytes"
