@@ -72,9 +72,10 @@ def compile_facet_plan(
     p = Params("fq")
     key = item_key_sql(mirrors=mirrors)
     count_set = f"FROM loom.chunks WHERE {' AND '.join(where)}"
+    # An Enum8 compared by its name, as a search's facet predicates compare it.
     arrays = [
         f"groupUniqArrayIf({_PIVOT_SQL[c.pivot]}, field = {p.add(c.field, 'String')} "
-        f"AND value_type = {p.add(c.type, 'String')}) AS f{c.index}"
+        f"AND toString(value_type) = {p.add(c.type, 'String')}) AS f{c.index}"
         for c in plan.columns
     ]
     fields = p.add([c.field for c in plan.columns], "Array(String)")

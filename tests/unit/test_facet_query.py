@@ -19,9 +19,10 @@ from typing import Any
 import pytest
 
 from server.core.ch import caller_shaped_var
-from server.core.errors import ValidationError
+from server.core.errors import ScopeTooLargeError, ValidationError
+from server.core.listed_names import quoted_names
 from server.knowledge.api.models_query import KnowledgeQueryInput
-from server.knowledge.app import coverage_sources, facet_reads
+from server.knowledge.app import coverage_sources, facet_reads, source_access
 from server.knowledge.app import query as query_app
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_query import FacetPlan, resolve_facets
@@ -263,10 +264,12 @@ def test_the_statement_holds_no_caller_text_and_binds_beside_the_count_set() -> 
         " toStartOfMonth(fromUnixTimestamp64Milli(arrayJoin(f1), 'UTC')) AS c1, count() AS c2,"
         " quantileExactInclusiveOrNullArray(0.95)(f2) AS c3"
         " FROM (SELECT (namespace, source_uri) AS item,"
-        " groupUniqArrayIf(value, field = {fq0:String} AND value_type = {fq1:String}) AS f0,"
+        " groupUniqArrayIf(value, field = {fq0:String}"
+        " AND toString(value_type) = {fq1:String}) AS f0,"
         " groupUniqArrayIf(toUnixTimestamp64Milli(value_time), field = {fq2:String}"
-        " AND value_type = {fq3:String}) AS f1,"
-        " groupUniqArrayIf(value_number, field = {fq4:String} AND value_type = {fq5:String}) AS f2"
+        " AND toString(value_type) = {fq3:String}) AS f1,"
+        " groupUniqArrayIf(value_number, field = {fq4:String}"
+        " AND toString(value_type) = {fq5:String}) AS f2"
         " FROM loom.document_facets FINAL WHERE org = {org:String}"
         " AND namespace IN {nss:Array(String)} AND field IN {fq6:Array(String)} AND removed = 0"
         f" AND (namespace, source_uri) IN (SELECT DISTINCT namespace, source_uri FROM loom.chunks"
@@ -338,7 +341,7 @@ class Reads:
 
         monkeypatch.setattr(coverage_sources, "live_sources", live)
         monkeypatch.setattr(source_rules, "declared_facets", declared)
-        monkeypatch.setattr(facet_reads.source_access, "prepare", prepare)
+        monkeypatch.setattr(source_access, "prepare", prepare)
         monkeypatch.setattr(facet_reads, "count_set", count_set)
         monkeypatch.setattr(store, "run", run)
         monkeypatch.setattr(document_facets, "presence", presence)
@@ -415,11 +418,36 @@ def test_a_source_name_no_live_source_of_the_namespace_has_is_refused(reads: Rea
                 }
             ]
         )
-    assert "of kind tracker" in of_kind.value.message
+    assert "no live source 'crashes' of kind 'tracker' in 'eng'" in of_kind.value.message
+    # A kind is a caller's text: quoted and escaped as the names beside it are.
+    odd = ["tracker", "it's\u200b"]
+    with pytest.raises(ValidationError) as escaped:
+        _query(
+            datasets=[
+                {"kind": "facets", "fields": ["component"], "sources": ["crashes"], "kinds": odd}
+            ]
+        )
+    assert f"of kinds {quoted_names(odd)} in" in escaped.value.message
+    assert odd[1] not in escaped.value.message
     # A kind no source has selects none, so no field is declared.
     with pytest.raises(ValidationError) as none:
         _query(datasets=[{"kind": "facets", "fields": ["component"], "kinds": ["wiki"]}])
     assert none.value.extra["reason"] == "unknown_facet"
+    assert reads.queries == [] and reads.ran == []
+
+
+def test_a_namespace_past_the_source_read_bound_is_refused_whatever_it_names(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def over(*_: Any, **__: Any) -> dict[Any, str]:
+        raise coverage_sources.SourcesOverBound()
+
+    monkeypatch.setattr(coverage_sources, "live_sources", over)
+    with pytest.raises(ScopeTooLargeError) as refused:
+        _query(datasets=[{"kind": "facets", "fields": ["component"], "kinds": ["tracker"]}])
+    assert refused.value.extra == {"field": "datasets"}
+    # Naming sources or kinds does not move the read past its bound, so no hint says to.
+    assert "narrow" not in refused.value.message
     assert reads.queries == [] and reads.ran == []
 
 

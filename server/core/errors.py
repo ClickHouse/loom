@@ -463,7 +463,9 @@ class ScopeTooLargeError(ValidationError):
     more items than Loom reads to record which namespaces its run read (`reason`
     `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
     `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces."""
+    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
+    `datasets`) over a namespace whose live sources are more than one read takes, which
+    its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

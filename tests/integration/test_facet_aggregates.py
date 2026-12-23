@@ -3,15 +3,17 @@ sync write and query calls in this process: groups by a keyword and a datetime's
 count each item once per value and take an exact p95; an overall plan filtered by a range
 or by a missing value counts every item that passes; the receipt's statement, run again
 with its parameters, answers the same rows, and its coverage and item count say how many
-items hold each field; another namespace's sources and items never reach the answer; and
-a mirrored copy is a row only for a reader whose access plan admits its list, the other
-reader's answer the same as before the copy existed.
+items hold each field; `sources` and `kinds` narrow the rows, the coverage and the item
+count to the items of those sources; another namespace's sources and items never reach
+the answer; and a mirrored copy is a row only for a reader whose access plan admits its
+list, the other reader's answer the same as before the copy existed.
 
 A defect these fail on: a stored revision counted twice, a group that drops an item's
 second value, a quantile or bucket ClickHouse computes otherwise than the unit tests'
 clickhouse-local runs, a receipt whose parameters do not reproduce the rows, a type
-conflict read from another namespace's sources, and an unreadable copy that moves a
-count. The plan checks and statement shapes are the unit tests' (`test_facet_query.py`,
+conflict read from another namespace's sources, a source or kind the plan names that
+leaves another source's items in, and an unreadable copy that moves a count. The plan
+checks and statement shapes are the unit tests' (`test_facet_query.py`,
 `test_facet_query_sql.py`). Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
@@ -114,12 +116,19 @@ async def _as[T](
 
 
 async def _source(
-    ch_client: Any, org: str, ns: str, profile: SourceProfile, items: list[dict[str, Any]]
+    ch_client: Any,
+    org: str,
+    ns: str,
+    profile: SourceProfile,
+    items: list[dict[str, Any]],
+    *,
+    name: str = NAME,
+    kind: str = "gdrive",
 ) -> None:
-    """The source NAME of `ns` with `profile` applied and each of `items` (its `id` and
-    its metadata) synced."""
-    seed_source(ch_client, org, ns, NAME)
-    src = await sources_store.get_source(org, ns, NAME)
+    """The source `name` of `ns`, of `kind`, with `profile` applied and each of `items`
+    (its `id` and its metadata) synced."""
+    seed_source(ch_client, org, ns, name, kind=kind)
+    src = await sources_store.get_source(org, ns, name)
     assert src is not None
     await _as(org, lambda: source_profile.apply(src, profile), Role.ADMIN, ns)
     for i, item in enumerate(items):
@@ -158,9 +167,17 @@ def _col(column: str) -> dict[str, Any]:
     return {"column": {"column": column}}
 
 
-def _input(org: str, fields: list[str], **plan: Any) -> KnowledgeQueryInput:
+def _input(
+    org: str,
+    fields: list[str],
+    *,
+    sources: list[str] | None = None,
+    kinds: list[str] | None = None,
+    **plan: Any,
+) -> KnowledgeQueryInput:
+    dataset = {"kind": "facets", "fields": fields, "sources": sources, "kinds": kinds}
     return KnowledgeQueryInput.model_validate(
-        {"org": org, "namespace": NS, "datasets": [{"kind": "facets", "fields": fields}], **plan}
+        {"org": org, "namespace": NS, "datasets": [dataset], **plan}
     )
 
 
@@ -307,6 +324,35 @@ async def test_another_namespace_never_reaches_the_answer(ch_client: Any, gate_o
         )
     assert out["rows"] == [["A", 3, pytest.approx(13.0)], ["B", 2, pytest.approx(8.0)]]
     assert out["receipt"]["items"] == 5
+
+
+async def test_sources_and_kinds_narrow_the_rows_to_their_items(
+    ch_client: Any, gate_open: None
+) -> None:
+    org = unique_org("facet-narrowed")
+    plan = {"group_by": [_col("component")], "aggregates": [{"fn": "count", "name": "items"}]}
+    async with stores():
+        await _world(ch_client, org)
+        # A second source of NS, of another kind, whose one item holds component C.
+        crash = {"id": "7", "component": "C", "opened": "2026-04-01T00:00:00Z"}
+        await _source(ch_client, org, NS, PROFILE, [crash], name="crashes", kind="notion")
+        await drain()
+        # The namespace's sources as they are now, not as a read during the writes kept them.
+        coverage_sources.reset()
+        every = await _query(org, ["component"], **plan)
+        named = await _query(org, ["component"], sources=["crashes"], **plan)
+        of_kind = await _query(org, ["component"], kinds=["notion"], **plan)
+        other_kind = await _query(org, ["component"], kinds=["gdrive"], **plan)
+        both = await _query(org, ["component"], sources=[NAME], kinds=["gdrive"], **plan)
+
+    def answer(out: dict[str, Any]) -> tuple[Any, ...]:
+        return out["rows"], out["receipt"]["items"], out["receipt"]["coverage"]
+
+    assert answer(every) == ([["A", 3], ["B", 2], ["C", 1]], 6, {"component": round(5 / 6, 4)})
+    # The crash item alone, by its source's name or by its kind.
+    assert answer(named) == answer(of_kind) == ([["C", 1]], 1, {"component": 1.0})
+    # The tickets alone: item 4, which holds no component, is still read.
+    assert answer(other_kind) == answer(both) == ([["A", 3], ["B", 2]], 5, {"component": 0.8})
 
 
 async def _mirror_reader_query(org: str, subject: str) -> dict[str, Any]:

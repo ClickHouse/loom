@@ -37,10 +37,13 @@ type Pivot = Literal["text", "number", "time"]
 _PIVOTS: Final[Mapping[str, Pivot]] = {"number": "number", "duration": "number", "datetime": "time"}
 # A column's result type by its value type: every other type is read as its text.
 _RESULT_TYPES: Final = {"number": "number", "duration": "duration", "datetime": "datetime"}
-# The value types each measuring aggregate takes, and its refusal's words for them; count
-# and count_distinct take any.
-_ADDED: Final = (frozenset({"number", "duration"}), "number and duration")
-_MEASURED: Final = (frozenset({"number", "duration", "datetime"}), "number, duration and datetime")
+# The value types `sum` takes, and those avg, min, max, p50 and p95 take, each with its
+# refusal's words for them; count and count_distinct take any.
+_SUM_TYPES: Final = (frozenset({"number", "duration"}), "number and duration")
+_MEASURE_TYPES: Final = (
+    frozenset({"number", "duration", "datetime"}),
+    "number, duration and datetime",
+)
 _RANGE_OPS: Final = {
     "lt": ("hi", True),
     "le": ("hi", False),
@@ -210,7 +213,7 @@ def _aggregate(c: FacetColumn | None, a: Mapping[str, Any]) -> FacetOutput:
         return FacetOutput(name, "number", None, fn=fn)
     if fn in ("count", "count_distinct"):
         return FacetOutput(name, "number", c, fn=fn)
-    takes, named = _ADDED if fn == "sum" else _MEASURED
+    takes, named = _SUM_TYPES if fn == "sum" else _MEASURE_TYPES
     if c.type not in takes:
         raise ValidationError(
             f"{fn} applies to {named} facets; {c.field!r} is a {c.type} facet",

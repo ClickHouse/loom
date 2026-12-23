@@ -188,8 +188,9 @@ class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
     plan: filters, inner joins, groups and aggregates, or the rows themselves.
     Every row of the datasets is read, never a sample, and the receipt names
     the snapshots. A facets dataset ({kind: "facets", fields}) reads one row per
-    live readable item, with group_by over facet values and count, avg, min, max,
-    p50 or p95 over number, duration and datetime facets."""
+    live readable item, with group_by over facet values, count and count_distinct
+    over any field, sum over number and duration, and avg, min, max, p50 or p95
+    over number, duration and datetime facets."""
 
     org: str
     namespace: str

@@ -34,7 +34,7 @@ from server.core.background import retrieve_task
 from server.core.ch import caller_shaped, query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ScopeTooLargeError, ValidationError
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.logging_config import log_value
 from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
@@ -322,18 +322,21 @@ type Live = Mapping[tuple[str, str], str]
 
 
 async def _live_sources(
-    org: str, namespaces: Sequence[str], *, field: str, kinds: Collection[str] = ()
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    field: str,
+    too_many: str,
+    kinds: Collection[str] = (),
 ) -> dict[tuple[str, str], str]:
     """The live sources of `namespaces`, those of `kinds` alone when it names any, from
     the read a search's coverage makes and keeps (`coverage_sources.live_sources`). Past
-    that read's bound, the request's `field` is refused as reading too many sources."""
+    that read's bound, which `kinds` does not move, the request's `field` is refused with
+    the caller's `too_many` text."""
     try:
         return await coverage_sources.live_sources(org, namespaces, kinds=kinds)
     except coverage_sources.SourcesOverBound as e:
-        raise ScopeTooLargeError(
-            "facets read the declared fields of too many sources; narrow the namespaces",
-            field=field,
-        ) from e
+        raise ScopeTooLargeError(too_many, field=field) from e
 
 
 async def declared(
@@ -343,7 +346,12 @@ async def declared(
     of the live sources registered in `namespaces`, the caller's readable ones, or of
     those among them that `sources` names ((namespace, name) pairs a source filter
     selected) when given (`declared_of`)."""
-    live = await _live_sources(org, namespaces, field="facets")
+    live = await _live_sources(
+        org,
+        namespaces,
+        field="facets",
+        too_many="facets read the declared fields of too many sources; narrow the namespaces",
+    )
     if sources is not None:
         live = {k: sid for k, sid in live.items() if k in sources}
     return await declared_of(org, live)
@@ -727,19 +735,37 @@ async def _selected_sources(
     name, both holding, and every one when neither names any. A name that is no live
     source of the namespace, of one of `kinds` when it names any, refuses with
     `unknown_source`."""
-    live = await _live_sources(org, [namespace], field="datasets", kinds=kinds)
+    live = await _live_sources(
+        org,
+        [namespace],
+        field="datasets",
+        # Every live source of the namespace is read before `sources` and `kinds` select.
+        too_many="a facets dataset reads the declared fields of the namespace's live "
+        "sources, and it holds more than one read takes",
+        kinds=kinds,
+    )
     if not names:
         return live
     held = {name for _, name in live}
     for name in names:
         if name not in held:
-            of_kinds = f" of kind {' or '.join(kinds)}" if kinds else ""
             raise ValidationError(
-                f"no live source {quoted_name(name)}{of_kinds} in {quoted_name(namespace)}",
+                f"no live source {quoted_name(name)}{_of_kinds(kinds)} in {quoted_name(namespace)}",
                 reason="unknown_source",
                 field="sources",
             )
     return {k: sid for k, sid in live.items() if k[1] in names}
+
+
+def _of_kinds(kinds: Sequence[str]) -> str:
+    """The kinds an `unknown_source` refusal names, listed together or not at all
+    (`quoted_names`), else counted; '' for none."""
+    if not kinds:
+        return ""
+    listed = quoted_names(kinds)
+    if listed is None:
+        return f" of the {len(kinds)} kinds named"
+    return f" of kind {listed}" if len(kinds) == 1 else f" of kinds {listed}"
 
 
 def _source_tags(sources: Live) -> list[str]:

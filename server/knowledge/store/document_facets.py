@@ -444,7 +444,9 @@ async def presence(
         f"SELECT field, uniqExact({key}) AS n FROM {FACET_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
         "AND field IN {fields:Array(String)} "
-        "AND (field, value_type) IN {typed:Array(Tuple(String, String))} AND removed = 0 "
+        # An Enum8 compared by its name, as a search's facet predicates compare it.
+        "AND (field, toString(value_type)) IN {typed:Array(Tuple(String, String))} "
+        "AND removed = 0 "
         f"AND (namespace, source_uri) IN (SELECT DISTINCT namespace, source_uri "
         f"FROM loom.chunks WHERE {csw}) "
         "GROUP BY field "
