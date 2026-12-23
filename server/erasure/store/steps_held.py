@@ -549,14 +549,25 @@ def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> s
     return "0"
 
 
+# Tables with no document address whose rows the build of a held namespace trains again
+# from the documents its holds keep, once the erasure's step has deleted every row of
+# the namespace: a held namespace's rows of them are no residue.
+RETRAINED_TABLES = frozenset({"loom.vector_centroids"})
+
+
 def held_exclusion(
     table: str, scope_type: str, held_ns: Sequence[str] | None, *, unpublished: str = ""
 ) -> str:
     """` AND NOT (<the rows a legal hold keeps>)` for a document table of a scope with
-    held namespaces (binds `{org}`, `{held_ns}`), else ''. `unpublished`: the term
-    `bind_held` answered for a census that counts a user's upload records."""
+    held namespaces (binds `{org}`, `{held_ns}`), the held namespaces left out for a table
+    of RETRAINED_TABLES, else ''. `unpublished`: the term `bind_held` answered for a census
+    that counts a user's upload records."""
+    if not held_ns or scope_type == "session":
+        return ""
+    if table in RETRAINED_TABLES:
+        return f" AND namespace NOT IN {_HELD_NS}"
     kind = DOC_FILTER_KINDS.get(table)
-    if not held_ns or kind is None or kind == "pending" or scope_type == "session":
+    if kind is None or kind == "pending":
         return ""
     kept = held_rows_sql(kind, user=_user(scope_type), unpublished=unpublished)
     return f" AND NOT ({kept})"

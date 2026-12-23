@@ -41,7 +41,8 @@ for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
     os.environ.pop(_name, None)
 
 # The unit suite runs as CI does: no dotenv, no LOOM_* or provider keys from
-# the developer's shell. Set before `server.settings` builds its singleton.
+# the developer's shell, and no PYTHON_DOTENV_DISABLED, which turns the CLI's
+# dotenv copy off. Set before `server.settings` builds its singleton.
 # LOOM_UPDATE_* are the snapshot tests' regenerate switches and LOOM_TEST_* other
 # test switches (LOOM_TEST_REQUIRE_SANDBOX), not settings.
 _TEST_SWITCH_PREFIX = ("LOOM_UPDATE_", "LOOM_TEST_")
@@ -52,6 +53,7 @@ for _name in [
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "PYTHON_DOTENV_DISABLED",
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""

@@ -860,11 +860,15 @@ While the method may not be set, **HNSW index** is disabled and the reason is un
 control. Below it the block says the state of the index: how many chunks a build has
 copied (read again every ten seconds), that a ready index is in use with the recall
 checked on the namespace's own chunks and its size on disk and in memory, or why
-searches are ranked by brute force. Under a ready index one line adds what the server
-answers of it: the embedding model and its dimensions, when the index was built and
-last verified, its parts and the share of its rows that are dead. A failed build offers
-**Build index** again. A viewer sees the method and the state; an admin of the namespace
-changes them.
+searches are ranked by brute force. For a namespace whose method is `ivf` it shows its
+clusters instead, in the line `loom knowledge vector-search status` prints: the serving
+generation or the copy read as one cluster, the probes, the codes multiplier, the recall
+of the serving generation or of a build under way or failed, the fresh tier's rows, the
+build's phase and the server's sentence. Under a ready index one line adds what the
+server answers of it: the embedding model and its dimensions, when the index was built
+and last verified, its parts and the share of its rows that are dead. A failed build
+offers **Build index** again. A viewer sees the method and the state; an admin of the
+namespace changes them.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
@@ -3043,7 +3047,11 @@ choice's place, or, with no namespace picked, the section asks for one. Each sec
 about it. On **Is it working**, a healthy part stays short: with every worker healthy the
 workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
 with no projection failure open that section is one line saying no write is waiting on a
-projection, and **Repairs** stays folded until it is opened. A platform or org admin opens
+projection, and **Repairs** stays folded until it is opened. Above the workers' toolbar a
+platform admin sees the **Governance journal** row: the journal's state, its sentence and
+repair, and its store, failure domain, genesis, coverage start, first covered restore
+point, oldest undrained row and lag ([governance
+journal](../architecture/governance-journal.md#verification)). A platform or org admin opens
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page

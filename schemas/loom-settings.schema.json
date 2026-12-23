@@ -2398,7 +2398,7 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -2439,7 +2439,7 @@
         "code_scip_py_heap_mb": {
           "default": 16384,
           "type": "integer",
-          "description": "Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB."
+          "description": "Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there. A tree whose index needs more fails with node's \"JavaScript heap out of memory\": raise it, inside the sandbox together with code_sandbox_memory_mb."
         },
         "code_scip_python_path": {
           "default": "scip-python",
@@ -2469,7 +2469,7 @@
         "code_scip_ts_node_heap_mb": {
           "default": 8192,
           "type": "integer",
-          "description": "Node heap size (MiB) given to scip-typescript."
+          "description": "Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there."
         },
         "code_scip_ts_paths": {
           "default": true,
@@ -3415,7 +3415,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under the Postgres authority with document_object_store=s3, compiler-tier upload parts sit beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7 days after they are written."
+          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under the Postgres authority with document_object_store=s3, compiler-tier upload parts sit beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7 days after they are written. A governance journal on the bucket sits beside it under `<prefix>-governance-journal/`."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -3788,6 +3788,19 @@
           ],
           "type": "string",
           "description": "Where git-history reads (blame, citation commit checks, PR history, commit coverage) come from. local = this host's mirrors; none = an edge host with no mirrors: those reads answer without history."
+        },
+        "governance_journal_failure_domain": {
+          "default": "",
+          "maxLength": 200,
+          "type": "string",
+          "description": "The failure domain the journal store sits in, as the operator declares it (another zone or account for a bucket, another cluster for Postgres). Shown by Health and loom doctor; empty or \"clickhouse\" reports the recovery target as not met. Read at startup."
+        },
+        "governance_journal_object_lock_days": {
+          "default": 400,
+          "maximum": 36500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days each bucket journal object is kept under compliance-mode object lock: at least the longest backup retention. Read at startup."
         },
         "governance_journal_store": {
           "default": "",
@@ -7494,7 +7507,7 @@
         "namespace_bench_prefixes": {
           "default": "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-",
           "type": "string",
-          "description": "Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` by `namespace.register` (when no kind is given) and a token's first write, and scanned by `namespaces-gc`."
+          "description": "Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` on a new name by `namespace.register` (when no kind is given) and by a token's first write, and scanned by `namespaces-gc`."
         },
         "namespace_gc_batch": {
           "default": 200,
@@ -8891,6 +8904,42 @@
           "type": "boolean",
           "description": "Per-query recall telemetry into loom.search_trace_log (query, returned keys+scores, abstain, latency), fire-and-forget. Off by default: query text is logged, so it is an operator opt-in."
         },
+        "security_canary_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "The security canary: a round per interval of requests the deployment must refuse, sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs one."
+        },
+        "security_canary_interval_s": {
+          "default": 86400,
+          "maximum": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between two scheduled security canary rounds, 3600 to 604800."
+        },
+        "security_canary_namespaces": {
+          "default": "[\"loom-canary-a\", \"loom-canary-b\"]",
+          "type": "string",
+          "description": "JSON array of the canary's two namespaces: A, which the principal reads, then B, which it must not. A name that already holds anything not the canary's is never used."
+        },
+        "security_canary_org": {
+          "default": "",
+          "type": "string",
+          "description": "The org that holds the canary's principal and its two namespaces. '' with the canary on: no round runs, and Health warns security_canary_org_unset."
+        },
+        "security_canary_round_requests_max": {
+          "default": 30,
+          "maximum": 30,
+          "minimum": 5,
+          "type": "integer",
+          "description": "The most probe requests one round sends, 5 to 30, plus the removal of any webhook a probe registered; a check past it is not_run (request_cap)."
+        },
+        "security_canary_round_timeout_s": {
+          "default": 300,
+          "maximum": 1800,
+          "minimum": 30,
+          "type": "integer",
+          "description": "A round's deadline, seconds; a check it did not finish is not_run. The revoked-token check first waits jwt_revocation_cache_ttl_seconds plus 5 s."
+        },
         "self_signup": {
           "default": "off",
           "enum": [
@@ -9986,7 +10035,28 @@
           "maximum": 10000,
           "minimum": 10,
           "type": "integer",
-          "description": "Active parts one vector index table may take, 10 to 10,000, as the part counts check it; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. No build of this release reads it."
+          "description": "Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it."
+        },
+        "vector_ivf_codes_multiplier": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace."
+        },
+        "vector_ivf_probes": {
+          "default": 64,
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace."
+        },
+        "vector_ivf_target_cluster_rows": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768."
         },
         "vector_method_default_code": {
           "default": "codes_first",
@@ -10011,10 +10081,11 @@
           "enum": [
             "exact",
             "codes_first",
-            "hnsw"
+            "hnsw",
+            "ivf"
           ],
           "type": "string",
-          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
+          "description": "The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). Reported only: a search reads the namespace's `method` row, brute force with none, and no build begins from it."
         },
         "vector_method_default_entities": {
           "default": "codes_first",
@@ -10051,6 +10122,55 @@
           ],
           "type": "string",
           "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_threshold_code": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_conversations": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_documents": {
+          "default": 2200000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it."
+        },
+        "vector_method_threshold_entities": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_memory": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_other": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_tracker": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
         },
         "vector_search_quantized_codes": {
           "default": true,

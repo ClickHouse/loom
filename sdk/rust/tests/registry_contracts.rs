@@ -3295,6 +3295,16 @@ fn memory_import_evidence() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.import_evidence:unchecked"
     );
+    assert_eq!(
+        encoded["forgotten_chunks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_chunks"
+    );
+    assert_eq!(
+        encoded["forgotten_digests"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_digests"
+    );
 }
 #[test]
 fn memory_timeline() {
@@ -13029,6 +13039,18 @@ fn grants_list() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.list:truncated"
     );
+}
+#[test]
+fn grants_resolve() {
+    let value: clickhouse_loom::GrantsResolveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subjects\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsResolveOutput =
+        serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn grants_pending_for_me() {
@@ -23491,6 +23513,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_status:class_defaults"
     );
+    assert_eq!(
+        encoded["ivf"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:ivf"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -23577,6 +23604,11 @@ fn knowledge_vector_search_set() {
         encoded["class_defaults"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_set:class_defaults"
+    );
+    assert_eq!(
+        encoded["ivf"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:ivf"
     );
     assert_eq!(
         encoded["changed"],

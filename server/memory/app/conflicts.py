@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -76,6 +76,7 @@ from server.memory.store.conflict_candidates import (
     peer_candidates,
     pinned_peers_sql,
 )
+from server.memory.store.sql import with_label
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -322,45 +323,57 @@ async def nearest_peer_rows(
     first, stage A ranks by the quantized codes, so where two candidates' distances tie
     within the codes' error the last peer can differ from an exact read's. Ties sort by
     memory_key.
-    Both stages stay inside `scope`, so other users' rows never take the places, and
-    stage B keeps the write's scope key before it counts them."""
+    Both stages stay inside `scope` and the namespace's label scope, so other users'
+    rows and rows the request may not read never take the places, and stage B keeps the
+    write's scope key before it counts them."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     method = await _serving_method(params["org"], params["ns"])
+    label = await label_scope.scope(params["org"], [params["ns"]])
     k = settings.memory_conflict_candidates_max
-    cand = await peer_candidates(ch, params, in_scope, k, method=method)
+    cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
     rows: list[dict[str, Any]] = []
     if inside and from_heads:
-        rows = await _peer_heads(params, inside)
+        rows = await _peer_heads(params, inside, label)
     elif inside:
-        rows = await ch.query_all(
-            _PEER_ROWS_SQL, params={**params, "ids": [_ident(c) for c in inside]}
-        )
+        sql = with_label(_PEER_ROWS_SQL, label, params)
+        rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
     live = {_ident(r): r for r in rows}
     out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
     out = fact_scope.peers_for(out, write_scope)
     if pinned and len(out) < limit and len(inside) == k:
-        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside})
+        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
 
 
+# A peer row's identity, its namespace first: the label condition can admit a readable
+# shadow beside the target, which holds the same agent, user, session and key.
+_Ident = tuple[str, str, str, str, str]
+
+
 async def _pinned_past(
-    ch: Any, params: dict[str, Any], scope: ReadFilters, seen: set[tuple[str, str, str, str]]
+    ch: Any,
+    params: dict[str, Any],
+    scope: ReadFilters,
+    seen: set[_Ident],
+    label: label_scope.LabelScope,
 ) -> list[dict[str, Any]]:
     """The scope's pinned peers inside `max_dist` past the candidates (`seen`), for a read
     whose candidates were all inside `max_dist` and left places empty: a live peer may sit
     past them, and a pinned one must still refuse the write (pinned is a write-time
     invariant). `pinned_peers_sql` bounded to the scope, so its rows are disjoint from the
-    foreign pinned arm's (`_foreign_pinned_rows`)."""
+    foreign pinned arm's (`_foreign_pinned_rows`), and under `label`, the label scope the
+    candidates were read under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
-    rows = await ch.query_all(pinned_peers_sql(bound), params=params)
+    rows = await ch.query_all(with_label(pinned_peers_sql(bound), label, params), params=params)
     return [dict(r) for r in rows if _ident(r) not in seen]
 
 
-def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
+def _ident(r: Mapping[str, Any]) -> _Ident:
     return (
+        str(r.get("namespace") or ""),
         str(r.get("agent") or ""),
         str(r.get("user_id") or ""),
         str(r.get("session_id") or ""),
@@ -369,19 +382,18 @@ def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
 
 
 async def _peer_heads(
-    params: Mapping[str, Any], candidates: list[dict[str, Any]]
+    params: Mapping[str, Any], candidates: list[dict[str, Any]], label: label_scope.LabelScope
 ) -> list[dict[str, Any]]:
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
-    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), as
-    `peer_row` shapes it."""
+    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document) and
+    that `label` admits, as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
-    org, ns = params["org"], params["ns"]
-    heads = await pg_memory.heads_by_keys([(org, ns, *_ident(c)) for c in candidates])
+    heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
-        if h.get("memory_type") == params["mt"] and _live_peer(h)
+        if h.get("memory_type") == params["mt"] and _live_peer(h) and label_scope.admits(h, label)
     ]
 
 
@@ -395,6 +407,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "memory_key": r["memory_key"],
         "value": r["value"],
         "pinned": int(bool(r.get("pinned"))),
+        "namespace": r["namespace"],
         "agent": r["agent"],
         "user_id": r["user_id"],
         "session_id": r["session_id"],
@@ -440,7 +453,9 @@ async def _foreign_pinned_rows(
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
-    pinned = await ch.query_all(pinned_peers_sql(not_renamed_key(params, "m")), params=params)
+    label = await label_scope.scope(params["org"], [params["ns"]])
+    sql = with_label(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+    pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
 
@@ -1102,6 +1117,18 @@ async def check_against_shared(
     dim = len(embedding)  # equal-length filter; see check_on_commit
 
     ch = get_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "mt": memory_type,
+        "self_key": target_key,
+        "dim": dim,
+        "emb": embedding,
+        "max_dist": max_distance,
+    }
+    # `loom.shared` holds no label column: its rows are pruned by the namespace names, and
+    # the whole condition goes on the joined vector rows.
+    label = await label_scope.scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params, alias="e")
     rows = await ch.query_all(
         """
         SELECT
@@ -1116,7 +1143,12 @@ async def check_against_shared(
           AND e.memory_key = s.memory_key
           AND e.scope = 'shared'
         WHERE s.org = {org:String}
-          AND s.namespace = {ns:String}
+          AND """
+        + label_scope.key_sql(label, params, alias="s")
+        + """
+          AND """
+        + in_label
+        + """
           AND s.memory_type = {mt:String}
           AND s.memory_key != {self_key:String}
           AND s.tombstoned_at IS NULL
@@ -1127,15 +1159,7 @@ async def check_against_shared(
         ORDER BY dist ASC
         LIMIT 5
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "mt": memory_type,
-            "self_key": target_key,
-            "dim": dim,
-            "emb": embedding,
-            "max_dist": max_distance,
-        },
+        params=params,
     )
     return rows
 

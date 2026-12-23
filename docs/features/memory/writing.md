@@ -300,7 +300,10 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
 precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
 and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
-never resend the empty hash.
+never resend the empty hash. A key whose live row the caller may not read
+([labels](../../architecture/labels.md)) meets no precondition, `absent` included: its 409
+says so and carries an empty `current_sha256`, and no retry with a hash lands, so store the
+value under another key.
 
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
@@ -636,6 +639,11 @@ with more than 200 entries is refused with 422, and each call draws from its own
 [rate-limit class](../../reference/http-api.md#rate-limits), `memory.import`. The op is
 listed on no MCP toolset: an MCP client calls `loom_memory_import` by name. Fields:
 [operations reference](../../reference/operations/memory.md#memoryimport).
+
+To check that an imported item is searchable, read its `key` with `memory.get` and
+`include_embedding_models=true`: `embedding_models` lists the embedding models holding a
+vector of its text, and vector search reads only the configured model's
+([re-embedding](../../operations/maintenance.md#re-embed-and-re-extract)).
 
 ## Proposals
 
@@ -1120,7 +1128,9 @@ definition row, which the keep flags and only an edit replaces; `replaces_total`
 them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
 Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
 waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
-read scope is left out of both.
+read scope is left out of both. A row the caller may not read for a lapsed label removal
+([labels](../../architecture/labels.md)) is counted and never named, since a keep replaces
+or flags it all the same.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -1843,8 +1853,10 @@ before acting on an event.
 in development), and with no user name or password in it. The host must resolve to
 public addresses: loopback, private, link-local (cloud metadata) and multicast targets
 are refused at registration and at every delivery, unless
-`LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` names the host. Each delivery connects to the address
-it checked and follows no redirect.
+`LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` names the host. While `outbound_hosts_mode` is
+`enforce`, a host the outbound host allowlist does not list is refused first, with
+`reason` `egress_refused`. Each delivery connects to the address it checked and follows
+no redirect.
 
 **Delivery.** The write leaves one row per event and webhook in
 `loom.memory_webhook_outbox` and makes no network call; the `memory_webhook_deliver`

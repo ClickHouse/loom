@@ -23,6 +23,7 @@ from server.cli.doctor import (
     _cmd_report,
     _version,
 )
+from server.cli.governance_journal import _add_governance_journal_parser
 from server.cli.hygiene import _add_namespace_hygiene_parsers, _add_namespaces_adopt_parser
 from server.cli.import_brain import _add_brain_import_parser
 from server.cli.import_clickgap import _add_clickgap_import_parser
@@ -354,6 +355,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
     _add_restore_cleanup_parser,
+    _add_governance_journal_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,

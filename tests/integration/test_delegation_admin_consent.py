@@ -4,10 +4,12 @@ them with no approval page; an unknown address, a person outside the group and a
 who opted out are refused alike; a member who leaves the group is refused at their next
 request; a member's opt-out and the admin's revoke end the tokens issued, and a personal
 consent still serves a member who opted out; a member's own approval bound to an audience
-ends the group's tokens and exchanges for them alone; the audit rows hold ids alone; each
-admin answer is cut to the admin's view; erasing the admin who revoked a consent, or the
-member who opted out, deletes their rows; and the admin ops answer as for a missing bot or
-consent to anyone without the reach, and setting and revoking one are not served on MCP."""
+ends the group's tokens and exchanges for them alone, and once they revoke that consent
+the exchange still issues them no group token while the revocation holds; the audit rows
+hold ids alone; each admin answer is cut to the admin's view; erasing the admin who
+revoked a consent, or the member who opted out, deletes their rows; and the admin ops
+answer as for a missing bot or consent to anyone without the reach, and setting and
+revoking one are not served on MCP."""
 
 from __future__ import annotations
 
@@ -414,6 +416,38 @@ async def test_a_members_own_approval_bound_to_an_audience_ends_the_groups_reads
     linked = await _member_exchange(w, bot, key, w.ada, **fields)
     state = parse_qs(urlsplit(linked.json()["consent_link"]).query)["state"][0]
     assert consent.read_link(state, now=datetime.now(UTC)).audiences == (f"group:{group}",)
+    bob = await _member_exchange(w, bot, key, w.bob)
+    assert bob.status_code == 200, bob.text[:400]
+
+
+async def test_a_member_who_revokes_a_consent_bound_to_an_audience_gets_no_group_token_yet(
+    world: World,
+) -> None:
+    """ada approves the bot for the group's audience alone, then revokes that consent: no
+    consent of hers binds audiences any more (`consent.binding_consent`), but her opt-out
+    id stays revoked until about 21 minutes after the approval. A person assertion for her
+    answers as one for an address that names nobody, rather than issue a group token that
+    every request would refuse; bob is still read for through the group."""
+    from server.auth import consent, revocation
+    from tests.integration.test_delegation_audience import _approved
+
+    w = world
+    bot, key, group, _ = await _consented(w)
+    await _group(w, [w.ada, w.bob], group=group)
+    await _grant_bob(w)
+    await _approved(w, bot, [f"group:{group}"])
+    own = await consent.binding_consent(w.org, bot, [w.ada])
+    assert own is not None and own.audiences == (f"group:{group}",), own
+    body = {"org": w.org, "consent_id": own.consent_id}
+    revoked = await _op(w, w.session(w.ada), "delegation.revoke", body)
+    assert revoked.status_code == 200 and revoked.json()["revoked"] is True, revoked.text[:400]
+    assert await consent.binding_consent(w.org, bot, [w.ada]) is None
+    await revocation.refresh()
+    assert revocation.is_revoked(consent.opt_out_id(w.org, bot, w.ada))
+    refused = await _member_exchange(w, bot, key, w.ada)
+    unknown = await _member_exchange(w, bot, key, f"nobody-{uuid.uuid4().hex[:6]}@example.com")
+    assert refused.status_code == 400, refused.text[:400]
+    assert refused.json()["reason"] == "delegation_required" and refused.text == unknown.text
     bob = await _member_exchange(w, bot, key, w.bob)
     assert bob.status_code == 200, bob.text[:400]
 

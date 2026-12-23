@@ -1804,7 +1804,7 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     )
 
     async def _member_scope(readable: list[str], read_fails: bool) -> tuple[bool, bool]:
-        async def _mine(org: str) -> list[str]:
+        async def _mine(org: str, **_: Any) -> list[str]:
             if read_fails:
                 fail_closed.note_unreadable()
             return readable
@@ -1919,7 +1919,7 @@ def test_the_member_scoped_org_rollups_mark_a_scope_emptied_by_a_failed_read(
 
     read_fails = {"value": False}
 
-    async def _mine(org: str) -> list[str]:
+    async def _mine(org: str, **_: Any) -> list[str]:
         if read_fails["value"]:
             fail_closed.note_unreadable()
         return []

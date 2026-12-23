@@ -5,8 +5,9 @@ consent store's rows, journal records and audit rows, in their order."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -1072,9 +1073,22 @@ async def test_an_approval_bound_to_an_audience_ends_the_persons_group_tokens_fi
     group-consent tokens for them standing: each would read as them, unbound, until it
     expires. The revocation names the opt-out id of the subject a person assertion's
     exchange issues for, the directory's canonical one, outlives every token issued
-    before it, and lands before the link is spent. A consent bound to none revokes
-    nothing."""
+    before the consent lands, counted from a time taken under the bot's claim, and lands
+    before the link is spent. A consent bound to none revokes nothing."""
     from server.auth import oauth
+
+    start, later = datetime.now(UTC), timedelta(0)
+    monkeypatch.setattr(consent, "_now", lambda: start + later)
+    claim = grant_claims.bot_change
+
+    @contextlib.asynccontextmanager
+    async def bot_change(name: str) -> AsyncIterator[None]:
+        nonlocal later
+        async with claim(name):
+            later = timedelta(seconds=30)  # the page's reads and the claim's wait
+            yield
+
+    monkeypatch.setattr(consent, "bot_change", bot_change)
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
@@ -1097,10 +1111,11 @@ async def test_an_approval_bound_to_an_audience_ends_the_persons_group_tokens_fi
     token_id, kw = store.log[0][1]
     assert token_id == consent.opt_out_id("acme", "helpdesk", "ada")
     assert (kw["reason"], kw["revoked_by"]) == ("delegation_bound", "ada")
-    # Past every token's lifetime and the leeway at its cap, whatever this replica's is.
+    # Past every token's lifetime and the leeway at its cap, whatever this replica's is,
+    # issued before the consent lands on a replica whose clock runs ahead.
     lifetime = consent.TOKEN_TTL_MAX_S + oauth.setting_cap("jwt_leeway_seconds")
-    left = (kw["expires_at"] - _now()).total_seconds()
-    assert lifetime - 60 < left <= lifetime
+    lands = grant_claims.TTL_S + revocation.CLOCK_SKEW_S
+    assert kw["expires_at"] == start + later + timedelta(seconds=lifetime + lands)
     del store.log[:]
     await consent.approve(_bound_link(), person="ada", **approval)
     assert "revocation" not in [step for step, _ in store.log]
@@ -1144,8 +1159,10 @@ async def test_an_approval_that_does_not_land_still_ends_the_persons_group_token
 ) -> None:
     """Pins the cost of revoking before the spend. An approval bound to an audience whose
     spend answers 503, and which the person does not send again, records no consent and
-    leaves the link unspent, but its revocation stands: a group token the bot is issued for
-    the person while it holds answers 401 `revoked` on each request."""
+    leaves the link unspent, but its revocation stands: the exchange refuses the person
+    while a replica's list holds it (`exchange_for_member`), and a group token a replica
+    issued before its list carried the id answers 401 `revoked` on each request once it
+    does."""
     from server.auth import claims, oauth
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
@@ -1164,8 +1181,9 @@ async def test_an_approval_that_does_not_land_still_ends_the_persons_group_token
         await consent.approve(link, **approval)
     [(token_id, _)] = [kw for step, kw in store.log if step == "revocation"]
     assert token_id == consent.opt_out_id("acme", "helpdesk", "ada") and store.rows == []
-    # The group consent still covers ada, whose own consent never landed: the exchange
-    # issues her a group token, which reads until the revocation list carries the id.
+    # The group consent still covers ada, whose own consent never landed: a replica whose
+    # revocation list does not carry the id yet issues her a group token, and each replica
+    # refuses it once its own list does.
     group = consent.Consent(
         org="acme",
         bot="helpdesk",

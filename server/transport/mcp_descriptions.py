@@ -783,6 +783,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'role. Call when the user wants to audit membership: "who can '
         'see X", "list everyone with access to Y".'
     ),
+    "grants.resolve": (
+        "For each login handle, email or service account given, the live grant on a "
+        "namespace that admits that person, named as grants.list names them, or null. Call "
+        "before grants.create when keeping a namespace's grants in step with a list of "
+        "people, so a person granted under another spelling is not granted again. Caller "
+        "must be admin on the namespace."
+    ),
     "grants.revoke": (
         "Remove a subject's grant on a namespace. Call when the user "
         'wants to cut someone\'s access: "remove Bob from X", "revoke '
@@ -3198,7 +3205,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
-        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "rows; `kinds` set to one kind's name returns at most five of its rows and, beside "
+        "rows, every other kind's counts without why it waits or who settles it. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "
         "served key first: the row, who verified it and its key's served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "

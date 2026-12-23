@@ -3379,7 +3379,8 @@ async def test_gate_fold_matches_a_person_as_the_grant_map_does(
     from tests.unit.clickhouse_local import KeptCH
 
     names = ["alice", "Alice", "ÉMILE@X.TEST", "émile@x.test", "\u212aATE", "kate"]
-    ch = KeptCH(tmp_path, ddl("namespace_grants"), ddl("namespaces"), ddl("sso_links"))
+    tables = ("namespace_grants", "namespaces", "sso_links", "person_aliases")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
         "VALUES "

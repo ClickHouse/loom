@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -1293,6 +1294,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
+    from server.memory.store.sql import with_label
 
     ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
@@ -1375,17 +1377,17 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "dim": len(SMALL_VEC),
         **fact_scope.peer_params(ew),
     }
+    label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
-        await conflict_candidates.peer_candidates(ch, _peer, "", 50, method=method)
-    await ch.query_all(
-        conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
-    )
+        await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    peer_rows = with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # Its candidates all inside the reach with places left: its pinned rows past them.
-    await CF._pinned_past(ch, dict(_peer), one_user, set())
+    await CF._pinned_past(ch, dict(_peer), one_user, set(), label)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
     await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
@@ -2075,7 +2077,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
     )
-    await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
     await grants_repo.pending_to_decide(

@@ -131,13 +131,19 @@ def account_change(
     return _claimed(*_account(org, namespace), wait_s=wait_s, statement_s=statement_s)
 
 
-def accounts_change(org: str, namespaces: list[str]) -> AbstractAsyncContextManager[None]:
-    """`account_change` for several namespaces of `org`, taken sorted within one wait,
-    then one bound on the change, ending inside the first claim's TTL."""
+def accounts_change(
+    org: str, namespaces: list[str], *, wait_s: float | None = None
+) -> AbstractAsyncContextManager[None]:
+    """`account_change` for several namespaces of `org`, taken sorted within one wait
+    (`WAIT_S` by default, 0: each at once), then one bound on the change, ending inside
+    the first claim's TTL."""
     names = sorted(set(namespaces))
     keys = [_account(org, ns) for ns in names]
     return _claimed_all(
-        keys, f"the accounts {', '.join(names)} of {org}", wait_s=WAIT_S, statement_s=_STATEMENT_S
+        keys,
+        f"the accounts {', '.join(names)} of {org}",
+        wait_s=WAIT_S if wait_s is None else wait_s,
+        statement_s=_STATEMENT_S,
     )
 
 
@@ -244,7 +250,9 @@ async def _claimed_all(
     try:
         for name, guarded in keys:
             left = deadline - time.monotonic()
-            if held and left <= 0:  # the wait is spent: another attempt would outlast it
+            # The wait is spent: another attempt would outlast it. With no wait, each
+            # claim is tried once.
+            if held and wait_s > 0 and left <= 0:
                 raise GrantBusyError(f"{guarded} could not be claimed in time; retry shortly")
             try:
                 with statement_timeout(statement_s):

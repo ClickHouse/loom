@@ -2084,6 +2084,12 @@ type GrantsPendingForMeInput = wire.GrantsPendingForMeInput
 // GrantsPendingForMeOutput is the response from grants.pending_for_me.
 type GrantsPendingForMeOutput = wire.GrantsPendingForMeOutput
 
+// GrantsResolveInput is the request to grants.resolve.
+type GrantsResolveInput = wire.GrantsResolveInput
+
+// GrantsResolveOutput is the response from grants.resolve.
+type GrantsResolveOutput = wire.GrantsResolveOutput
+
 // GrantsRevokeInput is the request to grants.revoke.
 type GrantsRevokeInput = wire.GrantsRevokeInput
 
@@ -5318,6 +5324,9 @@ type RerankLeg = wire.RerankLeg
 // ResolutionActionWire is a model used by Loom operations.
 type ResolutionActionWire = wire.ResolutionActionWire
 
+// ResolvedGrant is a model used by Loom operations.
+type ResolvedGrant = wire.ResolvedGrant
+
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
 
@@ -6460,6 +6469,9 @@ type VectorClassDefault = wire.VectorClassDefault
 
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
+
+// VectorIvfStatus is a model used by Loom operations.
+type VectorIvfStatus = wire.VectorIvfStatus
 
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
@@ -9314,6 +9326,17 @@ func (s GrantsService) PendingForMe(ctx context.Context, opts ...Option[GrantsPe
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[GrantsPendingForMeOutput](s.client, ctx, "grants.pending_for_me", in)
+}
+
+// Resolve calls grants.resolve.
+func (s GrantsService) Resolve(ctx context.Context, in GrantsResolveInput) (*GrantsResolveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GrantsResolveOutput](s.client, ctx, "grants.resolve", in)
 }
 
 // Revoke calls grants.revoke.
@@ -15002,6 +15025,7 @@ var operationPolicies = map[string]operationPolicy{
 	"grants.list":                            {idempotent: true, readOnly: true, replays: true},
 	"grants.list_invites":                    {idempotent: true, readOnly: false, replays: true},
 	"grants.pending_for_me":                  {idempotent: true, readOnly: true, replays: true},
+	"grants.resolve":                         {idempotent: true, readOnly: false, replays: false},
 	"grants.revoke":                          {idempotent: true, readOnly: false, replays: true},
 	"grants.share_agent":                     {idempotent: true, readOnly: false, replays: true},
 	"grants.unshare_agent":                   {idempotent: true, readOnly: false, replays: true},
@@ -15544,6 +15568,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.demonstrate":                     {{"page", ""}, {"audience", "audience"}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"memory.get":                             {{"include_embedding_models", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.import":                          {{"entries[].valid_to", "valid_to_written"}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -15616,7 +15641,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.verify_citations":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.why":                               {{"reply_offset", ""}, {"audience", "audience"}},
 	"collection.list":                        {{"reply_offset", ""}, {"audience", "audience"}},
-	"compliance.export":                      {{"audience", "audience"}},
 	"conflicts.allowlist_list":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.propose_revision":             {{"reply_offset", ""}, {"audience", "audience"}},
@@ -15726,7 +15750,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.evidence":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.extraction_status":               {{"reply_offset", ""}},
 	"memory.extraction_status_mine":          {{"reply_offset", ""}},
-	"memory.get":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.get_by_id":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.health":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.history":                         {{"reply_offset", ""}, {"audience", "audience"}},

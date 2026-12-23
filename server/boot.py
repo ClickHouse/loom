@@ -1698,6 +1698,19 @@ async def adopt_runtime_overrides() -> None:
     tenant_slots.adopt(snapshot)
 
 
+def start_health_snapshots() -> list[asyncio.Task[None]]:
+    """The snapshots every serving process keeps for `/v1/health`: the extractor's
+    hidden-text capabilities (none with no extractor configured), and the security
+    canary's newest round, read each minute for Health and the canary's gauges."""
+    from server.insights.app import security_canary
+    from server.knowledge.app.extractors import capabilities_refresh_loop
+
+    return [
+        asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"),
+        security_canary.start_refresh_loop(),
+    ]
+
+
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:
     """Every process clears the instance transfer scratch a dead run left in its work dir,
     now and hourly: a bundle copy holds password hashes and high memories, and only the
@@ -2013,6 +2026,16 @@ def register_readiness_checks(ch: Any) -> None:
     # replica at once, and an LB with no ready backend would cut off the
     # /v1/admin/models routes that finish it (the middleware keeps them open).
     readiness.register("model_work_gate", model_work_gate.readiness_check, required=False)
+    # Reported, not required: through a journal store outage every change is still served
+    # and waits in the outbox, so no replica leaves rotation for it.
+    from server.workers import governance_journal_health
+
+    readiness.register(
+        "governance_journal",
+        governance_journal_health.readiness_check,
+        required=False,
+        ttl_s=15.0,
+    )
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)

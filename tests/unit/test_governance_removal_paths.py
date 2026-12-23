@@ -936,4 +936,4 @@ def test_the_outbox_reasons_bound_how_long_ids_stay_plain():
         census.NO_MEMORY_CONTENT["loom.governance_outbox"],
         PG_NO_MEMORY_CONTENT["loom.governance_outbox"],
     ):
-        assert "keep period (the longest backup interval plus 7 days)" in reason
+        assert "ended 8 days ago and the journal holds each of its rows" in reason

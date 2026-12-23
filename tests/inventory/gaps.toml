@@ -104,10 +104,8 @@
 "setting:code_scip_max_parts" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_scip_py_delta_interval_seconds" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_scip_py_delta_timeout_seconds" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
-"setting:code_scip_py_heap_mb" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_scip_ts_delta_interval_seconds" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_scip_ts_delta_timeout_seconds" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
-"setting:code_scip_ts_node_heap_mb" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_scip_ts_paths" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_search_card_leg_cap" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_search_concept_expand_cap" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }

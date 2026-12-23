@@ -5,6 +5,7 @@ from dataclasses import replace
 from uuid import UUID
 
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import RESET_REEMBED
 from server.embedding.embedder import Embedder
@@ -24,7 +25,15 @@ from server.insights.store.provider_publish import publication_started, publish_
 from server.insights.store.provider_staging import SourceSchema, StagingNames, source_schema
 from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import capture_rebuild_views, rebind_rebuild_views
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
+
+# The rows a publication empties: what names an `ivf` scope's centroid generation, and
+# its coded copy's completeness.
+IVF_SLOTS = (methods.GENERATION_SLOT, methods.COPY_SLOT)
+# The rows a publication empties before it swaps the tables: no copy reads as complete
+# to a search that reads the state again once the copy is published empty.
+COPY_SLOTS = (methods.COPY_SLOT,)
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
 
@@ -146,6 +155,12 @@ class ClickHouseRebuildBackend:
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
+        # A search that finds a clustered read short reads the copy's row again
+        # (`vector_index_read`): from the swap on it must not say `ready`. A fill walk
+        # begun since writes no `ready` before its settle wait.
+        await index_state.clear_slots(
+            DOCUMENT_INDEX, COPY_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
+        )
         for table in manifest.tables:
             assert table.prepared_uuid is not None
             await publish_prepared_table(
@@ -155,6 +170,12 @@ class ClickHouseRebuildBackend:
                 ch=self.ch,
             )
         await reset_derived_index(self.target.dim, ch=self.ch)
+        # The centroids and the coded copy were published empty: no read may route by a
+        # generation, or read a copy as complete, of the old model's vectors. Each `ivf`
+        # scope is read by its scan until its build completes the copy and trains again.
+        await index_state.clear_slots(
+            DOCUMENT_INDEX, IVF_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
+        )
         # After the table is emptied: every index is built again from the new vectors,
         # and a build that overlapped the publication names an older request.
         for spec in INDEX_SPECS:

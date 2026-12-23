@@ -198,6 +198,34 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
     )
 
 
+def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) -> str:
+    """The kind of the registry row a call writes. A new name takes the kind sent; with
+    none sent, `bench` for a bench traffic class, else the name's (`classify_kind`), the
+    same call the first-write hook makes, so registering a bench-prefixed name first and
+    writing to it second lands the same row as the bare write would. A registered
+    namespace takes the kind sent, else its stored one (an empty one reads as `memory`),
+    whatever its name or the class sent. `bench` is a new name's only: the idle collection
+    (`namespace_gc`) erases a bench namespace, so a registered namespace of another kind
+    refuses it."""
+    # Lazy: the auto-register module imports the operation registry, which imports this one.
+    from server.identity.app.namespace_autoregister import classify_kind
+
+    if existing is None:
+        if input.kind is None and input.traffic_class == "bench":
+            return "bench"
+        return input.kind or classify_kind(input.namespace)
+    stored = str(existing.get("kind") or "memory")
+    if input.kind == "bench" and stored != "bench":
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is registered as a {stored} namespace, and kind "
+            "'bench' is given to a new name only: leave kind out to keep its kind, or "
+            "register a new name as bench",
+            field="kind",
+            reason="bench_on_registered",
+        )
+    return input.kind or stored
+
+
 def registry_row(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
@@ -213,12 +241,9 @@ def registry_row(
     defaults and preserve-on-update rules as one born from the form. The row is the whole
     write: per-namespace TTL policy is never applied here, so inserting it issues no ALTER.
     """
-    # The traffic class rides the row as the onboarding kit's tag `traffic_class:<value>`
-    # (one tag; a re-registration replaces it); a bench class with no explicit kind registers
-    # the namespace as bench, so the namespace gc worker retires it by idleness.
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
-    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG, classify_kind
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 
     # A workload trust's mark is the trust's to give, and an agent claim's mark the
     # claim's: dropped from the form, carried forward from the row. Only a trust's
@@ -237,14 +262,13 @@ def registry_row(
         marked = AUTO_REGISTER_TAG in (existing.get("tags") or [])
         kept = marked and owner == str(existing.get("owner_email") or "")
         tags = [t for t in tags if t != AUTO_REGISTER_TAG] + ([AUTO_REGISTER_TAG] if kept else [])
-    kind = input.kind
     if input.traffic_class:
+        # The traffic class rides the row as the onboarding kit's tag
+        # `traffic_class:<value>`: one tag, which a class sent replaces.
         from server.observability.traffic_class import TAG_PREFIX
 
         tags = [t for t in tags if not str(t).startswith(TAG_PREFIX)]
         tags.append(f"{TAG_PREFIX}{input.traffic_class}")
-        if kind is None and input.traffic_class == "bench":
-            kind = "bench"
     # Preserve the logging toggle on omit (None) — a settings-only re-register must not
     # silently re-enable a disabled namespace. A BRAND-NEW namespace starts False:
     # transcript capture is opt-in, so it waits for someone to ask for it rather than
@@ -264,10 +288,7 @@ def registry_row(
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),
-        # A fresh row with no explicit kind is classified by name, the same call the
-        # first-write hook makes, so registering a bench-prefixed name first and writing
-        # to it second lands the same row as the bare write would.
-        "kind": kind or (existing or {}).get("kind") or classify_kind(input.namespace),
+        "kind": _row_kind(input, existing),
         "tags": tags,
         # The classification is carried forward, and set from the form only to restrict
         # (`admit_restrict` judged it). A restricted row stays restricted through every

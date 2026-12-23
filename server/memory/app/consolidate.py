@@ -31,7 +31,6 @@ from server.core.errors import (
 from server.core.hashing import hash_text, sha256_value
 from server.core.naming import named
 from server.embedding.documents import document_vector
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
     ConsolidateMember,
     ConsolidationRunRow,
@@ -759,13 +758,15 @@ async def _summary_target(
     the cluster's own (`_cluster_key`) when another cluster of the pass claimed it or it
     holds a live row the merge never read. A merged row at the key must still be as the
     merge read it (`_held_since`). A `high` summary never takes a merged row's key: that
-    row's vectors are retired with it rather than left for a fence to hide."""
+    row's vectors are retired with it rather than left for a fence to hide. The head is
+    read whatever the caller may read, as the merged rows are: a live row the caller
+    cannot read is still one the summary must not replace."""
     for key in (canonical_key, _cluster_key(canonical_key, cluster)):
         over = _canonical_member(cluster, key)
         if key in claimed or (high and over is not None):
             continue
         claimed.add(key)  # before the read: the pass's clusters run concurrently
-        head = await memory_repo.get_by_key(
+        head = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -776,7 +777,6 @@ async def _summary_target(
             memory_key=key,
             fresh=True,
             strong=True,
-            scope=WHOLE_NAMESPACE,
             include_tombstoned=True,  # a deleted head is written over, above it
         )
         live = head if head is not None and head.tombstoned_at is None else None
