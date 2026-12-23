@@ -313,6 +313,10 @@ in ClickHouse as before.
     reads that list, as `loom memory-search --reviewed-only` does. A page parked by such
     a search carries the key `reviewed_only`; N-1 serves that page without reading the
     key and checks no review on it.
+    `consolidations.list`'s `agent` and `user_id` do not hold on an N-1 replica, which
+    lists the runs of every agent and user in the namespace and, since it declares both
+    fields, names neither in `ignored_args`: a caller cannot tell that answer from N's.
+    Nothing is stored, so a rollback leaves nothing behind.
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
@@ -15222,6 +15226,10 @@ in ClickHouse as before.
      written or percent-encoded. For any other network remote of an entry, a row of
      the registry or an operator's, N starts no job and shows the fixed reason
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     N reads the remote as the entry holds it, and one that holds a character that
+     does not print (a tab, another control character, a separator other than the
+     space, a zero-width space or another format character, a private-use, surrogate
+     or unassigned code point) starts no job and shows the same reason.
      An entry whose mirror the worker holds records it as the failure of its `fetch`
      tier (kind `egress`), and Health and `loom doctor` name the entry under
      `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
@@ -15230,7 +15238,8 @@ in ClickHouse as before.
      URL, which N reads as rule 649 says, an entry added by path among them, nor of
      an entry another Loom instance indexes, for which neither build starts git.
      N-1, the build before this rule, starts the job or, for a port written with a
-     digit outside ASCII, fails before one. The row, its key, its id
+     digit outside ASCII or with several thousand digits, fails before one. The row,
+     its key, its id
      and its mirror are the same on both builds, and neither build rewrites or
      removes anything. While workers of both builds run passes, a pass on N records
      the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
@@ -15238,7 +15247,9 @@ in ClickHouse as before.
      `egress` with its own fix for that kind. The refusal holds on every host once
      every worker, and every replica that clones or fetches for a read, runs N.
      Before the upgrade an operator rewrites an entry's `git_remote` that N starts
-     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     no job for as a path on the server or as a remote `code.repo.add` takes,
+     written with no character that does not print (percent-encoded where a URL's
+     path holds one). N
      starts no job for a network remote `code.repo.add` does not take, other than an
      `https://` URL it refuses for its user info alone. Among them: `host:path` with
      no login, a `login@host:path` whose login holds a character outside letters,
@@ -15852,7 +15863,30 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-694. **A build reads a speaker scope's namespaces as its parser does, and a later build
+694. **A document chunk's vector is copied into `loom.chunk_ivf` once every replica runs
+     the table's migration** (`361_chunk_ivf.sql`; `vector_copy.COPY_MIGRATION`): the
+     migration adds the table, which no earlier build reads or writes. N writes a
+     chunk's copy row before its index row and the chunk, and only once
+     `instances.every_live_replica_at` says every live replica of the deployment runs
+     migration 361. N-1's erasure has no step for the table, so while N-1 serves, N
+     writes no copy row and an erasure N-1 runs leaves none behind. A process of N that
+     has seen the gate open, or that writes to a namespace whose copy slot is set or
+     whose copy state cannot be read, answers a chunk write it cannot copy with 503
+     `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
+     workers child of N, which reads no replica list, reads it for its chunk writes
+     alone, so its read opens no other gate of the process. N's erasure, legal-hold
+     release, purges and retention reach the table from its first row. N's embedding
+     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
+     each build refuses a rebuild the other planned: change or reset the embedder only
+     once every replica runs N
+     ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
+     Before a rollback, stop the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
+     checks that a document N adds beside N-1 has no copy row and that one N adds once
+     N-1 stops has one for each chunk that carries a vector.
+
+695. **A build reads a speaker scope's namespaces as its parser does, and a later build
      that changes a scope below the parts the list checks bumps its version** (no
      migration, no stored form): N's `erasure.list`, the identifier counts it shows and
      `erasure.suppressions_list`'s requesters read a stored speaker scope through

@@ -480,21 +480,35 @@ NETWORK_GIT: dict[str, Any] = {
 async def test_every_network_git_job_names_its_remote_and_the_entry_identity(
     name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Fails when a path that hands a remote to git names another remote or another
+    identity in its job's options than the entry's, or when the argument list git is
+    handed holds the remote the job names more or less than once."""
     jobs: list[dict[str, Any]] = []
+    argvs: list[list[str]] = []
 
     async def _job(argv: list[str], **job: Any) -> sandbox.JobResult:
         jobs.append(job)
+        argvs.append(list(argv))
         return sandbox.JobResult(0, b"abc123\trefs/heads/main\n", b"")
 
     monkeypatch.setattr(sandbox, "run_job", _job)
     await NETWORK_GIT[name](tmp_path)
     assert [job["network_git"] for job in jobs] == [NetworkGit(REMOTE, IDENTITY)]
+    assert [argv.count(REMOTE) for argv in argvs] == [1]
 
 
-# Network remotes `code.repo.add` does not take.
+# Network remotes `code.repo.add` does not take. The last has a port of 4,301 digits.
 NOT_TAKEN = [
     "https://git.example/acme/[team]/api.git",
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
+    pytest.param(
+        "https://git.example:" + "1" * 4301 + "/acme/api.git", id="a port of 4,301 digits"
+    ),
+]
+# Network remotes that hold a character that does not print.
+NOT_PRINTING = [
+    pytest.param("https:\t//git.example/acme/api.git", id="a tab after the scheme"),
+    pytest.param("git@git.example:acme/api\x7f.git", id="DEL in the path"),
 ]
 
 
@@ -522,6 +536,30 @@ async def test_no_network_git_path_starts_a_job_for_a_remote_code_repo_add_does_
             if probe
             else state.UNREAD_REMOTE_REFUSAL
         )
+    assert spawned.count == 0
+
+
+@pytest.mark.parametrize("remote", NOT_PRINTING)
+@pytest.mark.parametrize("name", list(NETWORK_GIT))
+async def test_no_network_git_path_starts_a_job_for_a_remote_with_a_character_that_does_not_print(
+    name: str, remote: str, spawned: _Spawned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a path that hands a remote to git starts a process for a network
+    remote that holds a character that does not print, or answers with another text
+    than its own: the fetch helpers and the pin raise the fixed sentence, the clone
+    answers it, a read's fetch answers its fixed reason and the add's probes raise the
+    refusal of the job, with the sentence."""
+    monkeypatch.setattr(sys.modules[__name__], "REMOTE", remote)
+    call = NETWORK_GIT[name](tmp_path)
+    if name == "a mirror's clone":
+        assert await call == state.UNREAD_REMOTE_REFUSAL
+    elif name == "a read's fetch":
+        assert await call == "git fetch failed"
+    else:
+        probe = name.startswith("the add's")
+        with pytest.raises(EgressRefused if probe else gitrepo.GitError) as refused:
+            await call
+        assert str(refused.value) == state.UNREAD_REMOTE_REFUSAL
     assert spawned.count == 0
 
 

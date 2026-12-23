@@ -170,7 +170,9 @@ add refuses any other, so the two spell a host alike.
 
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
-password under `ssh://`, no query and no fragment. A token goes in `github_token` or
+password under `ssh://`, no query, no fragment and no character that does not print (a
+tab among them; percent-encoded where a URL's path holds one). A token goes in
+`github_token` or
 `LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
 and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
 non-printing character in them, written or percent-encoded, and the URL is shown with
@@ -2863,11 +2865,15 @@ has a gold question set; it is never run in CI, whose embedder is fake
   still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
-  too. On Loom Lite only the code workers its one process runs count, since no other
-  process opens its data directory. The recovery worker retries the erasure; once it has
-  given up, repeat the request. This is best effort: a statement already sent, or a
-  writer of an older build, can still leave rows, and `verify.residue` then fails the
-  saga so it is repeated.
+  too. A worker held under `LOOM_LLM_PROVIDER=none` (`code_summary`) holds no purge,
+  since no pass of it starts. On Loom Lite only the code workers its one process runs
+  count, since no other process opens its data directory. The recovery worker retries
+  the erasure; once it has given up, repeat the request. This is best effort: a statement
+  already sent, a writer of an older build, or a `code_summary` pass begun before `none`
+  was in force on the process that runs the purge (on a server, also one on a workers
+  pod that has not applied it yet, or one a workers pod starts once it has applied an
+  LLM configuration that process has not) can still write the namespace, and
+  `verify.residue` then fails the saga so it is repeated.
 
 ## When a tier fails
 

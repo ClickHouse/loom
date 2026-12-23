@@ -226,7 +226,7 @@ module ClickHouse
         "knowledge.formats" => OpSpec.new("knowledge.formats", "knowledge", "formats", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace].freeze, %w[org namespace].freeze),
         "knowledge.gaps.draft" => OpSpec.new("knowledge.gaps.draft", "knowledge", "gaps_draft", true, false, "admin", "experimental", %w[org namespace gap_id].freeze, %w[org namespace gap_id].freeze),
         "knowledge.gaps.list" => OpSpec.new("knowledge.gaps.list", "knowledge", "gaps_list", true, false, "admin", "experimental", %w[audience org namespace limit include_per_item].freeze, %w[org namespace].freeze),
-        "knowledge.get" => OpSpec.new("knowledge.get", "knowledge", "get", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace source_uri items include_superseded known_as_of revision lines chars reply_unit fields fresh include_hidden include_turns turns_cursor machine_authored draft draft_id include_per_item].freeze, %w[org namespace].freeze),
+        "knowledge.get" => OpSpec.new("knowledge.get", "knowledge", "get", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace source_uri items include_superseded known_as_of revision lines chars reply_unit fields fresh include_hidden include_turns turns_cursor machine_authored draft draft_id links include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.grep" => OpSpec.new("knowledge.grep", "knowledge", "grep", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace pattern mode uri_prefix namespaces ignore_case context limit cursor include_hidden include_per_item].freeze, %w[org namespace pattern].freeze),
         "knowledge.ingest" => OpSpec.new("knowledge.ingest", "knowledge", "ingest", false, false, "writer", "experimental", %w[org namespace upload_id source_uri title description tags metadata source_link source_modified_at expected_revision allow_partial options transcription agent session_id source_class recheck_hidden].freeze, %w[org namespace source_uri].freeze),
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
@@ -658,7 +658,7 @@ module ClickHouse
         "knowledge.add" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "", "audience" => "audience" }.freeze,
         "knowledge.bulk_add" => { "entries[].derived_from" => "sources_linked", "entries[].expected_revision" => "outcomes", "entries[].replaces" => "replaces_linked", "audience" => "audience" }.freeze,
         "knowledge.delete" => { "expected_revision" => "outcome", "audience" => "audience" }.freeze,
-        "knowledge.get" => { "chars" => "", "draft" => "", "draft_id" => "", "fresh" => "", "include_hidden" => "", "include_turns" => "", "items" => "items", "lines" => "", "machine_authored" => "", "reply_unit" => "", "turns_cursor" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
+        "knowledge.get" => { "chars" => "", "draft" => "", "draft_id" => "", "fresh" => "", "include_hidden" => "", "include_turns" => "", "items" => "items", "lines" => "", "links" => "", "machine_authored" => "", "reply_unit" => "", "turns_cursor" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.catalog" => { "cursor" => "", "audience" => "audience" }.freeze,
         "knowledge.citations.check" => { "include_turns" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.grep" => { "include_hidden" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -1037,6 +1037,7 @@ module ClickHouse
       # The reads whose agent defaults to every agent's rows: Client#call sends "*"
       # there, not the bound agent, unless the input names one.
       EVERY_AGENT_OPS = [
+        "consolidations.list",
         "conversation.threads",
         "decision.precedents",
         "memory.ask",
@@ -1708,7 +1709,7 @@ module ClickHouse
       # The `consolidations.*` operations.
       class ConsolidationsOps < OpGroup
         # `consolidations.list` (viewer, read-only, experimental).
-        # Namespace-scoped consolidation-run history. agent + user_id are
+        # A namespace's consolidation runs, newest first.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)

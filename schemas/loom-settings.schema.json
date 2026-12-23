@@ -4380,12 +4380,26 @@
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
         },
+        "knowledge_links_hub_degree": {
+          "default": 200,
+          "maximum": 100000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "The links one read page takes per address key of an item, past the links a read wants, 10 to 100,000: a larger page reads a busy item in fewer statements."
+        },
         "knowledge_links_per_item_max": {
           "default": 2000,
           "maximum": 20000,
           "minimum": 100,
           "type": "integer",
           "description": "The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored."
+        },
+        "knowledge_links_traverse_max_nodes": {
+          "default": 2500,
+          "maximum": 20000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "The most nodes one links read answers, the item read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
@@ -5366,7 +5380,7 @@
         "llm_model": {
           "default": "",
           "type": "string",
-          "description": "The deployment's LLM: memory extraction, rerank and every job whose own model setting (the other *_model settings) is left \"\". Empty takes the resolved provider's default model (gpt-6-luna / claude-sonnet-5-5 / qwen3:4b-instruct-2507-q4_K_M / fake-echo-1)."
+          "description": "The deployment's LLM: memory extraction, rerank and every job whose own model setting (the other *_model settings) is left \"\". Empty takes the resolved provider's default model (gpt-6-luna / claude-sonnet-5-5 / qwen3:4b-instruct-2507-q4_K_M / fake-echo-1); it stays \"\" under LOOM_LLM_PROVIDER=none, which refuses to load with one set."
         },
         "llm_openai_reasoning_effort": {
           "default": "",
@@ -5381,7 +5395,7 @@
         "llm_provider": {
           "default": "",
           "type": "string",
-          "description": "\"openai\" | \"anthropic\" | \"bedrock\" | \"vertex\" | \"local\" | \"fake\"; \"\" = infer from LOOM_LLM_MODEL's name or provider prefix, then from the API keys present, then fake. An explicit value wins. Bedrock and Vertex require a model and deployment credentials. Run `make bench-quick` before making anthropic a default."
+          "description": "\"openai\" | \"anthropic\" | \"bedrock\" | \"vertex\" | \"local\" | \"fake\" | \"none\"; \"\" = infer from LOOM_LLM_MODEL's name or provider prefix, then from the API keys present, then fake. An explicit value wins. Bedrock and Vertex require a model and deployment credentials. \"none\" runs no server-side LLM: LLM workers wait, memory.ask answers retrieval_only, and ops that only call an LLM refuse 409 LLM_DISABLED. Run `make bench-quick` before making anthropic a default."
         },
         "llm_request_timeout_s": {
           "default": 300.0,
@@ -6260,7 +6274,7 @@
         "memory_conflict_resolver_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "The conflict resolver: a leader-only worker that judges each write marked for it (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or flagged `conflicted`) against its nearest peers in one LLM call, then retires, flags or clears. Unset, it is resolved at load: off when the LLM provider or conflict_resolver_model's provider is `fake`, else on (without the key, writes are marked and judged once it is set); true / false force it. ~$0.005 per judged write on gpt-6.1-sol."
+          "description": "The conflict resolver: a leader-only worker that judges each write marked for it (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or flagged `conflicted`) against its nearest peers in one LLM call, then retires, flags or clears. Unset, it is resolved at load: off when the LLM provider or conflict_resolver_model's provider is `fake` or `none`, else on (without the key, writes are marked and judged once it is set), and over LOOM_LLM_PROVIDER=none again once a Models & keys configuration is in force. true / false force it, and true under LOOM_LLM_PROVIDER=none refuses to load. ~$0.005 per judged write on gpt-6.1-sol."
         },
         "memory_conflict_resolver_flag_confidence": {
           "default": 0.95,
@@ -8552,7 +8566,7 @@
         "require_real_providers": {
           "default": false,
           "type": "boolean",
-          "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only)."
+          "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only). LOOM_LLM_PROVIDER=none is no fake and lists nothing."
         },
         "rerank_endpoint_options_json": {
           "default": "{}",
@@ -8587,7 +8601,7 @@
         "retention_chunks_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
+          "description": "Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
         },
         "retention_conversations_days": {
           "default": 0,

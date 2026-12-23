@@ -17,6 +17,7 @@ RebuildAction = Literal[
     "preserve_history",
     "derive_index",
     "refresh_catalog",
+    "derive_copy",
 ]
 
 
@@ -31,6 +32,10 @@ class EmbeddingSurface:
 # Two vectors in one row (memory text and key) are deliberately separate entries.
 EMBEDDING_SURFACES = (
     EmbeddingSurface("categories", "embedding", "reembed"),
+    # The narrow coded copy of `chunks` vectors. Its twin is created at the new width and
+    # published empty: no path fills it with the new model's vectors, and the copy holds
+    # only the rows of chunks written after publication.
+    EmbeddingSurface("chunk_ivf", "embedding", "derive_copy"),
     # The index table for document vectors: copies of `chunks` vectors under a vector
     # index of one width. It gets no twin and no re-embedding: publication empties it
     # and declares its index for the new width.
@@ -63,6 +68,16 @@ EMBEDDING_SURFACES = (
 # Actions whose table gets no rebuild twin: it is not snapshotted, prepared or renamed.
 NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset(
     {"preserve_history", "derive_index", "refresh_catalog"}
+)
+
+# Actions whose twin is published empty: no live row is carried over, so the snapshot
+# copies none either.
+EMPTY_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"invalidate_cache", "derive_copy"})
+
+EMPTY_TWIN_TABLES = tuple(
+    dict.fromkeys(
+        surface.table for surface in EMBEDDING_SURFACES if surface.action in EMPTY_TWIN_ACTIONS
+    )
 )
 
 REBUILD_TABLES = tuple(

@@ -890,6 +890,24 @@ def opt_out_id(org: str, bot: str, person: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
+async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> None:
+    """Revoke every group-consent token of `bot` issued for `person`, the canonical subject
+    an exchange names: each names `opt_out_id` among its parents. The revocation outlives
+    every token issued before it, past the longest lifetime and the leeway at the setting's
+    cap, which a replica whose leeway was raised during a roll verifies within, so they end
+    on every replica within the revocation list's refresh; one issued while it holds
+    answers 401 `revoked` on each request too. ConsentUnavailable when it cannot be
+    written."""
+    from server.auth.oauth import setting_cap
+
+    lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
+    until = datetime.now(UTC) + timedelta(seconds=lifetime)
+    with unavailable("revoke the bot's tokens"):
+        await revocation.revoke(
+            opt_out_id(org, bot, person), expires_at=until, reason=reason, revoked_by=person
+        )
+
+
 async def admin_live(org: str, bot: str, group: str) -> list[Consent]:
     """The live group consents of `bot` for `group`, newest first: one, or more when two
     sets raced past their claim. ConsentUnavailable when they cannot be read."""
@@ -1136,13 +1154,9 @@ async def opt_out(org: str, bot: str, person: str, *, admin_consent_id: str) -> 
     async with consent_change(org, bot, person):
         if await by_id(org, oid, kinds=(OPT_OUT,)) is not None:
             return False
-        now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
         # Past the end of every token issued before it, which the row refuses after it.
-        until = now + timedelta(seconds=TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
-        with unavailable("revoke the bot's tokens"):
-            await revocation.revoke(
-                oid, expires_at=until, reason="delegation_opted_out", revoked_by=person
-            )
+        await _end_group_tokens(org, bot, person, reason="delegation_opted_out")
+        now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
         row = Consent(
             org=org,
             bot=bot,
@@ -1543,9 +1557,12 @@ async def approve(
     landed, a cancellation's included, and the redirect to the bot with a code and its
     state. A renewal link is LinkInvalid here: it approves a renewal (`approve_renewal`).
 
-    Nothing is spent while no code can be signed. Past the spend, failures are answered
-    as `_approval` says, and a code that cannot be signed is BotNotTold, not retryable
-    either, since the link is spent."""
+    A consent that binds audiences first revokes the person's group-consent tokens for the
+    bot (`_end_group_tokens`): no group consent reads for them past it
+    (`exchange_for_member`), and a token issued before would read wider than they consent
+    to. Nothing is spent while no code can be signed or those tokens are not revoked. Past
+    the spend, failures are answered as `_approval` says, and a code that cannot be signed
+    is BotNotTold, not retryable either, since the link is spent."""
     if state.renew_of:
         raise LinkInvalid("a renewal link renews a consent; it approves no new one")
     now = datetime.now(UTC)
@@ -1570,6 +1587,10 @@ async def approve(
                     f"bot {state.bot!r} holds none of the namespaces you were shown any more"
                 )
             keyring.signing_key()  # unread, stale or keyless: refused before any spend
+            if state.audiences:
+                with unavailable("read who the person is"):
+                    member = await aliases.canonical_subject(org, person)
+                await _end_group_tokens(org, state.bot, member, reason="delegation_bound")
             await _spend_link(state)
             seen.spent = True
             await record(
@@ -1784,9 +1805,9 @@ def _link_url(
     audiences: Sequence[str],
 ) -> str:
     """The page at `origin` of a consent link for the person `hint` names and bot `m`,
-    signed for the exchange's refusal with the bot's `params` and the `audiences` the
-    lapsed consent bound; '' when the link fits without those audiences but not with them,
-    since the bot's own `delegation.consent_link` names its own hint and may ask for fewer.
+    signed for the exchange's refusal with the bot's `params` and the `audiences` it asks
+    for; '' when the link fits without those audiences but not with them, since the bot's
+    own `delegation.consent_link` names its own hint and may ask for fewer.
     Otherwise `invalid_request` when the bot's fields and the person's address make it
     longer than a sign-in carries, naming the bot's state when it sent one."""
     sign = functools.partial(
@@ -1820,23 +1841,24 @@ def _required(
     params: LinkParams | None,
     now: datetime,
     *,
-    lapsed: Consent | None = None,
+    asks: Sequence[str] = (),
     outcome: str = "refused",
 ) -> machines.Refused:
-    """The refusal of an exchange whose consent is not live, or whose refresh grant passed
-    its own expiry: the person `hint` names must approve (again), through `consent_link`
-    when the bot sent what a consent link needs and the server names an address of its own
-    for it to open (`page_origin`), which asks for the audiences the `lapsed` consent
-    bound, so a new approval binds as the last one did. Without it the bot asks
+    """The refusal of an exchange the person `hint` names must approve (again) for: their
+    consent is not live or binds audiences a group consent's token would read past, or the
+    refresh grant passed its own expiry. It carries `consent_link` when the bot sent what a
+    consent link needs and the server names an address of its own for it to open
+    (`page_origin`), asking for `asks`: the audiences of the person's own consent, the
+    lapsed one's at a refresh grant's exchange and the live one's at a person assertion's,
+    so a new approval binds as that one does. Without it the bot asks
     `delegation.consent_link` for a link, told so when those audiences made the link too
     long. Counted under `outcome`; '' for a refusal counted already."""
     extra = {"reason": DELEGATION_REQUIRED}
     origin = page_origin(m["org"])
-    audiences = lapsed.audiences if lapsed is not None else ()
     ask = "ask delegation.consent_link for a link and show it to them alone"
     if params is None or not origin:
         description = f"the person's consent for this bot is not live: {ask}"
-    elif url := _link_url(m, hint, params, origin=origin, now=now, audiences=audiences):
+    elif url := _link_url(m, hint, params, origin=origin, now=now, audiences=asks):
         extra["consent_link"] = url
         description = (
             "the person's consent for this bot is not live: show them consent_link, to them alone"
@@ -1919,7 +1941,8 @@ async def exchange(
             or consent.expires_at <= now
             or grant.expires_at <= now.timestamp()
         ):
-            raise _required(m, grant.person, params, now, lapsed=consent)
+            asks = consent.audiences if consent is not None else ()
+            raise _required(m, grant.person, params, now, asks=asks)
         bound = await _binding(consent, audience)
         answer = await _mint(
             m, consent, await _checked_roles(m, consent, since), since, jkt, bound=bound
@@ -1997,7 +2020,7 @@ async def exchange_for_member(
             raise required("person_unknown")
         if (own := await binding_consent(org, bot, spellings)) is not None:
             raise _required(
-                m, proof.email, params, now, lapsed=own, outcome="audience_not_permitted"
+                m, proof.email, params, now, asks=own.audiences, outcome="audience_not_permitted"
             )
         coverage = (await covering(org, person, spellings, bot=bot)).get(bot)
         if coverage is None:

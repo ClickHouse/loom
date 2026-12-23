@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.core import grant_cache, pg
+from server.core.principals import PUBLIC
 from tests.unit._registry_seams import Seams, install
 
 # The grant map's own read, not the suite's empty one.
@@ -54,7 +55,7 @@ async def test_a_persons_miss_is_one_postgres_statement(
     (sql,) = seams.pg
     for table in ("loom.namespaces", "loom.sso_links", "loom.namespace_grants"):
         assert table in sql, table
-    assert sent == [(ORG, "alice@example.com", True)]
+    assert sent == [(ORG, "alice@example.com", True, PUBLIC)]
     assert seams.ch == []
 
 

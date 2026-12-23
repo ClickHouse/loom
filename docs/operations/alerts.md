@@ -322,7 +322,9 @@ limit needs a higher limit for the container.
 A supervised worker failed three passes in a row; the supervisor logs
 `<worker>: DEGRADED`. A streak counts passes, so an hourly worker fires on its third failed
 pass. A process that loses the workers lease exports a streak of 0 from then on, so the
-new holder's passes decide.
+new holder's passes decide, and a worker held for an LLM under `LOOM_LLM_PROVIDER=none`
+exports 0 from the moment `none` takes effect, whatever wait it is in: it starts no pass,
+and a pass already running exports 0 if it ends while `none` still holds.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
@@ -333,8 +335,15 @@ including the grants to check when a remote replica answers code 497.
 
 ## LoomWorkerFailingOften
 
-A worker failed at least 5 passes in 30 minutes, over half of its passes, without three
-in a row: a frequent worker failing on and off, whose streak keeps resetting.
+A worker failed at least 5 passes in 30 minutes, over half of its passes, while its
+failure streak reads under 3: a frequent worker failing on and off, whose streak keeps
+resetting.
+
+A worker held for an LLM under `LOOM_LLM_PROVIDER=none` runs no further pass, but its
+failures stay in the 30-minute window, including that of a pass running when `none` took
+effect. The alert fires while they meet its condition and clears at most 30 minutes after
+the last of them. A held worker's streak reads 0, so when failures that meet the condition
+end in 3 or more in a row, this alert fires in place of `LoomWorkerFailing`.
 
 First step: the worker's passes in `/v1/admin/workers.status` and its log lines, which
 name the errors; an intermittent failure is often a timeout against ClickHouse or
@@ -350,7 +359,10 @@ interval. A pass with a failed leg is no success, so a worker that keeps finishi
 failed leg fires here even while its passes end. The age starts at the worker's last
 successful pass in the deployment when the process starts it, or at the process start when
 none is recorded, and a process that stops running the worker (a lost lease) stops
-exporting it, so the new holder's passes decide.
+exporting it, so the new holder's passes decide. A worker held for an LLM under
+`LOOM_LLM_PROVIDER=none` exports no age from the moment `none` takes effect, since it runs
+no pass and `workers.status` reads it off; its age starts again at its first look once an
+LLM is in force.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker

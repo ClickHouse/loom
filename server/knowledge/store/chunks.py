@@ -632,15 +632,55 @@ async def revision_chunks(
 
 
 # A re-flagged copy's hidden-text columns, read from the flag arrays by `chunk_idx`; a
-# chunk the arrays do not name is written hidden (fail closed).
+# chunk the arrays do not name is written hidden (fail closed). The copy of its vector
+# (`vector_copy`) takes the same flag.
+FLAGGED_HIDDEN = (
+    "if(indexOf({f_idx:Array(UInt32)}, chunk_idx) = 0, toUInt8(1),"
+    " {f_hidden:Array(UInt8)}[indexOf({f_idx:Array(UInt32)}, chunk_idx)])"
+)
 _FLAGGED_SQL = (
     ", if(indexOf({f_idx:Array(UInt32)}, chunk_idx) = 0, '',"
     " {f_reason:Array(String)}[indexOf({f_idx:Array(UInt32)}, chunk_idx)]) AS hidden_reason,"
     " if(indexOf({f_idx:Array(UInt32)}, chunk_idx) = 0, '',"
     " {f_passage:Array(String)}[indexOf({f_idx:Array(UInt32)}, chunk_idx)]) AS hidden_passage,"
-    " if(indexOf({f_idx:Array(UInt32)}, chunk_idx) = 0, toUInt8(1),"
-    " {f_hidden:Array(UInt8)}[indexOf({f_idx:Array(UInt32)}, chunk_idx)]) AS hidden"
+    f" {FLAGGED_HIDDEN} AS hidden"
 )
+# The chunk rows of a source `copy_revision` copies, beside its `source_uri` condition;
+# the copy of their vectors (`vector_copy`) picks the same rows.
+REVISION_PICK = f"namespace = {{ns:String}} AND {SERVED_SQL}"
+
+
+def revision_params(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    revision: int,
+    upto_version: int,
+    to_namespace: str,
+    to_version: int,
+    stamp: tuple[int, int, int],
+    flags: ChunkFlags | None,
+) -> dict[str, Any]:
+    """The parameters `copy_revision` and the copy of its vectors
+    (`vector_copy.copy_revision_rows`) both bind: those of `REVISION_PICK` and its
+    `source_uri`, the target `to_namespace` and `to_version`, the target's retention
+    `stamp` and, for a re-flag, the flags `FLAGGED_HIDDEN` reads."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uri": source_uri,
+        "rev": revision,
+        "v": upto_version,
+        "to_ns": to_namespace,
+        "to_v": to_version,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
+    }
+    if flags is not None:
+        params |= {"f_idx": list(flags.idx), "f_hidden": list(flags.hidden)}
+    return params
 
 
 async def copy_revision(
@@ -663,27 +703,19 @@ async def copy_revision(
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
     chunks re-flagged in place with `flags`. Whether every one landed."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "uri": source_uri,
-        "rev": revision,
-        "v": upto_version,
-        "to_ns": to_namespace,
-        "to_v": to_version,
-        "to_rev": to_revision,
-        "rd": stamp[0],
-        "ord": stamp[1],
-        "wd": stamp[2],
-    }
+    params = revision_params(
+        org,
+        namespace,
+        source_uri,
+        revision=revision,
+        upto_version=upto_version,
+        to_namespace=to_namespace,
+        to_version=to_version,
+        stamp=stamp,
+        flags=flags,
+    ) | {"to_rev": to_revision}
     if flags is not None:
-        params |= {
-            "f_idx": list(flags.idx),
-            "f_reason": list(flags.reason),
-            "f_passage": list(flags.passage),
-            "f_hidden": list(flags.hidden),
-        }
-    picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
+        params |= {"f_reason": list(flags.reason), "f_passage": list(flags.passage)}
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
@@ -697,7 +729,7 @@ async def copy_revision(
         " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days"
         f"{_FLAGGED_SQL if flags is not None else ''})"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
-        f" AND source_uri = {{uri:String}} AND {picked})",
+        f" AND source_uri = {{uri:String}} AND {REVISION_PICK})",
         params=params,
         settings=mirrored_insert_settings(),
     )
@@ -707,7 +739,7 @@ async def copy_revision(
         " countIf(namespace = {to_ns:String} AND doc_version = {to_v:UInt64}) AS there"
         " FROM loom.chunks"
         " WHERE org = {org:String} AND namespace IN ({ns:String}, {to_ns:String})"
-        f" AND source_uri = {{uri:String}} AND (({picked})"
+        f" AND source_uri = {{uri:String}} AND (({REVISION_PICK})"
         " OR (namespace = {to_ns:String} AND doc_version = {to_v:UInt64}))",
         params=params,
     )
@@ -751,6 +783,21 @@ def moves_params(moves: Sequence[RevisionMove]) -> dict[str, Any]:
     }
 
 
+def moves_revision_params(
+    org: str, namespace: str, moves: Sequence[RevisionMove], stamp: tuple[int, int, int]
+) -> dict[str, Any]:
+    """The parameters `copy_revisions` and the copy of its vectors
+    (`vector_copy.copy_revisions_rows`) both bind for one list of `moves`: those of
+    `MOVED_SQL`, the namespace and its retention `stamp`."""
+    return moves_params(moves) | {
+        "org": org,
+        "ns": namespace,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
+    }
+
+
 def moves_parts(moves: Sequence[RevisionMove]) -> Iterator[list[RevisionMove]]:
     """`moves` in lists whose every parameter one statement binds fits a field."""
     return ch_params.chunks_multi(
@@ -781,13 +828,8 @@ async def copy_revisions(
     ch = ch or _default_client()
     landed = True
     for part in moves_parts(moves):
-        params = moves_params(part) | {
-            "org": org,
-            "ns": namespace,
-            "tags": [m.tags for m in part],
-            "rd": stamp[0],
-            "ord": stamp[1],
-            "wd": stamp[2],
+        params = moves_revision_params(org, namespace, part, stamp) | {
+            "tags": [m.tags for m in part]
         }
         # Picked in an inner query, as `copy_revision` picks one document's: an outer
         # WHERE would read the replaced columns.
@@ -932,6 +974,15 @@ async def live_inputs(
     return {str(r["source_uri"]): [str(d) for d in r["inputs"]] for r in rows}
 
 
+# The rows of the (source, version) pairs `{rows}` binds, in one namespace, of any model,
+# in each table a version's chunk rows leave: `loom.chunks`, then the coded copy of their
+# vectors. The retired-version purge names the model too (`retired_purge._OF_VERSIONS`).
+_OF_DOC_VERSIONS = (
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND (source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))}"
+)
+
+
 async def delete_versions(
     org: str,
     namespace: str,
@@ -941,15 +992,19 @@ async def delete_versions(
 ) -> None:
     """Delete the chunk rows of these (source, version) pairs: a write's own chunks of a
     document an erasure removed since it was read, so its text and author do not outlive
-    the erasure as retired rows. Their postings follow them (`chunk_terms.delete_versions`)."""
+    the erasure as retired rows. The copies of their vectors (`loom.chunk_ivf`) and their
+    postings (`chunk_terms.delete_versions`) follow them."""
     if not versions:
         return
     ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "rows": [(u, int(v)) for u, v in versions]}
     await ch.execute(
-        "DELETE FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))} "
-        "SETTINGS lightweight_deletes_sync = 2",
-        params={"org": org, "ns": namespace, "rows": [(u, int(v)) for u, v in versions]},
+        f"DELETE FROM loom.chunks {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
+        params=params,
+    )
+    await ch.execute(
+        f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
+        params=params,
     )
     await chunk_terms.delete_versions(org, namespace, versions, ch=ch)
 

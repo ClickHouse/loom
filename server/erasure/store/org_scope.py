@@ -101,7 +101,10 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
     "loom.entity_hash_key": ("deployment", "the key entity records' match keys are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
-    "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
+    "loom.audit_checkpoints": (
+        "deployment",
+        "hash-chain checkpoints over the audit log and the read receipts.",
+    ),
     "loom.audit_removal_markers": (
         "deployment",
         "the audit chain's removal markers: stream, record time and hash, reason, removal id.",

@@ -32,6 +32,7 @@ public sealed class LoomClient : IDisposable
     // "*" there unless the call names an agent.
     private static readonly HashSet<string> EveryAgentOps = new(StringComparer.Ordinal)
     {
+        "consolidations.list",
         "conversation.threads",
         "decision.precedents",
         "memory.ask",
