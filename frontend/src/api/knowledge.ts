@@ -646,6 +646,8 @@ export interface LinksRequest {
   authority?: "strong" | "all";
   /** Hops to walk; unset: 1. */
   depth?: number;
+  /** Also the links the namespace's derived rules compute at read; sent only when true. */
+  derived?: boolean;
 }
 
 /** A linked item, listed once however many links reach it. */
@@ -689,14 +691,41 @@ export interface LinkEdge {
   attributes: Record<string, string>;
   validity: { from?: string; to?: string };
   hop: number;
+  /** True on a link a derived rule computed at read (`DerivedEdge`); absent otherwise. */
+  derived?: boolean;
+}
+
+/** A link a derived rule of the namespace computed at read, never stored: from the
+ *  document read to an item the rule's path reached, under the rule's name. */
+export interface DerivedEdge extends LinkEdge {
+  derived: true;
+  /** The addresses of the items the path passed through between the two ends, in order. */
+  via: string[];
+  /** The rule's facet field and the linked item's values of it; absent when the rule
+   *  projects none. */
+  projected?: Record<string, string[]>;
+}
+
+/** Why a derived rule answered fewer links than it could. */
+export interface DerivedWarning {
+  rule: string;
+  /** `relation_retired`, a bound that stopped the walk (`nodes`, `seeds`, `hub`),
+   *  `rules_capped`, `rule_unreadable` or `rule_too_long`; a later server may add others. */
+  reason: string;
+  /** With `relation_retired`, the retired relation; "" otherwise. */
+  relation: string;
 }
 
 export interface LinkGraph {
   nodes: LinkNode[];
+  /** The stored links, and with `links.derived` the derived ones. */
   edges: LinkEdge[];
   truncated: boolean;
   /** `nodes`: past the server's node cap; `reply_budget`: past the reply's size. */
   cut?: { reason: "nodes" | "reply_budget"; next: NextCall };
+  /** Only in an answer to `links.derived`, [] when no rule answered fewer links: an
+   *  answer without it is from a server that did not compute derived links. */
+  derived_warnings?: DerivedWarning[];
 }
 
 /** A request option the server served otherwise than sent, and the setting that bounded it. */

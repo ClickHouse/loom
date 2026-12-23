@@ -388,6 +388,22 @@ export const DOCS_TEXT = {
   "ui.item_links.empty_all": "No links.",
   "ui.item_links.missing": "This document is not available.",
   "ui.item_links.retry": "Retry",
+  // Include derived: the links the namespace's derived rules compute at read, listed apart.
+  "ui.item_links.derived.label": "Include derived",
+  "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
+  "ui.item_links.derived.heading": "Derived",
+  "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.via": "via",
+  "ui.item_links.derived.field": "derived links",
+  "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",
+  "ui.item_links.derived.nodes": "{rule} stopped at the node limit.",
+  "ui.item_links.derived.seeds": "{rule} stopped where one step reached too many items.",
+  "ui.item_links.derived.hub": "{rule} did not walk through an item with too many links.",
+  "ui.item_links.derived.rules_capped": "{rule} was not walked: this read reached its limit on rules.",
+  "ui.item_links.derived.rule_unreadable": "{rule} is stored in a form this server cannot read.",
+  "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
+  // A reason this build has no words for, shown by its code after the line.
+  "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
   // Library › Checks: the document check of the namespace shown.
   "ui.checks.button": "Checks",
   "ui.checks.title": "Document checks",

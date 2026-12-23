@@ -21,7 +21,9 @@ import { errorLine, refusalLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import {
   DEFAULT_CONTROLS,
+  type DerivedState,
   depthClampLine,
+  derivedState,
   edgeWords,
   graphCutLine,
   hopGroups,
@@ -32,14 +34,17 @@ import {
   mergePage,
   nodeCutLine,
   nodeStateWord,
+  opensInLibrary,
   relationsSeen,
   rowKey,
+  storedLinks,
 } from "../../lib/itemLinks";
 import { notSupportedLine } from "../../lib/notApplied";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { ChoiceGroup, Loading } from "../ui";
 import { BusyButton } from "../ui/BusyButton";
+import { DerivedLinks } from "./DerivedLinks";
 import { FoldedPanel } from "./FoldedPanel";
 
 export interface LinksPanelProps {
@@ -50,9 +55,9 @@ export interface LinksPanelProps {
 }
 
 /** The document's links, read on first open: strong links one hop away until the reader
- *  asks for two hops, a direction, some relations or the leads too. Every role that
- *  reads the document reads its links; the server leaves out each link the reader cannot
- *  read, uncounted. */
+ *  asks for two hops, a direction, some relations, the leads too or the derived links,
+ *  which list apart. Every role that reads the document reads its links; the server leaves
+ *  out each link the reader cannot read, uncounted. */
 export function LinksPanel(props: LinksPanelProps) {
   return (
     <FoldedPanel name="item_links" label={docsText("ui.item_links.heading")}>
@@ -61,16 +66,21 @@ export function LinksPanel(props: LinksPanelProps) {
   );
 }
 
-/** A links answer as the section shows it: its graph and what the server applied otherwise
- *  than asked, a document missing or out of reach, or a server a release behind, which
- *  ignores `links`: a read it cannot serve, never an empty one. */
-type Served = { graph: LinkGraph; applied: AppliedOption[] };
+/** A links answer as the section shows it: its stored links, what the server applied
+ *  otherwise than asked and, for a read that asked for them, its derived links; a document
+ *  missing or out of reach; or a server a release behind, which ignores `links`: a read it
+ *  cannot serve, never an empty one. */
+type Served = { graph: LinkGraph; applied: AppliedOption[]; derived?: DerivedState };
 type Shown = Served | "missing" | "unsupported";
 type Read = Shown | { error: unknown } | undefined;
 
-function shown(a: DocumentLinks): Shown {
+/** `a` as shown; `derived`: the read sent `links.derived`. A page a cut's `next` serves
+ *  carries no derived link, so the first read's stay. */
+function shown(a: DocumentLinks, derived = false): Shown {
   if (!a.found) return "missing";
-  return a.graph && !a.ignored.includes("links") ? { graph: a.graph, applied: a.applied } : "unsupported";
+  if (!a.graph || a.ignored.includes("links")) return "unsupported";
+  const derivedLinks = derived ? derivedState(a.graph, a.ignored) : undefined;
+  return { graph: storedLinks(a.graph), applied: a.applied, derived: derivedLinks };
 }
 
 const isServed = (r: Read): r is Served => typeof r === "object" && "graph" in r;
@@ -142,7 +152,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
       setRead(undefined);
       setPaging(IDLE);
       try {
-        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal));
+        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal), controls.derived);
         if (!live()) return;
         setRead(answer);
         served.current = controls.relations;
@@ -202,15 +212,20 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
     );
   else
     body = (
-      <LinkList
-        graph={read.graph}
-        applied={read.applied}
-        leads={controls.leads}
-        pageNs={place.namespace}
-        onOpen={onOpen}
-        busy={paging.busy}
-        onMore={showMore}
-      />
+      <>
+        <LinkList
+          graph={read.graph}
+          applied={read.applied}
+          leads={controls.leads}
+          pageNs={place.namespace}
+          onOpen={onOpen}
+          busy={paging.busy}
+          onMore={showMore}
+        />
+        {read.derived && (
+          <DerivedLinks state={read.derived} nodes={read.graph.nodes} pageNs={place.namespace} onOpen={onOpen} />
+        )}
+      </>
     );
   return (
     <div className="space-y-3 text-xs">
@@ -244,6 +259,7 @@ function Controls({
   onChange: (c: LinksControls) => void;
 }) {
   const relationsId = useId();
+  const derivedHintId = useId();
   const set = (patch: Partial<LinksControls>) => onChange({ ...controls, ...patch });
   const offered = [...new Set([...seen, ...controls.relations])].sort((a, b) => a.localeCompare(b));
   return (
@@ -268,6 +284,17 @@ function Controls({
         checked={controls.leads}
         onCheckedChange={(on) => set({ leads: on === true })}
       />
+      <div className="max-w-xs">
+        <Checkbox
+          label={docsText("ui.item_links.derived.label")}
+          checked={controls.derived}
+          onCheckedChange={(on) => set({ derived: on === true })}
+          aria-describedby={derivedHintId}
+        />
+        <p id={derivedHintId} className="m-0 mt-0.5 ml-6 text-xs text-text-muted">
+          {docsText("ui.item_links.derived.hint")}
+        </p>
+      </div>
       {offered.length > 0 && (
         <fieldset aria-labelledby={relationsId} className="m-0 min-w-0 border-0 p-0">
           <legend id={relationsId} className="mb-1 p-0 text-xs font-medium text-text">
@@ -435,13 +462,11 @@ const LinkItem = memo(function LinkItem({
 }) {
   const { edge, node, name, first } = row;
   const nameId = useId();
-  // An entity has no namespace to open it in, and a deleted item is not in the Library.
-  const openable = !!node.namespace && (node.state === "live" || node.state === "revised");
   const state = nodeStateWord(node);
   return (
     <li data-link={rowKey(row)} tabIndex={-1} className="space-y-1 py-1">
       <div className="flex flex-wrap items-center gap-2">
-        {onOpen && openable ? (
+        {onOpen && opensInLibrary(node) ? (
           <Link
             id={nameId}
             component="button"

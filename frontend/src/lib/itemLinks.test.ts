@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { LinkEdge, LinkGraph, LinkNode, NextCall } from "../api/knowledge";
+import type { DerivedEdge, LinkEdge, LinkGraph, LinkNode, NextCall } from "../api/knowledge";
 import depth2 from "../components/docs/linksDepth2.fixture.json";
+import requests from "../components/docs/linksRequests.fixture.json";
 import {
   DEFAULT_CONTROLS,
+  derivedState,
+  derivedWarningWords,
   depthClampLine,
   edgeWords,
   graphCutLine,
@@ -13,6 +16,7 @@ import {
   nodeCutLine,
   nodeStateWord,
   relationsSeen,
+  storedLinks,
 } from "./itemLinks";
 
 const DOC = "issues/1.md";
@@ -63,6 +67,51 @@ describe("linksBody", () => {
     expect(linksBody({ ...DEFAULT_CONTROLS, depth: 2 })).toEqual({ depth: 2 });
     expect(linksBody({ ...DEFAULT_CONTROLS, direction: "out" })).toEqual({ direction: "out" });
     expect(linksBody({ ...DEFAULT_CONTROLS, relations: ["fixes"] })).toEqual({ relations: ["fixes"] });
+    expect(linksBody({ ...DEFAULT_CONTROLS, derived: true })).toEqual({ derived: true });
+  });
+
+  it("builds each request body of the fixture the server parity test sends", () => {
+    for (const entry of requests) {
+      const controls = { ...DEFAULT_CONTROLS, ...(entry.controls as Partial<typeof DEFAULT_CONTROLS>) };
+      expect({ links: linksBody(controls) }, entry.name).toEqual(entry.body);
+    }
+  });
+});
+
+describe("derived links", () => {
+  const derived = (to: string, via: string[] = []): DerivedEdge => ({
+    ...edge(DOC, to, { relation: "fix_lines", basis: "inferred", asserters: [], hop: via.length + 1 }),
+    derived: true,
+    via,
+    projected: { target_branch: ["main"] },
+  });
+  const both = graph(
+    [node("a.md"), node("b.md"), node("c.md", { hop: 2 })],
+    [edge(DOC, "a.md"), derived("b.md"), derived("c.md", ["b.md"])],
+    { derived_warnings: [] },
+  );
+
+  it("keeps the stored links in the graph the hops list, and the derived ones apart in the answer's order", () => {
+    expect(storedLinks(both).edges.map((e) => e.to)).toEqual(["a.md"]);
+    expect(storedLinks(both).nodes).toEqual(both.nodes);
+    expect(derivedState(both, [])).toEqual({ kind: "read", edges: both.edges.slice(1), warnings: [] });
+  });
+
+  it("reads an answer that names `links.derived` as ignored, or that has no warnings list, as not applied", () => {
+    expect(derivedState(both, ["links.derived"])).toEqual({ kind: "not_applied" });
+    const { derived_warnings: _, ...older } = both;
+    expect(derivedState(older, [])).toEqual({ kind: "not_applied" });
+  });
+
+  it("words each reason it knows and leaves another to its code", () => {
+    expect(derivedWarningWords({ rule: "fix_lines", reason: "relation_retired", relation: "backport" })).toBe(
+      "fix_lines answers nothing: its relation backport was retired.",
+    );
+    expect(derivedWarningWords({ rule: "fix_lines", reason: "nodes", relation: "" })).toBe(
+      "fix_lines stopped at the node limit.",
+    );
+    for (const reason of ["a_later_reason", "constructor"])
+      expect(derivedWarningWords({ rule: "fix_lines", reason, relation: "" })).toBeNull();
   });
 });
 

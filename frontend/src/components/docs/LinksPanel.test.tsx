@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LinkEdge, LinkGraph, LinkNode } from "../../api/knowledge";
+import type { DerivedEdge, LinkEdge, LinkGraph, LinkNode } from "../../api/knowledge";
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -377,9 +377,105 @@ describe("LinksPanel", () => {
         await view.findByText("Cart spec");
         expect(view.getByRole("radio", { name: "2 steps" })).toBeInTheDocument();
         expect(view.getByRole("checkbox", { name: "Show leads" })).toBeInTheDocument();
+        expect(view.getByRole("checkbox", { name: "Include derived" })).toBeInTheDocument();
         expect(rows()).toHaveLength(2);
         localStorage.clear();
       },
     );
+  });
+  describe("Include derived", () => {
+    const derived = (to: string, via: string[], branches: string[]): DerivedEdge => ({
+      ...edge(to, "fix_lines", { basis: "inferred", asserters: [], hop: via.length + 1 }),
+      derived: true,
+      via,
+      projected: { target_branch: branches },
+    });
+    const FIX = derived("changes/7.md", [], ["main"]);
+    const BACKPORT = derived("changes/8.md", ["changes/7.md"], ["release-2.3"]);
+    // Two stored links and two derived ones, which a read asking for them adds.
+    const WITH_DERIVED: LinkGraph = {
+      ...STRONG,
+      nodes: [...STRONG.nodes, node("changes/8.md", "Batch price lookups for release 2.3", { hop: 2 })],
+      edges: [...STRONG.edges, FIX, BACKPORT],
+      derived_warnings: [],
+    };
+    const byDerived = (body: Body) => answer(body.links?.derived === true ? WITH_DERIVED : STRONG);
+    const includeDerived = () => userEvent.click(screen.getByRole("checkbox", { name: "Include derived" }));
+    const derivedRegion = () => screen.findByRole("region", { name: "Derived" });
+
+    it("is off by default and sends no `derived`; turned on, it reads again with `derived: true` and the other options unchanged", async () => {
+      const fetchMock = stubGet(byDerived);
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      expect(screen.getByRole("checkbox", { name: "Include derived" })).not.toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Include derived" })).toHaveAccessibleDescription(
+        "Links computed at read from this namespace's rules. Nothing is stored.",
+      );
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({});
+      expect(screen.queryByRole("region", { name: "Derived" })).toBeNull();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+      await includeDerived();
+      await derivedRegion();
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({ authority: "all", derived: true });
+      await includeDerived();
+      await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Derived" })).toBeNull());
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({ authority: "all" });
+    });
+
+    it("lists the stored links once, and the derived ones apart, field for field as the fetch answers them", async () => {
+      stubGet(byDerived);
+      const { container } = render(<LinksPanel place={PLACE} sourceUri={URI} onOpen={vi.fn()} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      const region = await derivedRegion();
+      expect(rows(region)).toEqual([
+        "fix_lines→Batch price lookupstarget_branch: main",
+        "fix_lines→Batch price lookups for release 2.3via Batch price lookupstarget_branch: release-2.3",
+      ]);
+      const stored = rows().filter((r) => !rows(region).includes(r));
+      expect(stored).toEqual(["Batch price lookupsfixed_by · incoming", "Cart specreferences · outgoing"]);
+      // The relations offered are those of the stored links: a rule's name is not one.
+      expect(screen.queryByRole("checkbox", { name: "fix_lines" })).toBeNull();
+      expect(await axeViolations(container)).toEqual([]);
+    });
+
+    it("words a rule's warning beside the derived links", async () => {
+      const warnings = [
+        { rule: "fix_lines", reason: "relation_retired", relation: "backport" },
+        { rule: "fix_scope", reason: "a_later_reason", relation: "" },
+      ];
+      stubGet((body) => answer(body.links?.derived ? { ...STRONG, derived_warnings: warnings } : STRONG));
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      const region = await derivedRegion();
+      expect(
+        within(region).getByText("fix_lines answers nothing: its relation backport was retired."),
+      ).toBeInTheDocument();
+      expect(within(region).getByText("a_later_reason").parentElement).toHaveTextContent(
+        "fix_scope answered fewer links than it could: a_later_reason",
+      );
+      expect(within(region).queryByText("No derived links.")).toBeNull();
+    });
+
+    it.each([
+      ["names `links.derived` as ignored", { ignored_args: ["links.derived"] }],
+      ["has no warnings list", {}],
+    ])("says derived links were not applied when the answer %s, and still lists the stored links", async (_, over) => {
+      stubGet((body) => answer(STRONG, body.links?.derived ? over : {}));
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      const region = await derivedRegion();
+      expect(within(region).getByRole("status")).toHaveTextContent(
+        "Not applied by this server: derived links. Try again after the upgrade.",
+      );
+      expect(region.textContent).not.toMatch(/links\.derived|\{then\}|No derived links\./);
+      expect(rows()).toHaveLength(2);
+    });
   });
 });
