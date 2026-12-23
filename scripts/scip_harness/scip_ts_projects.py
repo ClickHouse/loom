@@ -749,6 +749,13 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
     return names
 
 
+def _prefix(name: str) -> str:
+    """What each root-relative path below the root-relative directory `name` begins with:
+    `name/`, and nothing for the root itself, `.`, which holds every path, though git
+    reports none with a leading `./`."""
+    return "" if name == "." else f"{name}/"
+
+
 def _reference_path(entry: object) -> str | None:
     """The path a `references` entry names, a backslash in it a `/`, as TypeScript reads
     it."""
@@ -2543,7 +2550,7 @@ def _named_moved(
             if stem := path.name[: len(path.name) - len(ext)]:
                 stems |= _reported_names(path.with_name(stem), root, root)
             else:
-                stems |= {f"{n}/" for n in _reported_names(path.parent, root, root)}
+                stems |= {_prefix(n) for n in _reported_names(path.parent, root, root)}
     modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
     return any(module.startswith(stem) for module in modules for stem in stems)
 
@@ -2564,8 +2571,7 @@ def _emitted_moved(
     (where they are unknown, one whose path holds that name), and any module of it for a
     pattern target."""
     for (_name, pkg_dir, data), _keys in entries:
-        top = os.path.relpath(pkg_dir, root)
-        inside = "" if top == "." else f"{top}/"
+        inside = _prefix(os.path.relpath(pkg_dir, root))
         modules = [
             "/" + _SUFFIXED_EXT.sub("", m)
             for m in touched
@@ -3032,7 +3038,7 @@ def _resolution_moved(
     names = {name for path in roots for name in _reported_names(path, root, root)}
     names |= _linked_below(root, roots)
     modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
-    return any(p.startswith(f"{n}/") for p in modules for n in names)
+    return any(p.startswith(_prefix(n)) for p in modules for n in names)
 
 
 def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
@@ -3280,7 +3286,9 @@ def _reads_through(root: Path, relinked: frozenset[str], asked: Iterable[Path]) 
     names_of = _FilesAtBase(root, frozenset(), frozenset())._names
     names = {name for path in asked for name in names_of(path)}
     return any(
-        n == p or n.startswith(f"{p}/") or p.startswith(f"{n}/") for p in relinked for n in names
+        n == p or n.startswith(_prefix(p)) or p.startswith(_prefix(n))
+        for p in relinked
+        for n in names
     )
 
 
@@ -3425,7 +3433,7 @@ class _FilesAtBase:
         # names, a read a listing of a large directory would pay for every entry
         deleted: dict[str, bool] = {}
         for name in self._own(directory):
-            prefix = "" if name == "." else f"{name}/"
+            prefix = _prefix(name)
             for path in self._deleted:
                 if path.startswith(prefix):
                     first, below, _ = path[len(prefix) :].partition("/")

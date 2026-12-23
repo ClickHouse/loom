@@ -5447,6 +5447,47 @@ def test_an_import_by_a_package_s_own_name_counts_for_a_project_that_includes_it
     assert moved == (False, frozenset({"packages/app"}))
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("window", ["added", "relinked"])
+def test_an_import_by_the_root_package_s_own_name_counts_for_a_module_anywhere_below_it(
+    tmp_path: Path, window: str, rewrite: bool
+) -> None:
+    """The checkout's root is `@x/lib`, which exports `./*` as `./*.js`, built under NodeNext
+    and `[".native", ""]`. `app/use.ts` imports `@x/lib/src/api`, which the compiler
+    resolves to `src/api.ts`, and to `src/api.native.ts` where a window adds it, or
+    retargets the directory link `src` from `v1` to `v2`, which holds it (tsc 5.9.3). The
+    pattern's directory is the root, `.`, which no path git reports begins with as a
+    `./` prefix: it holds every path, so the window moves the import of the root's
+    project."""
+    manifest = {"name": "@x/lib", "type": "module", "exports": {"./*": "./*.js"}}
+    _write(tmp_path, "package.json", json.dumps(manifest))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "tsconfig.json", json.dumps(config))
+    _write(tmp_path, "app/use.ts", 'import { f } from "@x/lib/src/api";\nexport { f };\n')
+    if window == "added":
+        _write(tmp_path, "src/api.ts", "export const f = 1;\n")
+    else:
+        for version in ("v1", "v2"):
+            _write(tmp_path, f"{version}/api.ts", "export const f = 1;\n")
+        _write(tmp_path, "v2/api.native.ts", "export const f = 2;\n")
+        (tmp_path / "src").symlink_to("v1")
+    base = _commit(tmp_path, "base")
+    if window == "added":
+        _write(tmp_path, "src/api.native.ts", "export const f = 2;\n")
+        changed = "src/api.native.ts"
+    else:
+        (tmp_path / "src").unlink()
+        (tmp_path / "src").symlink_to("v2")
+        changed = "src"
+    _commit(tmp_path, window)
+    moved = _MOD.sources_moved_for(tmp_path, base, [changed], [], [], paths=rewrite)
+    assert moved == (False, frozenset({""}))
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run("has-config", tmp_path, changed, "--base", base, "--discovered", *paths)
+    assert out.returncode == 0, out.stderr
+
+
 # `app`'s configs, by the file each lies in, and whether tsc 5.9.3 builds `lib`'s
 # `src/use.ts` under them
 _APP_CONFIGS: dict[str, tuple[dict[str, Any], bool]] = {
