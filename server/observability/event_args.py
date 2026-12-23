@@ -37,7 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -1339,20 +1339,24 @@ def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
 
 
 def _list_count(
+    op_name: str,
     fields: tuple[str, ...] | None,
     result: dict[str, Any],
     carried: Mapping[str, tuple[int, int, int]] | None = None,
+    finds: Mapping[tuple[str, str], Callable[[dict[str, Any]], bool]] | None = None,
 ) -> int | None:
-    """The finds of the lists of `result` at `fields`, summed (`_found_rows`), of each list
-    the items `carried` names for it (`_held`); None for no fields, or an answer that holds
-    none of those lists."""
+    """The finds of `op_name`'s lists of `result` at `fields`, summed (`_found_rows` under
+    `finds`, else `HIT_FINDS`), of each list the items `carried` names for it (`_held`);
+    None for no fields, or an answer that holds none of those lists."""
     if not fields:
         return None
     lists = [_held(result, f, carried or {}) for f in fields]
     if not any(found is not None for found in lists):
         return None
     return sum(
-        _found_rows(f, found) for f, found in zip(fields, lists, strict=True) if found is not None
+        _found_rows(op_name, f, found, HIT_FINDS if finds is None else finds)
+        for f, found in zip(fields, lists, strict=True)
+        if found is not None
     )
 
 
@@ -1374,7 +1378,7 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
     assistant's support label uses it; other ops' rows carry none."""
-    hits = _list_count(ASSISTANT_FOUND_FIELD.get(op_name), result)
+    hits = _list_count(op_name, ASSISTANT_FOUND_FIELD.get(op_name), result)
     if hits is None:
         return {}
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
@@ -1386,8 +1390,12 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
     "memory.search": ("results", "taken_up_results"),
     "knowledge.search": ("results", "live.results"),
     "knowledge.get": ("items",),
+    "namespace.worklist": ("items", "entries"),
+    "namespace.taxonomy": ("tags", "entities"),
+    "namespace.summary": (),
     "search.query": (
         "memory.results",
+        "memory.taken_up_results",
         "knowledge.results",
         "conversations.results",
         "profile.results",
@@ -1403,21 +1411,34 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
 _TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
 _APPLIED = "the request options served otherwise than sent"
 _SKIPPED = "the parts of the read that did not run, each with why"
-_COUNTS = "row counts by a property, not rows"
+_COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
 _NAMED = "named by the one document a single read serves, not served"
 _OF_THE_HITS = "of the hits in `results`, not hits"
+# The lists of a memory search's and of a knowledge search's answer beside their hits,
+# which a sectioned search's memory and knowledge sections hold too.
+_MEMORY_SEARCH_NOTES = {
+    "namespaces_searched": "the namespaces the search read",
+    "namespaces_skipped": "the namespaces the search left unread",
+    "degraded": "what the answer fell back on or left out",
+    "identity": _IDENTITY,
+}
+_KNOWLEDGE_SEARCH_NOTES = {
+    "columns": _TABLE_FORM,
+    "rows": _TABLE_FORM,
+    "applied": _APPLIED,
+    "namespaces_skipped": "the namespaces the search left unread",
+    "vector_methods": "the methods that ranked the vector leg",
+    "lexical_methods": "the methods that ranked the lexical leg",
+    "vector_index_skipped": "the namespaces whose vector index the search did not use",
+    "tie_shortlisted_legs": "the legs whose ties the vector read broke",
+}
 
 # The lists of those answers that hold no item `out_served_n` counts, each with why. Every
 # list of a counted op's answer, and of each section a counted list is in, is in
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
-    "memory.search": {
-        "namespaces_searched": "the namespaces the search read",
-        "namespaces_skipped": "the namespaces the search left unread",
-        "degraded": "what the answer fell back on or left out",
-        "identity": _IDENTITY,
-    },
+    "memory.search": _MEMORY_SEARCH_NOTES,
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",
@@ -1443,14 +1464,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "identity": _IDENTITY,
     },
     "knowledge.search": {
-        "columns": _TABLE_FORM,
-        "rows": _TABLE_FORM,
-        "applied": _APPLIED,
-        "namespaces_skipped": "the namespaces the search left unread",
-        "vector_methods": "the methods that ranked the vector leg",
-        "lexical_methods": "the methods that ranked the lexical leg",
-        "vector_index_skipped": "the namespaces whose vector index the search did not use",
-        "tie_shortlisted_legs": "the legs whose ties the vector read broke",
+        **_KNOWLEDGE_SEARCH_NOTES,
         "live.sources": "each live source's outcome, not a hit",
         "live.columns": _TABLE_FORM,
         "live.rows": _TABLE_FORM,
@@ -1483,9 +1497,11 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
     },
     "search.query": {
         "applied": _APPLIED,
+        **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
+        **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
         **{
             f"{section}.{form}": _TABLE_FORM
-            for section in ("memory", "knowledge", "catalog", "live")
+            for section in ("memory", "catalog", "live")
             for form in ("columns", "rows")
         },
         "tracker.signals": "the defect report's signals the query showed, not records",
@@ -1516,16 +1532,12 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "code_skipped": "why the code source drafted less, beside `skipped`",
     },
     "namespace.taxonomy": {
-        "entities": "a ranking of the same rows' entities, beside the tags this read's find is",
         "memory_types": _COUNTS,
         "communities": "the clusters of the entity graph",
     },
-    "namespace.summary": {
-        "top_entities": "the best-linked entities, beside the type counts this read's find is",
-    },
+    "namespace.summary": {"type_counts": _COUNTS, "top_entities": _COUNTS},
     "namespace.worklist": {
-        "items": "the memory rows of the kinds counted, a kind that waits being this read's find",
-        "entries": "the other rows of the kinds counted, a kind that waits being this read's find",
+        "kinds": _COUNTS,
         "not_listed": "the kinds not read, each with why",
         "unknown_kinds": "the kind names the server does not know",
     },
@@ -1542,7 +1554,7 @@ def _served_column(
     `request_work.reply_carried`: a cut reply's, a continued page's, an MCP
     `code.search`'s places). A count only; nothing for an answer that holds no such list,
     or of an op it names none for."""
-    count = _list_count(SERVED_LISTS.get(op_name), result, carried)
+    count = _list_count(op_name, SERVED_LISTS.get(op_name), result, carried, SERVED_FINDS)
     return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
 
@@ -1580,24 +1592,40 @@ def _at(result: dict[str, Any], path: str) -> Any:
     return value
 
 
-def _found_rows(field: str, rows: list[Any]) -> int:
-    """How many of `rows` are a find: in `code.symbol`'s presence answer (`presence`) only a
-    row whose verdict is "present" counts, in the worklist's kinds (`kinds`) only a kind
-    whose `total` is above 0, and of a knowledge.get of several documents (`items`) only a
-    document it found; every other list counts each row. A `code.symbol` answer of fuzzy
-    candidates or `absent` verdicts alone, and a `namespace.worklist` answer whose kinds
-    all total 0, count 0."""
-    if field == "items":
-        return sum(1 for row in rows if isinstance(row, dict) and row.get("found") is True)
-    if field == "presence":
-        return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
-    if field == "kinds":
-        return sum(
-            1
-            for row in rows
-            if isinstance(row, dict) and isinstance(row.get("total"), int) and row["total"] > 0
-        )
-    return len(rows)
+def _positive(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+# The rows of an op's list that are a find only when they say so, by (op, path): every
+# other row of a counted list is one. `out_hits` reads these.
+HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+    # A presence verdict other than `present` is no find.
+    ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A kind is a find when something of it waits.
+    ("namespace.worklist", "kinds"): lambda row: _positive(row.get("total")),
+}
+# `out_served_n` reads these: a document of several only when the read found it, and a
+# report's finding only when it flagged a row, never a clean check.
+SERVED_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+    **HIT_FINDS,
+    ("knowledge.get", "items"): lambda row: row.get("found") is True,
+    ("namespace.validate", "findings"): lambda row: _positive(row.get("count")),
+    ("namespace.audit", "findings"): lambda row: _positive(row.get("count")),
+}
+
+
+def _found_rows(
+    op_name: str,
+    path: str,
+    rows: list[Any],
+    finds: Mapping[tuple[str, str], Callable[[dict[str, Any]], bool]],
+) -> int:
+    """How many of `rows`, `op_name`'s list at `path`, are a find: the rows the rule `finds`
+    holds for (op, path) passes, else every row."""
+    find = finds.get((op_name, path))
+    if find is None:
+        return len(rows)
+    return sum(1 for row in rows if isinstance(row, dict) and find(row))
 
 
 def project_result(

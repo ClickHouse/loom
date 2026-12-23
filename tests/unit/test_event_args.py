@@ -503,8 +503,36 @@ def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> No
     assert served("code.symbol", {"definitions": [], "candidates": [{"name": "f"}]}) == "0"
     assert served("code.symbol", {"presence": [{"verdict": "absent"}]}) == "0"
     assert served("code.symbol", {"presence": [{"verdict": "present"}]}) == "1"
-    # A worklist kind is a find only when something of it waits.
-    assert served("namespace.worklist", {"kinds": [{"kind": "a", "total": 0}]}) == "0"
+    # A report's clean check, a finding that flagged no row, is no find.
+    clean = {"healthy": True, "findings": [{"code": "a", "count": 0}, {"code": "b", "count": 0}]}
+    for op in ("namespace.validate", "namespace.audit"):
+        assert served(op, clean) == "0", op
+        flagged = {"findings": [{"code": "a", "count": 0}, {"code": "b", "count": 4}]}
+        assert served(op, flagged) == "1", op
+        # `out_hits`, which the support label reads, still counts every finding.
+        assert project_result(clean, op_name=op)["out_hits"] == "2", op
+
+
+def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entities() -> None:
+    from server.observability.event_args import project_result
+
+    def read(op: str, answer: dict[str, object]) -> dict[str, str]:
+        return project_result(answer, op_name=op)
+
+    # The rows a worklist lists count, memory rows and other things alike, never its kinds.
+    kinds = [{"kind": "stale", "total": 30}, {"kind": "upstream_changed", "total": 3}]
+    listed = {"kinds": kinds, "items": [{"memory_key": "a"}] * 30, "entries": [{}] * 3}
+    assert read("namespace.worklist", listed)["out_served_n"] == "33"
+    # A call that names no kind, or asks for counts alone, lists no row: 0, whatever waits.
+    totals = read("namespace.worklist", {"kinds": kinds, "items": [], "entries": []})
+    assert (totals["out_hits"], totals["out_served_n"]) == ("2", "0")
+    # A worklist's `items` are rows, not documents a read found.
+    assert read("namespace.worklist", {"items": [{"found": False}]})["out_served_n"] == "1"
+    taxonomy = {"tags": [{}, {}], "entities": [{}], "memory_types": [{}], "communities": [{}]}
+    assert read("namespace.taxonomy", taxonomy)["out_served_n"] == "3"
+    # A summary is counts: it records none, and its row reads NULL.
+    summary = {"type_counts": [{"memory_type": "fact", "count": 4}], "top_entities": [{}]}
+    assert "out_served_n" not in read("namespace.summary", summary)
 
 
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:

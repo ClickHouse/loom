@@ -110,6 +110,42 @@ async def test_a_cut_reply_counts_the_items_it_kept_and_each_page_its_slice(
     assert sum(counts) == ENTRIES
 
 
+async def test_a_cut_worklist_counts_the_rows_its_reply_carried(emitter: _Emitter) -> None:
+    from server.identity.api.models_worklist import NamespaceWorklistInput
+
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    arguments = {"org": "acme", "namespace": "team", "kinds": ["stale"]}
+    items = [{"memory_key": f"k{i:02d}", "kind": "stale", "value": "v" * 120} for i in range(30)]
+    entries = [{"kind": "upstream_changed", "upstream_key": "u"}]
+    kinds = [{"kind": "stale", "total": 30}, {"kind": "upstream_changed", "total": 1}]
+    answer = {"kinds": kinds, "items": items, "entries": entries, "served_recorded": False}
+    with request_work.bind(request_work.RequestWork()), bind_budget(ReplyBudget(2_000, "call")):
+        fitted = await fit_answer(
+            op,
+            answer,
+            copy.deepcopy(answer),
+            input_obj=NamespaceWorklistInput(**arguments),
+            auth=None,
+            measure=HTTP_MEASURE,
+        )
+        ledger.emit_agent_event(
+            op_name=op.name,
+            identity=IDENTITY,
+            request_id="worklist",
+            latency_ms=3,
+            success=True,
+            error_code="",
+            raw_args=arguments,
+            result=answer,
+        )
+    carried = len(fitted.payload["items"])
+    assert "cut" in fitted.payload and 0 < carried < 30
+    # The rows the reply carried, its one other entry among them; the kinds count none.
+    row = emitter.events[-1]
+    assert row.args["out_served_n"] == str(carried + len(fitted.payload["entries"]))
+    assert row.args["out_hits"] == "2"
+
+
 async def test_the_items_a_cut_reply_carried_are_read_by_its_own_op_alone() -> None:
     op = OPERATIONS_BY_NAME["memory.list"]
     arguments = {"org": "acme", "namespace": "team", "agent": "a"}
@@ -450,25 +486,30 @@ def _list_fields(model: Any) -> set[str]:
 
 
 def _section_lists(model: Any, section: str) -> set[str]:
-    """The lists of the `section` field of `model`, as its type declares them: a model or a
-    typed dict, or, for a search answer's sections its model types as a bare object, the
-    typed dict their builders return, and the conversation search's answer that
-    `_conversations_section` dumps with its hits under `results`."""
+    """The lists of the `section` field of `model`, as the types declare them: its model or
+    typed dict; for a search answer's memory and knowledge sections, which dump the plane's
+    answer, that answer's model too; for its profile and tracker sections, which its model
+    types as bare objects, the typed dicts their builders return; and for its conversations,
+    the conversation search's answer `_conversations_section` dumps with its hits under
+    `results`."""
     from server.knowledge.api.models_conversations import ConversationSearchOutput
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+    from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search.fanout import ProfileSection
     from server.memory.app.loom_search.tracker_leg import TrackerSection
 
-    built = {"profile": ProfileSection, "tracker": TrackerSection}
-    if model is SearchOutput and section in built:
-        return _list_fields(built[section])
     if model is SearchOutput and section == "conversations":
         return (_list_fields(ConversationSearchOutput) - {"hits", "coverage"}) | {"results"}
+    if model is SearchOutput and section in ("profile", "tracker"):
+        return _list_fields(ProfileSection if section == "profile" else TrackerSection)
     (typed,) = [
         t
         for t in _unwrapped(_fields(model)[section])
         if is_typeddict(t) or (isinstance(t, type) and issubclass(t, BaseModel))
     ]
-    return _list_fields(typed)
+    dumped = {"memory": MemorySearchOutput, "knowledge": KnowledgeSearchOutput}
+    plane = dumped.get(section) if model is SearchOutput else None
+    return _list_fields(typed) | (_list_fields(plane) if plane is not None else set())
 
 
 def _answer_lists(op_name: str) -> set[str]:

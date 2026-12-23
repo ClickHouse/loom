@@ -1019,18 +1019,23 @@ first match wins:
    of (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page
    that carries part of it, and of an MCP `code.search` only the places it lists. The
    ledger writes it for the list reads `event_args.SERVED_LISTS` names: the ops
-   `ASSISTANT_FOUND_FIELD` names, such as `memory.list` and `code.search` (their finds: a
-   `code.symbol` answer of candidates or `absent` verdicts alone, and a
-   `namespace.worklist` answer whose kinds all total 0, read 0); `memory.search`, the hits
-   of the namespaces a `taken_up` search reads included; `knowledge.search`, its live
-   sources' hits included; a `knowledge.get` of several documents (those found); and
+   `ASSISTANT_FOUND_FIELD` names, such as `memory.list` and `code.search`, each counting its
+   finds (a `code.symbol` answer of candidates or `absent` verdicts alone reads 0);
+   `memory.search`, the hits of the namespaces a `taken_up` search reads included;
+   `knowledge.search`, its live sources' hits included; a `knowledge.get` of several
+   documents (those found); `namespace.worklist`, the rows it lists (`items` and
+   `entries`, so a call that names no kind or asks `count_only` reads 0, whatever waits);
+   `namespace.validate` and `namespace.audit`, the findings that flagged a row (`count`
+   above 0, so a clean report reads 0); `namespace.taxonomy`, its tags and entities; and
    `search.query`, every record list of its sections: the memory, knowledge,
    conversations, profile and catalogue hits, the tracker's records with its closest and
-   nearest ones, and the live sources' hits and rows. Every other list of those answers,
-   and of the sections a counted list is in, is named with its reason in
-   `event_args.UNSERVED_LISTS`, such as the namespaces a search read, a section's table
-   form or the tracker's signals, and a unit test holds the two maps to the lists the
-   answers' models declare.
+   nearest ones, and the live sources' hits and rows. `namespace.summary` answers counts
+   and records none. Every other list of those answers, and of the sections a counted list
+   is in, is named with its reason in `event_args.UNSERVED_LISTS`, such as the namespaces a
+   search read, a section's table form, a worklist's per-kind totals or the tracker's
+   signals, and a unit test holds the two maps to the lists the answers' models declare.
+   Which rows of a list are finds is keyed by op and list (`event_args.SERVED_FINDS`); the
+   support label's `out_hits` keeps its own rules (`event_args.HIT_FINDS`).
 2. `out_found_n`, a bulk read's found keys.
 3. `out_found`, 1 or 0 for a read of one item.
 

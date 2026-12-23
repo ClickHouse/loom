@@ -319,15 +319,15 @@ def test_a_marked_row_shows_its_mark_and_bot_and_no_outcome(
 
 def _records_a_count(operation: str) -> bool:
     """Whether a call of `operation` can answer with a key `returned_items` reads
-    (`event_args.project_result`): a top-level `found`, a bulk read's `results` and
-    `missing`, a sectioned search's sections, or a list `event_args.SERVED_LISTS` names."""
+    (`event_args.project_result`): `out_found` of a top-level `found`, `out_found_n` of a
+    bulk read's `results` and `missing`, or `out_served_n` of the lists
+    `event_args.SERVED_LISTS` names for it."""
     model = OPERATIONS_BY_NAME[operation].output_model
     fields = set(model.model_fields) if model is not None else set()
     return (
         "found" in fields
         or {"results", "missing"} <= fields
-        or bool(fields & set(event_args._SEARCH_SECTIONS))
-        or operation in event_args.SERVED_LISTS
+        or bool(event_args.SERVED_LISTS.get(operation))
     )
 
 
