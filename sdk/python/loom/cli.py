@@ -558,10 +558,6 @@ async def _token(args: argparse.Namespace) -> Any:
 
 # A minted token stands, and is shown once, whatever the server did with `--toolset`.
 _TOKEN_THEN = "the token was made without it; add ?toolset=<name> to the MCP URL above"
-_PERSONAL_NEEDS_LOGIN = (
-    "loom token create: --personal needs the session `loom login` stores, not a token "
-    "from LOOM_API_KEY or a file"
-)
 
 
 def _run_token(args: argparse.Namespace) -> int:
@@ -581,7 +577,12 @@ def _run_token(args: argparse.Namespace) -> int:
         if e.detail.get("reason") != "sign_in_required":
             raise
         cli_output.report(_typed(args), e)
-        print(_PERSONAL_NEEDS_LOGIN, file=sys.stderr)
+        # The sign-in at the run's `--server` and `--profile`, the session this mint reads.
+        print(
+            "loom token create: --personal needs a signed-in session, not a token from "
+            f"LOOM_API_KEY or a file; {cli_output.sign_in(args)}",
+            file=sys.stderr,
+        )
         return 1
     print(json.dumps(answer, indent=2, default=str))
     return 0
