@@ -258,7 +258,6 @@ def _json_request(body: bytes):
 )
 async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, entry) -> None:
     import json
-    from types import SimpleNamespace
 
     import httpx
     from fastapi import FastAPI
@@ -269,10 +268,11 @@ async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, en
         INVALID_REQUEST,
         UNSUPPORTED_PROTOCOL_VERSION,
     )
+    from tests.unit.principals import principal
 
     request_id = {"surrogate": "\ud800", "null": None, "missing": None}.get(entry, 1 << 128)
     screen = AsyncMock(return_value={"jsonrpc": "2.0", "id": request_id, "result": {}})
-    auth = SimpleNamespace(org="test-org", subject="test-subject")
+    auth = principal(org="test-org", subject="test-subject", service_account=False)
     monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
     monkeypatch.setattr(mcp, "_screen_tool_call", screen)
     arguments = {"namespace": "docs"}
@@ -513,15 +513,15 @@ async def test_a_non_string_tool_name_is_invalid_params_not_a_server_error(
     monkeypatch, name, entry
 ) -> None:
     import json
-    from types import SimpleNamespace
 
     import httpx
     from fastapi import FastAPI
 
     from server.transport import mcp
     from server.transport.mcp_config import INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION
+    from tests.unit.principals import principal
 
-    auth = SimpleNamespace(org="test-org", subject="test-subject", is_service_account=False)
+    auth = principal(org="test-org", subject="test-subject", service_account=False)
     monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
     ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
