@@ -7,10 +7,11 @@ commands under server/cli/ run on an operator's machine, not in a server process
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - A pinned send (the `sni_hostname` extension), which the hook does not check again, is
   made only where the same function vetted its host (`pinned_target` or `vet_host`). A live
-  engine's pinned send goes to its target's base URL under its target's pin host; only the
-  engine's target maker builds that URL, on the pin's address; and each function that
-  builds a target took the pin, once, from `registrations.pin` or `checklist.reach`, which
-  vet its host (`vet_host_addresses`), and returns on a refused pin before building it.
+  engine's pinned send goes to its target's base URL under its target's pin host. Only the
+  engine's target maker makes a target, from the pin it was passed and a base URL built on
+  that pin's address; the other target builders pass their own pin on; and each function
+  that builds a target took the pin, once, from `registrations.pin` or `checklist.reach`,
+  which vet its host (`vet_host_addresses`), and returns on a refused pin before building it.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -33,9 +34,9 @@ _HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream"
 _SENDERS = _CLIENTS | _HELPERS
 _PINNED = {"server/auth/issuer_keys.py", "server/memory/app/classify.py", "server/core/webhooks.py"}
 _VETTERS = {"pinned_target", "vet_host"}
-# A live engine's module, the one function that makes its target (the pinned address's
-# URL and the pin), and the functions a caller builds a target with: its sends go to the
-# address of a pin a live vetter returned.
+# A live engine's module: its target class, the one function that makes a target (the
+# base URL on the pinned address, and the pin), and the functions a caller builds a target
+# with. Its sends go to the address of a pin a live vetter returned.
 _LIVE_PINNED = {
     "server/live/app/engines/promql.py": (
         "_Target",
@@ -174,10 +175,10 @@ def _pin_host_of(e: ast.expr) -> str | None:
     return None
 
 
-def _reads_base(node: ast.AST, target: str) -> bool:
-    """Whether `node` reads `<target>.base`."""
+def _reads_attr(node: ast.AST, name: str, attr: str) -> bool:
+    """Whether `node` reads `<name>.<attr>`."""
     return any(
-        isinstance(sub, ast.Attribute) and sub.attr == "base" and _is_name(sub.value, target)
+        isinstance(sub, ast.Attribute) and sub.attr == attr and _is_name(sub.value, name)
         for sub in ast.walk(node)
     )
 
@@ -195,7 +196,7 @@ def _live_sni_faults(tree: ast.Module) -> list[str]:
                 continue
             for k, v in zip(kw.value.keys, kw.value.values, strict=True):
                 target = _pin_host_of(v) if _is_sni(k) else None
-                if target and any(_reads_base(a, target) for a in call.args):
+                if target and any(_reads_attr(a, target, "base") for a in call.args):
                     sound.add(id(v))
     return [
         f"line {v.lineno} pins a send other than to its target's pinned address"
@@ -308,12 +309,12 @@ def _bindings(fn: ast.AST, name: str) -> int:
 
 
 def _live_target_faults(
-    tree: ast.Module, maker: str, make: str, builders: frozenset[str]
+    tree: ast.Module, target_class: str, target_maker: str, builders: frozenset[str]
 ) -> list[str]:
     """In a live engine: each function that builds a target from a pin it did not take from
     a live vetter, takes it again, or builds before refusing it; a target made outside
-    `make`; a builder call outside any function; and a pin made, or a target's pin or
-    address replaced."""
+    `target_maker`; a builder call outside any function; and a pin made, or a pin's host or
+    address or a target's pin or base replaced."""
     faults = []
     held = set()
     for _cls, fn in _functions(tree):
@@ -333,31 +334,117 @@ def _live_target_faults(
                 faults.append(f"{fname} binds its vetted pin's name again")
             elif not any(_refused_before(fn, call, n, *vetted[n]) for n in used):
                 faults.append(f"{fname} builds a pinned target before refusing a refused pin")
-    makers = {
+    in_maker = {
         id(c)
         for _cls, fn in _functions(tree)
-        if fn.name == make  # type: ignore[attr-defined]
+        if fn.name == target_maker  # type: ignore[attr-defined]
         for c in ast.walk(fn)
         if isinstance(c, ast.Call)
     }
     calls = sorted((c for c in ast.walk(tree) if isinstance(c, ast.Call)), key=lambda c: c.lineno)
     for call in calls:
         called = _call_name(call)
-        if called == maker and id(call) not in makers:
-            faults.append(f"line {call.lineno} makes a target outside {make}")
+        if called == target_class and id(call) not in in_maker:
+            faults.append(f"line {call.lineno} makes a target outside {target_maker}")
         elif called in builders and id(call) not in held:
             faults.append(f"line {call.lineno} builds a target outside a function")
         elif called == "Pinned" or (
-            called == "replace" and any(k.arg in ("pin", "base") for k in call.keywords)
+            called == "replace"
+            and any(k.arg in ("pin", "base", "host", "address") for k in call.keywords)
         ):
             faults.append(f"line {call.lineno} makes a pin or address no live vetter returned")
     return faults
 
 
+def _fields(tree: ast.Module, cls: str) -> list[str]:
+    """The annotated fields of the module-level class `cls`, in order."""
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == cls:
+            return [
+                s.target.id
+                for s in node.body
+                if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
+            ]
+    return []
+
+
+def _pin_param(fn: ast.AST) -> str | None:
+    """The one parameter of `fn` annotated `Pinned`."""
+    a = fn.args  # type: ignore[attr-defined]
+    names = [
+        p.arg
+        for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)
+        if p.annotation is not None and _is_name(p.annotation, "Pinned")
+    ]
+    return names[0] if len(names) == 1 else None
+
+
+def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
+    """What `call` passes at position `index` or as `keyword`."""
+    if index < len(call.args):
+        return call.args[index]
+    return next((k.value for k in call.keywords if k.arg == keyword), None)
+
+
+def _value_of(fn: ast.AST, e: ast.expr) -> ast.expr:
+    """`e`, or, when `e` is a name `fn` binds once by assignment, the value assigned."""
+    if isinstance(e, ast.Name) and _bindings(fn, e.id) == 1:
+        for sub in ast.walk(fn):
+            if isinstance(sub, ast.Assign) and any(_is_name(t, e.id) for t in sub.targets):
+                return sub.value
+            if isinstance(sub, ast.AnnAssign) and _is_name(sub.target, e.id) and sub.value:
+                return sub.value
+    return e
+
+
+def _live_builder_faults(
+    tree: ast.Module, target_class: str, target_maker: str, builders: frozenset[str]
+) -> list[str]:
+    """In a live engine: a target class without a base and a pin; each target builder that
+    is missing, takes no one `Pinned` pin, binds it again or passes another pin on; and the
+    maker making no target, or one with another pin or on a base that does not read its
+    pin's address."""
+    fields = _fields(tree, target_class)
+    shaped = {"base", "pin"} <= set(fields)
+    faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
+    found = set()
+    for _cls, fn in _functions(tree):
+        fname = fn.name  # type: ignore[attr-defined]
+        if fname not in builders:
+            continue
+        found.add(fname)
+        pin = _pin_param(fn)
+        if pin is None:
+            faults.append(f"{fname} takes no one Pinned pin")
+            continue
+        if _bindings(fn, pin) > 1:
+            faults.append(f"{fname} binds its pin again")
+        calls = sorted((c for c in ast.walk(fn) if isinstance(c, ast.Call)), key=lambda c: c.lineno)
+        for c in calls:
+            args = [*c.args, *(k.value for k in c.keywords)]
+            if _call_name(c) in builders and not any(_is_name(a, pin) for a in args):
+                faults.append(f"line {c.lineno} passes on a pin other than {fname}'s")
+        if fname != target_maker:
+            continue
+        made = [c for c in calls if _call_name(c) == target_class]
+        if not made:
+            faults.append(f"{fname} makes no {target_class}")
+        for c in made if shaped else []:
+            base = _arg(c, fields.index("base"), "base")
+            held = _arg(c, fields.index("pin"), "pin")
+            if held is None or not _is_name(held, pin):
+                faults.append(f"line {c.lineno} makes a target with a pin other than {fname}'s")
+            if base is None or not _reads_attr(_value_of(fn, base), pin, "address"):
+                faults.append(f"line {c.lineno} makes a target on a base off its pin's address")
+    return faults + [f"no function {b}" for b in sorted(builders - found)]
+
+
 def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> None:
     modules = dict(_modules())
-    for name, (maker, make, builders) in _LIVE_PINNED.items():
-        assert _live_target_faults(modules[name], maker, make, builders) == [], name
+    for name, (target_class, target_maker, builders) in _LIVE_PINNED.items():
+        tree = modules[name]
+        assert _live_target_faults(tree, target_class, target_maker, builders) == [], name
+        assert _live_builder_faults(tree, target_class, target_maker, builders) == [], name
         assert any(
             _call_name(c) in builders
             for _cls, fn in _functions(modules[name])
@@ -370,7 +457,7 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
 # Each fault the live rule must find: a send pinned to another host or sent to the name
 # instead of the pinned address; a target built from an unvetted pin, behind a test that
 # refuses nothing, before its refusal, from a pin taken again or shadowed, made outside its
-# maker, or at module level; and a pin made or a target's pin and address swapped.
+# maker, or at module level; and a pin made or a target's pin and base swapped.
 _PLANTED_ENGINE = """
 async def by_header(client, target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -439,6 +526,64 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 46 makes a pin or address no live vetter returned",
         "line 49 builds a target outside a function",
         "line 49 makes a pin or address no live vetter returned",
+    ]
+
+
+# Each fault the builder rule must find: a target made with another pin, or on a base built
+# on the pin's host; a pin replaced on its way to the maker; a renamed target class; a pin
+# taken again; and a builder that takes no pin, or is missing.
+_PLANTED_BUILDERS = """
+class _Target:
+    base: str
+    headers: dict
+    pin: Pinned
+
+def _target(opts, pin: Pinned, *, port):
+    host = pin.host
+    base = f"https://{host}:{port}"
+    if opts.failover:
+        return _Target(f"https://{pin.address}", {}, opts.pin)
+    return _Target(base, {}, pin)
+
+def _row_target(row, opts, pin: Pinned, address):
+    return _target(opts, replace(pin, address=address), port=row.port)
+"""
+_PLANTED_RENAMED = """
+class _Endpoint:
+    base: str
+    pin: Pinned
+
+def _target(opts, pin: Pinned):
+    if not pin.address:
+        pin = opts.fallback
+    return _Endpoint(opts.base, pin)
+
+def _row_target(row, pin):
+    return _target(row.opts, pin)
+"""
+
+
+def test_the_builder_rule_finds_planted_builders_faults() -> None:
+    rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
+    planted = ast.parse(_PLANTED_BUILDERS)
+    assert _live_builder_faults(planted, *rule) == [
+        "line 11 makes a target with a pin other than _target's",
+        "line 12 makes a target on a base off its pin's address",
+        "line 15 passes on a pin other than _row_target's",
+    ]
+    assert _live_target_faults(planted, *rule) == [
+        "line 15 makes a pin or address no live vetter returned"
+    ]
+    assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), *rule) == [
+        "no class _Target holds a base and a pin",
+        "_target binds its pin again",
+        "_target makes no _Target",
+        "_row_target takes no one Pinned pin",
+    ]
+    assert _live_builder_faults(ast.parse(""), *rule) == [
+        "no class _Target holds a base and a pin",
+        "no function _row_target",
+        "no function _target",
     ]
 
 
