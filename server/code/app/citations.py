@@ -54,6 +54,7 @@ from server.code.app.index.mirrors import history_dir
 from server.code.app.index.sent_text import SentTree, sent_tree
 from server.code.app.index.sql_names import combinator_stems, registration_classes
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.resolve import definition_key
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.overlay_merge import OverlayChange, norm
@@ -203,6 +204,7 @@ async def _read_names(
         try:
             idx.error_codes = await error_code_names(repo, org, ns)
         except Exception as e:  # noqa: BLE001 — the table is optional; its names stay unresolved
+            idx.names_unread = True
             degradations.partial("code_index", "error_codes_unread", e)
             logger.info("verify_citations: ErrorCodes table unread: %s", e)
     sem = asyncio.Semaphore(NAME_CONCURRENCY)
@@ -375,7 +377,8 @@ class Edits:
 
     tree: SentTree
     known: bool = True  # every citation was judged on the index too
-    was: dict[int, cit.Citation] = field(default_factory=dict)  # by the citation's `id()`
+    # by the citation's `id()`; `_registration_leg` resolves the names it finds in the mirror
+    was: dict[int, cit.Citation] = field(default_factory=dict)
 
     def judge_index(self, cits: list[cit.Citation], idx: _Index, cfg: Any) -> None:
         """Judge copies of `cits` on `idx` before the sent text replaces its rows: no read.
@@ -399,26 +402,41 @@ class Edits:
         if _found(was) and not _found(c):
             path, line = _place_of(was)
             return OverlayChange("unresolved", path, line, line, "", c.text)
-        return self._moved(was)
+        return self._moved(was, c)
 
-    def _moved(self, was: cit.Citation) -> OverlayChange | None:
-        """The definition a citation resolved to in the index, when the sent text starts it
-        on another line."""
+    def _moved(self, was: cit.Citation, c: cit.Citation) -> OverlayChange | None:
+        """What a citation resolved to in the index, when the sent text starts it on another
+        line or has it in another file."""
         name = norm(str(was.target.get("symbol") or was.target.get("qualified_name") or ""))
         path, line = str(was.target.get("path") or ""), int(was.target.get("start_line") or 0)
-        if not (name and line and self.tree.replaces(path)):
+        if not self.tree.replaces(path):
             return None
-        rows = [r for r in self.tree.named(name) if r["qualified_name"] == name]
-        rows = [r for r in rows if r["path"] == path] or rows
-        if not rows:
+        if name and line and (rows := self._defined(name, path)):
+            now = min(
+                rows, key=lambda r: (r["qualified_name"] != name, abs(r["start_line"] - line))
+            )
+            starts = {now["start_line"]}
+            if was.target.get("tier") == "scip":
+                starts.add(self.tree.files[now["path"]].name_line(now))
+            if now["path"] == path and line in starts:
+                return None
+            return OverlayChange("moved", now["path"], now["start_line"], line, "", was.text)
+        to, to_line = _place_of(c)
+        if c.verdict != "resolved" or to == path:
             return None
-        now = min(rows, key=lambda r: abs(r["start_line"] - line))
-        starts = {now["start_line"]}
-        if was.target.get("tier") == "scip":
-            starts.add(self.tree.files[now["path"]].name_line(now))
-        if now["path"] == path and line in starts:
-            return None
-        return OverlayChange("moved", now["path"], now["start_line"], line, "", was.text)
+        return OverlayChange("moved", to, to_line, _place_of(was)[1], "", was.text)
+
+    def _defined(self, name: str, path: str) -> list[dict[str, Any]]:
+        """The sent definitions of the index's `name`, which the compiler tier can spell
+        another way (`definition_key`): those in `path`, else those in other files."""
+        key = definition_key({"path": path, "qualified_name": name})
+        rows = [
+            row
+            for f in self.tree.files.values()
+            for s in f.symbols
+            if name.endswith(s.name) and definition_key(row := f.row(s)) == key
+        ]
+        return [r for r in rows if r["path"] == path] or rows
 
 
 def _found(c: cit.Citation) -> bool:
@@ -891,21 +909,22 @@ async def _registration_leg(
     ns: str,
     cits: list[cit.Citation],
     budget: _GitBudget,
-    sent: SentTree | None,
+    edits: Edits | None,
 ) -> None:
     """A bare name still unknown after every namespace, looked for as its
     quoted registration string in the mirror's registration trees — one
     bounded `git grep -l -F` per name, at most REGISTRATION_GREP_CAP names. A
-    file of `sent` is searched as sent."""
+    file of `edits` is searched as sent, and the hits alone are the index's verdict."""
     names = _unregistered(cits)
     if not names or not git_dir or not rev:
         return
 
-    async def grep(name: str) -> list[str]:
+    async def grep(name: str) -> tuple[list[str], list[str]]:
+        """The files that register `name` at `rev`, and those in the caller's checkout."""
         if not budget.take():
-            return []
+            return [], []
         try:
-            paths = await gitrepo.grep_paths(
+            indexed = await gitrepo.grep_paths(
                 git_dir,
                 rev,
                 f'"{name}"',
@@ -915,36 +934,43 @@ async def _registration_leg(
             )
         except gitrepo.GitError as e:
             logger.info("verify_citations: registration grep failed for %s: %s", name, e)
-            return []
-        if sent is not None:
-            paths = [
-                *sent.holding(f'"{name}"', REGISTRATION_PATHSPECS),
-                *(p for p in paths if not sent.replaces(p)),
+            if edits is not None:
+                edits.known = False
+            return [], []
+        now = indexed
+        if edits is not None:
+            now = [
+                *edits.tree.holding(f'"{name}"', REGISTRATION_PATHSPECS),
+                *(p for p in indexed if not edits.tree.replaces(p)),
             ]
-        return _registration_paths(name, paths)
+        return _registration_paths(name, indexed), _registration_paths(name, now)
 
     async def one(c: cit.Citation) -> None:
-        paths: list[str] = []
-        matched = ""
+        was = edits.was[id(c)] if edits is not None else None
         for literal in [c.name, *_combinator_stems(c.name)]:
-            paths = await grep(literal)
-            if paths:
-                matched = literal
-                break
-        if not paths:
-            return
-        target: dict[str, Any] = {"matched_by": "registration_string", "namespace": ns}
-        if matched != c.name:
-            target["matched_as"] = matched
-        if len(paths) == 1:
-            c.verdict, c.reason = "resolved", "registration_string"
-            c.target = {"path": paths[0], **target}
-            return
-        c.verdict, c.reason = "ambiguous", "registration_string"
-        c.candidates = [{"path": p, "namespace": ns} for p in paths[:MAX_CANDIDATES]]
-        c.target = {"files": len(paths), **target}
+            indexed, now = await grep(literal)
+            if was is not None and not _found(was):
+                _judge_registered(was, literal, indexed, ns)
+            _judge_registered(c, literal, now, ns)
+            if _found(c):
+                return
 
     await asyncio.gather(*(one(c) for c in names[:REGISTRATION_GREP_CAP]))
+
+
+def _judge_registered(c: cit.Citation, literal: str, paths: list[str], ns: str) -> None:
+    """Resolve `c` to the files `paths` that register `literal`, its name or a stem of it."""
+    if not paths:
+        return
+    target: dict[str, Any] = {"matched_by": "registration_string", "namespace": ns}
+    if literal != c.name:
+        target["matched_as"] = literal
+    c.reason = "registration_string"
+    if len(paths) == 1:
+        c.verdict, c.target = "resolved", {"path": paths[0], **target}
+        return
+    c.verdict, c.target = "ambiguous", {"files": len(paths), **target}
+    c.candidates = [{"path": p, "namespace": ns} for p in paths[:MAX_CANDIDATES]]
 
 
 def _path_of(c: cit.Citation) -> str:
@@ -1088,7 +1114,7 @@ async def _git_legs(
     input: Any,
     as_of: dict[str, Any],
     cits: list[cit.Citation],
-    sent: SentTree | None,
+    edits: Edits | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The mirror reads a request may run, on one shared budget: the PR's
     merge commit (which becomes the default `at_commit`), the at_commit
@@ -1135,7 +1161,7 @@ async def _git_legs(
             )
             span_attrs(sp, results=at.get("calls", 0))
     rev = head or cfg.git_branch
-    await _registration_leg(git_dir, rev, ns, cits, budget, sent)
+    await _registration_leg(git_dir, rev, ns, cits, budget, edits)
     if pr_number and img is None:
         with code_span("verify_citations.pr_diff") as sp:
             await _pr_diff_leg(git_dir, pr, cits, budget)
@@ -1162,10 +1188,8 @@ async def handle_code_verify_citations(input: Any) -> Any:
     await verify_index_citations(across, namespaces, ex.citations, cfg=cfg, edits=edits)
     await _judge_line_refs(across, namespaces, cfg, ex, edits)
     ex.citations = cit.fold_shorthands(ex.citations)
-    # before the git legs, which judge no citation on the index alone
-    changes = edits.changes(ex.citations) if edits else []
     as_of = await across.after()
-    at, pr = await _git_legs(repo, org, ns, namespaces, cfg, input, as_of, ex.citations, sent)
+    at, pr = await _git_legs(repo, org, ns, namespaces, cfg, input, as_of, ex.citations, edits)
     verdict = cit.top_verdict(ex.citations)
     counts = cit.counts_of(ex.citations)
     epistemic = {**EPISTEMIC, **({"in_pr_diff": PR_DIFF_EPISTEMIC} if pr else {})}
@@ -1214,15 +1238,15 @@ async def handle_code_verify_citations(input: Any) -> Any:
         as_of=as_of,
         note=_note(ex, at, pr, sent),
         trace_run_id=trace_run_id,
-        **(_overlay_fields(edits, changes) if edits else {}),
+        **(_overlay_fields(edits, ex.citations) if edits else {}),
     )
 
 
-def _overlay_fields(edits: Edits, changes: list[OverlayChange]) -> dict[str, Any]:
+def _overlay_fields(edits: Edits, cits: list[cit.Citation]) -> dict[str, Any]:
     tree = edits.tree
     compared = edits.known and bool(tree.files or tree.deleted)
     return {
         "overlay": True,
         "overlay_head_sha": tree.head,
-        **po.working_disclosure(tree.unused, changes, known=compared),
+        **po.working_disclosure(tree.unused, edits.changes(cits), known=compared),
     }

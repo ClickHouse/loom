@@ -383,7 +383,9 @@ def _check_input(
     elif not pr_number and not merge_sha:
         raise ValidationError("pr_number or merge_sha is required")
     if is_open and history_at_merge:
-        raise ValidationError("history_at_merge is for a merged PR, not with open: true")
+        raise ValidationError(
+            "history_at_merge is for a merged PR, not with open: true or working_files"
+        )
 
 
 def _ledger_of(source: Source, provenance: dict[str, Any]) -> Ledger:

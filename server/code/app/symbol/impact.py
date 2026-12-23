@@ -5,6 +5,7 @@ linked to it, owners and the verdict of what the radius can vouch for.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -212,10 +213,19 @@ async def _impact_inputs(
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
         named = in_files or in_diff or (working and (input.name or input.symbol_id))
         if overlay.ok and not named:
-            in_files, in_diff = overlay.changed_paths[:50], overlay.diff[:200_000]
+            # nothing else names a working tree's deleted files, where a PR's are in its hunks
+            most = _SEED_PATHS_LIMIT if working else 50
+            in_files, in_diff = overlay.changed_paths[:most], overlay.diff[:200_000]
+            left = len(overlay.changed_paths) - most
+            if working and left > 0:
+                note = f"functions of {left} changed file(s) not read: past the first {most}"
+                note = "; ".join(n for n in (overlay.note, note) if n)
+                overlay = dataclasses.replace(overlay, note=note)  # the cache keeps its own
     return overlay, in_files, in_diff
 
 
+# not a setting: the changed files whose definitions one request reads
+_SEED_PATHS_LIMIT = 200
 # The most definition rows impact reads for the diff's files, and the most parser-tier
 # struct and function rows it reads of their C++ files for placement.
 # not a setting: a bound on one request's reads; at that many rows no line is placed
@@ -433,7 +443,8 @@ async def diff_touch(
     if exclude_paths:
         hunks = {p: r for p, r in hunks.items() if p not in exclude_paths}
         changes = {p: h for p, h in changes.items() if p not in exclude_paths}
-    seed_paths = [p for p in dict.fromkeys([*files, *hunks]) if p not in exclude_paths][:200]
+    seed_paths = [p for p in dict.fromkeys([*files, *hunks]) if p not in exclude_paths]
+    seed_paths = seed_paths[:_SEED_PATHS_LIMIT]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
         definitions = (
             await repo.functions_for_paths(

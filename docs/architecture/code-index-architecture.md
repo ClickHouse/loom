@@ -721,10 +721,10 @@ the request's `PostImage`, of kind `working`, and take the path of the section a
   addressed namespace does not index (`check_working_scope`, 403 `WRONG_REPOSITORY`): a
   parse of another repository's file would hide this one's rows at the same path. The
   overlay's fail-open load passes this refusal on.
-- **Time.** The parses of a working tree share 1.0 s (`WORKING_PARSE_WINDOW_S`), and a
-  request stops waiting at its end, since a coding agent's hook waits a few seconds at most.
-  A parse still running then ends on the pool and is kept by path and content, so the next
-  ask has it.
+- **Time.** The parses of a working tree and the binding of its calls, which takes as long,
+  share 1.0 s (`WORKING_PARSE_WINDOW_S`), and a request stops waiting at its end, since a
+  coding agent's hook waits a few seconds at most. What still runs then ends on its pool and
+  is kept by path and content, so the next ask has it.
 - **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
   or deleted file out of what every namespace's read found and puts the sent text's own in
   their place, so a file the edits delete is not found in the base namespace either. A

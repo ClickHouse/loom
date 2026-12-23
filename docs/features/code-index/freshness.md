@@ -279,22 +279,24 @@ The answer names what it did with them:
 - `overlay_changes`: each call the edits changed among the rows read, as `added`, `removed`,
   `moved` (it is at another line) or `unresolved` (it names a definition the edits remove),
   with its `line` and its indexed `was_line`. For `code.verify_citations` a row is a
-  citation. `overlay_changes_more` counts the rows past 200.
+  citation, `moved` also when it resolves in another file, with line 0 when it cites a path,
+  an error code or a registration string. `overlay_changes_more` counts the rows past 200.
 - `overlay_changes_known: true` when the text was compared with the index. Without it, no
   `overlay_changes` does not mean that nothing changed.
 - `overlay_unused`: each file the answer read from the index after all, with the reason.
 
-| Reason       | The file                                                                                       |
-| ------------ | ---------------------------------------------------------------------------------------------- |
-| `too_large`  | is over `LOOM_CODE_INGEST_MAX_FILE_BYTES`                                                      |
-| `not_parsed` | did not parse, or the diff changes or renames it and its text was not sent                     |
-| `language`   | is in a language the index reads no symbols, or for the call graph no calls, of                |
-| `busy`       | was not parsed within the second a request gives its files; the parse goes on for the next ask |
-| `over_cap`   | is past the 50 files one request reads                                                         |
+| Reason       | The file                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| `too_large`  | is over `LOOM_CODE_INGEST_MAX_FILE_BYTES`                                                   |
+| `not_parsed` | did not parse, or the diff changes or renames it and its text was not sent                  |
+| `language`   | is in a language the index reads no symbols, or for the call graph no calls, of             |
+| `busy`       | was not read within the second a request gives its files; the work goes on for the next ask |
+| `over_cap`   | is past the 50 files one request reads                                                      |
 
-`code.impact` with no symbol, `files` or `diff` answers for the edits themselves. A
-citation is judged on the text sent: a line number is the line in your checkout, and a
-file in `working_deleted` is an unknown path. When `working_diff` renames a file whose new
+`code.impact` with no symbol, `files` or `diff` answers for the edits themselves: it starts
+from the first 200 files they change, and `overlay_note` counts the rest. A citation is
+judged on the text sent: a line number is the line in your checkout, and a file in
+`working_deleted` is an unknown path. When `working_diff` renames a file whose new
 text was not sent, its old path is still answered from the index. A brief of edited files
 is an open pull request's brief with no number, and it is built on each call.
 

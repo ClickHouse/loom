@@ -5,6 +5,7 @@ files; both parse through one per-file cache.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -40,11 +41,12 @@ class SentFile:
         }
 
     def name_line(self, row: dict[str, Any]) -> int:
-        """The first line of the definition `row` that holds its name, which the compiler
-        tier can give as its start; its start when none does."""
+        """The first line of the definition `row` that holds its name as a whole word, which
+        the compiler tier can give as its start; its start when none does."""
         start = int(row["start_line"])
         lines = self.lines[start - 1 : int(row["end_line"])]
-        return next((n for n, text in enumerate(lines, start) if row["name"] in text), start)
+        name = re.compile(rf"(?<!\w){re.escape(row['name'])}(?!\w)")
+        return next((n for n, text in enumerate(lines, start) if name.search(text)), start)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +98,7 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
         img.deleted_paths(), hunks.keys() | img.files.keys(), unused, prefixes
     )
     files: dict[str, SentFile] = {}
+    kept: list[bool] = []
     end = time.monotonic() + po.WORKING_PARSE_WINDOW_S
     langs = fast_tier_langs()
     for path, text in img.files.items():
@@ -103,6 +106,7 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
         if source is None:
             continue
         parsed = await po.parse_symbols(org, ns, path, source, end, end)
+        kept.append(parsed is not None and parsed.kept)
         if parsed is None:
             unused[path] = po.BUSY
         elif parsed.degraded:
@@ -111,6 +115,7 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
             unused[path] = po.LANGUAGE
         else:
             files[path] = SentFile(path, parsed.lang, tuple(text.split("\n")), parsed.symbols)
-    record_code_overlay(kind="working", outcome="partial" if unused else "built")
+    outcome = "partial" if unused else "hit" if kept and all(kept) else "built"
+    record_code_overlay(kind="working", outcome=outcome)
     deleted = frozenset(p for p, new in removed.items() if not po.keeps_rows(p, new, unused))
     return SentTree(img.head(), files, deleted, unused)

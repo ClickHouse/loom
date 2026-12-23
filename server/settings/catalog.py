@@ -10634,8 +10634,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # tier, which has no rationale read of its own) against 100 ms (20 ms) in the stored
     # order; the fixture's conventions call had no mirror to read. A miss was not measured.
     # "working_tree": the brief of a checkout's edits, in either order, which is always
-    # built: the reading shape and a parse window for each of its two overlay reads. Not
-    # measured.
+    # built: the reading shape, then the parse window of its one overlay read and that
+    # read's index rows. Not measured.
     "code.review_brief": {"reading": 9500, "working_tree": 12000},
     "code.search": {
         "group": 3500,

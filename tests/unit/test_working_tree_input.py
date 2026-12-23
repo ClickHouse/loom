@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from typing import Any
 from unittest.mock import AsyncMock
@@ -271,6 +272,53 @@ def test_a_parse_past_the_window_is_busy_and_kept_for_the_next_ask(
     assert not second.unused and parsed == [APP]
 
 
+def test_a_binding_past_the_window_is_busy_and_kept_for_the_next_ask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bind, release = po._file_edges, threading.Event()
+    bound: list[str] = []
+
+    def slow(pf: Any, names: Any) -> Any:
+        release.wait(10)
+        bound.append(pf.path)
+        return bind(pf, names)
+
+    monkeypatch.setattr(po, "_file_edges", slow)
+    monkeypatch.setattr(po, "WORKING_PARSE_WINDOW_S", 0.5)
+    inp = _input(CodeCallersInput, working_files={APP: NO_LOAD, "pkg/new.py": "x = len('')\n"})
+
+    async def twice() -> tuple[Any, Any]:
+        try:
+            first = await asyncio.wait_for(_overlay_of(inp), 5)
+        finally:
+            release.set()
+        await asyncio.wrap_future(po._BIND_POOL.submit(lambda: None))
+        await asyncio.sleep(0)  # the callbacks that keep the results
+        return first, await _overlay_of(inp)
+
+    first, second = asyncio.run(twice())
+    assert set(first.unused.values()) == {po.BUSY} and APP in first.unused
+    assert not first.edges and not second.unused
+    assert second.edges and bound.count(APP) == 1
+
+
+def test_an_ask_that_parses_no_file_again_counts_as_a_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index import sent_text
+
+    counted: list[str] = []
+    monkeypatch.setattr(
+        sent_text, "record_code_overlay", lambda *, kind, outcome: counted.append(outcome)
+    )
+    for files in (
+        {APP: NO_LOAD},
+        {APP: NO_LOAD},
+        {APP: NO_LOAD, UTIL: UTIL_WAS},
+        {APP: NO_LOAD, "pkg/notes.txt": ""},
+    ):
+        asyncio.run(_tree_of(_input(CodeCallersInput, working_files=files)))
+    assert counted == ["built", "hit", "built", "partial"]
+
+
 def test_an_answer_names_its_unused_files_and_reads_the_index_for_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,6 +379,30 @@ def test_impact_of_the_edits_alone_starts_from_the_functions_they_touch() -> Non
     assert [t["qualified_name"] for t in out["touched_symbols"]] == [STORE]
 
 
+def test_impact_of_the_edits_alone_starts_from_every_deleted_file_it_can_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No hunk names them when no `working_diff` was sent; the note counts those past the
+    files one request reads."""
+    from server.code.app.symbol import impact
+
+    index = _Graph()
+    gone = [f"pkg/gone{i}.py" for i in range(200)]
+    index.symbols += [
+        {**index.symbols[0], "symbol_id": p, "qualified_name": p, "name": p, "path": p}
+        for p in gone
+    ]
+    index.edges.append(
+        {**index.edges[0], "to_symbol_id": gone[120], "to_qualified_name": gone[120]}
+    )
+    monkeypatch.setattr(impact, "CodeRepo", lambda: index)
+    out = _answer("code.impact", working_deleted=gone)
+    assert [s["qualified_name"] for s in out["impacted_symbols"]] == [RUN]
+    assert out["overlay_note"] == ""
+    out = _answer("code.impact", working_deleted=gone, working_files={"pkg/new.py": "x = 1\n"})
+    assert out["overlay_note"] == "functions of 1 changed file(s) not read: past the first 200"
+
+
 def test_unread_index_rows_leave_the_changes_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     """No `overlay_changes` then means "not compared", which the answer must not read as
     "no difference"."""
@@ -365,18 +437,20 @@ class _Cited(_CitedRepo):
         )
 
 
-def _cited(monkeypatch: pytest.MonkeyPatch, text: str, **sent: Any) -> dict[str, Any]:
+def _cited(
+    monkeypatch: pytest.MonkeyPatch, text: str, repo: Any = _Cited, git_dir: str = "", **sent: Any
+) -> dict[str, Any]:
     from server.code.app import citations
 
     async def readable(org: str, ns: str, base: str) -> list[str]:
         return [ns, "code-base"]
 
-    async def no_mirror(cfg: Any, **kw: Any) -> tuple[str, str]:
-        return "", "no_git_mirror: cloning"
+    async def mirror(cfg: Any, **kw: Any) -> tuple[str, str]:
+        return git_dir, "" if git_dir else "no_git_mirror: cloning"
 
-    monkeypatch.setattr(citations, "CodeRepo", _Cited)
+    monkeypatch.setattr(citations, "CodeRepo", repo)
     monkeypatch.setattr(citations, "_readable_namespaces", readable)
-    monkeypatch.setattr(citations, "history_dir", no_mirror)
+    monkeypatch.setattr(citations, "history_dir", mirror)
     return _answer("code.verify_citations", text=text, **sent)
 
 
@@ -431,6 +505,95 @@ def test_a_renamed_files_old_path_is_judged_on_the_index_until_its_new_text_is_s
     assert sent["citations"][1]["target"]["path"] == new
 
 
+@pytest.mark.parametrize(
+    ("path", "text", "name", "line", "start"),
+    [
+        (
+            "src/foo.c",
+            "typedef int readAll_t;\n\nstatic readAll_t\nreadAll(void)\n{\n    return 1;\n}\n",
+            "src/foo.c::readAll",
+            4,
+            3,
+        ),
+        (
+            "src/foo.cpp",
+            "namespace DB\n{\nnamespace\n{\nint readAll()\n{\n    return 1;\n}\n}\n}\n",
+            "DB::$anonymous_namespace_src/foo.cpp::readAll",
+            5,
+            5,
+        ),
+        (
+            "src/box.h",
+            "namespace DB\n{\ntemplate <typename T>\nint Box<T>::readAll()\n{\n    return 1;\n}\n}\n",
+            "DB::Box::readAll",
+            4,
+            4,
+        ),
+    ],
+    ids=["static", "anonymous", "template"],
+)
+def test_a_cited_definition_is_followed_in_the_compiler_tiers_spelling(
+    monkeypatch: pytest.MonkeyPatch, path: str, text: str, name: str, line: int, start: int
+) -> None:
+    """Its row starts at the line of the name, and names the file or no template argument."""
+    row = {"qualified_name": name, "name": "readAll", "kind": "function", "path": path}
+    row |= {"tier": "scip", "start_line": line, "end_line": line}
+    repo = _CitedRepo(names={"readAll": [row]})
+
+    def changes(now: str) -> Any:
+        out = _cited(monkeypatch, "`readAll`", lambda: repo, working_files={path: now})
+        assert out["overlay_changes_known"] is True
+        return _changes(out)
+
+    assert changes(text + "// the end\n") == []
+    assert changes("\n\n" + text) == [("moved", path, line, start + 2, "readAll")]
+
+
+def test_unread_error_codes_leave_the_changes_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sent table alone does not say which of its codes the edits add."""
+    from server.code.app import message_grep
+
+    class _Unread(_CitedRepo):
+        async def chunks_of_path(self, *a: Any, **kw: Any) -> Any:
+            raise ConnectionError("down")
+
+    message_grep._ERROR_CODES_CACHE.clear()
+    codes = {"src/Common/ErrorCodes.cpp": "#define APPLY(M) \\\n    M(36, BAD_ARGUMENTS) \\\n\n"}
+    text = "`ErrorCodes::BAD_ARGUMENTS`"
+    out = _cited(monkeypatch, text, _Unread, working_files=codes)
+    assert set(_verdicts(out).values()) == {"resolved"}
+    assert "overlay_changes_known" not in out and "overlay_changes" not in out
+
+
+def test_the_edits_that_decide_a_registration_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name no symbol has is looked for as a registration string: in the sent files as
+    sent, in every other file at the indexed commit."""
+    old, new, kept = (f"src/Functions/{n}.cpp" for n in ("old", "new", "kept"))
+    at_head = {"dictGone": [old], "dictMoved": [old], "dictKept": [kept], "dictTwice": [kept, old]}
+
+    async def grep(git_dir: str, rev: str, literal: str, *a: Any, **kw: Any) -> list[str]:
+        return at_head.get(literal.strip('"'), [])
+
+    async def failed(*a: Any, **kw: Any) -> list[str]:
+        raise gitrepo.GitError("timed out")
+
+    def ask() -> dict[str, Any]:
+        text = " ".join(f"`{n}`" for n in [*at_head, "dictFresh", "dictNowhere"])
+        files = {old: "\n", new: 'f("dictMoved");\nf("dictFresh");\n'}
+        return _cited(monkeypatch, text, _CitedRepo, "/mirror", working_files=files)
+
+    monkeypatch.setattr(gitrepo, "grep_paths", grep)
+    out = ask()
+    assert _changes(out) == [
+        ("unresolved", old, 0, 0, "dictGone"),
+        ("moved", new, 0, 0, "dictMoved"),
+        ("added", new, 0, 0, "dictFresh"),
+    ]
+    assert out["overlay_changes_known"] is True
+    monkeypatch.setattr(gitrepo, "grep_paths", failed)
+    assert "overlay_changes_known" not in ask()
+
+
 # ---- the brief -----------------------------------------------------------------
 
 
@@ -471,6 +634,8 @@ def test_the_brief_of_a_working_tree_is_built_from_it_and_not_stored(
     assert traced[0]["query"] == out["overlay_head_sha"] and traced[0]["returned_ids"] == []
     with pytest.raises(ValidationError, match="a brief needs working_diff"):
         _answer("code.review_brief", **sent)
+    with pytest.raises(ValidationError, match="not with open: true or working_files"):
+        _answer("code.review_brief", history_at_merge=True, working_diff=DIFF, **sent)
 
 
 # ---- what is kept, and who may send it -----------------------------------------

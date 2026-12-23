@@ -337,20 +337,21 @@ class OverlayUnused(BaseModel):
     # too_large (over `code_ingest_max_file_bytes`) | not_parsed (its parse failed, or no
     # text was sent for a file the diff changes) | over_cap (past the files one request
     # reads) | language (the index reads no symbols, or no calls, of its language) | busy
-    # (its parse did not end in the request's time: ask again)
+    # (it was not read to its end in the request's time: ask again)
     reason: str
 
 
 class OverlayChangeWire(BaseModel):
     """One call, or one citation of `code.verify_citations`, that the edits changed."""
 
-    # added | removed | moved (it is at another line now) | unresolved (it names a
-    # definition or a file the edits remove)
+    # added | removed | moved (it is at another line now, a citation also in another file) |
+    # unresolved (it names a definition or a file the edits remove)
     change: str
     path: Annotated[str, CONTENT]
-    # The line in the sent text; for `removed` and `unresolved` the indexed line.
+    # The line in the sent text; for `removed` and `unresolved` the indexed line. 0 for a
+    # citation that names no line: of a path, an error code or a registration string.
     line: int
-    # The indexed line; 0 for `added`.
+    # The indexed line; 0 for `added`, and where `line` is 0.
     was_line: int = 0
     # The calling function's qualified name; "" for a citation.
     caller: Annotated[str, CONTENT] = ""

@@ -110,7 +110,7 @@ _EDGES_ONLY = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
 NOT_PARSED = "not_parsed"  # no text, or its parse, its calls or their binding failed
-BUSY = "busy"  # its parse did not end in the request's time
+BUSY = "busy"  # its parse, or the binding of its calls, did not end in the request's time
 TOO_LARGE = "too_large"
 OVER_CAP = "over_cap"  # past the first MAX_FILES, or past the cut of the diff
 # A Loom with no git mirror and no post-image in the request: `mirrors.history_dir`
@@ -964,6 +964,9 @@ _RUNNING: dict[tuple[str, str], tuple[Any, asyncio.Future[Any]]] = {}
 # threaded work; one thread, since parses run one at a time per process (`bounded_parse`):
 # a queued job checks whether it is too late when it can start
 _PARSE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-overlay-parse")
+# The files of a tree in hand are bound here, beside the parses: one at a time too, since
+# binding takes as long as parsing and a working tree's request can leave many to finish
+_BIND_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-overlay-bind")
 
 
 def _digest(data: bytes) -> str:
@@ -1079,6 +1082,7 @@ class ParsedSymbols(NamedTuple):
     symbols: tuple[Any, ...]
     degraded: bool  # the parse raised or ran past its limits, as the same source does again
     lang: str  # '' when no parser reads the file
+    kept: bool  # its facts, which are whole, were in the per-file cache: no parse ran
 
 
 async def parse_symbols(
@@ -1091,8 +1095,9 @@ async def parse_symbols(
     got = await _file_facts((org, ns), path, source, _digest(source), deadline, hard_end)
     if got is None:
         return None
-    facts = got[1]
-    return ParsedSymbols(facts.symbols, facts.degraded, facts.lang)
+    pf, facts = got
+    kept = pf is None and not facts.degraded  # a parse that failed leaves no `pf` either
+    return ParsedSymbols(facts.symbols, facts.degraded, facts.lang, kept)
 
 
 def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
@@ -1198,9 +1203,9 @@ async def _parse_post_image(
     edges of the files it replaces with their index rows (`_merge_index`). `deleted` holds the
     paths the change removes, in the shape of `deleted_paths`. An overlay starts no parse once
     `code_pr_overlay_parse_window_s` have passed since it began, and with `window_s` it
-    neither starts one nor waits for one past that. A file over `code_ingest_max_file_bytes`
-    is not parsed, as the ingest parses none; the note counts it when a brief would place its
-    added lines (`diff.new_side_paths`)."""
+    neither starts one nor waits for one, or for the binding of a file's calls, past that. A
+    file over `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the note
+    counts it when a brief would place its added lines (`diff.new_side_paths`)."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     ov.unused.update(dict.fromkeys(paths[MAX_FILES:], OVER_CAP))
     deadline = time.monotonic() + (window_s or settings.code_pr_overlay_parse_window_s)
@@ -1320,37 +1325,50 @@ async def _bind_files(
     deadline: float,
     hard_end: float | None,
 ) -> None:
-    """Bind each file's calls against `names`."""
+    """Bind each file's calls against `names`; a file whose binding does not end in the
+    request's time is `BUSY`."""
     for p, f in sent.items():
         if not (f.facts.symbols or f.facts.sites):
             continue
         own = names.of(f.facts.names)
         key = (p, f.digest, own.digest())
+        store = functools.partial(_FILE_EDGES.put, key)
         edges = _FILE_EDGES.get(key)
         if edges is None and f.pf is not None:
-            # binding the tree in hand is no parse: in a thread, outside the turn
-            edges = await asyncio.to_thread(_file_edges, f.pf, own)
-            _FILE_EDGES.put(key, edges)
+            edges = await _bind_parsed(f.pf, own, store, hard_end)
         elif edges is None:
             edges = await _in_turn(
-                scope,
-                key,
-                deadline,
-                functools.partial(_FILE_EDGES.put, key),
-                _parsed_edges,
-                p,
-                f.source,
-                own,
-                hard_end=hard_end,
+                scope, key, deadline, store, _parsed_edges, p, f.source, own, hard_end=hard_end
             )
-            if edges is None:
-                ov.unreached += 1
-                ov.unused.setdefault(p, BUSY)
-                continue
+        if edges is None:
+            ov.unreached += 1
+            ov.unused.setdefault(p, BUSY)
+            continue
         f.edges = edges
         if edges.failed:
             ov.unused.setdefault(p, NOT_PARSED)
         ov.edges.extend(edges.found)
+
+
+async def _bind_parsed(
+    pf: Any, names: _Names, store: Callable[[_Edges], None], hard_end: float | None
+) -> _Edges | None:
+    """`_file_edges` of the tree in hand, which is no parse and takes no turn. None when
+    `hard_end` passes first; the binding runs on, and its result is `store`d for the next
+    ask."""
+    context = contextvars.copy_context()
+    task = asyncio.get_running_loop().run_in_executor(
+        _BIND_POOL, context.run, _file_edges, pf, names
+    )
+
+    def finished(t: asyncio.Future[_Edges]) -> None:
+        if not t.cancelled():
+            store(t.result())
+
+    task.add_done_callback(finished)
+    left = None if hard_end is None else max(0.0, hard_end - time.monotonic())
+    done, _ = await asyncio.wait({task}, timeout=left)
+    return task.result() if done else None
 
 
 class _IndexRows(NamedTuple):
