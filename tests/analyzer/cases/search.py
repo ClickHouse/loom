@@ -142,6 +142,7 @@ async def _tag_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
             tags=["ops", "deploy"] if c["tags"] else [],
             tags_every=c["tags_every"],
             exclude_tags=["wip", "draft"] if c["exclude_tags"] else [],
+            repo_tags=("repo:0123456789",) if c["exclude_tags"] else (),
         ),
     )
 

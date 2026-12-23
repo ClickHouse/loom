@@ -656,6 +656,7 @@ Register an entity type or relation verb for a namespace.
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 | `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
+| `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -669,6 +670,8 @@ Register an entity type or relation verb for a namespace.
 | `status` | `str` | The status stored (echoes the request). |
 | `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
 | `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it; null from a server a release behind. |
+| `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
+| `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 
 ## `namespace.restore`
 

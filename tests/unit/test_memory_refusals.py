@@ -1,11 +1,16 @@
 """Deleted content cannot return through another key or a containing passage."""
 
 import re
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from server.memory.domain.refusals import fingerprint, matches, tokens
+from server.memory.domain.refusals import ANCHOR, fingerprint, matches, tokens
+from server.memory.store import refusals as refusal_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
@@ -1318,65 +1323,161 @@ def test_a_long_literal_without_its_anchor_is_looked_for_at_every_position():
 
 
 class _Policy:
-    """`loom.memory_refusals` of one scope as both stores answer the check's reads."""
+    """`loom.memory_refusals` as both stores answer the reads of a check: the write
+    fence's of one key, and the batched match of many probes (`refused_sized`,
+    `_matched_many_postgres`). `values` lie in the namespace's own scope, which reaches
+    every user; `holding` adds those of a user's scope."""
 
-    def __init__(self, *values: str) -> None:
-        self.rows = {p for value in values for p in fingerprint(value)}
-        # Each statement the Postgres check sent.
+    def __init__(self, *values: Any) -> None:
+        # The fingerprints each scope holds, by its held kind and holder (`_HOLDER`).
+        self.scopes: dict[tuple[str, str], set[tuple[str, int, str]]] = {}
+        self.holding("namespace", "", *values)
+        # Each statement a check sent.
         self.sent: list[str] = []
 
-    def _lengths(self, longest: int) -> list[dict]:
-        from server.memory.domain.refusals import ANCHOR
+    def holding(self, held_kind: str, holder: str, *values: Any) -> "_Policy":
+        """Also holds `values` in the scope of `holder`: `identity` for a point deletion,
+        `erased_identity` for an erasure's, `user_id` for a deletion of the user
+        everywhere."""
+        held = self.scopes.setdefault((held_kind, holder), set())
+        held.update(p for value in values for p in fingerprint(value))
+        return self
 
-        marked = {(u, d) for kind, u, d in self.rows if kind == "anchored"}
-        sizes = {
-            u
-            for kind, u, d in self.rows
-            if kind == "literal" and u <= longest and (u <= ANCHOR or (u, d) not in marked)
-        }
-        if any(kind == "anchor" and u <= longest for kind, u, _ in self.rows):
-            sizes.add(0)
-        return [{"units": u} for u in sorted(sizes)]
-
-    def _scope(self, longest: int) -> list[dict]:
-        """What the Postgres policy read finds: these refusals lie in the namespace's
-        own scope, which holds a row, its literal lengths and an anchor (size 0)."""
-        scope = {"held_kind": "namespace", "holder": ""}
-        rows = [{**scope, "kind": "value", "units": 0}] if self.rows else []
-        for r in self._lengths(longest):
-            kind = "anchor" if r["units"] == 0 else "literal"
-            rows.append({**scope, "kind": kind, "units": r["units"]})
-        return rows
-
-    def _hits(self, anchors: list[str], longest: int) -> list[dict]:
+    def _reached(
+        self, users: Sequence[str] | None = None, *, erasure_only: bool = False
+    ) -> list[tuple[dict, set]]:
+        """Each scope that holds a row, with its rows: every one, or those a key of
+        `users` reads, a point deletion's left out of an erasure-only read."""
         return [
-            {"units": u, "anchor": d}
-            for kind, u, d in self.rows
-            if kind == "anchor" and u <= longest and d in anchors
+            ({"held_kind": kind, "holder": holder}, rows)
+            for (kind, holder), rows in self.scopes.items()
+            if rows
+            and (
+                users is None
+                or kind == "namespace"
+                or (holder in users and not (erasure_only and kind == "identity"))
+            )
         ]
 
+    @staticmethod
+    def _held(rows: set, longest: int) -> list[tuple[str, int]]:
+        """What a sizes read finds in a scope that holds `rows`: the hash of a whole
+        value, each literal length to look for at every position and each anchor's
+        length, none longer than `longest`."""
+        marked = {(u, d) for kind, u, d in rows if kind == "anchored"}
+        found = {("value", 0)}
+        for kind, u, d in rows:
+            if kind == "literal" and u <= longest and (u <= ANCHOR or (u, d) not in marked):
+                found.add(("literal", u))
+            elif kind == "anchor" and u <= longest:
+                found.add(("anchor", u))
+        return sorted(found)
+
+    @staticmethod
+    def _anchors(rows: set, digests: Iterable[str], longest: int) -> list[tuple[int, str]]:
+        return [(u, d) for kind, u, d in rows if kind == "anchor" and u <= longest and d in digests]
+
     async def query_all(self, sql, params=None):
+        self.sent.append(sql)
+        if "uids" in params:
+            return self._batch(params)
+        # The fence's statements name one user, and an erasure-only one leaves a point
+        # deletion's rows out of its scope.
+        scopes = self._reached(
+            [params["uid"]], erasure_only="('identity','erased_identity')" not in sql
+        )
         if "toInt64(units)" in sql:
-            return self._lengths(params["max"])
+            sizes = {
+                0 if kind == "anchor" else u
+                for _, rows in scopes
+                for kind, u in self._held(rows, params["max"])
+                if kind != "value"
+            }
+            return [{"units": u} for u in sorted(sizes)]
         if "anchors" in params:
-            return self._hits(params["anchors"], params["max"])
-        return [{"found": 1}] if self.rows.intersection(params["candidates"]) else []
+            return [
+                {"units": u, "anchor": d}
+                for _, rows in scopes
+                for u, d in self._anchors(rows, params["anchors"], params["max"])
+            ]
+        found = any(rows.intersection(params["candidates"]) for _, rows in scopes)
+        return [{"found": 1}] if found else []
+
+    def _batch(self, params: dict) -> list[dict]:
+        """The ClickHouse reads of a batched match, each row with the scope that holds
+        it: the sizes, the candidates and the anchors of the users `uids`."""
+        out: list[dict] = []
+        for scope, rows in self._reached(params["uids"]):
+            if "candidates" in params:
+                held = rows.intersection(params["candidates"])
+                out += [{**scope, "held": kind, "size": u, "hash": d} for kind, u, d in held]
+            elif "anchors" in params:
+                hits = self._anchors(rows, params["anchors"], params["max"])
+                out += [{**scope, "size": u, "anchor": d} for u, d in hits]
+            else:
+                sizes = self._held(rows, params["max"])
+                out += [{**scope, "held": kind, "units": u} for kind, u in sizes]
+        return out
 
     async def fetch(self, sql, *args):
         self.sent.append(sql)
-        if "loom.erasure_ledger" in sql:
-            return self._scope(args[3])
-        if "AS found" not in sql:
-            return []
-        # The namespace's legs of `_PG_PROBE` bind every fingerprint and every anchor.
-        kinds, units, digests, longest = args[11:15]
-        hits = [
-            {"found": False, "units": [hit["units"]], "digest": hit["anchor"]}
-            for hit in self._hits(args[20], longest)
-        ]
-        if self.rows.intersection(zip(kinds, units, digests, strict=True)):
+        if sql in (refusal_store._PG_POLICY, refusal_store._PG_SIZES):
+            return [
+                {**scope, "kind": kind, "units": u}
+                for scope, rows in self._reached(args[2])
+                for kind, u in self._held(rows, args[3])
+            ]
+        if sql == refusal_store._PG_CANDIDATES:
+            return self._found(args[2:14])
+        if sql == refusal_store._PG_ANCHORS:
+            return self._hits(args[3:9], args[2])
+        # A write's probe: its candidates' twelve arrays, the longest text, its anchors.
+        assert sql == refusal_store._PG_PROBE
+        hits = [{"found": False, **hit} for hit in self._hits(args[15:21], args[14])]
+        if self._found(args[2:14]):
             hits.append({"found": True, "units": None, "digest": None})
         return hits
+
+    def _found(self, legs: Sequence[list]) -> list[dict]:
+        """The fingerprints bound for a scope that the scope holds (`_PG_CANDIDATES`)."""
+        return [
+            {**scope, "kind": kind, "units": u, "digest": d}
+            for scope, rows in self._reached()
+            for kind, u, d in rows & self._bound(scope, legs, 3)
+        ]
+
+    def _hits(self, legs: Sequence[list], longest: int) -> list[dict]:
+        """Each anchor digest bound for a scope, with the lengths of the anchors the
+        scope holds under it, none longer than `longest` (`_PG_ANCHORS`)."""
+        out: list[dict] = []
+        for scope, rows in self._reached():
+            lengths: dict[str, list[int]] = {}
+            digests = {d for (d,) in self._bound(scope, legs, 1)}
+            for u, d in self._anchors(rows, digests, longest):
+                lengths.setdefault(d, []).append(u)
+            out += [{**scope, "digest": d, "units": units} for d, units in lengths.items()]
+        return out
+
+    @staticmethod
+    def _bound(scope: dict, legs: Sequence[list], width: int) -> set[tuple]:
+        """The items `refusals._legs` bound for `scope`, each of `width` columns: a
+        user's own scopes carry their kind and the user, a deletion of the user
+        everywhere the user, and the namespace's scope the item alone."""
+        own, wide, shared = (
+            legs[: 2 + width],
+            legs[2 + width : 3 + 2 * width],
+            legs[3 + 2 * width :],
+        )
+        kind, holder = scope["held_kind"], scope["holder"]
+        if kind == "namespace":
+            return set(zip(*shared, strict=True))
+        if kind == "user_id":
+            return {tuple(item) for user, *item in zip(*wide, strict=True) if user == holder}
+        return {
+            tuple(item)
+            for held, user, *item in zip(*own, strict=True)
+            if (held, user) == (kind, holder)
+        }
 
     async def fetchval(self, sql, *args):
         """No check sends one; a check that did still counts it."""
@@ -1430,6 +1531,205 @@ async def test_the_postgres_check_reads_anchors_with_its_candidates():
     with pytest.raises(ValidationError, match="refused"):
         await policy.check_postgres(store, [row(f"{written} {deleted} {written}")])
     assert len(store.sent) == 3
+
+
+def _stored(value: Any, user: str = "u", **more: Any) -> dict:
+    """The columns the fence reads of a row of `user` that holds `value`."""
+    scope = {"org": "o", "namespace": "n", "user_id": user, **more}
+    return refusal_store.content_policy_row(scope, value)
+
+
+def _unmarked(value: str) -> _Policy:
+    """A ledger that holds `value` as a build before the mark recorded it: its literal
+    with no mark and no anchor."""
+    ledger = _Policy()
+    ledger.scopes["namespace", ""] = {p for p in fingerprint(value) if p[0] in ("value", "literal")}
+    return ledger
+
+
+def _scoped() -> _Policy:
+    """A ledger with a deletion in each scope user u reads, and a point deletion of v's."""
+    return (
+        _Policy("the namespace erased this")
+        .holding("identity", "u", "u deleted this point")
+        .holding("erased_identity", "u", "an erasure captured this")
+        .holding("user_id", "u", "u is erased everywhere")
+        .holding("identity", "v", "only v deleted this")
+    )
+
+
+_LONG, _LEGACY = _words(60, "fact"), _words(40, "b")
+_RECORD = {"pin": 4411, "door": "east"}
+_RETIRED = {"tombstoned_at": datetime(2030, 1, 1)}
+# A row whose JSON column spells a string otherwise than its text: it has two readings.
+_TWO_READINGS = {"value": '{"day": "2024-1-1"}', "value_json": '{"day":"2024-01-01"}'}
+
+# The ledger, the rows of one call and the positions a deletion refuses, by what the
+# rows are refused through.
+_REFUSED: dict[str, Callable[[], tuple[_Policy, list[dict], list[int]]]] = {
+    "a short literal": lambda: (
+        _Policy("copper lark sings"),
+        [
+            _stored("Note that the Copper Lark sings at dawn."),
+            # Shorter than the literal, and the longest text of its group.
+            _stored("copper lark"),
+            _stored(_words(30, "w")),
+        ],
+        [0],
+    ),
+    "a long value through its anchor": lambda: (
+        _Policy(_LONG),
+        [
+            _stored(f"notes: {_LONG.upper()}, and no more"),
+            # The anchor alone, and the value less its last token: no passage is there.
+            _stored(f"{_words(8, 'fact')} and then other words"),
+            _stored(_words(59, "fact")),
+            _stored("too short for an anchor"),
+        ],
+        [0],
+    ),
+    "a long literal without its mark": lambda: (
+        _unmarked(_LEGACY),
+        [_stored(f"prefix {_LEGACY} suffix"), _stored(f"prefix {_words(39, 'b')} suffix")],
+        [0],
+    ),
+    # The scope holds no literal length and no anchor: only the hash of a whole value.
+    "the hash of a whole value": lambda: (
+        _Policy(_RECORD, None),
+        [
+            _stored({"door": "east", "pin": 4411}),
+            _stored({"kept": _RECORD}),
+            _stored({"pin": 4411}),
+            _stored(None),
+            _stored(0),
+        ],
+        [0, 1, 3],
+    ),
+    "each scope of a user": lambda: (
+        _scoped(),
+        [
+            _stored("the namespace erased this"),
+            _stored("u deleted this point"),
+            _stored("an erasure captured this"),
+            _stored("u is erased everywhere"),
+            _stored("only v deleted this"),
+            _stored("only v deleted this", "v"),
+            _stored("u deleted this point", "v"),
+            # The namespace's own scope reaches a user with no deletion of their own.
+            _stored("the namespace erased this", "w"),
+            _stored("u deleted this point", "w"),
+        ],
+        [0, 1, 2, 3, 5, 7],
+    ),
+    # A point deletion keeps the history of the row it deleted; an erasure does not.
+    "a retired row": lambda: (
+        _scoped(),
+        [
+            _stored("u deleted this point", **_RETIRED),
+            _stored("an erasure captured this", **_RETIRED),
+            _stored("u is erased everywhere", **_RETIRED),
+            _stored("the namespace erased this", **_RETIRED),
+            _stored("u deleted this point"),
+        ],
+        [1, 2, 3, 4],
+    ),
+    "a row with two readings": lambda: (
+        _Policy({"day": "2024-01-01"}),
+        [
+            {**_stored(None), "value": '{"day": "2024-3-3"}', "value_json": '{"day":"2024-03-03"}'},
+            {**_stored(None), **_TWO_READINGS},
+            _stored({"day": "2024-1-1"}),
+        ],
+        [1],
+    ),
+}
+
+
+async def _named(
+    monkeypatch: pytest.MonkeyPatch, native: bool, ledger: _Policy, rows: list[dict]
+) -> list[int]:
+    """`refused_rows` of `rows` over `ledger`: the ClickHouse client or, under Postgres,
+    the connection of the transaction it reads on, whose locks are not taken."""
+    from server.core import pg
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[_Policy]:
+        yield ledger
+
+    async def lock(_conn: Any, _rows: Any) -> None:
+        return None
+
+    if native:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "transaction", transaction)
+        monkeypatch.setattr(refusal_store, "lock_postgres", lock)
+    return await refusal_store.refused_rows(ledger, rows)
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_one_row_per_user_needs_only_the_fence_probe(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    ledger = _Policy("copper lark", {"day": "2024-01-01"})
+    rows = [
+        _stored("A copper lark sings", "u"),
+        _stored("A sparrow sings", "v"),
+        {**_stored(None, "w"), **_TWO_READINGS},
+    ]
+    assert await _named(monkeypatch, native, ledger, rows) == [0, 2]
+    # Each user needs the policy read and one candidate lookup.
+    assert len(ledger.sent) == 2 * len(rows)
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("case", _REFUSED)
+async def test_the_rows_named_are_the_rows_the_fence_refuses_alone(
+    monkeypatch: pytest.MonkeyPatch, native: bool, case: str
+) -> None:
+    """Fails when `refused_rows` names a row the write fence admits alone, or leaves out
+    one it refuses alone, on either authority: a caller would drop a value nobody
+    deleted, or send again a batch the fence refuses whole. The rows are matched in one
+    batch by the matcher of a read of the past, which reads each row's sizes up to its
+    own text, credits a row of the ledger to the probes its scope reaches, and inspects
+    every reading of a row."""
+    from server.core.errors import ValidationError
+
+    ledger, rows, refused = _REFUSED[case]()
+    check = refusal_store.check_postgres if native else refusal_store.check_clickhouse
+    alone = []
+    for at, row in enumerate(rows):
+        try:
+            await check(ledger, [row])
+        except ValidationError as e:
+            assert e.extra == {"reason": "forgotten"}
+            alone.append(at)
+    assert await _named(monkeypatch, native, ledger, rows) == alone == refused
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_row_too_large_to_verify_fails_the_naming_as_it_fails_the_fence(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    """The fence refuses the group for a record its first row holds whole, and never
+    hashes the passages of the second, which repeats the anchor of a long deleted value
+    20 times. Fails when the batch that names the rows passes that row as not refused:
+    alone the fence refuses it as too large to verify, and a check that could not
+    finish is no answer."""
+    from server.core.errors import ValidationError
+
+    ledger = _Policy(_RECORD, _LONG)
+    repeated = " ".join([_words(8, "fact")] * 20 + [_words(60, "pad")])
+    rows = [_stored(_RECORD), _stored(repeated)]
+    # The text's 220 tokens and its 213 runs of an anchor's length fit; 20 passages more
+    # do not.
+    monkeypatch.setattr("server.memory.domain.refusals._WORK_LIMIT", 225)
+    check = refusal_store.check_postgres if native else refusal_store.check_clickhouse
+    with pytest.raises(ValidationError, match="refused by a previous deletion"):
+        await check(ledger, rows)
+    with pytest.raises(ValidationError, match="too large to verify"):
+        await check(ledger, rows[1:])
+    with pytest.raises(ValidationError, match="too large to verify"):
+        await _named(monkeypatch, native, ledger, rows)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

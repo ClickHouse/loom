@@ -65,7 +65,7 @@ The Glen license cell follows the MCP repository's statement that Glen's code is
 
 ## What ClickHouse Loom is for
 
-A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs.
+A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs. To check how agents share, change and protect one decision on your own server, run [`loom evaluate memory`](evaluate-team-memory.md).
 
 ClickHouse Loom is for coding agents that share a deployment and need a lesson to stay attached to the code it describes. The same server stores a [code index](../use-cases/code-intelligence.md) of the repositories you add. You run the server yourself, with Docker or on Kubernetes, and the memory and the index are stored in ClickHouse. One person on one machine runs the same server without Docker ([local memory server without Docker](local-memory-server-without-docker.md)). [Self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md) covers that path, including [ClickHouse Cloud](../operations/clickhouse-cloud.md). The [license](../../LICENSE) is Apache-2.0.
 

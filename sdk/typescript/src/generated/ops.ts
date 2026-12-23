@@ -1170,6 +1170,9 @@ export interface CodeCallersInput {
   reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -1192,6 +1195,20 @@ export interface CodeCallersInput {
   include_per_item?: boolean | "own" | null;
 }
 
+export interface OverlayUnused {
+  path: string;
+  reason: string;
+}
+
+export interface OverlayChangeWire {
+  change: string;
+  path: string;
+  line: number;
+  was_line?: number;
+  caller?: string;
+  callee?: string;
+}
+
 export interface CodeLesson {
   memory_key?: string;
   namespace?: string;
@@ -1200,6 +1217,9 @@ export interface CodeLesson {
   path?: string;
   changed_since?: string;
   code_moved?: Array<Record<string, unknown>>;
+  dependencies_changed?: DependencyChange[];
+  dependencies_changed_more?: number;
+  dependencies_note?: string;
   rev?: string;
   first_written?: string;
   supersedes_key?: string;
@@ -1207,6 +1227,12 @@ export interface CodeLesson {
   owner_symbol?: string;
   linked_symbols?: string[];
   use_guidance?: UseGuidance;
+}
+
+export interface DependencyChange {
+  path: string;
+  symbol: string;
+  changed_since: string;
 }
 
 export interface UseGuidance {
@@ -1268,6 +1294,7 @@ export interface CodeEdgeWire {
   confidence: number;
   via_override?: string;
   via?: string;
+  resolved?: boolean;
 }
 
 export interface CodeCandidateSitesWire {
@@ -1322,6 +1349,10 @@ export interface CrossRepoRow {
 
 export interface CodeCallersOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   edges: CodeEdgeWire[];
@@ -2490,6 +2521,9 @@ export interface CodeImpactInput {
   reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -2517,6 +2551,10 @@ export interface CodeImpactInput {
 
 export interface CodeImpactOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   impacted_symbols: Array<Record<string, unknown>>;
@@ -3659,6 +3697,9 @@ export interface CodeReviewBriefInput {
   reply_offset?: number | null;
   reply_item_offset?: number | null;
   reply_set?: string | null;
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -3682,6 +3723,10 @@ export interface CodeReviewBriefInput {
 
 export interface CodeReviewBriefOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
   pr_number?: number;
@@ -4252,6 +4297,9 @@ export interface CodeVerifyCitationsInput {
   reply_offset?: number | null;
   reply_item_offset?: number | null;
   reply_set?: string | null;
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -4271,6 +4319,10 @@ export interface CodeVerifyCitationsInput {
 
 export interface CodeVerifyCitationsOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   verdict: string;
   counts?: Record<string, number>;
   citations?: Array<Record<string, unknown>>;
@@ -4279,6 +4331,8 @@ export interface CodeVerifyCitationsOutput {
   epistemic?: Record<string, string>;
   at_commit?: Record<string, unknown>;
   pr_diff?: Record<string, unknown>;
+  overlay?: boolean;
+  overlay_head_sha?: string;
   namespaces?: string[];
   took_ms?: number;
   as_of?: Record<string, unknown>;
@@ -7229,6 +7283,7 @@ export interface ErasureStatusOutput {
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
   storage_clear_at?: string | null;
+  keys_retired?: boolean | null;
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
@@ -16593,6 +16648,9 @@ export interface MemoryGetOutput {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  dependencies_changed?: DependencyChange[];
+  dependencies_changed_more?: number;
+  dependencies_note?: string;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   changed_since?: string;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
@@ -21390,6 +21448,7 @@ export interface OntologyEntry {
   rejected?: boolean;
   delivered?: boolean;
   entity?: EntitySpec | null;
+  sha256?: string;
 }
 
 export interface RelationAttribute {
@@ -21587,6 +21646,7 @@ export interface NamespaceRegisterOntologyInput {
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
   entity?: EntitySpec | null;
+  if_match_sha256?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21600,6 +21660,8 @@ export interface NamespaceRegisterOntologyOutput {
   status: string;
   previous?: OntologyEntry | null;
   entry?: OntologyEntry | null;
+  sha256?: string;
+  written?: boolean;
 }
 
 export interface NamespaceSnapshotOutput {
@@ -28325,7 +28387,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
+  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

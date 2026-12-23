@@ -784,6 +784,12 @@ asked, and one after each compaction. The words are compared on this machine;
 the state file holds hashes, never a word, and is not sent. A plugin older than
 1.2.664 reads `topic` as `off`.
 
+`first` is the default because `topic` recalls at too many follow-ups
+([the numbers](../../docs/features/integrations/claude-code.md#recall-when-the-topic-changes)).
+`error_recall` is off by default because it shows a note for too many failures
+that have no stored fix
+([the numbers](../../docs/features/integrations/claude-code.md#recall-after-a-failed-command)).
+
 **A share of sessions can go without recalled memory**, to measure what the
 recall changes. `LOOM_RECALL_HOLDOUT=10` holds out one session in ten: its hooks
 add no memory and leave a GitHub issue search to GitHub, while the agent's own
@@ -904,15 +910,15 @@ unconfirmed ([hooks](hooks/HOOKS.md)).
 
 A memory a coding session stored from an option nobody decided (an assistant's
 suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of
-the session-start primer, the profile and the memory stack, and a search still
-finds it, labelled `(undecided)` or `(undecided, said=assistant)`. Older
-memories said by the assistant alone are read the same way. To make one
-standing context, decide it: say so in a session ("yes, move CI caching to the
-Redis sidecar"), and the session's capture adopts it; or pin it, or edit it on
-the dashboard. To see them all, filter the dashboard's Memories by Status →
-Undecided. A capture held in capture review, when that is on, is decided by
-keeping it. `memory.get` shows a memory's `stage` and `said_by`, and
-`memory.list undecided_only` lists them.
+every `context.pack` (session start and prompts), the block before an edit, the
+profile and the memory stack, and a search still finds it, labelled
+`(undecided)` or `(undecided, said=assistant)`. Older memories said by the
+assistant alone are read the same way. To make one standing context, decide it:
+say so in a session ("yes, move CI caching to the Redis sidecar"), and the
+session's capture adopts it; or pin it, or edit it on the dashboard. To see them
+all, filter the dashboard's Memories by Status → Undecided. A capture held in
+capture review, when that is on, is decided by keeping it. `memory.get` shows a
+memory's `stage` and `said_by`, and `memory.list undecided_only` lists them.
 
 ### Where the token is read
 

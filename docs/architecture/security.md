@@ -1782,15 +1782,16 @@ and in every scope.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
-  row's type, scope and higher confidence and, where the write names neither, its end and
-  sensitivity, with the rule on or off: the sensitive retention window ends no such row
-  sooner. An end that has passed is not kept: the row is served again. A `memory.update`
-  that keeps the text keeps the stored sensitivity too; the sensitivity sweep labels a
-  secret in it. That `memory.set` and that `memory.update` retire no protected row as a
-  duplicate of a near one (`protection.undemoted`). A `memory.bulk_set` entry that repeats
-  the text and changes no pin, expiry, sensitivity, scope or stage writes no row. One that
-  changes any of them is stored as sent, and under the rule the commit refuses the batch
-  when that weakens the row.
+  row's type, scope, repositories and higher confidence and, where the write names neither,
+  its end and sensitivity, with the rule on or off: the sensitive retention window ends no
+  such row sooner. An end that has passed is not kept: the row is served again. A
+  `memory.update` that keeps the text keeps the stored sensitivity too; the sensitivity
+  sweep labels a secret in it. That `memory.set` and that `memory.update` retire no
+  protected row as a duplicate of a near one (`protection.undemoted`). A `memory.bulk_set`
+  entry that repeats the text and changes no pin, expiry, sensitivity, scope or stage writes
+  no row, whatever repository it names. One that changes any of them is stored as sent,
+  except that one with no scope keeps the row's `repo:` tags, and under the rule the commit
+  refuses the batch when that weakens the row.
 - **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
   theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
   that keeps the text (`memory.move`), `decision.outcome` and a correction in
@@ -4737,9 +4738,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   password its row held, sealed again under the sealing root when another root opens
   it. One that no root opens stays in the row as it is, through an audience change too,
   and opens again under the root that sealed it. While it does not open, Loom builds no
-  client for the source: a process that holds none answers its namespaces as unavailable,
-  and `tracker.source.inspect` by name, `tracker.source.check` and
-  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  client for the source and closes the one a process holds at its next read: its
+  namespaces answer as unavailable, and `tracker.source.inspect` by name,
+  `tracker.source.check` and `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED`
+  before the source is asked.
   `tracker.source.rotate` enters the credential again. Every op that writes a source's row
   holds the source's claim and writes two versions or more past the newest stored; a
   change of a registered source carries the row as read under the claim: a row holds the
@@ -4910,6 +4912,19 @@ be read; its public part stays, so every earlier note still verifies. `credentia
 lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
 after a rotation, the one waiting to sign, without its private part; a retired key is not
 listed.
+
+With a governance journal store, the key history a note is checked against is the
+journal's genesis and rotation records, which a write to `loom.audit_keys` cannot change,
+and a key signs only once that history lists it (`server/insights/app/audit_signing.py`,
+through which every audit note is signed and checked): the checkpoint leg seals unsigned,
+and an evidence pack export is refused with 503 `evidence_unavailable`, until the drainer
+has recorded a new key's rotation. A key rotated for compromise is trusted for the journal
+records up to its `compromised_after` seq, so `loom compliance verify-chain --journal`
+reports a checkpoint it signed past that seq as a `signature` break, which covers no
+unsigned window, and the key signs nothing again, not even after a restore of
+`loom.audit_keys` to before its rotation. It takes a window sealed again as restored only
+after a `restore.reconciled` record whose note the same history verifies, so a writer of
+the governance outbox cannot excuse a checkpoint row it deleted or rewrote.
 
 ### Credential inventory
 

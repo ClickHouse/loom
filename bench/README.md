@@ -213,6 +213,13 @@ built from it is right.
   and every ranking arm swept against it on the paired bootstrap bound.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
+- **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
+  labelled noise grows to 80 percent of the rows (an undecided idea, an instruction for
+  one session, a rule of another repository, advice shown often and never used). Reads
+  `memory.search`, and what the coding plugin's prompt hook would print, by the plugin's
+  own code (`recall_body.mjs`, needs Node). Gates the facts among the first three and the
+  prompts that show another repository's rule; `--small` runs in CI. No model beyond the
+  embedder ([tiers](../docs/benchmarks/methodology.md#noise-tiers)).
 - **`plane_ablation.py`** — the same questions under `execution_planes` masks:
   which retrieval planes earn their keep.
 - **`retrieval_determinism.py`** — is `memory.search` a function of its
@@ -464,6 +471,10 @@ Access patterns where vector-only memory falls down.
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`dependency_marks.py`** — replays a repository's history under a namespace's exported
+  notes, collects the marks `memory.get` would have shown for a changed function that a
+  note's code calls, and draws a seeded sample (50) for a person or an agent to label as
+  worth a second look or not; `score` counts the labels by language. No model call.
 - **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
   note with `memory.set` and prints it while any code link is not `missing`. No model
   call. The dose, the score and the command are in
@@ -949,10 +960,12 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
+| Does the right memory stay on top as noise is added?                           | `memory_degradation.py` (free with a local embedder; `--small`: 12 facts)     |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
+| Is a changed function that a memory's code calls worth a second look?          | `dependency_marks.py` (no model; a labelled sample of 50)                     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |

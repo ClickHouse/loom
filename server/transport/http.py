@@ -73,6 +73,7 @@ from server.memory.domain.request_repo import (
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
@@ -786,6 +787,8 @@ async def _bind_context_and_policy(
     # the automatic surfaces only on that line.
     set_request_lineage(request.headers.get("X-Loom-Lineage"))
     set_request_branch(request.headers.get("X-Loom-Branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("X-Loom-Repo-Ids"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.
@@ -1148,7 +1151,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             token_org = ratelimit.caller_org(auth)
             if token_org:
                 _hold_tenant_slot(op, call, None, slots)
-            await gates.session_content(op, auth)
+            await gates.session_content(op, auth, body)
             body = _checked_body(op, request_id, body)
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 

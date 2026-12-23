@@ -5,7 +5,7 @@ hash of a symbol.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from itertools import batched, zip_longest
 from typing import Any
 
@@ -31,6 +31,22 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+# What can enclose a line that sits in no function; the lane languages' containers too
+ENCLOSING_KINDS: tuple[str, ...] = (
+    "class",
+    "struct",
+    "enum",
+    "interface",
+    "type",
+    "const",
+    "suite",
+    "module",
+    "trait",
+    "impl",
+    "type_extension",
+    "model",
+    "macro",
+)
 # not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
 # latency budget counts
 TYPE_READ_S = 10
@@ -320,6 +336,29 @@ class SymbolsMixin(CodeRepoBase):
             )
             for r in rows:
                 out[(str(r["qualified_name"]), str(r["symbol_id"]))] = str(r["kind"])
+        return out
+
+    async def ids_defined_outside(
+        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+    ) -> set[str]:
+        """The symbol ids of `keys` ((qualified_name, symbol_id)) that either tier defines in
+        a file not in `paths`. The key is the table's sort key under the tier, so the primary
+        index serves the read; it holds one path a tier for a key, so `paths`, which can be
+        thousands of deleted files, is compared here and never bound."""
+        out: set[str] = set()
+        for batch in _batched(keys, 500):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT symbol_id, path FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier IN ('treesitter', 'scip') AND {key_match}
+                  AND tombstoned_at IS NULL
+                LIMIT 1000
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in paths)
         return out
 
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:
@@ -745,22 +784,7 @@ class SymbolsMixin(CodeRepoBase):
             ns,
             paths,
             limit=limit,
-            # The lane languages' containers enclose lines too
-            kinds=(
-                "class",
-                "struct",
-                "enum",
-                "interface",
-                "type",
-                "const",
-                "suite",
-                "module",
-                "trait",
-                "impl",
-                "type_extension",
-                "model",
-                "macro",
-            ),
+            kinds=ENCLOSING_KINDS,
             with_extent_only=True,
             with_revision=with_revision,
         )

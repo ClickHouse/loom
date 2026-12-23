@@ -6,6 +6,7 @@ from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
+from server.memory.domain.code_change import DependencyChange
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -17,6 +18,9 @@ class CodeLesson(TypedDict, total=False):
     path: Annotated[str, CONTENT]
     changed_since: str
     code_moved: Annotated[list[dict[str, Any]], CONTENT]
+    dependencies_changed: list[DependencyChange]
+    dependencies_changed_more: int
+    dependencies_note: Annotated[str, CONTENT]
     rev: str
     first_written: str
     supersedes_key: str

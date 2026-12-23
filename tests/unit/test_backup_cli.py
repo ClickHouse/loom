@@ -1332,11 +1332,32 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "2026-06-01T11:54:00.000Z), so the workers apply it again",
         "would send, for each refreshable view: SYSTEM START VIEW loom.<view> (SYSTEM START "
         "REPLICATED VIEW on a Replicated or Shared database)",
-        "next: loom reconcile --restored clickhouse --point 2026-06-01T11:50:00.000Z",
-        "  governance: mutations were in flight from 2026-06-01T11:50:00.000Z; the replay starts "
-        "there",
+        "next: loom reconcile --restored clickhouse --point governance=2026-06-01T11:50:00.000Z "
+        "--point memory=2026-06-01T11:55:00.000Z",
+        "  governance: mutations were in flight from 2026-06-01T11:50:00.000Z; its point is "
+        "that time",
         "would run: loom migrate",
     ]
+
+
+@pytest.mark.parametrize(
+    ("authority", "store", "first"),
+    [
+        (True, "", "next: loom reconcile --restored clickhouse --point memory="),
+        # The reconcile runs `loom restore-cleanup`'s cleanup on a ClickHouse-only server too.
+        (False, "bucket", "next: loom reconcile --restored clickhouse --point memory="),
+        (False, "", "next: loom restore-cleanup, then issue again"),
+    ],
+)
+def test_the_next_step_is_the_reconcile_wherever_something_records_the_changes(
+    monkeypatch: pytest.MonkeyPatch, authority: bool, store: str, first: str
+) -> None:
+    from server.core import governance_journal_store
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority)
+    monkeypatch.setattr(governance_journal_store, "configured", lambda: store)
+    (line, *_) = backup._next_steps({"memory": parse_path(_path("memory", 5))})
+    assert line.startswith(first)
 
 
 def test_a_restore_refuses_to_run_inside_an_event_loop(world: _World) -> None:

@@ -41,8 +41,8 @@ metadata (`_PG_WORKER_METADATA`) and its sources' sync states (`loom.cursors`,
 delivery of, under the namespaces' document lock, keeps the document ids of every version of
 the scope's documents as evidence that refuses a write built from them
 (`loom.erased_documents`), and waits out the removed deliveries' publishers. The replay
-answers' step deletes the org's answer keys with its fence, then rewrites the table of
-answer keys.
+answers' step deletes the org's answer keys with its fence and counts the delete, so the
+`key_tables_rewrite` worker rewrites the table of answer keys.
 
 `pg_records.delete` erases the record heads (`loom.records`) of the scope, their field rows
 going with them, a page of heads per transaction under their keys' record locks; it runs
@@ -103,9 +103,9 @@ from uuid import UUID
 
 from server.core import (
     content_deliveries,
+    content_keys,
     grant_cache,
     jobs,
-    key_rewrite,
     lease_writes,
     mode_steps,
     object_store,
@@ -473,18 +473,17 @@ async def _erase_page(
         )
         shared, job_leases = await _erase_shared(conn, org, args[:3], user_id, dependents, entries)
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
-        # freed pages and backups stays readable until the key's partition is rewritten and
-        # the backups and WAL archived before then expire (storage-authority.md).
+        # freed pages and backups stays readable until the org's next retirement deletes the
+        # wrap the key sits under and the backups and WAL archived before then expire
+        # (storage-authority.md).
         keys_deleted = await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3]) != "DELETE 0"
-        if keys_deleted:
-            await _mark_keys_deleted(conn, org)
         if last and user_id is not None:
             await _mark_step(conn, org)
-        # Last, the org's counter row and then the key partition's, as a decision purge
-        # takes them, so each is held only to the commit.
+        # Last, the org's counter row and then its retirement row, as a decision purge takes
+        # them, so each is held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
         if keys_deleted:
-            await key_rewrite.count_delete(conn, org)
+            await _mark_keys_deleted(conn, org)
     leases = [float(x) for x in [*removed["left_s"], *earlier, *sends, *job_leases]]
     return int(heads["n"]) + shared + int(follow), leases, last
 
@@ -763,13 +762,12 @@ def _storable(namespace: str | Sequence[str]) -> list[str]:
 
 
 async def _mark_keys_deleted(conn: Any, org: str) -> None:
-    """The running saga's ledger row marked, in this transaction, as having deleted
-    content keys, so its `content_keys.rewrite` runs (`_rewrite_keys`)."""
-    from server.erasure.store import mutations, pg_ledger
+    """The org marked owed a retirement, last in the transaction that deleted its keys, and
+    the running saga's receipt raised to the generation that retirement retires."""
+    from server.erasure.store import mutations
 
     saga, _ = mutations.current_saga()
-    if saga:
-        await pg_ledger.mark_keys_deleted(conn, org, saga)
+    await content_keys.mark_deleted(conn, org, saga)
 
 
 async def delete_pg_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -783,33 +781,6 @@ async def delete_pg_memory_by_user(org: str, user_id: str) -> int:
     if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
     return await _erase(org, None, user_id)
-
-
-async def rewrite_keys_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    del namespace  # an org's keys share one partition
-    return await _rewrite_keys(org)
-
-
-async def rewrite_keys_by_user(org: str, user_id: str) -> int:
-    del user_id  # an org's keys share one partition
-    return await _rewrite_keys(org)
-
-
-async def _rewrite_keys(org: str) -> int:
-    """The org's content key partition rewritten after the steps that deleted the scope's
-    keys (`key_rewrite.rewrite`), when one did, then the step marked, so a restore from
-    before the rewrite runs it again."""
-    from server.erasure.store import mutations, pg_ledger
-
-    if pg.unstorable(org):
-        return 0  # Postgres holds no key of it
-    saga, _ = mutations.current_saga()
-    # A saga whose pages deleted no key leaves no key to rewrite out.
-    if not saga or await pg_ledger.keys_deleted(org, saga):
-        await key_rewrite.rewrite(org)
-    async with pg.transaction() as conn:
-        await _mark_step(conn, org)
-    return 0
 
 
 async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
@@ -880,8 +851,7 @@ async def _erase_knowledge_once(
             "RETURNING namespace, source_uri, row->>'doc_id' AS doc_id, NOT deleted AS live",
             *all_args,
         )
-        # In the rows' transaction, so the key goes with them: the rewrite after the step
-        # leaves it out.
+        # In the rows' transaction, so the key goes with them, marked last.
         dropped, locked = await _drop_document_keys(
             conn, org, {(r["namespace"], r["source_uri"]) for r in [*leases, *heads]}, locked
         )
@@ -907,8 +877,6 @@ async def _erase_knowledge_once(
                 conn, org, {(r["namespace"], r["uri"]) for r in unheld}, locked
             )
             dropped |= more
-        if dropped:
-            await _mark_keys_deleted(conn, org)
         # A release runner or an erasable page changes only its documents' rows: the
         # erasure's own run deleted the scope's jobs, uploads, worker metadata and sync
         # states.
@@ -952,12 +920,12 @@ async def _erase_knowledge_once(
             *all_args,
         )
         await _mark_step(conn, org)
-        # Last: the counter row and then the key partition's, as `_erase_page` takes them,
+        # Last: the counter row and then the retirement row, as `_erase_page` takes them,
         # are held only to the commit, never across the reads above.
         live = sum(1 for r in heads if r["live"])
         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=org)
         if dropped:
-            await key_rewrite.count_delete(conn, org)
+            await _mark_keys_deleted(conn, org)
     count = (
         len(heads)
         + len(leases)
@@ -4342,9 +4310,9 @@ async def delete_pg_idempotency(org: str) -> int:
     checked). A claim a request in flight holds is fenced instead, its token advanced and
     its lease ended: that request's commit no longer matches it and is refused
     (`pg_memory.IdempotencyFenced`), so no answer it built from erased rows is stored, and a
-    retry takes the claim over above it. The org's answer keys go with the fence, and the
-    table of answer keys is rewritten last, so no copy of an answer this step deletes can be
-    opened."""
+    retry takes the claim over above it. The org's answer keys go with the fence, counted,
+    so the `key_tables_rewrite` worker rewrites their table and no copy of an answer this
+    step deletes can be opened after it (`erasure.status`'s `keys_retired`)."""
     if not pg.enabled() or pg.unstorable(org):
         return 0
     # Alone under the org's claim lock for the fence only: every claim is fenced here or
@@ -4367,7 +4335,10 @@ async def delete_pg_idempotency(org: str) -> int:
         # holds the lock shared. A store after it stores only a claim made after it, under a
         # new key.
         if await conn.execute("DELETE FROM loom.answer_keys WHERE org = $1", org) != "DELETE 0":
-            await key_rewrite.count_answer_key_delete(conn)
+            from server.erasure.store import key_tables, mutations
+
+            saga, _ = mutations.current_saga()
+            await key_tables.count_answer_key_delete(conn, org, saga)
     # Its own connection, with no statement timeout: an org keeps a day of keys.
     async with pg.dedicated(session_class="long") as conn:
         n = await conn.fetchval(
@@ -4376,9 +4347,6 @@ async def delete_pg_idempotency(org: str) -> int:
             org,
             fenced_at,
         )
-    # Every time: a run cut off after the fence left its delete counted and the key in the
-    # table's file.
-    await key_rewrite.rewrite_answer_keys()
     return int(n or 0)
 
 
@@ -4828,19 +4796,29 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.content_keys": (
         "the key a memory's or a document source's sealed rows are encrypted under, per (org, "
-        "namespace, key_id); no content; deleted with the last row of its memory "
-        "(`_erase_page`) or of its source (`_erase_knowledge`), and with the org."
+        "namespace, key_id), stored wrapped under the org's wrap key; no content; deleted "
+        "with the last row of its memory (`_erase_page`) or of its source "
+        "(`_erase_knowledge`), and with the org."
+    ),
+    "loom.content_key_wraps": (
+        "an org's wrap keys by generation, which its content keys are stored under; no "
+        "content; a retirement deletes the old one, and the org's deletion every one."
+    ),
+    "loom.content_key_retirements": (
+        "per org, whether its key deletes owe a retirement of its wrap, the retirement in "
+        "progress and the generation its receipts are cleared through; no content; deleted "
+        "with the org."
     ),
     "loom.content_key_rewrites": (
-        "how many transactions deleted a key in each content key partition and in the table "
-        "of answer keys, and how many its last finished rewrite covered; no content; erasure "
+        "how many transactions deleted a row of the wraps table and of the table of answer "
+        "keys, and how many each table's last finished rewrite covered; no content; erasure "
         "deletes none."
     ),
     "loom.answer_keys": (
         "the keys an org's replay answers are sealed under, one per org and day of their "
-        "claims; no content; deleted by the fence of `idempotency.delete`, which then "
-        "rewrites the table, by the expiry sweep once a day's answers have expired, and with "
-        "the org."
+        "claims; no content; deleted by the fence of `idempotency.delete`, which counts the "
+        "delete for the table's rewrite, by the expiry sweep once a day's answers have "
+        "expired, and with the org."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",

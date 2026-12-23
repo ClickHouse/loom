@@ -16,7 +16,7 @@ import { listKnowledgeSources } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { buildCards } from "../lib/repositoryCard";
+import { buildCards, TRUNK_CHANGE_REACHES } from "../lib/repositoryCard";
 import { useStore } from "../lib/state";
 import { UNFILLED_NOTE, type TrackerSource, type TrackerSourceNamespace } from "../lib/trackerSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
@@ -1164,7 +1164,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(own).toHaveTextContent("26.7 · Keeps its own readers: stricter join rule");
     // The branch apart has its own controls; the trunk's say what they reach.
     expect(within(own).getByRole("group", { name: "Access to 26.7" })).toBeInTheDocument();
-    expect(screen.getByText("Applies to the trunk and every branch that takes its readers.")).toBeInTheDocument();
+    expect(screen.getByText(TRUNK_CHANGE_REACHES)).toBeInTheDocument();
   });
 
   it("saves the trunk's access on the trunk and a branch's own on that branch", async () => {
@@ -1266,7 +1266,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     );
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.queryByText("Applies to the trunk and every branch that takes its readers.")).toBeNull();
+    expect(screen.queryByText(/Applies to the trunk/)).toBeNull();
     expect(screen.queryByRole("list", { name: "Trunk readers" })).toBeNull();
     const own = screen.getByRole("list", { name: "Own readers" });
     for (const name of ["1.1", "dev"])

@@ -106,6 +106,9 @@ BASELINE = {
     "server/core/caller_regex.py": 1,
     "server/core/ch.py": 1,
     "server/core/deployment_config.py": 1,
+    # plan: NotReplayable's Loom-written reason, which names a column type, field or table
+    # and quotes no value.
+    "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
     "server/core/schema/migrate.py": 5,
     "server/core/schema/table_rebuild.py": 3,

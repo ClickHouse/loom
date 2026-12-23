@@ -10,7 +10,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import ch, key_rewrite, pg
+from server.core import ch, content_keys, pg
 from server.erasure.store import steps_pg
 from server.settings import settings
 
@@ -359,14 +359,8 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
     async def in_clickhouse(*_a: Any, **_k: Any) -> Any:
         yield [("a", "u2", "d2"), ("b", "u3", "d3"), ("c", "u4", "d4")]
 
-    marked: list[str] = []
-
-    async def mark(conn: Any, org: str) -> None:
-        marked.append(org)
-
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "documents_in_clickhouse", in_clickhouse)
-    monkeypatch.setattr(steps_pg, "_mark_keys_deleted", mark)
     monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1)
     asyncio.run(steps_pg._erase_knowledge_once("o", None, "alice"))
     locks = [a[1] for s, a in sent if "pg_advisory_xact_lock(" in s]
@@ -379,6 +373,5 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
         i for i, (s, a) in enumerate(sent) if "pg_advisory_xact_lock(" in s and a[1] == "b"
     )
     assert deleted < drops[0][0] and b_lock < drops[1][0]
-    assert marked == ["o"]
-    # Last, the delete counted on the key partition, whose row is held to the commit.
-    assert sent[-1] == (key_rewrite._COUNT_DELETE, ("o",))
+    # Last, the org marked owed a retirement, its row held only to the commit.
+    assert sent[-1] == (content_keys._MARK, ("o", []))

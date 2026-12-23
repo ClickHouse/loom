@@ -95,6 +95,32 @@ operations and their p95 and p99, then open the latest failing request by its id
 Keep tenant names and request ids out of alert labels and shared dashboards.
 A repeated query can see late inserts or erasures.
 
+## LoomOrganizationsDegraded
+
+An organization exceeds the [same thresholds](#loomnamespacesdegraded) across its
+combined requests. The query adds the requests before applying the floor. Two
+namespaces with ten requests each and three server faults between them cross the
+organization threshold even though neither namespace has enough calls alone.
+The alert fires after ten minutes. The organization can change between checks.
+Keep this fleet warning and the [full ledger dashboard](../../deploy/dashboards/namespace_health.json)
+on the platform operations channel. The first panel lists affected organizations.
+
+### Alerts for the signed-in organization
+
+The dashboard header shows a warning to a signed-in organization administrator
+when the organization total or a namespace crosses a threshold. It reads the
+last 15 minutes on opening the dashboard and every five minutes while visible.
+These are current readings, so the administrator can see them during the fleet
+alert's ten-minute wait. Open the warning to see up to 20 affected scopes,
+with the organization total first when it crosses a threshold.
+
+`POST /v1/admin/requests.alerts` checks the requested org against the signed-in
+administrator's own org. The server applies the administrator's namespace
+permissions before counting. The total covers only those namespaces. Opening
+another organization as a platform administrator shows no alerts there.
+The dashboard clears the reading on an account change or a failed read.
+A missing warning alone cannot confirm that the service is healthy.
+
 ## LoomNamespaceCheckStale
 
 Process metrics are arriving but the namespace check time is missing or at least
@@ -1168,6 +1194,14 @@ First step: as for LoomPostgresPoolSaturated, for the pool or session class `kin
 A retention sweep's backlog has been older than `sweepBehindSeconds` (900 s) for 15
 minutes: caught up it reads about one pass and its interval. The runbook is in
 [monitoring](monitoring.md#retention-sweeps).
+
+## LoomContentKeyRetireBehind
+
+Content key retirement work has been past due for longer than
+`contentKeyRetireBehindSeconds` (86,400 s) for 30 minutes: an org owed a retirement and not
+claimed, a retirement not finished, or a key table's rewrite not done. Until it is done, the
+keys an erasure deleted stay readable in Postgres's files, and the erasures' `keys_retired`
+stays false. The runbook is in [monitoring](monitoring.md#content-key-retirement).
 
 ## LoomSweepRescanStale
 

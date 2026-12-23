@@ -1,10 +1,11 @@
 """A proposal whose text an earlier deletion refuses stays pending as `value_refused`,
 and the rest of its batch is decided: `memory.proposal_decide` on clickhouse-local against
 the real tables and the real deletion fence, and the ledger read that names the refused
-rows against a counted probe."""
+rows against a stand-in ledger that keeps its statements."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -15,6 +16,7 @@ from server.core import pg
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
 from server.memory.store import refusals
+from tests.unit.test_memory_refusals import _Policy
 from tests.unit.test_proposal_decide import _Bench, _id, _row, needs_clickhouse
 from tests.unit.test_proposal_decide import bench as bench  # the fixture
 
@@ -149,24 +151,26 @@ async def test_a_refusal_the_ledger_names_no_row_for_fails_the_call(
 
 
 @pytest.mark.parametrize("postgres", [False, True])
-async def test_the_probes_stay_inside_the_bound(
+async def test_the_refused_rows_are_named_in_the_same_reads_whatever_share_is_refused(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """A refusing group of 64 rows beside a clean group, on either storage authority. Fails
-    when naming one refused row, wherever it sits, costs more probes than one per group
-    plus 2 * log2(64), when three cost more than three times that, when a row that is
-    not refused is named, or when a probe mixes two groups."""
-    digest = sha256_value(_DELETED)
+    """A group of 256 rows beside a clean group of another user, on either storage
+    authority. Fails when the fence probes a group more than once or mixes two groups,
+    when naming 8 or 128 refused rows sends another statement than naming one does, when
+    a row that is not refused is named, or when a call takes the Postgres locks more
+    than once."""
+    ledger = _Policy(_DELETED)
+    fence = refusals._matches_postgres if postgres else refusals._matches_clickhouse
     probes: list[tuple[tuple[str, str, str], int]] = []
     locked: list[int] = []
 
-    async def matches(_client: Any, key: Any, inspected: list[Any], **_: Any) -> bool:
+    async def matches(client: Any, key: Any, inspected: list[Any], **more: Any) -> bool:
         probes.append((key, len(inspected)))
-        return any(("value", 0, digest) in exact for exact, _ in inspected)
+        return await fence(client, key, inspected, **more)
 
     @asynccontextmanager
     async def transaction() -> AsyncIterator[object]:
-        yield object()
+        yield ledger
 
     async def lock(_conn: Any, rows: Any) -> None:
         locked.append(len(rows))
@@ -179,19 +183,25 @@ async def test_the_probes_stay_inside_the_bound(
     )
     clean = [_stored(f"a fact of another user {n}", "u1") for n in range(3)]
 
-    async def named(deleted: set[int]) -> list[int]:
+    async def named(deleted: set[int]) -> Counter[str]:
+        """The statements sent to name the rows of `deleted`, which are the rows named."""
         probes.clear()
-        group = [_stored(_DELETED if n in deleted else f"a fact to keep {n}") for n in range(64)]
-        found = await refusals.refused_rows(object(), [*group, *clean])
-        assert {key for key, _ in probes} == {("o", "n", "-"), ("o", "n", "u1")}
-        assert probes.count((("o", "n", "u1"), 3)) == 1
-        return found
+        ledger.sent.clear()
+        group = [_stored(_DELETED if n in deleted else f"a fact to keep {n}") for n in range(256)]
+        assert await refusals.refused_rows(ledger, [*group, *clean]) == sorted(deleted)
+        assert sorted(probes) == [(("o", "n", "-"), 256), (("o", "n", "u1"), 3)]
+        return Counter(ledger.sent)
 
-    groups, halvings = 2, 6
-    for at in range(64):
-        assert await named({at}) == [at]
-        assert len(probes) <= groups + 2 * halvings
-    assert await named({0, 31, 63}) == [0, 31, 63]
-    assert len(probes) <= groups + 3 * 2 * halvings
-    assert await named(set()) == [] and len(probes) == groups
-    assert locked == ([67] * 66 if postgres else [])
+    baseline = await named(set())
+    one = await named({200})
+    # Each group needs two fence statements. Only the matching group needs a batch.
+    assert baseline.total() == 4 and baseline <= one
+    batch = one - baseline
+    assert batch.total() == 2
+    if postgres:
+        assert batch == Counter([refusals._PG_SIZES, refusals._PG_CANDIDATES])
+    else:
+        assert all(sql.startswith("SELECT DISTINCT ") and "{uids:" in sql for sql in batch)
+    assert await named(set(range(0, 256, 32))) == one
+    assert await named(set(range(0, 256, 2))) == one
+    assert locked == ([259] * 4 if postgres else [])
