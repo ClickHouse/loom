@@ -571,6 +571,7 @@ async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
     assert rows == [{"memory_key": "k", "deleted": False}]
     sql, args = fake.only()
     assert args[4] == ["k"] and "user_id = $6 AND session_id = $7" in sql
+    assert "(row->>'valid_to')::timestamp AS head_valid_to" in sql
 
 
 @pytest.mark.asyncio

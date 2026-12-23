@@ -26,6 +26,7 @@ from server.memory.app.retrieval.fact_sql import _fact_leg_sql
 from server.memory.app.retrieval.fusion import _rerank_fact_pool
 from server.memory.app.retrieval.gap_leg import gap_leg_sql, overlaid
 from server.memory.app.retrieval.key_axis import resolve_key_axis
+from server.memory.app.retrieval.label import labelled
 from server.memory.app.retrieval.lexical import _bm25_precursor, compound_match
 from server.memory.app.retrieval.pool import _finish_pool
 from server.memory.app.retrieval.retry import (
@@ -435,7 +436,7 @@ async def vector_search(
 
 
 async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
-    q = _apply_plane_mask(q)
+    q = _apply_plane_mask(await labelled(q))
 
     # BM25 precursor: per-token IDF, corpus avgdl
     # and the compounds the corpus knows, onto the frozen query.
@@ -474,7 +475,7 @@ async def vector_search_trace(
     """
     ch = ch or _default_client()
 
-    where, params = _build_where(q)
+    where, params = _build_where(await labelled(q))
 
     entity_boost_select = "0.0 AS entity_boost"
     if q.entity_filter:

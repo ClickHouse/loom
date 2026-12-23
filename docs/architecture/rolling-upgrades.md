@@ -313,6 +313,10 @@ in ClickHouse as before.
     reads that list, as `loom memory-search --reviewed-only` does. A page parked by such
     a search carries the key `reviewed_only`; N-1 serves that page without reading the
     key and checks no review on it.
+    `consolidations.list`'s `agent` and `user_id` do not hold on an N-1 replica, which
+    lists the runs of every agent and user in the namespace and, since it declares both
+    fields, names neither in `ignored_args`: a caller cannot tell that answer from N's.
+    Nothing is stored, so a rollback leaves nothing behind.
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
@@ -395,6 +399,16 @@ in ClickHouse as before.
     and Health → Sources says the server does not filter by state yet. N-1 refuses the
     cursor of a filtered page N wrote, so a client paging a filtered list across replicas
     starts again; N reads N-1's, which binds no filter. Nothing is stored.
+    `memory.import`'s `valid_to` is a field of each entry, which an N-1 replica drops
+    without naming it in `ignored_args`: it writes the entry with no end, so searches and
+    the context served to a session keep serving it, and its answer carries no
+    `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
+    raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
+    `stored` reads true, as it does for every op that is not read-only, and the error is
+    not retryable, since `retryable` follows `not stored`. A re-run on N
+    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
+    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
+    rollback leaves nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -15210,6 +15224,10 @@ in ClickHouse as before.
      written or percent-encoded. For any other network remote of an entry, a row of
      the registry or an operator's, N starts no job and shows the fixed reason
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     N reads the remote as the entry holds it, and one that holds a character that
+     does not print (a tab, another control character, a separator other than the
+     space, a zero-width space or another format character, a private-use, surrogate
+     or unassigned code point) starts no job and shows the same reason.
      An entry whose mirror the worker holds records it as the failure of its `fetch`
      tier (kind `egress`), and Health and `loom doctor` name the entry under
      `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
@@ -15218,7 +15236,8 @@ in ClickHouse as before.
      URL, which N reads as rule 649 says, an entry added by path among them, nor of
      an entry another Loom instance indexes, for which neither build starts git.
      N-1, the build before this rule, starts the job or, for a port written with a
-     digit outside ASCII, fails before one. The row, its key, its id
+     digit outside ASCII or with several thousand digits, fails before one. The row,
+     its key, its id
      and its mirror are the same on both builds, and neither build rewrites or
      removes anything. While workers of both builds run passes, a pass on N records
      the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
@@ -15226,7 +15245,9 @@ in ClickHouse as before.
      `egress` with its own fix for that kind. The refusal holds on every host once
      every worker, and every replica that clones or fetches for a read, runs N.
      Before the upgrade an operator rewrites an entry's `git_remote` that N starts
-     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     no job for as a path on the server or as a remote `code.repo.add` takes,
+     written with no character that does not print (percent-encoded where a URL's
+     path holds one). N
      starts no job for a network remote `code.repo.add` does not take, other than an
      `https://` URL it refuses for its user info alone. Among them: `host:path` with
      no login, a `login@host:path` whose login holds a character outside letters,
@@ -15774,7 +15795,96 @@ in ClickHouse as before.
      `tests/unit/test_org_owner_claims.py` and `tests/unit/test_org_retention_pg.py`
      check N's side; the mixed-version gate does not check this rule.
 
-690. **A tracker source's changes take turns** (no migration; no stored form; wire
+690. **The SQL views leave derived shadows out** (`360_sql_views_leave_out_shadows.sql`):
+     the migration replaces each `sql_v1_` view with the same columns and sources, its
+     reserved-name filter widened to the term of `naming.not_reserved_sql`, so a view
+     leaves out a namespace whose name ends in `~derived` after at least one character as
+     it leaves out mirrors and code stores. Under the Postgres authority N's runner then
+     puts N's variant of `sql_v1_conversations` in place (`mode_views`), which carries the
+     same filter. An N-1 runner finds a file it does not know in the ledger and leaves the
+     view as N made it, so N-1 never puts its narrower variant back. Migration 350 refuses
+     to run while a namespace of the form is registered or holds live rows (rule 671), so
+     the views lose only rows of a name N's gate refuses: the rule 671 gap, a row an N-1
+     process writes under such a name after that migration ran. The views store nothing,
+     and only SQL users and the surface's own checks read them; a rollback keeps N's views,
+     whose wider filter N-1's SQL users read through. `tests/unit/test_sql_surface.py`
+     checks that every view and the variant carry the term; the mixed-version gate does
+     not check this rule.
+
+691. **`audit.list` reads one team vocabulary term's history** (no migration):
+     `term_kind`, and `term_name` with it, keep only the rows of the audited ontology ops
+     (`namespace.register_ontology`, `namespace.confirm_ontology`) about terms of that
+     kind and name. N-1 does not know the fields: it serves the page unfiltered and names
+     them in `ignored_args`. No client presents that page as a term's history:
+     `audit.list` is in `APPLIED_FIELDS`, so the Python and TypeScript SDKs raise
+     `NotAppliedError` on it, `loom audit term` then prints "This server can't list a
+     term's history yet." and exits 2, and the dashboard's Audit log says the server
+     ignored the term filter and that the list shows every event, not only the term's;
+     its line above Load more names no term. Both builds write the term's `kind` and
+     `name` in the subject, so N's filter finds the rows N-1 wrote. N's register subject
+     adds `rejected` to its `before` and `after`, which N-1 never reads; on a row without
+     it both histories word a retire from pending as a rejection. Nothing else is
+     stored, so a rollback needs no step. `tests/unit/test_cli_audit_terms.py`,
+     `tests/unit/test_ontology_audit_fixtures.py` and
+     `frontend/src/views/admin/Audit.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+692. **Evidence records in the governance outbox** (no migration; the kinds in
+     `governance_journal.EVIDENCE_KINDS`, and `journalled_through` and
+     `journalled_record` in the audit verifier's progress row). Wherever a journal store
+     is configured, N hands the outbox a record of each sealed checkpoint, each evidence
+     pack's manifest, each erasure it completes and each applied `loom reconcile`. N-1
+     writes none of them, so an erasure N-1 completes has no receipt and a pack it
+     exports no record; nothing reads these records yet. N-1's verifier decodes N's
+     progress row and writes its own without either field, so the next checkpoint leg N
+     runs walks from the oldest checkpoint again, at most 1,000 records a run, each under
+     the id it had. A rollback leaves the records in the outbox, which N-1 never reads.
+     `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
+     fields; the mixed-version gate does not check this rule.
+
+693. **A user erasure's rewrite of the user's name on documents keeps an owed row's
+     lease in its `fenced_until`** (`document_people.scrub` under the Postgres
+     authority; no migration, no step name): N rewrites the heads and owed rows in pages
+     of `pg_erasure_page_rows`, sets the `fenced_until` of each `loom.knowledge_deliveries`
+     row it rewrites to the lease it read (a parked row keeps its own), and before its
+     first page waits out the latest `fenced_until` of the org's knowledge deliveries.
+     N-1 writes no such value. It reads the column only where a removal of the delivery
+     (an erasure, a purge, a writer's take-back) waits out its publishers
+     (`pg.LEASE_LEFT_S`), which then waits no longer than the lease the rewrite read, and
+     where a hold keeps the later of it and now; a claim, a park and a publication of the
+     row are the same on both builds, and a park sets the column again. N-1's rewrite is
+     one transaction that reads no fence: an erasure whose step N stopped between a page
+     and its wait and N-1 resumes does not wait out that page's publishers, as before N,
+     and a version such a publisher lands is counted by the census and rewritten by the
+     next attempt. A rollback needs no step: each fence lies inside a lease that ends.
+     `tests/unit/test_erasure_document_people_pages.py` and
+     `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+694. **A document chunk's vector is copied into `loom.chunk_ivf` once every replica runs
+     the table's migration** (`361_chunk_ivf.sql`; `vector_copy.COPY_MIGRATION`): the
+     migration adds the table, which no earlier build reads or writes. N writes a
+     chunk's copy row before its index row and the chunk, and only once
+     `instances.every_live_replica_at` says every live replica of the deployment runs
+     migration 361. N-1's erasure has no step for the table, so while N-1 serves, N
+     writes no copy row and an erasure N-1 runs leaves none behind. A process of N that
+     has seen the gate open, or that writes to a namespace whose copy slot is set or
+     whose copy state cannot be read, answers a chunk write it cannot copy with 503
+     `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
+     workers child of N, which reads no replica list, reads it for its chunk writes
+     alone, so its read opens no other gate of the process. N's erasure, legal-hold
+     release, purges and retention reach the table from its first row. N's embedding
+     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
+     each build refuses a rebuild the other planned: change or reset the embedder only
+     once every replica runs N
+     ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
+     Before a rollback, stop the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
+     checks that a document N adds beside N-1 has no copy row and that one N adds once
+     N-1 stops has one for each chunk that carries a vector.
+
+695. **A tracker source's changes take turns** (no migration; no stored form; wire
      change: a refusal on `tracker.source.add`, `tracker.source.set_mapping`,
      `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
      N writes a row of `loom.qa_sources` under a claim on the source

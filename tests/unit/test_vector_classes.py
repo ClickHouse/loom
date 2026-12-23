@@ -99,11 +99,18 @@ def test_an_excluded_column_raises_with_its_reason() -> None:
         classes.class_of("events", "scores")
 
 
-def test_each_class_lists_the_table_of_every_column_it_maps_as_a_base() -> None:
-    """In the order of the map, so a class's first base table holds its base column."""
+def test_each_class_lists_the_table_of_every_column_it_maps_as_a_base_or_a_copy() -> None:
+    """In the order of the map, so a class's first base table holds its base column; a
+    coded copy of a base table's vectors is that table's `copy`."""
+    copies = {t.copy for ts in classes.CLASS_TABLES.values() for t in ts if t.copy}
     for cls in classes.VECTOR_CLASSES:
         bases = [t.base.removeprefix("loom.") for t in classes.CLASS_TABLES[cls]]
-        assert bases == list(dict.fromkeys(t for t, _ in classes.columns_of(cls))), cls
+        mapped = [t for t, _ in classes.columns_of(cls) if f"loom.{t}" not in copies]
+        assert bases == list(dict.fromkeys(mapped)), cls
+    assert {t.base: t.copy for ts in classes.CLASS_TABLES.values() for t in ts if t.copy} == {
+        "loom.chunks": "loom.chunk_ivf"
+    }
+    assert classes.class_of("loom.chunk_ivf") == "documents"
 
 
 def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> None:

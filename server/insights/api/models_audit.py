@@ -17,6 +17,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.identity.api.models_namespace_catalog import OntologyKind
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
@@ -67,6 +68,19 @@ class AuditListInput(ReplyResume):
     document_day: date | None = Field(
         None,
         description="The UTC day document_source's documents started on, YYYY-MM-DD; default none.",
+    )
+    # Two fields, not one `kind/name`: an entity type's name may hold a `/`.
+    term_kind: OntologyKind | None = Field(
+        None, description="Only ontology audit rows of terms of this kind; default every row."
+    )
+    term_name: str | None = Field(
+        None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "Only ontology audit rows of the term with this exact name; needs term_kind;"
+            " default every term of term_kind."
+        ),
     )
 
 

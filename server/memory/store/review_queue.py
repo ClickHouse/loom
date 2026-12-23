@@ -13,7 +13,8 @@ WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
-ngram filter cost seconds for tens of thousands of keys.
+ngram filter cost seconds for tens of thousands of keys. `m` takes the request's namespace
+condition (`label_scope`) after the merge; the tables beside it hold no label column.
 """
 
 from __future__ import annotations
@@ -22,16 +23,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.sql import attested_sql
 
+# The extractor's rows of one namespace's identity: after the org and the namespace, the
+# rest of both tables' sort-key prefix.
+_EXTRACTOR: Final = f"agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'"
 # The extractor's decisions of one namespace: a prefix of both tables' sort keys.
-_PREFIX: Final = (
-    "org = {org:String} AND namespace = {ns:String}"
-    f" AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'"
-)
+_PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_EXTRACTOR}"
 # A live edge of a listed origin inside the window; an edge with no item time is judged by
 # its row's time in `k`. A live edge carrying a privacy cause marks a decision the next
 # cascade pass purges: never offered for review.
@@ -104,8 +106,9 @@ class MarkedPage(NamedTuple):
     total: int
 
 
-def queue_keys_sql(f: QueueFilters, *, after: bool) -> str:
-    """S-Q1 for `f`, with the cursor condition when `after`."""
+def queue_keys_sql(f: QueueFilters, names: str, *, after: bool) -> str:
+    """S-Q1 for `f`, over the decision rows the namespace condition `names` keeps (its
+    values bound by the caller), with the cursor condition when `after`."""
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
     flags = {None: "", True: " AND e.has_flags", False: " AND NOT e.has_flags"}
     wide = (
@@ -131,7 +134,7 @@ m AS (
     SELECT memory_key, toString(memory_id) AS mid,
            toDateTime64(ifNull(valid_at, created_at), 3, 'UTC') AS row_time
     FROM loom.memory FINAL
-    WHERE {_PREFIX}
+    WHERE org = {{org:String}} AND {names} AND {_EXTRACTOR}
       AND memory_key IN (SELECT memory_key FROM n){_KEY if f.memory_key else ""}
       AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
       AND NOT (startsWith(verified_by, 'human:') AND {attested_sql()})
@@ -205,9 +208,10 @@ async def queue_keys(
     """One page of S-Q1, newest item first, after the `(item_time, memory_key)` position
     `after`; the counts cover every page. A page with no row counts nothing: rerun with
     no cursor and `limit` 0 for the counts alone."""
+    params = queue_keys_params(org, namespace, f, aliases=aliases, after=after, limit=limit)
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
-        queue_keys_sql(f, after=after is not None),
-        queue_keys_params(org, namespace, f, aliases=aliases, after=after, limit=limit),
+        queue_keys_sql(f, names, after=after is not None), params
     )
     keys = [
         QueueKey(

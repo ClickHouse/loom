@@ -559,17 +559,23 @@ async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> No
     [locate] = ch.statements(_LOCATE)
     [fetch] = ch.statements(_PAIRS)
     [same] = ch.statements(_SAME_TEXT)
-    for statement in (locate, fetch, same):
+    # The locate takes the label scope's condition, the fetch of the located versions its
+    # names alone.
+    for statement, names, name, bound in (
+        (locate, "(namespace = {ls_t0:String})", "ls_t0", "n"),
+        (fetch, "namespace IN {lk_n:Array(String)}", "lk_n", ["n"]),
+        (same, "(namespace = {ls_t0:String})", "ls_t0", "n"),
+    ):
         for predicate in (
             "org = {org:String}",
-            "namespace = {ns:String}",
+            names,
             "user_id = {scope_uid:String}",
             "session_id = {scope_sid:String}",
         ):
             assert predicate in statement.sql
-        assert {k: statement.params[k] for k in ("org", "ns", "scope_uid", "scope_sid")} == {
+        assert {k: statement.params[k] for k in ("org", name, "scope_uid", "scope_sid")} == {
             "org": "o",
-            "ns": "n",
+            name: bound,
             "scope_uid": "u",
             "scope_sid": "s1",
         }

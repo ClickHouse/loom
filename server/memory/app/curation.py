@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, namespace_write_marks
+from server.core import governance_journal, label_scope, namespace_write_marks
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -211,6 +211,33 @@ def _day(v: Any) -> str:
     return str(v or "")[:10]
 
 
+async def _outline_rows_by_type(ch: CHClient, org: str, namespace: str) -> dict[str, int]:
+    """The outline's live rows the request may read, by memory type."""
+    params: dict[str, Any] = {"o": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    counts = await ch.query_all(
+        "SELECT memory_type, count() AS c FROM loom.memory FINAL "
+        f"WHERE org = {{o:String}} AND {names} AND tombstoned_at IS NULL "
+        "AND status = 'active' AND memory_key NOT LIKE 'chunk:%' GROUP BY memory_type",
+        params,
+    )
+    return {str(r["memory_type"]): int(r["c"]) for r in counts}
+
+
+async def _outline_profile_chars(ch: CHClient, org: str, namespace: str, user_id: str) -> int:
+    """The length of the user's newest live profile row the request may read."""
+    params: dict[str, Any] = {"o": org, "u": user_id}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    prof = await ch.query_all(
+        "SELECT length(value) AS chars FROM loom.memory FINAL "
+        f"WHERE org = {{o:String}} AND {names} AND user_id = {{u:String}} "
+        "AND memory_type = 'profile' AND tombstoned_at IS NULL "
+        "ORDER BY created_at DESC LIMIT 1",
+        params,
+    )
+    return int((prof or [{}])[0].get("chars") or 0)
+
+
 async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutput:
     """A namespace's table of contents from structure alone, with no model call. Its hubs
     are ranked from `loom.entity_degree` and tested against the rows that name them
@@ -219,13 +246,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace}
-    counts = await ch.query_all(
-        "SELECT memory_type, count() AS c FROM loom.memory FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
-        "AND status = 'active' AND memory_key NOT LIKE 'chunk:%' GROUP BY memory_type",
-        base,
-    )
-    rows_by_type = {str(r["memory_type"]): int(r["c"]) for r in counts}
+    rows_by_type = await _outline_rows_by_type(ch, input.org, input.namespace)
     sessions: list[_OutlineSession] = []
     sessions_total = 0
     if int(input.sessions_limit) > 0:
@@ -292,14 +313,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
         ]
     profile_chars = 0
     if named(input.user_id):
-        prof = await ch.query_all(
-            "SELECT length(value) AS chars FROM loom.memory FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} AND user_id = {u:String} "
-            "AND memory_type = 'profile' AND tombstoned_at IS NULL "
-            "ORDER BY created_at DESC LIMIT 1",
-            {**base, "u": input.user_id},
-        )
-        profile_chars = int((prof or [{}])[0].get("chars") or 0)
+        profile_chars = await _outline_profile_chars(ch, input.org, input.namespace, input.user_id)
     return MemoryOutlineOutput(
         rows_by_type=rows_by_type,
         sessions=sessions,
@@ -685,9 +699,10 @@ async def fetch_timeline(
     an all-empty scope yields an unscoped query the caller must not make.
     """
     ch = ch or get_client()
+    params: dict[str, Any] = {"org": org}
     where_clauses = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "embedding_dim > 0",  # embed-pending placeholders excluded
         "scope = 'private'",
         # The latest version of a deleted row keeps its vector, so tombstoned_at is
@@ -696,10 +711,6 @@ async def fetch_timeline(
         "(expires_at IS NULL OR expires_at > now())",
         served_status_sql(),
     ]
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-    }
     where_clauses.extend(scope_where(scope, params))
     if entities:
         where_clauses.append("hasAny(entities, {entity:Array(String)})")

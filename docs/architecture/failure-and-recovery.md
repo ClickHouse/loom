@@ -227,7 +227,8 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
   pass that ended ok or idle (a pass with a failed leg is no success), beside the objective;
   `LoomWorkerSuccessOld` fires past it. The age starts at the last such pass recorded in the
   deployment, or at the process start when none is, and a process that stops running the
-  worker stops exporting it.
+  worker stops exporting it. A worker held for an LLM under `LOOM_LLM_PROVIDER=none`
+  exports none until its first look once an LLM is in force, where its age starts.
 - **Shutdown.** `stop_all` cancels the tasks, waits up to 10 s, then flushes status rows.
 
 A worker's exceptions stay in its task. Workers write absolute values or new versions, so

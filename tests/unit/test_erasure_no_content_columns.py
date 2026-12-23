@@ -32,8 +32,9 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
     "loom.audit_checkpoints": {
-        "note": "a window's times, chain position, counts and digests (`audit_chain.note_text`) "
-        "and the audit key's signature over them; only the audit verifier writes it"
+        "note": "a window's times, chain position, receipt count and digests "
+        "(`audit_chain.note_text`) and the audit key's signature over them; only the audit "
+        "verifier writes it"
     },
     "loom.audit_removal_markers": {"reason": "a fixed code: `erased`, `revoked` or `expired`"},
     "loom.control_state": {"body": "a feature's control state as JSON: names, ids and revisions"},

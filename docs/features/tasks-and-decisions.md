@@ -164,7 +164,9 @@ Under the Postgres authority a task is one Postgres row that carries its lease: 
 another create stored first answers with that task, so no create waits on a lease or leaves its `created` event out.
 Text Postgres cannot store (a NUL character or a lone surrogate) in a field a task stores answers 422 before the
 write, naming the task column that would hold it: the caller's `agent` is stored as `from_agent`, `owner` and
-`last_actor`.
+`last_actor`. A task whose org, inbox, poster and idempotency key take more than 2,560 bytes in UTF-8 together, more
+than Postgres indexes, answers 422 and writes nothing, naming `idempotency_key` when a shorter key would fit and
+`from_subject` otherwise.
 
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
@@ -178,6 +180,15 @@ issue its `origin` names with [a receiver it runs](../guides/post-task-results.m
 | Policy denies this poster or kind       | 403 `TASK_POSTER_DENIED`                               |
 | Disclosure not accepted                 | 422, with the accepted values                          |
 | Brief misses a `require_evidence` field | 422, with the missing field names                      |
+| Brief over 256 KiB                      | 422 `VALIDATION_FAILED`, naming `brief`                |
+
+A brief or an outcome is measured as compact JSON in UTF-8, and `task.update`, `task.complete` and `task.fail` hold
+it to the same 256 KiB. `task.accept` takes `constraints` of up to 8,000 characters that keep the brief within it.
+A poster name is at most 512 characters, in `inbox.register`'s `posters`, `inbox.policy_set`'s `poster`, the dev-mode
+`from_subject` of `task.create` and `task.updates`, and `task.list`'s `posted_by`. A task stored with a larger brief
+or outcome still reads, moves and finishes, and an inbox that lists a longer poster name still takes posts from a
+token with that subject; an edit that sends such a value back is refused (422), as is an accept with constraints on a
+brief that has no room for even empty ones.
 
 The kind `namespace_reminder` is reserved for the
 [reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for

@@ -33,6 +33,7 @@ VERIFIER = "v" * 43
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode()[:-1]
 CID = "c" * 32
 _BY_KEY = consent._by_key  # the fixture stands in for it
+_BINDING_CONSENT = consent.binding_consent  # the members fixture stands in for it
 
 
 def _decode(token: str) -> dict[str, Any]:
@@ -1037,6 +1038,51 @@ def test_a_person_whose_own_consent_binds_audiences_is_never_read_for_through_a_
     # A member whose own consent binds none still reads through the group consent.
     members.bound.clear()
     assert _member_exchange(bed, _person(bed.key)).status_code == 200
+
+
+def test_a_bound_person_and_a_person_no_group_consent_covers_get_byte_identical_answers(
+    bed: Bed, members: Members
+) -> None:
+    """Fails when the refusal of a member whose own consent binds audiences differs from
+    the one a person outside every group gets: the bot would learn who its group consent
+    covers from people who consented to it themselves. Only the metric tells them apart."""
+    members.bound["user:ada"] = replace(bed.consent, audiences=("group:eng",))
+    bound = _member_exchange(bed, _person(bed.key, "ada@example.com"))
+    uncovered = _member_exchange(bed, _person(bed.key, "bob@example.com"))
+    assert (bound.status_code, bound.json()["reason"]) == (400, "delegation_required")
+    assert (bound.status_code, bound.content) == (uncovered.status_code, uncovered.content)
+    assert bound.headers.items() == uncovered.headers.items()
+    assert bed.outcomes == ["audience_not_permitted", "not_member"]
+    assert members.asked == [("bob", ["bob", "user:bob"], "helpdesk")] and bed.audit == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("ClickHouse away"),
+        BackendTimeoutError("past its deadline", statement_class="read", timeout_s=30),
+        OverloadedError("every pooled connection busy"),
+    ],
+    ids=["failed", "timed_out", "shed"],
+)
+def test_a_binding_consent_that_cannot_be_read_answers_503_before_the_groups_are_read(
+    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Fails when a person-assertion exchange whose read of the person's own binding
+    consent fails goes on to read their groups or issues a group token: a consent it
+    could not see may bind audiences that token would read past."""
+
+    class Away:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            raise failure
+
+    monkeypatch.setattr(consent, "binding_consent", _BINDING_CONSENT)
+    monkeypatch.setattr(ch, "get_client", Away)
+    r = _member_exchange(bed, _person(bed.key))
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
+    assert "access_token" not in r.json()
+    assert members.resolved == ["ada@example.com"] and members.asked == []
+    assert bed.outcomes == ["unavailable"] and bed.audit == []
 
 
 @pytest.mark.parametrize(

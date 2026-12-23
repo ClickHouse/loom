@@ -64,6 +64,12 @@ const DOCUMENT_LABELS: Record<string, string> = {
   [REWRITTEN]: "Document rewritten",
   [HOLD_WAIT_FINISHED]: "Waiting erasure finished",
 };
+/** The team vocabulary rows' labels, which the event chip reads too: by op, not by group, so
+ *  the other `namespace.*` events keep theirs. */
+const ONTOLOGY_LABELS: Record<string, string> = {
+  "namespace.register_ontology": "Term saved",
+  "namespace.confirm_ontology": "Term confirmed",
+};
 /** A document check's timeline labels; an exclusion and a refused restore read by row. */
 const TIMELINE_LABELS: Record<string, string> = {
   ...DOCUMENT_LABELS,
@@ -97,11 +103,11 @@ const RULES_LABELS: Record<string, string> = {
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
-/** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Document restore"; a type with no group is
- *  "Other event". */
+/** A plain label for an event type: a document or team vocabulary row's own label, else
+ *  "memory.restore" reads "Memory restore", "knowledge.restore" "Document restore"; a type
+ *  with no group is "Other event". */
 export function eventLabel(eventType: string): string {
-  const own = DOCUMENT_LABELS[eventType];
+  const own = DOCUMENT_LABELS[eventType] ?? ONTOLOGY_LABELS[eventType];
   if (own) return own;
   const dot = eventType.indexOf(".");
   if (dot <= 0) return "Other event";

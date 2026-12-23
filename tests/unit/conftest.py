@@ -230,6 +230,32 @@ def _link_writers_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_vector_copy_state() -> Iterator[None]:
+    """A chunk write asks whether every replica runs the vector copy's migration, reading
+    the replica list where its process holds none, and when not, whether its namespace's
+    copy has started. A unit test has no replica list and no connected client: here the
+    gate is closed, no copy has started, both with no read, and the process has not seen
+    the gate open. A test of the gate replaces them with
+    `monkeypatch.setattr(chunk_writes, "_replicas_at_copy", ...)` and `"_copy_slot"`.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    async def not_started(org: str, namespace: str) -> str:
+        return ""
+
+    real = chunk_writes._replicas_at_copy, chunk_writes._copy_slot
+    chunk_writes._replicas_at_copy = closed  # type: ignore[assignment]
+    chunk_writes._copy_slot = not_started  # type: ignore[assignment]
+    chunk_writes._copy_seen_open = False
+    yield
+    chunk_writes._replicas_at_copy, chunk_writes._copy_slot = real  # type: ignore[assignment]
+    chunk_writes._copy_seen_open = False
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with

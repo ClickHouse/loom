@@ -24,6 +24,7 @@ from server.knowledge.app import (
     document_reads,
     fetch_items,
     fresh_reads,
+    item_links_read,
     source_access,
 )
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
@@ -218,7 +219,12 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shapes = (discussion_hits.DISCUSSION_SHAPE, discussion_hits.TURNS_SHAPE)
-    priced = {*shapes, fetch_items.ITEMS_SHAPE, fresh_reads.FRESH_SHAPE}
+    priced = {
+        *shapes,
+        fetch_items.ITEMS_SHAPE,
+        fresh_reads.FRESH_SHAPE,
+        item_links_read.LINKS_SHAPE,
+    }
     assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
