@@ -72,7 +72,8 @@ _OK = {200, 404}
 # a consolidation's previewed clusters, a tune's selected drafts, a comparison's two
 # versions, a plan's repository, an import's batch id, a hook's events, an offer's id, a
 # legal hold's id, a suppression entry's id, a removal's target, a hold's targets, the
-# namespaces named, a speaker's identifiers, a membership check's persons).
+# namespaces named, a speaker's identifiers, a membership check's persons, a group
+# consent's end).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -86,6 +87,8 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "modes": {list: ["live"]},
     # identity.members_in: the conversation's members it checks.
     "persons": {list: [f"{V}@example.com"]},
+    # delegation.admin_consent.set: when the group consent ends, which must be ahead.
+    "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
     "cases": {list: []},
