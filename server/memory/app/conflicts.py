@@ -20,10 +20,10 @@ duplicate of an undecided peer, which automatic recall leaves out.
 
 A key-identified row (KEY_IDENTIFIED_TYPES) skips the merge, duplicate and
 refines steps and the pinned short-circuit: a row under another key is
-another row, so every close peer is only a conflict. A row judged alone
-(JUDGED_ALONE_TYPES: a definition, requirement, hypothesis or experiment) returns
-before any of this: it reads no peers and is always clear. Two of them conflict only
-through a `memory.link contradicts`.
+another row, so a close peer is only ever a conflict, or nothing when it says the same
+in another repository. A row judged alone (JUDGED_ALONE_TYPES: a definition,
+requirement, hypothesis or experiment) returns before any of this: it reads no peers and
+is always clear. Two of them conflict only through a `memory.link contradicts`.
 """
 
 from __future__ import annotations
@@ -768,8 +768,6 @@ async def _verdict_on(
     disputed = [
         p for p in all_peers if not p.undecided and (p.canonical != new_canonical or covers(p))
     ]
-    if memory_type in KEY_IDENTIFIED_TYPES:
-        return _disputed_verdict(disputed, threshold)
     foreign_pins = [p for p in foreign if p.pinned and p.similarity >= threshold]
     if not peers and not foreign_pins:
         # Peers below the threshold only ask the conflict resolver to look.
@@ -779,8 +777,9 @@ async def _verdict_on(
     # the write is run-scoped and the peer is not this run's: then the row is inserted
     # as the run's duplicate of the peer. A write folded into a peer its own repository is
     # not served would be served in no session there.
+    key_identified = memory_type in KEY_IDENTIFIED_TYPES
     for p in peers:
-        if p.canonical == new_canonical and covers(p):
+        if not key_identified and p.canonical == new_canonical and covers(p):
             return merge_or_run_duplicate(p, peers, new_run_id=new_run_id)
 
     # "Same fact" has to mean the same content words: "works in the field of
@@ -800,6 +799,10 @@ async def _verdict_on(
     def said_elsewhere(p: ConflictPeer) -> bool:
         """The same fact in another repository, which the write does not contradict."""
         return not covers(p) and (p.canonical == new_canonical or same_fact(p))
+
+    disputed = [p for p in disputed if not said_elsewhere(p)]
+    if key_identified:
+        return _disputed_verdict(disputed, threshold)
 
     # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned row outside
     # the writer's scope blocks it too. A restatement of that one contradicts nothing and is
@@ -849,9 +852,8 @@ async def _verdict_on(
         )
 
     # Step 3b — close-but-different (below duplicate_threshold but
-    # above conflict threshold) → conflict, for the conflict resolver to judge. The same
-    # fact in another repository contradicts nothing.
-    return _disputed_verdict([p for p in disputed if not said_elsewhere(p)], threshold)
+    # above conflict threshold) → conflict, for the conflict resolver to judge.
+    return _disputed_verdict(disputed, threshold)
 
 
 def _disputed_verdict(disputed: list[ConflictPeer], threshold: float) -> ConflictResult:

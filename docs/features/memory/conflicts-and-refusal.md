@@ -58,18 +58,19 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
 A write merges into, or is a duplicate of, only a row that
 [automatic recall](search-and-ask.md#memories-kept-for-one-session-branch-or-person)
 serves wherever it would serve the write: one with no `repo:` tag, or with every `repo:`
-tag the write has. A write tagged `repo:<b>` whose words a row
-tagged only `repo:<a>` holds is stored as its own `active` row, and the pair is no conflict,
-nor is the write refused when that row is pinned (under a token bounded to one user, another
-user's or a shared pin still refuses it: [pinned facts](#pinned-facts)). A write with no
-`repo:` tag is stored the same way: it applies in every repository. The same rule holds for
-the byte-identical rows
+tag the write has. A write tagged `repo:<b>` that says the same as a row tagged only
+`repo:<a>`, in its words or in others that meet the duplicate test above, is stored as its
+own `active` row, and the pair is no conflict, nor is the write refused when that row is
+pinned (under a token bounded to one user, another user's or a shared pin still refuses it:
+[pinned facts](#pinned-facts)). A write with no `repo:` tag is stored the same way: it
+applies in every repository. The same rule holds for the byte-identical rows
 `memory.bulk_set` folds, for the stored memories a capture leaves out as already known, and
 under `newest_wins` for the same text under one key.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
-refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisions.md#decisions)).
+refinement or a pinned refusal, only a conflict, or nothing when it says the same in
+another repository ([decisions](../tasks-and-decisions.md#decisions)).
 `memory.consolidate` takes a decision as it takes any fact, unless the decision has an
 active typed record (`decision.record` wrote one) or a kind status or set-aside tag: a
 merge would retire the key that record is stored under, and its state with it.

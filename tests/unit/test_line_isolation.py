@@ -591,13 +591,18 @@ def write_config(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _check(
-    value: str, write_scope: tuple[str, ...], *, new_user_id: str = "-", **kw: Any
+    value: str,
+    write_scope: tuple[str, ...],
+    *,
+    new_user_id: str = "-",
+    memory_type: str = "semantic",
+    **kw: Any,
 ) -> Any:
     return await conflicts.check_on_commit(
         org="o",
         namespace="n",
         agent="a",
-        memory_type="semantic",
+        memory_type=memory_type,
         memory_key="new_key",
         new_value=value,
         new_embedding=[0.1, 0.2],
@@ -674,29 +679,29 @@ async def test_a_foreign_pin_of_another_repository_refuses_no_write(
     assert await verdict(PORT, HERE) == "rejected"
 
 
-async def test_another_repositorys_decision_of_the_same_words_is_no_conflict(
-    write_config: None,
+@pytest.mark.parametrize("theirs", [PORT, "The dev server uses the port 8080"])
+async def test_another_repositorys_decision_that_says_the_same_is_no_conflict(
+    write_config: None, theirs: str
 ) -> None:
-    async def verdict(value: str) -> str:
-        return (
-            await conflicts.check_on_commit(
-                org="o",
-                namespace="n",
-                agent="a",
-                memory_type="decision",
-                memory_key="new_key",
-                new_value=value,
-                new_embedding=[0.1, 0.2],
-                new_user_id="-",
-                write_scope=EVERYWHERE_KEY,
-                write_tags=[HERE],
-                candidate_rows=[_peer("theirs", PORT, 0.05, [ELSEWHERE])],
-            )
-        ).verdict
+    """Fails when a decision disputes one of another repository that says the same, or
+    asks the resolver to judge the two."""
 
-    assert await verdict(PORT) == "clear"
-    # Another text still disputes it, whatever repository either names.
-    assert await verdict("The dev server uses port 9090") == "conflict"
+    async def verdict(value: str, tag: str, dist: float = 0.01) -> tuple[str, bool]:
+        rows = [_peer("theirs", theirs, dist, [ELSEWHERE])]
+        got = await _check(
+            value, EVERYWHERE_KEY, memory_type="decision", write_tags=[tag], candidate_rows=rows
+        )
+        return got.verdict, got.review
+
+    assert await verdict(PORT, HERE) == ("clear", False)
+    # In its own repository a close decision under another key is a conflict, whatever it says.
+    assert await verdict(PORT, ELSEWHERE) == ("conflict", True)
+    # So is another text, and other words below the duplicate threshold, in any repository.
+    assert await verdict("The dev server uses port 9090", HERE) == ("conflict", True)
+    other_words = theirs != PORT
+    assert await verdict(PORT, HERE, 0.05) == (
+        ("conflict", True) if other_words else ("clear", False)
+    )
 
 
 async def test_peer_rows_filters_by_write_scope(monkeypatch: pytest.MonkeyPatch) -> None:
