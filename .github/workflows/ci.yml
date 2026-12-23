@@ -1922,6 +1922,7 @@ jobs:
           tests/integration/test_living_documents_built_from_pg.py
           tests/integration/test_document_suite_requirement.py
           tests/integration/test_document_drafts.py::test_a_publish_and_a_user_erasure_under_the_postgres_authority
+          tests/integration/test_document_drafts.py::test_the_postgres_name_rewrite_runs_in_pages_and_a_rerun_waits_out_a_stopped_run
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py

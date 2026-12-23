@@ -675,6 +675,7 @@ module ClickHouse
         "memory.export_evidence" => { "own" => "own", "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.demonstrate" => { "page" => "", "audience" => "audience" }.freeze,
         "memory.for_file" => { "include_documents" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
+        "memory.import" => { "entries[].valid_to" => "valid_to_written" }.freeze,
         "memory.search" => { "exclude_tags" => "", "since" => "", "tags_every" => "", "until" => "", "audience" => "audience" }.freeze,
         "memory.search_trace" => { "exclude_tags" => "", "tags_every" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,

@@ -325,6 +325,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind writes each entry with no end, so reads keep serving it,
+    # and answers no `valid_to_written`.
+    "memory.import": {"entries[].valid_to": "valid_to_written"},
     # A server a release behind answers every hit, whatever its date, any one of `tags`
     # enough and no tag left out, and names the date window and the tag fields in
     # `ignored_args`.

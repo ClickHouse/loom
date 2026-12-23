@@ -750,6 +750,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
+        assert across["head_valid_to"] is None
         # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
         await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
         key = (org, ns, "a", "-", "-", "k")
@@ -761,6 +762,30 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
         assert (exported["source_trace"], exported["sensitivity"]) == ("", "")
     finally:
         await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_the_cross_session_heads_read_the_stored_end(call: Any, org: str) -> None:
+    """The heads memory.import decides from carry the end the authority's row stores, in
+    UTC to the second, and none for a row stored without one."""
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    ended = _set(ns, "ended", "the old office was in Leeds", valid_to="2024-06-01T12:00:00.5+02:00")
+    for body in (ended, _set(ns, "open", "the deploy window is tuesday")):
+        assert (await call("memory.set", body)).status_code == 200
+    try:
+        heads = await pg_memory.key_heads_across_sessions(
+            org, ns, "a", "-", ["ended", "open"], scope=WHOLE_NAMESPACE
+        )
+    finally:
+        await pg.close_pool()
+    assert {h["memory_key"]: h["head_valid_to"] for h in heads} == {
+        "ended": datetime(2024, 6, 1, 10, 0),
+        "open": None,
+    }
 
 
 @pytest.mark.usefixtures("pg_authority")

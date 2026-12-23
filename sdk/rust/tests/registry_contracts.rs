@@ -4122,6 +4122,11 @@ fn memory_import() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.import:dry_run"
     );
+    assert_eq!(
+        encoded["valid_to_written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.import:valid_to_written"
+    );
 }
 #[test]
 fn memory_link() {

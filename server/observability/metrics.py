@@ -250,20 +250,9 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
-        _init_anchor_instruments(meter)
-        _init_governance_instruments(meter)
-        _init_access_instruments(meter)
-        _init_catalog_instruments(meter)
-        _init_source_field_instruments(meter)
-        _init_revalidation_instruments(meter)
-        _init_hidden_text_instruments(meter)
-        _init_screen_instruments(meter)
-        _init_document_purge_instruments(meter)
-        _init_rolling_instruments(meter)
+        _init_document_instruments(meter)
         _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
-        _init_discussion_instruments(meter)
-        _init_stt_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -271,8 +260,6 @@ def init_domain_metrics(meter: Any) -> None:
         _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
-        _init_knowledge_window_instruments(meter)
-        _init_mining_held_instruments(meter)
         _init_worker_instruments(meter)
         _init_audit_instruments(meter)
         _init_auth_instruments(meter)
@@ -537,6 +524,25 @@ def _init_memory_instruments(meter: Any) -> None:
         )
         for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
+
+
+def _init_document_instruments(meter: Any) -> None:
+    """The instruments of documents and of the sources that write them, which the knowledge
+    plane records."""
+    _init_anchor_instruments(meter)
+    _init_governance_instruments(meter)
+    _init_access_instruments(meter)
+    _init_catalog_instruments(meter)
+    _init_source_field_instruments(meter)
+    _init_revalidation_instruments(meter)
+    _init_hidden_text_instruments(meter)
+    _init_screen_instruments(meter)
+    _init_document_purge_instruments(meter)
+    _init_rolling_instruments(meter)
+    _init_discussion_instruments(meter)
+    _init_stt_instruments(meter)
+    _init_knowledge_window_instruments(meter)
+    _init_mining_held_instruments(meter)
 
 
 def _init_anchor_instruments(meter: Any) -> None:

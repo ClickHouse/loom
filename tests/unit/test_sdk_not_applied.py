@@ -237,6 +237,25 @@ def test_a_person_filter_an_older_server_ignored_raises() -> None:
     assert _post("erasure.list", {"status": "done"}, unsent) == unsent
 
 
+def test_an_import_end_an_older_server_dropped_raises() -> None:
+    """Fails when an import answer without `valid_to_written` reaches the caller as one
+    that stored the ends its entries named: a server a release behind drops a field of
+    each entry without naming it and writes the entries with no end. An import naming
+    no end, and the answer of a server that read the field, are returned."""
+    ended = {"entries": [{"value": "a"}, {"value": "b", "valid_to": "2024-06-01T10:00:00Z"}]}
+    older = {"totals": {"written": 2}, "results": []}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("memory.import", ended, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("valid_to",), True)
+    assert str(err) == (
+        "memory.import: this server does not support valid_to; it stored the write without it"
+    )
+    assert _post("memory.import", {"entries": [{"value": "a"}]}, older) == older
+    applied = {**older, "valid_to_written": 1}
+    assert _post("memory.import", ended, applied) == applied
+
+
 def test_an_audience_header_the_answer_does_not_echo_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
