@@ -287,6 +287,7 @@ def _abandoned_run(scope_type: str, scope_value: str, done: set[str]) -> h._Run:
         requested_at=_now(),
         completed=set(done),
         scope_value=scope_value,
+        run_id="r1",
         resumes_abandoned=True,
     )
 
