@@ -2106,10 +2106,13 @@ namespace, answers for up to 500 spellings a call which listed member each email
 verified alias folds onto, so a namespace admin learns that an address is a member's
 verified email or verified alias, and a `null` for a member's own verified email tells them
 that a second active account in the org verifies it or that the member's account is
-deactivated. Each answer writes an audit row with the number of spellings asked and the
-SHA-256 of each distinct spelling lower-cased, never a spelling and nothing of the answer
-(`server.identity.app.grants.resolve_audit_subject`): a viewer reads the row, and a count of
-spellings answered would confirm a guessed address for a call of one spelling.
+deactivated. Each answer writes an audit row with the number of spellings asked and an
+HMAC-SHA-256 of each distinct spelling, lower-cased, keyed by the root secret
+(`server.observability.audit.keyed`, which the SCIM audit rows use too), never a spelling
+and nothing of the answer (`server.identity.app.grants.resolve_audit_subject`). A viewer
+reads the row: without the secret they cannot confirm a guessed address, and no count of
+spellings answered tells them whether one is a member's. A rotated root secret parts rows
+written before it from rows written after.
 `grants.list`, open to a viewer, shows a member's alias address in `also` when a grant row
 is stored under it.
 

@@ -593,8 +593,9 @@ in the Python SDK sends the same call.
   so the call confirms that an address is a member's verified email or verified alias. A
   `null` for a member's own verified email tells them that a second active account in the
   org verifies it, or that the member's account is deactivated. Each answer writes an
-  audit row, `grants.resolve`, holding the number of spellings asked and the SHA-256 of
-  each distinct spelling lower-cased, never a spelling and nothing of the answer
+  audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
+  distinct spelling keyed by the root secret, so a reader of the row cannot confirm a
+  guessed address; it holds no spelling and nothing of the answer
   ([audit](../features/observability/audit.md)). `grants.list`, which a viewer may call,
   shows a member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be

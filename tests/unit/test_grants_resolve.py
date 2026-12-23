@@ -9,12 +9,13 @@ gate's grant map reads answer for the person: it ties accounts alone, so a row s
 an address only a verified alias ties admits nobody. The statements run on clickhouse-local
 against the production table definitions (those tests skip without the binary); the
 answer's order, the statements sent, the bounds, the gate, the refusal of a failed read and
-the audit row an answer writes, of a count and digests and nothing of the answer, are
+the audit row an answer writes, of a count and keyed hashes and nothing of the answer, are
 checked without it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -36,19 +37,23 @@ from server.core.errors import (
     LoomServerError,
     OverloadedError,
 )
-from server.identity.api.models_aliases import AliasAddInput
 from server.identity.api.models_grants import (
     RESOLVE_MAX_SUBJECTS,
     GrantsListInput,
     GrantsResolveInput,
 )
-from server.identity.app import namespace_inventory, person_aliases
-from server.identity.app.grants import handle_grants_list, handle_grants_resolve
+from server.identity.app import namespace_inventory
+from server.identity.app.grants import (
+    RESOLVE_AUDIT_LABEL,
+    handle_grants_list,
+    handle_grants_resolve,
+)
 from server.identity.domain.grants import GrantCover
 from server.identity.store import grants as grants_repo
 from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import post_rows
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -401,13 +406,18 @@ async def _audited(
 _COVER = GrantCover("bob", "writer", "active", _T0, "admin")
 
 
-async def test_an_answer_writes_one_audit_row_of_a_count_and_digests_naming_no_spelling(
+def _keyed(*spellings: str) -> list[str]:
+    """The row's `spelling_hmac` for `spellings`, already lower-cased and distinct."""
+    return sorted(audit.keyed(RESOLVE_AUDIT_LABEL, s) for s in spellings)
+
+
+async def test_an_answer_writes_one_audit_row_of_a_count_and_keyed_hashes_naming_no_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an answer leaves no audit row, or a row that names a spelling sent or
-    anything of the answer: the call tells an admin which member holds each address, and
-    `loom.audit_log` outlives an erasure. A spelling's digest is the one an alias row holds
-    for the address, so an auditor finds the calls that asked about it."""
+    """Fails when an answer leaves no audit row, or a row that names a spelling sent, holds a
+    hash of one that a guess without the root secret can confirm, or holds anything of the
+    answer: the call tells an admin which member holds each address, any viewer of the
+    namespace reads the row, and `loom.audit_log` outlives an erasure."""
     asked = ["Bob@Example.com", "nobody@example.com", "bob@example.com", "Bob@Example.com"]
     covered = {"Bob@Example.com": _COVER, "bob@example.com": _COVER}
 
@@ -421,27 +431,41 @@ async def test_an_answer_writes_one_audit_row_of_a_count_and_digests_naming_no_s
         NS,
         "ops",
     )
-    digests = sorted(audit.digest(a)["sha256"] for a in ("bob@example.com", "nobody@example.com"))
     assert json.loads(row["subject"]) == {
         "org": ORG,
         "namespace": NS,
         "asked": 4,
-        "spelling_sha256": digests,
+        "spelling_hmac": _keyed("bob@example.com", "nobody@example.com"),
     }
     written = json.dumps(row, default=str).lower()
     assert not [a for a in asked if a.lower() in written]
-    alias_row = person_aliases.add_audit_subject(
-        AliasAddInput(org=ORG, person="bob", address="Bob@Example.com"), {"changed": True}
+    # What a reader without the secret can compute of a guess is in no row.
+    for guess in ("bob@example.com", "nobody@example.com"):
+        unkeyed = (audit.digest(guess)["sha256"], hashlib.sha256(guess.encode()).hexdigest())
+        assert not [h for h in unkeyed if h in written]
+
+
+async def test_another_root_secret_keys_every_spelling_anew(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hashes are keyed by the root secret: after a rotation the same spelling hashes to
+    another value, so rows written before and after it no longer match."""
+    _, before = await _audited(monkeypatch, ["bob@example.com"], {})
+    monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-rotated")
+    _, after = await _audited(monkeypatch, ["bob@example.com"], {})
+
+    ((_, (old,)),), ((_, (new,)),) = before, after
+    assert (
+        json.loads(old["subject"])["spelling_hmac"] != json.loads(new["subject"])["spelling_hmac"]
     )
-    assert alias_row["address"]["sha256"] in digests
 
 
 async def test_a_one_spelling_calls_row_is_the_same_whether_a_grant_covers_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the row of a call that sends one address says whether a member holds it: a
-    viewer reads the row (`audit.list`) and can hash an address they guess, so any trace of
-    the answer would confirm the guess. The answers differ; the rows do not."""
+    """Fails when the row of a call that sends one address says whether a member holds it:
+    any viewer of the namespace reads the row (`audit.list`). The answers differ; the rows
+    do not."""
     member, member_rows = await _audited(
         monkeypatch, ["bob@example.com"], {"bob@example.com": _COVER}
     )
@@ -454,7 +478,7 @@ async def test_a_one_spelling_calls_row_is_the_same_whether_a_grant_covers_it(
         "org": ORG,
         "namespace": NS,
         "asked": 1,
-        "spelling_sha256": [audit.digest("bob@example.com")["sha256"]],
+        "spelling_hmac": _keyed("bob@example.com"),
     }
 
 
