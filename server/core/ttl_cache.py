@@ -296,6 +296,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_instructed",
         "transport.mcp_runs",
         "transport.mcp_startup_recalls",
+        "transport.mcp_unclaimed_runs",
         "upstream.reported_limits",
     }
 )
