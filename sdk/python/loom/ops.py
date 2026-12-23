@@ -226,6 +226,7 @@ OpName = Literal[
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -815,6 +816,7 @@ OP_NAMES: tuple[str, ...] = (
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -3230,7 +3232,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        80,
+        150,
         False,
         True,
     ),
@@ -3257,6 +3259,19 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "grants.resolve": OpSpec(
+        "grants.resolve",
+        "GrantsResolveInput",
+        "GrantsResolveBody",
+        "GrantsResolveOutput",
+        True,
+        "admin",
+        "experimental",
+        150,
+        False,
+        False,
+        replays=False,
     ),
     "grants.revoke": OpSpec(
         "grants.revoke",
@@ -9136,6 +9151,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_grants_list": "grants.list",
     "loom_grants_list_invites": "grants.list_invites",
     "loom_grants_pending_for_me": "grants.pending_for_me",
+    "loom_grants_resolve": "grants.resolve",
     "loom_grants_revoke": "grants.revoke",
     "loom_grants_share_agent": "grants.share_agent",
     "loom_grants_unshare_agent": "grants.unshare_agent",
@@ -20220,6 +20236,35 @@ class PendingForMeEntry(TypedDict, total=False):
     requested_role: Required[Literal["viewer", "writer", "admin"]]
     pending_since: NotRequired[Optional[str]]
     has_admin: NotRequired[bool]
+
+
+class GrantsResolveInput(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: Required[str]
+    namespace: Required[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveBody(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveOutput(TypedDict, total=False):
+    rows: Required[list["ResolvedGrant"]]
+
+
+class ResolvedGrant(TypedDict, total=False):
+    asked: Required[str]
+    subject: NotRequired[Optional[str]]
+    role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+    status: NotRequired[Optional[Literal["active", "pending"]]]
+    granted_at: NotRequired[Optional[str]]
+    granted_by: NotRequired[Optional[str]]
 
 
 class GrantsRevokeInput(TypedDict, total=False):

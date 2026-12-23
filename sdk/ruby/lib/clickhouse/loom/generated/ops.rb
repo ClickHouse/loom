@@ -181,6 +181,7 @@ module ClickHouse
         "grants.list" => OpSpec.new("grants.list", "grants", "list", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace limit cursor fields].freeze, %w[org namespace].freeze),
         "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace limit cursor].freeze, %w[org namespace].freeze),
         "grants.pending_for_me" => OpSpec.new("grants.pending_for_me", "grants", "pending_for_me", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org limit].freeze, %w[org].freeze),
+        "grants.resolve" => OpSpec.new("grants.resolve", "grants", "resolve", true, false, "admin", "experimental", %w[org namespace subjects].freeze, %w[org namespace subjects].freeze, false),
         "grants.revoke" => OpSpec.new("grants.revoke", "grants", "revoke", true, false, "admin", "experimental", %w[org namespace subject].freeze, %w[org namespace subject].freeze),
         "grants.share_agent" => OpSpec.new("grants.share_agent", "grants", "share_agent", true, false, "writer", "experimental", %w[org namespace grantee role].freeze, %w[org namespace grantee].freeze),
         "grants.unshare_agent" => OpSpec.new("grants.unshare_agent", "grants", "unshare_agent", true, false, "writer", "experimental", %w[org namespace grantee].freeze, %w[org namespace grantee].freeze),
@@ -2187,6 +2188,13 @@ module ClickHouse
         # Required: org.
         def pending_for_me(body = nil, request_options: nil, **fields)
           call_op("grants.pending_for_me", body, fields, request_options)
+        end
+
+        # `grants.resolve` (admin, Idempotency-Key, no replay, experimental).
+        # For each spelling of a person, the live grant on the namespace it folds onto.
+        # Required: org, namespace, subjects.
+        def resolve(body = nil, request_options: nil, **fields)
+          call_op("grants.resolve", body, fields, request_options)
         end
 
         # `grants.revoke` (admin, Idempotency-Key, experimental).

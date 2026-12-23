@@ -393,6 +393,7 @@ token's claim goes no further than it.
 | `grants.cancel_invite`  | admin              | Withdraw an open invitation.                                                                                                                                                                                                                                                                                                                                                                   |
 | `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
+| `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that covers the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
 | `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
 
@@ -462,16 +463,17 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 
 ### List every grant
 
-`grants.list` answers one row per person, newest grant first: a login handle and the
-verified email tied to it fold into one row, the other spelling in `also`. A person with an
-active grant reads `active` at their highest active role, with any request of theirs in
-`pending_role`. A page holds up to `limit` rows (default 100, at most 500). When more people
-follow, the answer carries `truncated: true` and a `next_cursor`; send it back as `cursor`,
-with the same `org` and `namespace`, until `next_cursor` is null. A person is folded before
-the page is cut, so no page splits one. The cursor names the namespace it was issued for
-under a MAC keyed by `LOOM_JWT_SECRET`: on another namespace, edited, or after the secret is
-rotated, it is refused with 422. `agent.grants.list` in the Python SDK walks every page, up
-to `max_pages`.
+`grants.list` answers one row per person, newest grant first: a login handle, the verified
+email tied to it and an address the person holds as a
+[verified alias](../features/knowledge.md#a-persons-email-aliases) fold into one row, the
+other spellings in `also`. A person with an active grant reads `active` at their highest
+active role, with any request of theirs in `pending_role`. A page holds up to `limit` rows
+(default 100, at most 500). When more people follow, the answer carries `truncated: true`
+and a `next_cursor`; send it back as `cursor`, with the same `org` and `namespace`, until
+`next_cursor` is null. A person is folded before the page is cut, so no page splits one.
+The cursor names the namespace it was issued for under a MAC keyed by `LOOM_JWT_SECRET`: on
+another namespace, edited, or after the secret is rotated, it is refused with 422.
+`agent.grants.list` in the Python SDK walks every page, up to `max_pages`.
 
 - **A cursor is a place in the list, not a snapshot.** A grant written during a walk (a new
   grant, a role change, an approval) moves to the front of the list, which the walk has
@@ -495,6 +497,81 @@ to `max_pages`.
 way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
 issued under other filters is refused with 422. The [operations
 reference](../reference/operations.md) gives each list's order.
+
+### Reconcile grants with an external directory
+
+A program that keeps a namespace's grants in step with a list of people kept elsewhere, such
+as an identity provider group or a code host team, asks `grants.resolve` which of them a
+live grant on the namespace already covers, and grants only the rest. Matching the rows of
+`grants.list` against the emails it holds does not work: a grant made to a verified email,
+or to a person's verified alias, is stored under the account's login handle, and
+`grants.create` answers the spelling the request used.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/grants.resolve" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"org":"acme","namespace":"team-shared","subjects":["alice@example.com","bob@example.com"]}'
+```
+
+```json
+{
+  "rows": [
+    {
+      "asked": "alice@example.com",
+      "subject": "alice",
+      "role": "admin",
+      "status": "active",
+      "granted_at": "2026-03-02T09:15:00",
+      "granted_by": "carol"
+    },
+    {
+      "asked": "bob@example.com",
+      "subject": null,
+      "role": null,
+      "status": null,
+      "granted_at": null,
+      "granted_by": null
+    }
+  ]
+}
+```
+
+The program then grants `bob@example.com` with `grants.create` and leaves `alice` alone, so
+it neither writes her grant again nor meets 409 `GRANT_WOULD_DOWNGRADE` for an admin it
+meant to add as a viewer. `agent.grants.resolve([...])` in the Python SDK sends the same
+call.
+
+- **A spelling folds as `grants.list` folds a person's rows.** A login handle, a verified
+  email of an active account and a person's verified alias fold onto that person, the one
+  `grants.create` writes a grant to the spelling for and `grants.revoke` of the spelling
+  reaches; anything else folds onto itself in any case. An unverified email or an alias not
+  yet proved ties nothing: it is covered only by a row stored under it. A row stored under
+  an address before the person proved it as an alias lists, and is answered, as the
+  person's, though the gate admits nobody by it: grant the address again once the alias is
+  verified, which writes the grant under the login handle.
+- **One entry per spelling sent**, in the order sent, a repeat answered each time.
+  `subject` names the person's row as `grants.list` lists them; `role` is their highest
+  active role there, or, with `status: "pending"`, the role a request not yet approved
+  asks for. `subject: null`, with every other field but `asked` null, means no live row on
+  the namespace covers the spelling.
+- **1 to 500 spellings a call**, each at most 320 characters, read in at most four
+  statements that see a grant or an alias written a moment before through any server: the
+  addresses granted on the namespace, the aliases among them and the emails sent, the
+  admission of an alias found, and the namespace's grants folded. Send a longer list in
+  batches.
+- **It reaches no further than writing does.** The call needs the admin role on the
+  namespace, as `grants.create` does, and a caller without it gets the refusal
+  `grants.create` gets. A bot registered `--grants-only` may call it, as it calls
+  `grants.list`, and `granted_by` names it by its `sa:` subject on the grants it gave. The
+  answer names only the spellings sent and the subjects `grants.list` already lists on
+  that namespace; a spelling with no live row there is `null` whatever account holds it,
+  so the call is no directory of the org's accounts. It does show which listed subject an
+  email folds onto, which an admin also learns by granting the email and listing the
+  namespace.
+- **A failed read fails the call.** When the grants or the account directory cannot be
+  read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
+  and `retryable: true`, never a `null` for a person whose grants went unread. Resend the
+  call.
 
 ## One token for every use
 
@@ -1101,12 +1178,12 @@ another org grants nothing there.
 A [bot](../operations/sso.md#bots-and-ci) can be registered with a flag that narrows
 every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 
-| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                                                                                                                                                                                                                               |
-| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its op calls that answer content (a write such as `memory.set` included) are answered as for a namespace that does not exist, but the person erasure's preview and export; those, every other op and every route outside the op endpoint, the download and the watch stream among them, are refused 403 `grants_only`. `/v1/whoami` and `/v1/health` stay open to it. |
-| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`; a bot that is grants-only too is refused as grants-only first on both.                                                                                                                               |
+| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                                                                                                                                                                                                                                                 |
+| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.resolve`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its op calls that answer content (a write such as `memory.set` included) are answered as for a namespace that does not exist, but the person erasure's preview and export; those, every other op and every route outside the op endpoint, the download and the watch stream among them, are refused 403 `grants_only`. `/v1/whoami` and `/v1/health` stay open to it. |
+| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`; a bot that is grants-only too is refused as grants-only first on both.                                                                                                                                                 |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
 A grants-only bot reads no content, so it cannot also read as consenting people
@@ -1676,6 +1753,11 @@ unknown id.
 - `delegation.revoke` ([reference](../reference/operations/delegation.md#delegationrevoke)):
   in the dashboard, Revoke, or Opt out on a group row, on Connected accounts → Bots that read
   as you; `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
+- `grants.resolve` ([reference](../reference/operations/grants.md#grantsresolve)): a
+  program that keeps a namespace's grants in step with an external directory calls it with
+  an admin's token, or `loom call grants.resolve 'subjects:=["alice@example.com"]'`, or
+  `agent.grants.resolve` in the Python SDK; over MCP through `loom_op`; no dashboard page
+  calls it.
 
 ## Related
 

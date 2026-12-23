@@ -68,6 +68,7 @@ from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -461,6 +462,26 @@ async def _list_ties(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 3
 
 
+async def _alias_holders(client: _SettingsRecorder) -> None:
+    """The persons a list of addresses names as verified aliases, which fold the grants a
+    reconciler reads before it grants again (`grants.resolve`): the verified aliases at
+    the addresses, then the admission of an alias found."""
+    record = client.query_all
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    found = iter([[dict(zip(keys, ("bo@chat.example", "bob", "bo@chat.example", 1), strict=True))]])
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return next(found, rows)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await aliases.alias_holders("acme", ["ada@example.com", "bo@chat.example"], ch=client)
+    assert len(client.sent) == 2
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -788,6 +809,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The live grants a person's spellings fold onto, which decide the grants a reconciler
+    # writes (`grants.resolve`).
+    "grants a spelling folds onto": lambda c: grants_store.covering(
+        "acme",
+        "docs",
+        ["ada@example.com"],
+        held={"ada2@example.com": "ada"},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "addresses granted on a namespace": lambda c: grants_store.granted_addresses(
+        "acme",
+        ["docs"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The reads of the legal holds an erasure works beside (`steps_held._read`), whose
     # answers say which documents and originals its steps keep. First the two at the
     # addresses of the held heads committed in Postgres and not yet published: where a
@@ -868,6 +903,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
     "list's verified ties": _list_ties,
+    "aliases a grant fold reads": _alias_holders,
     "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
     "alias claim check": lambda c: alias_rows.check(
         "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]

@@ -2050,7 +2050,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
     )
-    await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
     await grants_repo.pending_to_decide(

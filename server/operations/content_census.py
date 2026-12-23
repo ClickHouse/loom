@@ -493,6 +493,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_grants:_GrantEntry.granted_by": "id",
     "server.identity.api.models_grants:_InviteEntry.created_by": "id",
     "server.identity.api.models_grants:_InviteEntry.email": "id",
+    "server.identity.api.models_grants:_ResolvedGrant.asked": "id",
+    "server.identity.api.models_grants:_ResolvedGrant.granted_by": "id",
     "server.identity.api.models_instance:Transfer.expect_plan": "hash",
     "server.identity.api.models_instance:Transfer.map_yaml": "config",
     "server.identity.api.models_instance:Transfer.orgs": "id",

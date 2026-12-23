@@ -13006,6 +13006,18 @@ fn grants_list() {
     );
 }
 #[test]
+fn grants_resolve() {
+    let value: clickhouse_loom::GrantsResolveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subjects\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsResolveOutput =
+        serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn grants_pending_for_me() {
     let value: clickhouse_loom::GrantsPendingForMeInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();

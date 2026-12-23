@@ -9430,9 +9430,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "grants.create": 50,
     # A mail server's round trip when an invitation or notice is emailed.
     "grants.invite": 3000,
-    "grants.list": 80,
+    # Up to four statements: the addresses granted on the namespace, the verified aliases
+    # among them, their admission, then the folded page.
+    "grants.list": 150,
     "grants.list_invites": 80,
     "grants.pending_for_me": 150,
+    # grants.list's four statements, the aliases of up to 500 spellings among them.
+    "grants.resolve": 150,
     "grants.revoke": 80,
     "grants.share_agent": 80,
     "grants.unshare_agent": 80,

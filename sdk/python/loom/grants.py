@@ -13,6 +13,8 @@ already carrying ADMIN keeps ADMIN regardless of grants.
 
 from __future__ import annotations
 
+import builtins
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
@@ -80,6 +82,21 @@ class GrantsClient:
                 raise LoomError("grants.list said more grants follow but gave no next_cursor")
             body = {**body, "cursor": page["next_cursor"]}
         raise LoomError(f"grants.list has more than {max_pages} pages of {limit}; raise max_pages")
+
+    async def resolve(self, subjects: Sequence[str]) -> builtins.list[dict[str, Any]]:
+        """For each of `subjects` (login handles, emails or service-account subjects, 1 to
+        500), the live grant on this namespace that covers the person, named as `list`
+        names them, in the order given. An entry whose `subject` is None has no live grant
+        there: a sync script grants those and leaves the rest."""
+        page = await self._agent.transport.post(
+            "/v1/grants.resolve",
+            {
+                "org": self._agent.org,
+                "namespace": self._agent.namespace,
+                "subjects": builtins.list(subjects),
+            },
+        )
+        return builtins.list(page["rows"])
 
     async def revoke(self, subject: str) -> dict[str, Any]:
         """Revoke `subject`'s grant on this namespace. Idempotent: returns

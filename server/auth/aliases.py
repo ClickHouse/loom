@@ -39,8 +39,10 @@ row's spellings calls `invalidate`, and a link or an unlink of an email or a
 change of an alias `invalidate_org`; each clears this process's entries only and
 bumps the org's `generation`, which other caches of the org's people key on.
 `canonical_subject`, which picks the subject a grant is written under, reads
-the directory itself, and `verified_ties` reads the spellings of a whole list of
-subjects, an alias's person's included, in at most three statements.
+the directory itself, `alias_holders` reads the persons a list of addresses names as
+verified aliases, as the grant folds read them, and `verified_ties` reads the
+spellings of a whole list of subjects, an alias's person's included, in at most three
+statements.
 """
 
 from __future__ import annotations
@@ -313,6 +315,36 @@ async def canonical_subject(org: str, subject: str, *, ch: object | None = None)
     return _alias_holder(subject, held) or next(
         (s for s in _tied(subject, rows + held) if "@" not in s), subject
     )
+
+
+async def alias_holders(
+    org: str, addresses: Collection[str], *, ch: object | None = None
+) -> dict[str, str]:
+    """Each of `addresses`, lower-cased, that is a verified alias tying its person
+    (`alias_rows.admitted`), mapped to the person's login handle as the account stores it:
+    the subject `canonical_subject` writes a grant to the address under. The grant folds
+    (`server.identity.store.grants`) read a row stored under such an address as the
+    person's, as a revocation of the person (`verified_tie`) reaches it. One decision
+    statement, one more only when it finds an alias, none when no address is an email; an
+    address Postgres cannot store names no alias. Read past a link or release another
+    process just made; raises when the directory cannot be read."""
+    from server.auth import alias_rows
+    from server.core import pg
+    from server.core.ch import decision_reads, get_client, own_write_reads
+
+    wanted = sorted(
+        {a.lower() for a in addresses if "@" in a and has_aliases(a) and not pg.unstorable(a)}
+    )
+    if not wanted:
+        return {}
+    _, found = await _tie_rows(org, [], ch, wanted)
+    with own_write_reads(), decision_reads():
+        kept = await alias_rows.admitted(org, found, ch or get_client())
+    held: dict[str, str] = {}
+    for person, address in found:
+        if (person, address) in kept:
+            held.setdefault(address, kept[(person, address)])
+    return held
 
 
 async def alias_holder(org: str, address: str, *, ch: object | None = None) -> str | None:

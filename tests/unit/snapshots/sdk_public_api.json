@@ -1111,6 +1111,10 @@
               "body",
               "options"
             ],
+            "resolve": [
+              "body",
+              "options"
+            ],
             "revoke": [
               "body",
               "options"
@@ -3861,6 +3865,9 @@
         "list": [
           "limit",
           "max_pages"
+        ],
+        "resolve": [
+          "subjects"
         ],
         "revoke": [
           "subject"

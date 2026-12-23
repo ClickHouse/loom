@@ -7750,6 +7750,25 @@ export interface GrantsPendingForMeOutput {
   rows: PendingForMeEntry[];
 }
 
+export interface GrantsResolveInput {
+  org: string;
+  namespace: string;
+  subjects: string[];
+}
+
+export interface ResolvedGrant {
+  asked: string;
+  subject?: string | null;
+  role?: "viewer" | "writer" | "admin" | null;
+  status?: "active" | "pending" | null;
+  granted_at?: string | null;
+  granted_by?: string | null;
+}
+
+export interface GrantsResolveOutput {
+  rows: ResolvedGrant[];
+}
+
 export interface GrantsRevokeInput {
   org: string;
   namespace: string;
@@ -26423,6 +26442,7 @@ export type OpName =
   | "grants.list"
   | "grants.list_invites"
   | "grants.pending_for_me"
+  | "grants.resolve"
   | "grants.revoke"
   | "grants.share_agent"
   | "grants.unshare_agent"
@@ -27012,6 +27032,7 @@ export interface OpMap {
   "grants.list": { input: GrantsListInput; output: GrantsListOutput };
   "grants.list_invites": { input: GrantsListInvitesInput; output: GrantsListInvitesOutput };
   "grants.pending_for_me": { input: GrantsPendingForMeInput; output: GrantsPendingForMeOutput };
+  "grants.resolve": { input: GrantsResolveInput; output: GrantsResolveOutput };
   "grants.revoke": { input: GrantsRevokeInput; output: GrantsRevokeOutput };
   "grants.share_agent": { input: GrantsShareAgentInput; output: GrantsShareAgentOutput };
   "grants.unshare_agent": { input: GrantsUnshareAgentInput; output: GrantsUnshareAgentOutput };
@@ -27598,9 +27619,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.create", group: "grants", method: "create", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "grants.invite", group: "grants", method: "invite", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, replays: false },
-  { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "grants.resolve", group: "grants", method: "resolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false, replays: false },
   { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -28153,6 +28175,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_grants_list": "grants.list",
   "loom_grants_list_invites": "grants.list_invites",
   "loom_grants_pending_for_me": "grants.pending_for_me",
+  "loom_grants_resolve": "grants.resolve",
   "loom_grants_revoke": "grants.revoke",
   "loom_grants_share_agent": "grants.share_agent",
   "loom_grants_unshare_agent": "grants.unshare_agent",

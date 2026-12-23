@@ -24,7 +24,8 @@ _GET_CLIENT = ("server.tasks.app.run",)
 
 def _ch(*first: tuple[str, Any]) -> RecordingCH:
     """Routes for every inventory read; `first` routes are tried before them."""
-    ch = RecordingCH()
+    # The grant addresses whose verified aliases the member count folds: none.
+    ch = RecordingCH().on("position(subject, '@')", [])
     for needle, answer in first:
         ch.on(needle, answer)
     return (
@@ -121,14 +122,14 @@ def test_a_collection_counts_the_grant_holders_of_its_whole_lineage(
     )
     (members,) = [p for p in _run(namespace="col-n").populations if p.population == "members"]
     assert (members.total, members.complete) == (2, True)
-    (counted,) = ch.statements("loom.namespace_grants")
+    (counted,) = ch.statements("countIf(status = 'active'")
     assert counted.params["lineage"] == ["col-n", "col-mid", "col-root"]
 
 
 def test_a_plain_namespace_counts_its_own_grants(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _ch().install(monkeypatch, *_GET_CLIENT)
     _run()
-    (counted,) = ch.statements("loom.namespace_grants")
+    (counted,) = ch.statements("countIf(status = 'active'")
     assert counted.params["lineage"] == ["n"]
 
 

@@ -63,10 +63,18 @@ def _person(subject: str, seconds: int, *, role: str = "viewer", also: tuple[str
 
 # --------------------------------------------------------------------------- no binary
 
+# The addresses granted on the namespace, whose verified aliases the fold reads: none here.
+_ADDRESSES = "position(subject, '@')"
+
 
 async def test_the_default_call_keeps_its_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     people = [_person("jdoe", 9, role="admin", also=("avery@example.com",)), _person("sa:bot", 7)]
-    ch = RecordingCH().on("FROM loom.namespace_grants FINAL", people).install(monkeypatch)
+    ch = (
+        RecordingCH()
+        .on(_ADDRESSES, [])
+        .on("FROM loom.namespace_grants FINAL", people)
+        .install(monkeypatch)
+    )
 
     out = (await handle_grants_list(_list())).model_dump(mode="json")
 
@@ -77,7 +85,7 @@ async def test_the_default_call_keeps_its_shape(monkeypatch: pytest.MonkeyPatch)
         ("sa:bot", "viewer", []),
     ]
     assert out["next_cursor"] is None and out["truncated"] is False
-    (statement,) = ch.statements()
+    (statement,) = ch.statements("FROM loom.namespace_grants FINAL")
     # 100 people a page, one more read to know whether another page follows.
     assert statement.params["lim"] == 101 and statement.params["first"] is True
 
@@ -86,7 +94,7 @@ async def test_a_full_page_hands_its_last_person_to_the_next(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first = [_person("c", 30), _person("b", 20), _person("a", 20)]
-    ch = RecordingCH()
+    ch = RecordingCH().on(_ADDRESSES, [])
     ch.on("FROM loom.namespace_grants FINAL", first, times=1)
     ch.on("FROM loom.namespace_grants FINAL", [_person("a", 20)], times=1)
     ch.install(monkeypatch)
@@ -102,7 +110,7 @@ async def test_a_full_page_hands_its_last_person_to_the_next(
     page2 = await handle_grants_list(_list(limit=2, cursor=page1.next_cursor))
     assert [r.subject for r in page2.rows] == ["a"]
     assert page2.truncated is False and page2.next_cursor is None
-    second = ch.statements()[1].params
+    second = ch.statements("FROM loom.namespace_grants FINAL")[1].params
     assert (second["first"], second["at"], second["sub"]) == (False, "2026-01-01 00:00:20", "b")
 
 
@@ -110,7 +118,7 @@ async def test_a_full_page_hands_its_last_person_to_the_next(
 async def test_a_cursor_can_resume_every_valid_subject(
     monkeypatch: pytest.MonkeyPatch, subject: str
 ) -> None:
-    ch = RecordingCH()
+    ch = RecordingCH().on(_ADDRESSES, [])
     ch.on("FROM loom.namespace_grants FINAL", [_person(subject, 2), _person("a", 1)], times=1)
     ch.on("FROM loom.namespace_grants FINAL", [_person("a", 1)], times=1)
     ch.install(monkeypatch)
@@ -122,14 +130,16 @@ async def test_a_cursor_can_resume_every_valid_subject(
     last = await handle_grants_list(_list(limit=1, cursor=first.next_cursor))
     assert [r.subject for r in last.rows] == ["a"]
     assert last.truncated is False
-    assert ch.statements()[1].params["sub"] == subject
+    assert ch.statements("FROM loom.namespace_grants FINAL")[1].params["sub"] == subject
 
 
 async def test_a_page_that_holds_the_last_people_is_the_last(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     people = [_person("b", 2), _person("a", 1)]
-    RecordingCH().on("FROM loom.namespace_grants FINAL", people).install(monkeypatch)
+    RecordingCH().on(_ADDRESSES, []).on("FROM loom.namespace_grants FINAL", people).install(
+        monkeypatch
+    )
 
     out = await handle_grants_list(_list(limit=2))
 
@@ -139,7 +149,9 @@ async def test_a_page_that_holds_the_last_people_is_the_last(
 
 async def test_projected_fields_leave_the_cursor_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     people = [_person("b", 2), _person("a", 1)]
-    RecordingCH().on("FROM loom.namespace_grants FINAL", people).install(monkeypatch)
+    RecordingCH().on(_ADDRESSES, []).on("FROM loom.namespace_grants FINAL", people).install(
+        monkeypatch
+    )
 
     out = (await handle_grants_list(_list(limit=1, fields=["role"]))).model_dump(mode="json")
 
@@ -306,6 +318,7 @@ class _LocalCH:
             ddl("namespace_grants"),
             ddl("namespaces"),
             ddl("sso_links"),
+            ddl("person_aliases"),
             "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at, "
             "granted_by, revoked_at, version, status, pending_role, pending_since) "
             f"VALUES\n{grants_sql}",
@@ -316,6 +329,8 @@ class _LocalCH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         rows = run(self.setup(), sql, params)
         for r in rows:  # typed as the driver returns them
+            if "granted_at" not in r:  # the directory's reads
+                continue
             r["granted_at"] = datetime.fromisoformat(r["granted_at"])
             if r.get("pending_since"):
                 r["pending_since"] = datetime.fromisoformat(r["pending_since"])

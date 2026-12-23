@@ -77,8 +77,8 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "audience_groups",
     }
 )
-# What a grants-only bot calls: it manages grants, and reads nothing.
-GRANT_OPS: Final = frozenset({"grants.list", "grants.create", "grants.revoke"})
+# What a grants-only bot calls: it reads and manages grants, and reads no content.
+GRANT_OPS: Final = frozenset({"grants.list", "grants.resolve", "grants.create", "grants.revoke"})
 # The person erasure's preview, request and export are decisions a grants-only bot never
 # takes. Refused by name, before any namespace is checked, so the answer says nothing of
 # the namespace a call names.
