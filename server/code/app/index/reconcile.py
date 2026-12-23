@@ -408,9 +408,12 @@ async def owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[
     await owe_symbols(repo, cfg.org, cfg.namespace, owed, paths)
 
 
-async def owe_symbols(repo: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str]) -> None:
+async def owe_symbols(
+    repo: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str], *, sha: str = ""
+) -> None:
     """Record `paths`' symbols as they are in `owed` and in its row (`owe_dependents`
-    without the settings check; the commit walk records each round with it)."""
+    without the settings check; the commit walk records each round with it, and the
+    commit `sha` its writes land at)."""
     new = [p for p in paths if p not in owed]
     if not new:
         return
@@ -418,7 +421,7 @@ async def owe_symbols(repo: Any, org: str, ns: str, owed: dict[str, Any], paths:
 
     keys = await symbol_keys(repo, org, ns, new)
     owed.update(keys)
-    await owe(repo, org, ns, keys)
+    await owe(repo, org, ns, keys, sha=sha)
 
 
 @dataclass

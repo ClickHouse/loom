@@ -75,24 +75,24 @@ async def _ingest_commit(
 
     owed = None
     if settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled:
-        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.dependents import read_owed_record
 
         with own_write_reads():  # a killed step's record may sit on another replica
-            owed = await read_owed(repo, org, ns)
+            owed, revision = await read_owed_record(repo, org, ns)
         if owed:
             # An earlier step's record runs first, as the retirement scan settles its own
             # ahead of the scan: a path this commit changes again keeps the older record,
             # so a name added and removed in between would never reach the delta. Until it
             # runs, the commit fails and waits for the next pass. It runs at the revision
-            # whose writes it records: this commit's when it resumes a slice, else the
-            # commit the index holds, so a dependent, and every sibling text it reads, is
-            # never read from a tree not landed.
+            # whose writes it records, kept with it (this commit's when its own rounds
+            # wrote it, the commit the index holds for a reconcile's), so a dependent, and
+            # every sibling text it reads, is never read from a tree not landed.
             await _resolve_owed(
                 repo,
                 org,
                 ns,
                 git_dir,
-                sha if skip else base_sha,
+                revision or base_sha,
                 owed,
                 embedding_model=embedder.model_name,
                 gitrepo=gitrepo,
@@ -256,7 +256,7 @@ async def _ingest_commit_files(
             from server.code.app.index.reconcile import owe_symbols
 
             with own_write_reads():  # the symbols before this round, not a lagging replica's
-                await owe_symbols(repo, org, ns, owed, [e.path for e in round_entries])
+                await owe_symbols(repo, org, ns, owed, [e.path for e in round_entries], sha=sha)
         reads = RoundReads(repo, org, ns)
         rules = denylist if denylist is not None else default_denylist()
         if size > 0:

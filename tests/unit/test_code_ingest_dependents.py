@@ -1597,9 +1597,9 @@ async def test_a_commit_reads_the_record_with_sequential_consistency(monkeypatch
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     sequential: list[bool] = []
 
-    async def read_owed(repo, org, ns):
+    async def read_owed_record(repo, org, ns):
         sequential.append(sequential_reads_active())
-        return {}
+        return {}, ""
 
     class _Git:
         @staticmethod
@@ -1613,7 +1613,7 @@ async def test_a_commit_reads_the_record_with_sequential_consistency(monkeypatch
     async def nothing(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(d, "read_owed", read_owed)
+    monkeypatch.setattr(d, "read_owed_record", read_owed_record)
     monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
     await ingest_commit._ingest_commit(
         _Repo(),
@@ -1796,14 +1796,15 @@ async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("skip", [0, 1])
+@pytest.mark.parametrize(("owner", "skip"), [("", 0), ("base", 0), ("sha", 0), ("sha", 1)])
 async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
-    monkeypatch, skip: int
+    monkeypatch, owner: str, skip: int
 ) -> None:
-    """Before a commit writes, the record an earlier step left runs at the commit the
-    index holds (`base_sha`); a resumed slice's record is the commit's own rounds, and
-    runs at the commit. Its sibling texts are read at that same revision, not at the
-    commit the pass is ingesting."""
+    """Before a commit writes, the record an earlier step left runs at the revision the
+    record keeps: the previous commit's, or the commit's own when its rounds wrote it
+    (a resumed slice, or its only round, whose cursor still reads 0), else, for a
+    reconcile's, the commit the index holds (`base_sha`). Its sibling texts are read at
+    that same revision, not at the commit the pass is ingesting."""
     from server.code.app.index import ingest_resolve
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
@@ -1811,8 +1812,9 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     repo = _Repo()
     repo.symbols = {"src/a.cpp": []}
-    await d.owe(repo, "o", "n", {"src/a.cpp": [["gone", "idG"]]})
     base = "b" * 40
+    at = {"": "", "base": base, "sha": SHA}[owner]
+    await d.owe(repo, "o", "n", {"src/a.cpp": [["gone", "idG"]]}, sha=at)
     revisions: list[str] = []
     text_sources: list[tuple[str, str] | None] = []
 
@@ -1861,6 +1863,22 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
             tombstone_file=object(),
             skip=skip,
         )
-    assert revisions == [SHA if skip else base]
-    assert text_sources == [("/g", SHA if skip else base)]
+    assert revisions == [at or base]
+    assert text_sources == [("/g", at or base)]
     assert _owed(repo) == {}
+    assert d.owed_revision(repo.state) == "", "a settled record keeps no revision"
+
+
+@pytest.mark.asyncio
+async def test_the_record_keeps_its_revision_while_it_owes_anything() -> None:
+    """A record that owes paths keeps the revision of the writes it holds; one emptied
+    and written again takes the new writer's."""
+    repo = _Repo()
+    await d.owe(repo, "o", "n", {"a": []}, sha="A")
+    await d.owe(repo, "o", "n", {"b": []}, sha="B")
+    assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"a", "b"}, "A")
+    await d.settle_owed(repo, "o", "n", {"a": []})
+    assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"b"}, "A")
+    await d.settle_owed(repo, "o", "n", {"b": []})
+    await d.owe(repo, "o", "n", {"c": []}, sha="C")
+    assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"c"}, "C")

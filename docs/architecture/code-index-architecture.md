@@ -597,9 +597,9 @@ from the rows against that record, then drops the files it ran over from it. A w
 dies between the writes and the step, a commit sliced across passes, or a step that fails
 leaves them for the next commit's step or the next reconciliation; the watermark moves
 with the commit's last file whether or not its step ran. A commit runs a record an earlier
-step left before it writes anything, at the revision whose writes the record holds (the
-commit itself when it resumes a slice, else the commit the index is at), sibling texts
-included, and fails until
+step left before it writes anything, at the revision whose writes the record holds, which
+the record keeps (the commit whose rounds wrote it; the commit the index is at for a
+reconciliation's), sibling texts included, and fails until
 that step has run, so a file it changes again never keeps an older record that misses a
 name added and removed in between.
 

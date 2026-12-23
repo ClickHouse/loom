@@ -137,7 +137,9 @@ async def test_a_clean_commit_binds_the_untouched_callers_site_and_clears_the_re
 async def test_a_worker_killed_before_the_step_binds_the_caller_on_the_rerun(
     env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.code.app.index import dependents, pass_commit
+    """The commit's only round landed, so its cursor still reads `:0`; the record it
+    left holds that commit's writes, and the rerun's step reads them at that commit."""
+    from server.code.app.index import dependents, ingest_resolve, pass_commit
 
     repo, cfg, work, first = env
     head = _commit(work, {"src/lib.cpp": _LIB_HELPER})
@@ -151,10 +153,18 @@ async def test_a_worker_killed_before_the_step_binds_the_caller_on_the_rerun(
             await _step(repo, cfg, first, head)
     assert await _bound(repo, cfg) == (0, ["helper"]), "the commit's rows are durable"
     assert await _git_head(repo, cfg) == first
+    runs: list[tuple[str, Any]] = []
+    run_for_commit = dependents.run_for_commit
 
+    async def spy(*a: Any, **k: Any) -> Any:
+        runs.append((k["commit_sha"], ingest_resolve._GIT_TEXT_SOURCE.get()))
+        return await run_for_commit(*a, **k)
+
+    monkeypatch.setattr(dependents, "run_for_commit", spy)
     landed, result = await _step(repo, cfg, first, head)  # the next pass reruns it
 
     assert landed is True and result.errors == []
+    assert runs == [(head, (cfg.git_dir, head))], "the record runs at the commit it holds"
     assert await _bound(repo, cfg) == (1, []), "the rerun binds the caller's declined site"
     assert result.closure_resolved == 1
     assert await _git_head(repo, cfg) == head

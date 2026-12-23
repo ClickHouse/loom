@@ -240,14 +240,16 @@ def test_a_one_round_commit_is_fenced_from_its_first_write_until_git_head_moves(
     async def dependents(*a: Any, **k: Any) -> None:
         seen.append(dict(repo.state))
 
-    async def no_record(*a: Any, **k: Any) -> dict[str, Any]:
-        return {}
+    async def no_record(*a: Any, **k: Any) -> tuple[dict[str, Any], str]:
+        return {}, ""
 
-    async def owe(repo_: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str]) -> None:
+    async def owe(
+        repo_: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str], **_k: Any
+    ) -> None:
         owed.update(dict.fromkeys(paths, []))
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
-    monkeypatch.setattr("server.code.app.index.dependents.read_owed", no_record)
+    monkeypatch.setattr("server.code.app.index.dependents.read_owed_record", no_record)
     monkeypatch.setattr("server.code.app.index.reconcile.owe_symbols", owe)
     monkeypatch.setattr(ingest_commit, "_ingest_round_files", first_write)
     monkeypatch.setattr(ingest_commit, "_resolve_owed", dependents)
