@@ -761,14 +761,25 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   so for a namespace erasure completed before then the replay records the heads last
   committed up to the erasure's second. With the holds brought up first, the replay
   keeps the documents of a hold placed after the point and erases those of a hold
-  released after it.
+  released after it that the erasure does not wait on.
   Of the documents the erasure itself waits on, the replay reads from Postgres those
   whose head is one of the erasure's scope (for a user's erasure a head the user wrote)
   that the erasure covered by the head's own times, in an org whose record of the holds
-  has a hold placed up to the second the erasure completed in. Each keeps its restored
+  has a hold placed up to the second the erasure completed in and not released more
+  than a second before the erasure was requested. The read runs on a Postgres session
+  of its own, with no statement timeout. Each keeps its restored
   rows and its original and gets its `waiting` row whether its hold is active or
-  released, and the release leg erases it on its first pass after the workers start
-  that finds no active hold on it.
+  released: the namespace of the head is read as a held namespace, and of its originals
+  only those the erasable documents name go. Where ClickHouse stores the head's version,
+  restored or published again by this run, the release leg erases the document on its
+  first pass after the workers start
+  that finds no active hold on it. A head of the scope committed inside the second the
+  erasure completed in, in an org with such a hold, is read the same way: it gets its
+  `waiting` row, and the release leg erases it. These rules compare times two clocks
+  stamp, a head's commit times by Postgres and the erasure's completion and a row's text
+  and name times by the servers, and assume the two agree within the second: with the
+  Postgres clock behind, the replay records a head committed after the erasure, and with
+  it ahead, it leaves out a namespace's kept head.
   After a ClickHouse restore an erasure's document step (`documents.tombstone`) runs on
   the restored ClickHouse rows alone: it deletes the restored `loom.document_blobs` rows
   of a namespace's scope and, for a user's scope, those of the originals that the user's

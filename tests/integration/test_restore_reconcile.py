@@ -1708,8 +1708,10 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
     stores: Any,
 ) -> None:
     """The read of the heads an erasure covered, with a replay's bound, on Postgres. No
-    head needs a delivery or an active hold. A user's scope takes the heads the user
-    wrote, in any namespace, that were last committed before the bound or whose text
+    head needs a delivery or an active hold, and a deleted head is taken as any other.
+    A user's scope takes the heads the user
+    wrote, in any namespace, that were last committed before the bound, a head whose
+    row holds no time of its text among them, or whose text
     was written before it; it takes no head whose text was written from the bound on,
     no other writer's head and no head of the same user id in another org. A
     namespace's scope takes its heads last committed before the bound, whatever their
@@ -1717,9 +1719,11 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
     before it; it takes no head first committed from the bound on that was committed
     since, no text written from the bound on and no head of another namespace. Each
     scope's read answers a head only where the org's record of the holds has a hold
-    placed before the bound, here a released one of another namespace: with no hold of
-    the org in the record, with one placed at the bound, and with another org's placed
-    before it, it answers none."""
+    placed before the bound and not released before the second before the erasure was
+    requested, of any namespace: one still active, one released from that second on
+    and one released after the bound. With no hold of
+    the org in the record, with one placed at the bound, with one released before that
+    second, and with another org's placed before the bound, it answers none."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
@@ -1728,12 +1732,17 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
     ns, elsewhere, user, other = f"team-{tag}", f"side-{tag}", f"ana-{tag}", "bo"
     bound = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
     early, late = bound - timedelta(hours=1), bound + timedelta(hours=1)
+    # The second before the erasure was requested: the holds in force from it on count.
+    in_force_from = bound - timedelta(minutes=5)
     old = {"ingested": early, "committed": early, "first": early}
     edited = {"ingested": early, "committed": late, "first": early}
     rewritten = {"ingested": late, "committed": late, "first": early}
     moved_in = {"ingested": early, "committed": late, "first": late}
     at_the_bound = {"ingested": bound, "committed": bound, "first": early}
     names = {"blob_path": "a" * 64, "artifact_sha256": "b" * 64}
+    # A head whose row holds no time of its text: its last commit alone can cover it.
+    no_text_time = _owed_head(org, ns, "no-text-time", user, **old)
+    del no_text_time[4]["ingested_at"]
     # (namespace, address): the head, then whether a user's and a namespace's read take it.
     heads = {
         (ns, "kept"): (_owed_head(org, ns, "kept", user, **old, **names), True, True),
@@ -1765,7 +1774,10 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
             True,
         ),
         (elsewhere, "kept"): (_owed_head(org, elsewhere, "kept", user, **old), True, False),
+        (ns, "no-text-time"): (no_text_time, True, True),
     }
+    # A deleted head of each scope alone, and one of both.
+    deleted = {(ns, "others"), (elsewhere, "kept"), (ns, "kept-edited")}
     # At an address of its own, so a read that answers another org's head shows it.
     in_the_other_org = _owed_head(other_org, ns, "in-the-other-org", user, **old)
     orgs = [org, other_org]
@@ -1775,12 +1787,15 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
                 await conn.execute(
                     "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, "
                     "revision, deleted, user_id, row, committed_at, first_committed_at) "
-                    "VALUES ($1, $2, $3, 1, 1, false, $4, $5::jsonb, $6, $7)",
+                    "VALUES ($1, $2, $3, 1, 1, $8, $4, $5::jsonb, $6, $7)",
                     *head,
+                    head[0] == org and head[1:3] in deleted,
                 )
 
         async def read(**scope: Any) -> set[tuple[str, str]]:
-            rows = await steps_pg.covered_heads(org, before=bound, **scope)
+            rows = await steps_pg.covered_heads(
+                org, before=bound, in_force_from=in_force_from, **scope
+            )
             return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
         async def both() -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
@@ -1788,17 +1803,32 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
                 user_id=None, namespaces=[ns]
             )
 
-        assert await both() == (set(), set())  # the record holds no hold of the org
-        await pg.execute(_RECORDED_HOLD, other_org, ns, "active", early, None)
-        assert await both() == (set(), set())  # another org's hold
-        await pg.execute(_RECORDED_HOLD, org, ns, "active", bound, None)
-        assert await both() == (set(), set())  # a hold placed from the bound on
-        await pg.execute(_RECORDED_HOLD, org, elsewhere, "released", early, late)
-        assert await both() == (
+        async def with_hold(
+            namespace: str, state: str, placed: datetime, released: datetime | None
+        ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+            """Both reads with that hold as the only one the org's record holds."""
+            await pg.execute("DELETE FROM loom.legal_holds WHERE org = $1", org)
+            await pg.execute(_RECORDED_HOLD, org, namespace, state, placed, released)
+            return await both()
+
+        none: tuple[set[tuple[str, str]], set[tuple[str, str]]] = (set(), set())
+        covered = (
             {at for at, (_, of_user, _) in heads.items() if of_user},
             {at for at, (_, _, of_namespace) in heads.items() if of_namespace},
         )
-        rows = await steps_pg.covered_heads(org, user_id=None, namespaces=[ns], before=bound)
+        assert await both() == none  # the record holds no hold of the org
+        await pg.execute(_RECORDED_HOLD, other_org, ns, "active", early, None)
+        assert await both() == none  # another org's hold
+        assert await with_hold(ns, "active", bound, None) == none  # placed from the bound on
+        just_before = in_force_from - timedelta(milliseconds=1)
+        # Released before the erasure was requested: it kept no head of the erasure.
+        assert await with_hold(elsewhere, "released", early, just_before) == none
+        assert await with_hold(elsewhere, "released", early, in_force_from) == covered
+        assert await with_hold(elsewhere, "released", early, late) == covered
+        assert await with_hold(elsewhere, "active", early, None) == covered
+        rows = await steps_pg.covered_heads(
+            org, user_id=None, namespaces=[ns], before=bound, in_force_from=in_force_from
+        )
         (kept,) = [dict(r) for r in rows if r["source_uri"] == "kept"]
         assert kept == {
             "namespace": ns,
@@ -2788,6 +2818,68 @@ async def test_a_clickhouse_restore_replay_records_no_document_its_user_wrote_ag
     assert _newer(written_later, backed_up)  # the reconcile published the later version
     assert await _leg(org, ns) == 0
     assert _newest(_versions(ch_client, org, ns, case.held)) == _newest(written_later)
+
+
+async def test_a_clickhouse_restore_release_erases_a_covered_document_committed_after_the_restore_point(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """After the restore point a user uploads a new file to an address a hold keeps, the
+    user's erasure completes beside the hold, and the hold is released. After the
+    ClickHouse restore the replay reads the head as one its erasure covered and writes
+    its `waiting` row, and the reconcile publishes the head's version again. The
+    restored copy holds no bytes of the later file, whose catalog row and upload record
+    are Postgres rows. One pass of the release leg then erases the head, the rows, the
+    bytes, both catalog rows and both upload records together and writes the row
+    `done`."""
+    from tests.integration.test_erasure_legal_holds import (
+        _HeldAndFree,
+        _leg,
+        _release,
+        _sha,
+        _write_again,
+    )
+
+    case = _HeldAndFree(control_plane_url, mint_test_token, "restorechlater")
+    org, ns = case.org, case.ns
+    backed_up = _versions(ch_client, org, ns, case.held)
+    tables = (*_CH_TABLES, *_ch_document_tables(), "document_blobs", "blob_uploads")
+    backup = _ch_copy(ch_client, org, tables)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the upload, at a second's grain
+    later = f"A later file of {case.held}".encode()
+    _write_again(case.author, case.held, later)
+    uploaded = (ns, _sha(later))
+    case.erase("user_id", case.user)
+    assert _waits(ch_client, org) == {(case.held, "waiting")}
+    assert _release(case.api, "H-1")["released"] is True  # and no pass of the release leg
+
+    _ch_put_back(ch_client, org, backup)
+    assert _waits(ch_client, org) == set()  # the restored copy holds no wait row
+    assert _versions(ch_client, org, ns, case.held) == backed_up
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert _waits(ch_client, org) == {(case.held, "waiting")}
+    assert _newer(_versions(ch_client, org, ns, case.held), backed_up)  # published again
+    kept = await _held_document(ch_client, case)
+    assert (kept["head"], kept["documents"], kept["free"]) == (1, True, 0)
+    assert kept["originals"] == {
+        "bytes": {case.kept},
+        "catalog": {case.kept, uploaded},
+        "records": {(case.user, *case.kept), (case.user, *uploaded)},
+        "stamped": set(),
+    }
+
+    assert await _leg(org, ns) == 1
+    await stores.connect()  # `_leg` left this process's stores closed
+    assert await _held_document(ch_client, case) == {
+        "head": 0,
+        "documents": False,
+        "chunks": False,
+        "free": 0,
+        "originals": dict.fromkeys(("bytes", "catalog", "records", "stamped"), set()),
+        "waits": {(case.held, "done")},
+    }
 
 
 async def _recorded(org: str) -> set[tuple[Any, ...]]:

@@ -693,19 +693,29 @@ async def held_addresses(
 
 
 async def covered_heads(
-    org: str, scope_type: str, scope: str | Sequence[str], *, before: datetime | None
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    before: datetime | None,
+    in_force_from: datetime | None,
 ) -> list[_Head]:
     """The heads of the scope that Postgres holds and `before` covers, the bound of a
     replay after a ClickHouse restore (`steps_pg.covered_heads`): for a user's scope the
     heads the user wrote, for a namespace's those of its namespaces, by each head's own
     times and whatever holds are active, in an org whose record of the holds has a hold
-    placed before the bound. The replay reads them at each document step and at its
+    placed before the bound and not released before `in_force_from`, the second before
+    the erasure was requested. The replay reads them at each document step and at its
     record, after the active holds and before any stored version, and hands them to
     `held_scope` as `covered`: no step of that replay commits or deletes a head, so each
     reads the same ones. No read and no head with no bound, as in an erasure's own run,
-    and for a session's scope. HoldsUnreadable when the read fails."""
+    and for a session's scope. The bound comes with `in_force_from`: TypeError without
+    it. HoldsUnreadable when the read fails."""
     if before is None or scope_type == "session":
         return []
+    if in_force_from is None:
+        # With none every hold released by now would be left out, and its heads erased.
+        raise TypeError("a bound of covered heads comes with the time its holds count from")
     from server.erasure.store import steps_pg
 
     user = _user(scope_type)
@@ -715,6 +725,7 @@ async def covered_heads(
             user_id=str(scope) if user else None,
             namespaces=None if user else _scope_namespaces(scope),
             before=before,
+            in_force_from=in_force_from,
         )
     except Exception as e:  # an unread head may be a document the erasure waits on
         raise HoldsUnreadable(type(e).__name__) from e
@@ -723,13 +734,15 @@ async def covered_heads(
 
 def _with_covered(unpublished: Unpublished, covered: Sequence[_Head]) -> Unpublished:
     """`unpublished` with the `covered` heads among the scope's, each address once: an
-    address the scope's heads hold stays as read, and one among the rest moves over."""
+    address the scope's heads hold stays as read. None is among the rest: the read of
+    the owed heads counts as the scope's every head the read of the covered ones
+    answers, by the same writer and the same times."""
     if not covered:
         return unpublished
     mine = {head[:2]: head for head in unpublished.mine}
     for head in covered:
         mine.setdefault(head[:2], head)
-    return Unpublished(list(mine.values()), [h for h in unpublished.others if h[:2] not in mine])
+    return Unpublished(list(mine.values()), unpublished.others)
 
 
 async def held_scope(

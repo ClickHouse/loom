@@ -102,7 +102,8 @@ bound, the heads of the scope that Postgres holds and the erasure covered
 (`steps_held.covered_heads`): the rows the erasure's head delete selects, a user's own
 heads or the heads of the erased namespaces, by each head's own times and whatever
 holds are active, in an org whose record of the holds has a hold placed before the
-bound, and none in an org with no such hold. Each is a held document of the replay:
+bound and not released before the second before the erasure was requested, and none
+in an org with no such hold. Each is a held document of the replay:
 its restored rows and the originals it names stay, the record writes its `waiting` row
 with the active holds that cover it, none when no hold does, and the release leg
 erases the document on its first pass over the namespace that finds no active hold on
@@ -377,6 +378,7 @@ def _beside_holds(
     erasure_id: str,
     *,
     covered_before: datetime | None = None,
+    in_force_from: datetime | None = None,
 ) -> Any:
     """`step` as the replay of erasure `erasure_id` runs it: a document step (only a user
     or namespace erasure has one) beside legal holds, as the erasure's own run runs it
@@ -385,8 +387,9 @@ def _beside_holds(
     the step runs: after a ClickHouse restore, `loom.legal_holds` as the reconcile's legal
     holds step left it. `covered_before`: the replay's bound after a ClickHouse restore,
     under which the step also keeps the documents of the heads Postgres holds that the
-    erasure covered, whatever holds are active (`saga_steps.beside_holds`); a replay
-    after a Postgres restore gives none.
+    erasure covered, whatever holds are active (`saga_steps.beside_holds`), with
+    `in_force_from`, the second before the erasure was requested; a replay after a
+    Postgres restore gives neither.
     A step of the Postgres authority, which a replay runs after a
     Postgres restore alone, runs once under the filter by address
     (`saga_steps.held_by_address`), however many documents are held: it leaves out the
@@ -421,7 +424,13 @@ def _beside_holds(
 
         user_id = str(scope) if kind == "user_id" else ""
         return await beside_holds(
-            org, kind, scope, call, user_id=user_id, covered_before=covered_before
+            org,
+            kind,
+            scope,
+            call,
+            user_id=user_id,
+            covered_before=covered_before,
+            in_force_from=in_force_from,
         )
 
     return run
@@ -492,6 +501,10 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         await _promote_mark(row)
     if trusted is not None and trusted["status"] == "completed":
         return "completed"
+    # A hold released before the erasure was requested kept none of its heads: the read
+    # of the heads the erasure covered counts the holds in force from the second before
+    # the request, the second allowed between the clocks.
+    in_force_from = row["requested_at"] - timedelta(seconds=1)
     always = {DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
     done = (set(trusted["done"]) if trusted is not None else set()) - always
     await checkpoint(
@@ -510,6 +523,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
                 _on_restored_clickhouse(n, step, names_before),
                 erasure_id,
                 covered_before=names_before,
+                in_force_from=in_force_from,
             ),
         )
         for n, step in _replayed(input.scope_type, restored)
@@ -537,6 +551,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
                     scope,
                     erasure_id=erasure_id,
                     before=names_before,
+                    in_force_from=in_force_from,
                 ),
             )
         )

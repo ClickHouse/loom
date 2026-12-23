@@ -4097,11 +4097,11 @@ def _covered_heads(
     monkeypatch: pytest.MonkeyPatch, answer: Any = (_COVERED,)
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """A scope with no active hold, whose read of the heads its erasure covered answers
-    `answer`, or raises it when it is an error. The read of the held scope answers the
-    heads it is handed as `covered` as the scope's held documents, and no hold covers
-    them. The wait rows written, and the calls of the two reads: the scope kind and the
-    bound the read of the covered heads is given, or the heads the held scope is
-    handed."""
+    `answer` under a bound and no head without one, as the read does, or raises `answer`
+    when it is an error. The read of the held scope answers the heads it is handed as
+    `covered` as the scope's held documents, and no hold covers them. The wait rows
+    written, and the calls of the two reads: the scope kind and the two times the read
+    of the covered heads is given, or the heads the held scope is handed."""
     from server.erasure.store import steps_held
     from server.knowledge.app import legal_holds
     from server.knowledge.domain.legal_holds import HeldSet
@@ -4113,12 +4113,17 @@ def _covered_heads(
         return [], {}
 
     async def covered_heads(
-        _org: str, scope_type: str, _scope: Any, *, before: datetime | None
+        _org: str,
+        scope_type: str,
+        _scope: Any,
+        *,
+        before: datetime | None,
+        in_force_from: datetime | None,
     ) -> list[Any]:
-        calls.append({"read": scope_type, "before": before})
+        calls.append({"read": scope_type, "before": before, "in_force_from": in_force_from})
         if isinstance(answer, Exception):
             raise answer
-        return list(answer)
+        return [] if before is None else list(answer)
 
     async def held_scope(*_a: Any, covered: Any = (), **_k: Any) -> HeldScope:
         calls.append({"covered": tuple(covered)})
@@ -4212,26 +4217,35 @@ def test_a_clickhouse_replay_gives_its_bound_to_each_read_of_the_heads_its_erasu
 ) -> None:
     """Each document step a replay after a ClickHouse restore runs beside holds, and its
     record, give the read of the heads the erasure covered the replay's bound, the
-    second after the one the erasure completed in. The record of an erasure's own run
-    gives no bound, and a replay after a Postgres restore never calls the read."""
+    second after the one the erasure completed in, and the time its holds count from,
+    the second before the erasure was requested. The record of an erasure's own run
+    gives neither and writes no row, and a replay after a Postgres restore never calls
+    the read."""
     from server.erasure.app import saga_steps
 
     _, calls = _covered_heads(monkeypatch)
     _filters_seen(monkeypatch)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    completed = datetime(2026, 1, 2, 9, 30, 15, 250_000)
-    entry = {"scope_type": scope_type, "scope_value": scope_value, "completed_at": completed}
+    times = {
+        "requested_at": datetime(2026, 1, 2, 9, 30, 10, 500_000),
+        "completed_at": datetime(2026, 1, 2, 9, 30, 15, 250_000),
+    }
+    entry = {"scope_type": scope_type, "scope_value": scope_value, **times}
     status, _ = _recorded_replay(monkeypatch, "clickhouse", **entry)
     assert status == "completed"
     kind = "user_id" if scope_type == "user_id" else "namespace"
-    asked = {"read": kind, "before": datetime(2026, 1, 2, 9, 30, 16)}
+    asked = {
+        "read": kind,
+        "before": datetime(2026, 1, 2, 9, 30, 16),
+        "in_force_from": datetime(2026, 1, 2, 9, 30, 9, 500_000),
+    }
     steps = _beside_holds_in_a_clickhouse_replay(scope_type)
     assert [c for c in calls if "read" in c] == [asked] * (len(steps) + 1)
 
     calls.clear()
     record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
-    assert asyncio.run(record) == 1
-    assert [c for c in calls if "read" in c] == [{"read": kind, "before": None}]
+    assert asyncio.run(record) == 0
+    assert calls == [{"read": kind, "before": None, "in_force_from": None}]
 
     calls.clear()
     status, _ = _recorded_replay(monkeypatch, "postgres", **entry)
@@ -4252,6 +4266,38 @@ def test_a_scope_read_by_its_caller_takes_no_bound_of_covered_heads() -> None:
     )
     with pytest.raises(TypeError, match="takes no bound"):
         asyncio.run(step)
+
+
+@pytest.mark.legal_holds  # the erasure's own read of the covered heads, not the suite's stand-in
+@pytest.mark.parametrize("scope_type, scope", [("user_id", "u"), ("namespace", "legal")])
+def test_covered_heads_the_store_cannot_read_are_unreadable_holds(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope: str
+) -> None:
+    """Under a bound, a read of the heads an erasure covered that fails in the store is
+    `HoldsUnreadable` naming the failure's type, never an answer of no head: an unread
+    head may be a document the erasure waits on. With no bound the store is not read
+    and no head is answered, and a bound with no time for its holds to count from is
+    refused before the read."""
+    from server.erasure.store import steps_held, steps_pg
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    async def unreachable(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("no route to the store")
+
+    def read(before: datetime | None, in_force_from: datetime | None) -> list[Any]:
+        return asyncio.run(
+            steps_held.covered_heads(
+                "o", scope_type, scope, before=before, in_force_from=in_force_from
+            )
+        )
+
+    monkeypatch.setattr(steps_pg, "covered_heads", unreachable)
+    with pytest.raises(HoldsUnreadable) as e:
+        read(_now(), _now())
+    assert str(e.value) == "ConnectionError"
+    assert read(None, None) == []
+    with pytest.raises(TypeError, match="comes with the time its holds count from"):
+        read(_now(), None)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

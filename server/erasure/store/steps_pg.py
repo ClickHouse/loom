@@ -1119,7 +1119,12 @@ async def held_unpublished_heads(
 
 
 async def covered_heads(
-    org: str, *, user_id: str | None, namespaces: Sequence[str] | None, before: datetime
+    org: str,
+    *,
+    user_id: str | None,
+    namespaces: Sequence[str] | None,
+    before: datetime,
+    in_force_from: datetime,
 ) -> list[dict[str, Any]]:
     """The heads of an erasure's scope that `before` (UTC) covers, the bound of its
     replay after a ClickHouse restore: (namespace, source_uri, tags, blob_path,
@@ -1132,10 +1137,16 @@ async def covered_heads(
     bound on is not, nor for a user is another writer's head.
 
     A row is answered only where the org's record of the legal holds
-    (`loom.legal_holds` in Postgres) holds a hold placed before the bound, of any state
-    and any namespace: an erasure keeps a head only beside a hold active when its step
-    runs, and every hold write records its row with the time of its placement, so in an
-    org with no such hold the erasure kept no head and the read answers none."""
+    (`loom.legal_holds` in Postgres) holds a hold in force while the erasure ran: placed
+    before the bound and not released before `in_force_from` (UTC), the second before
+    the erasure was requested, of any namespace. An erasure keeps a head only beside a
+    hold active when its step runs, every hold write records its row with the times of
+    its placement and of its release, and a released hold never changes again, so in an
+    org with no such hold the erasure kept no head and the read answers none.
+
+    On a session of its own with no statement timeout, as the head delete of the same
+    scope: the scope may hold many heads committed since the erasure, and a replay must
+    not end on the request budget."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     _, written_before = _text_times("$3")
@@ -1152,14 +1163,17 @@ async def covered_heads(
     if not storable:
         return []
     # The hold record is not correlated with the head: one lookup by the org a read.
-    rows = await pg.fetch(
-        f"SELECT {_HEAD_FIELDS} FROM loom.knowledge_heads h WHERE h.org = $1 AND {of_scope} "
-        f"AND (h.committed_at < $3 OR {covered}) "
-        "AND EXISTS (SELECT 1 FROM loom.legal_holds WHERE org = $1 AND placed_at < $3)",
-        org,
-        scope,
-        as_aware_utc(before),
-    )
+    async with pg.dedicated(session_class="long") as conn:
+        rows = await conn.fetch(
+            f"SELECT {_HEAD_FIELDS} FROM loom.knowledge_heads h "
+            f"WHERE h.org = $1 AND {of_scope} AND (h.committed_at < $3 OR {covered}) "
+            "AND EXISTS (SELECT 1 FROM loom.legal_holds WHERE org = $1 AND placed_at < $3 "
+            "AND (released_at IS NULL OR released_at >= $4))",
+            org,
+            scope,
+            as_aware_utc(before),
+            as_aware_utc(in_force_from),
+        )
     return [dict(r) for r in rows]
 
 
