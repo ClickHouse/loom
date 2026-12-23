@@ -35,10 +35,9 @@ decision_record = Operation(
     maturity="experimental",
     input_model=DecisionRecordInput,
     output_model=DecisionRecordOutput,
-    # The write has landed when its receipts are built, so it queues them (`writes`).
-    handler=records_receipts(resting_items, required_from=RECEIPT_COVERAGE_MIGRATION, writes=True)(
-        handle_decision_record
-    ),
+    # The write has landed when its receipts are built, so it queues them (`writes`): with
+    # no dry run, it never commits them first, and no gate migration applies.
+    handler=records_receipts(resting_items, writes=True)(handle_decision_record),
     # Same category+scenario → supersedes; the record plane is versioned.
     idempotent=True,
     required_role=Role.WRITER,
