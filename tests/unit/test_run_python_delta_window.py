@@ -1,8 +1,8 @@
 """run_python_delta.sh narrows a delta with a base to its window: scip-python reads a
 scip-pyrightconfig.json that is the checkout's pyrightconfig.json with `include` set to the
-window's changed .py files, and the file is gone when the pass ends, failed or not. A first
-run reads the whole tree, as does a delta whose checkout has a config that selects the files
-itself. The window keeps the checkout's exclude, and leaves out a changed file in a virtual
+window's changed .py and .pyi files, and the file is gone when the pass ends, failed or not.
+A first run reads the whole tree, as does a delta whose checkout has a config that selects the
+files itself, and a window that changes the root config or while that config is a link. The window keeps the checkout's exclude, and leaves out a changed file in a virtual
 environment when that config names no exclude, as pyright does as it walks the tree. A
 window config a killed pass left behind is removed before the next pass indexes."""
 
@@ -301,14 +301,29 @@ def test_a_checkout_exclude_keeps_a_virtual_environment_file_in_the_window(
     assert "changed .py files in the window: 2\n" in done.stdout
 
 
-def test_a_linked_pyrightconfig_reads_the_whole_tree_and_says_why(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("tracked", "says"),
+    [
+        # a root config the repository holds as a link counts as changed in every window
+        (True, "or is a link — converting the whole index"),
+        (False, "pyrightconfig.json is a link, unreadable or too large: indexing the whole tree"),
+    ],
+    ids=["tracked", "untracked"],
+)
+def test_a_linked_pyrightconfig_reads_the_whole_tree_and_says_why(
+    tmp_path: Path, tracked: bool, says: str
+) -> None:
     t = _Tree(tmp_path, {"pyright.json": '{"exclude": ["build"]}\n'})
-    (t.repo / "pyrightconfig.json").symlink_to("pyright.json")
+    link = t.repo / "pyrightconfig.json"
+    if tracked:
+        link.symlink_to("pyright.json")
     (t.repo / "src" / "a.py").write_text("x_a = 2\n")
-    done = t.run(t.base, _commit(t.repo, "link the config, edit a"))
+    head = _commit(t.repo, "link the config, edit a" if tracked else "edit a")
+    if not tracked:
+        link.symlink_to("pyright.json")
+    done = t.run(t.base, head)
     assert done.returncode == 0, done.stdout + done.stderr
-    # a root config that is a link counts as changed in every window
-    assert "or is a link — converting the whole index" in done.stdout
+    assert says in done.stdout
     assert t.indexed and not t.seen.exists() and not t.left_behind
 
 
@@ -337,14 +352,28 @@ def test_a_delete_only_window_writes_the_empty_index_and_no_config(tmp_path: Pat
     assert delta["files"] == [] and delta["deleted_files"] == ["src/c.py"]
 
 
-def test_a_link_at_the_window_configs_name_is_left_alone(tmp_path: Path) -> None:
-    """The repository names what is at the name: a link to a file yet to exist is the
-    checkout's own config, and nothing is written through it."""
+@pytest.mark.parametrize(
+    ("tracked", "says"),
+    [
+        (True, "or is a link — converting the whole index"),
+        (False, "the checkout has its own scip-pyrightconfig.json: indexing the whole tree"),
+    ],
+    ids=["tracked", "untracked"],
+)
+def test_a_link_at_the_window_configs_name_is_left_alone(
+    tmp_path: Path, tracked: bool, says: str
+) -> None:
+    """What is at the name is the checkout's own config: a link to a file yet to exist,
+    whether the repository holds it or not, and nothing is written through it."""
     t = _Tree(tmp_path)
     outside = tmp_path / "outside.json"
-    (t.repo / _WINDOW_CONFIG).symlink_to(outside)
+    if tracked:
+        (t.repo / _WINDOW_CONFIG).symlink_to(outside)
     (t.repo / "src" / "a.py").write_text("x_a = 2\n")
-    done = t.run(t.base, _commit(t.repo, "edit a beside a link"))
+    head = _commit(t.repo, "edit a beside a link" if tracked else "edit a")
+    if not tracked:
+        (t.repo / _WINDOW_CONFIG).symlink_to(outside)
+    done = t.run(t.base, head)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "or is a link — converting the whole index" in done.stdout
+    assert says in done.stdout
     assert t.indexed and not outside.exists() and (t.repo / _WINDOW_CONFIG).is_symlink()

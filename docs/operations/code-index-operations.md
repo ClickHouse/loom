@@ -915,7 +915,7 @@ sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 **Python deltas.** The harness narrows a Python delta to its window. It writes a temporary
 window config, `scip-pyrightconfig.json`, which scip-python reads before
 `pyrightconfig.json`: the checkout's `pyrightconfig.json` with `include` set to the window's
-changed `.py` files. The window config is removed when the pass ends, and a pass removes one
+changed `.py` and `.pyi` files. The window config is removed when the pass ends, and a pass removes one
 a killed pass left behind before it indexes. scip-python indexes the changed files and the
 files they import, directly or through other files, so a pass's memory and time follow that
 import closure rather than the size of the tree, and a window with a file whose imports
@@ -929,7 +929,8 @@ indexed only when a window file imports it. One that only unchanged files import
 document, so the delta lists it as deleted and retires its compiler rows, which a
 whole-tree pass would replace: `code.callers` and `code.callees` serve no compiler edges of
 it until a window that changes it again, and in which a window file imports it, directly or
-through other files, indexes it again, or until a first run does.
+through other files, indexes it again, or until a first run or a window that indexes the
+whole tree for the root config (below) does.
 
 A first run indexes the whole tree, with a whole-tree pass's memory and time. Where that may
 not fit `LOOM_CODE_SCIP_PY_HEAP_MB`, raise the heap first, and inside the sandbox
