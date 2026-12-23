@@ -494,20 +494,19 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
 
 async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str) -> None:
     """Name the apply of the native pass the current task runs under its tier's
-    `applying_key`, after its claim (`claim_tier_rows`) and before its first row, as a
-    batch names itself (`scip_apply._apply_held`): `PASS_APPLY` and `commit`, the commit's
-    detail beside it (`named_detail`). A pass whose move does not follow, as one
-    that finds the file-rows fence held (`FileRowsHeld`), fails, or stops, leaves the
-    key, which the tier's next claim, or a batch, reads as a batch that expired before its
-    move (`named_batch`): the apply's rows and the marks it ended stand under no move that
-    vouched for them, and a later window from the watermark it left may not hold their
-    files, so that claim marks them (`_no_batch_unmoved`). Its move names the apply
-    beside its commit in the watermark's row (`pass_move_detail`) and then
-    gives the key up (`give_pass_apply_up`), so a pass that stops between the two leaves a
-    key that owes nothing. Nothing outside a pass, for another entry, once named, or for
-    an apply of the commit the watermark the pass built from holds (`built_from`), whose
-    rows that watermark vouches for, as a Go pass's retire of the deletions it owes at
-    its target writes them."""
+    `applying_key`, after its claim (`claim_tier_rows`) and before its first row, as a batch
+    names itself (`scip_apply._apply_held`): `PASS_APPLY` and `commit`, the commit's detail
+    beside it (`named_detail`). A pass whose move does not follow, as one that finds the
+    file-rows fence held (`FileRowsHeld`), fails, or stops, leaves the key, which the tier's
+    next claim, or a batch, reads as a batch that expired before its move (`named_batch`):
+    the apply's rows and the marks it ended stand under no move that vouched for them, and a
+    later window from the watermark it left may not hold their files, so that claim marks
+    them (`_no_batch_unmoved`). Its move names the apply beside its commit in the
+    watermark's row (`pass_move_detail`) and then gives the key up (`give_pass_apply_up`),
+    so a pass that stops between the two leaves a key that owes nothing. Nothing outside a
+    pass, for another entry, once named, or for an apply of the commit the watermark the
+    pass built from holds (`built_from`), whose rows that watermark vouches for, as a Go
+    pass's retire of the deletions it owes at its target writes them."""
     from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key, named_detail
 
     claim = _claim.get()

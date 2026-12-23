@@ -676,7 +676,7 @@ async def _known_retry(
     cfg: RepoConfig,
     dirs: list[str],
     retry: dict[str, str],
-    vacated: Collection[str] = (),
+    vacated: Collection[str],
 ) -> dict[str, str]:
     """The stored retry map without the keys that are no `go.mod` dir of the checkout
     (`dirs`), each module of the checkout that holds a file one of them marked owed in its
@@ -708,7 +708,7 @@ async def _of_checkout(
     cfg: RepoConfig,
     dirs: list[str],
     owed: dict[str, str],
-    vacated: Collection[str] = (),
+    vacated: Collection[str],
 ) -> tuple[dict[str, str], int]:
     """`owed`, a retry map, without its keys that are no `go.mod` dir of the checkout
     (`dirs`), and the number of those. In their place each module of the checkout that
@@ -743,7 +743,7 @@ async def _absorb(
     dirs: list[str],
     retry: dict[str, str],
     taken: dict[str, str],
-    vacated: Collection[str] = (),
+    vacated: Collection[str],
 ) -> dict[str, str]:
     """Claim the tier's rows (`claim_tier_rows`) and return the retry key as stored then.
     Each entry of a module of the checkout (`dirs`) that another pass wrote to the key
@@ -788,7 +788,7 @@ async def _owe_before_move(
     retry: dict[str, str],
     still_failing: dict[str, str],
     taken: dict[str, str],
-    vacated: Collection[str] = (),
+    vacated: Collection[str],
 ) -> dict[str, str]:
     """The retry map a pass leaves before its move, and before it marks the files of the
     modules it did not build (`_mark_unbuilt`), so a pass that stops between leaves no
@@ -862,10 +862,10 @@ async def _uploaded(repo: CodeRepo, cfg: RepoConfig, read: Watermark) -> tuple[b
     """Whether an upload's batch wrote the watermark `_run_repo` read (`read_watermark`: its
     detail names the batch, which no native write of a commit gives it, as a native move
     names its own apply, `pass_moved`), and whether a Go file's fast-tier row is newer
-    than that batch's. A Go upload sends a batch per module
-    it builds, and a batch marks only the files whose rows it read (`code_scip_apply`), so
-    a file of a module it did not build, written after it, can hold a change no build
-    compiled, which no window from the watermark's commit lists."""
+    than that batch's. A Go upload sends a batch per module it builds, and a batch marks
+    only the files whose rows it read (`code_scip_apply`), so a file of a module it did
+    not build, written after it, can hold a change no build compiled, which no window
+    from the watermark's commit lists."""
     if not (read.commit and read.detail) or pass_moved(read.detail):
         return False, False
     key = (cfg.org, cfg.namespace, WATERMARK, PRODUCER)
@@ -1242,7 +1242,7 @@ async def _runs(
     touched: list[str] = []
     vacated: set[str] = set()
     if not scip_commit or target == scip_commit:
-        retry = known = await _known_retry(repo, cfg, dirs, stored)
+        retry = known = await _known_retry(repo, cfg, dirs, stored, ())
     else:
         async with _owing(repo, cfg, kept, scip_commit):
             changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
@@ -1491,7 +1491,7 @@ async def _owe_whole(
     retry: dict[str, str],
     modules: Collection[str],
     taken: dict[str, str],
-    vacated: Collection[str] = (),
+    vacated: Collection[str],
 ) -> dict[str, str]:
     """Owe from a full run's base "" each of `modules` that `retry` (the map the retry key
     holds) names from a commit, once it holds what other passes wrote to the key since

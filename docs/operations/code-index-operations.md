@@ -3578,9 +3578,10 @@ the window from the watermark takes the `go.mod` out, it hands each such file on
 module above or deletes it, and no module runs from the removed module's base for it:
 the run of the module that holds it applies or retires it, which ends its mark, or
 leaves that module owed from the window's base, and a module already owed from another
-base runs from there, or in full where that run misses the file. Such a module that another pass, whose checkout holds it, writes to the key
-while a pass builds leaves that pass's key the same way, the modules in its place owed
-past the move unless a run of the pass built them from its base or in full.
+base runs from there, or in full where that run misses the file. Such a module that
+another pass, whose checkout holds it, writes to the key while a pass builds leaves that
+pass's key the same way, the modules in its place owed past the move unless a run of the
+pass built them from its base or in full.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
@@ -3715,7 +3716,7 @@ The fast tier holds the entry for the pass, as it does for a held model call, wi
 watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
 kept, and `loom code reconcile --heal` at its batch, its record kept), when its file-row
 insert cannot take the fence within 30 seconds (it logs `code_files: the file-rows fence
-of <org>/<namespace> is held`), or when an insert the fence admitted fails as a later one
+of '<org>/<namespace>' is held`), or when an insert the fence admitted fails as a later one
 may not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
 dropped connection, the client giving up on one after its reconnect, or a proxy's own
 status counts only while ClickHouse does not answer a probe), or on a server state that

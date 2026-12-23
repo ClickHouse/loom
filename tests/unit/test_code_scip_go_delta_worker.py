@@ -2226,7 +2226,7 @@ async def test_a_dropped_retry_key_owes_each_module_that_holds_a_file_it_marked(
     }
     retry = {"svc": a, "../x": a, "svc/deep": c, "lib": a}
     dirs = ["", "lib", "svc/deep", "web"]
-    known = await w._known_retry(_marked_repo(state), _Cfg(), dirs, retry)
+    known = await w._known_retry(_marked_repo(state), _Cfg(), dirs, retry, ())
     assert known == {".": a, "svc/deep": "", "lib": a}
 
 
@@ -4547,7 +4547,7 @@ async def test_a_pass_keeps_what_another_wrote_to_the_retry_key_after_its_read(
     state = {w.RETRY: json.dumps(stored)}
     found: dict[str, str] = {}
     repo, dirs = _stateful_repo(state), ["lib", "svc"]
-    assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), failing, found) == owed
+    assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), failing, found, ()) == owed
     assert json.loads(state[w.RETRY]) == owed
     assert found == taken
 
@@ -4578,7 +4578,7 @@ async def test_a_pass_owes_the_module_that_holds_the_marks_of_one_another_wrote_
         state["scip_stale:go:svc/old.go"] = "unbuilt:a"
     found: dict[str, str] = {}
     repo, dirs = _marked_repo(state), ["", "lib"]
-    assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), {}, found) == owed
+    assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), {}, found, ()) == owed
     assert state[w.RETRY] == (json.dumps(owed) if owed else "")
     assert found == taken
 
