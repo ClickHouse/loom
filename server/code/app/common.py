@@ -131,22 +131,24 @@ def gate_default_refused() -> Exception | None:
 NAMESPACES_NAMED = 20
 
 
-def name_a_namespace(readable: Sequence[str] | None = None) -> str:
+def name_a_namespace(
+    readable: Sequence[str] | None = None, *, shown: int = NAMESPACES_NAMED
+) -> str:
     """What a code call that names no namespace is told to do: name one of `readable`,
-    the code namespaces its caller reads (the first `NAMESPACES_NAMED`, then how many
-    more), or, with none or where they were not read (None), find one in `code.repos`."""
+    the code namespaces its caller reads (the first `shown`, then how many more), or,
+    with none or where they were not read (None), find one in `code.repos`."""
     if not readable:
         return "name the code namespace to read (code.repos lists them)"
-    more = len(readable) - NAMESPACES_NAMED
+    more = len(readable) - shown
     rest = f" and {more} more; code.repos lists them" if more > 0 else ""
-    named = ", ".join(readable[:NAMESPACES_NAMED])
+    named = ", ".join(readable[:shown])
     return f"name one of the code namespaces you can read: {named}{rest}"
 
 
 def namespaces_field(readable: Sequence[str] | None) -> dict[str, list[str]]:
-    """The `namespaces` the body of such a refusal carries: the names its message gives,
-    possibly none. No field where the names were not read (None): an empty list would
-    say the caller reads none."""
+    """The `namespaces` the body of such a refusal carries: the first `NAMESPACES_NAMED` of
+    `readable`, possibly none; the message may give fewer. No field where the names were
+    not read (None): an empty list would say the caller reads none."""
     return {} if readable is None else {"namespaces": list(readable[:NAMESPACES_NAMED])}
 
 
@@ -154,12 +156,15 @@ class NoCodeNamespaceError(ValidationError):
     """A code call in `org` names no namespace and the deployment sets no default. Its
     body lists as `namespaces` the code namespaces the caller reads there, where they
     were read. A handler does not know them and raises it without: the transport that
-    answers it reads them, within the caller's budget (`gates.handler_refusal`)."""
+    answers it reads them, within the caller's budget (`gates.handler_refusal`), and may
+    say in its own words what to do (`remedy`)."""
 
-    def __init__(self, org: str, readable: Sequence[str] | None = None) -> None:
+    def __init__(
+        self, org: str, readable: Sequence[str] | None = None, *, remedy: str = ""
+    ) -> None:
         super().__init__(
             "no code namespace given and this deployment sets no default "
-            f"(LOOM_CODE_NAMESPACE); {name_a_namespace(readable)}",
+            f"(LOOM_CODE_NAMESPACE); {remedy or name_a_namespace(readable)}",
             **namespaces_field(readable),
         )
         self.org = org
@@ -1285,6 +1290,30 @@ def record_hook_events(
             attrs = {"client": client, "decision": decision, "reason": reason}
             _HOOK_EVENTS_COUNTER.add(n, attributes=attrs)
     except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
+_CONNECTIONS_COUNTER: Any = None
+
+
+def record_code_connection(client: str, binding: str) -> None:
+    """Add one to `loom.code.connections`: an MCP connection that lists code tools, by
+    `client` (a `CallIdentity.client`) and `binding`, where its code reads that name no
+    namespace are sent, whether or not the caller may read it: `bound` (the repository the
+    connection names), `defaulted` (the deployment's default, or the one repository its
+    caller reads) or `refused`. Never raises."""
+    global _CONNECTIONS_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _CONNECTIONS_COUNTER is None:
+            _CONNECTIONS_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.connections",
+                description="MCP connections that list code tools, by client and binding",
+                unit="1",
+            )
+        _CONNECTIONS_COUNTER.add(1, attributes={"client": client, "binding": binding})
+    except Exception:  # noqa: BLE001 — metrics never fail a handshake
         pass
 
 

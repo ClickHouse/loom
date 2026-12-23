@@ -501,20 +501,22 @@ strong links first, and counts the rest as capped.
 | a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
 
 A derive reads each written source item's stored row, never a fetch: its contributors
-(`Contributor`) read the stored text, tags and fields, and a text step over 16,384
-characters runs off the event loop (`anchoring.off_loop`). No contributor is registered
-yet, so a derive writes the item's lookup alias and its derivation record. The lookup
-alias maps the canonical form of the item's address to its stored address, so a link
-that names the canonical form finds a mirrored copy. A derive never fails the document
-write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
-and its items' records read `pending`. The next sync turn the server runs for the source
-that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
-live item from its stored text and retracts a deleted one by its record. A source
-assigned to a worker subject has no such turn, since its turns run through the worker's
-ops (`source_worker_turns`). Its live item is derived again at its next write, and a
-deleted one keeps its rows until its address is written again or purged. A document no
-source wrote gets its lookup alias and record at its next write; one deleted in a failed
-wave, like a deleted document whose `pending` mark failed too, keeps its rows until its
+(`Contributor`) read the stored text, tags and fields with the source's profile, and a
+text step over 16,384 characters runs off the event loop (`anchoring.off_loop`). Two are
+registered, both of the `links` class: field rules (`field:` asserters) and URLs in the
+text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also
+writes the item's lookup alias and its derivation record. The lookup alias maps the
+canonical form of the item's address to its stored address, so a link that names the
+canonical form finds a mirrored copy. A derive never fails the document write it
+follows: a failed wave is logged and counted (`loom.links.derive_deferred`), and its
+items' records read `pending`. The next sync turn the server runs for the source that
+wrote an item takes its `pending` record up again (`catch_up`, below): it derives a live
+item from its stored text and retracts a deleted one by its record. A source assigned to
+a worker subject has no such turn, since its turns run through the worker's ops
+(`source_worker_turns`). Its live item is derived again at its next write, and a deleted
+one keeps its rows until its address is written again or purged. A document no source
+wrote gets its lookup alias and record at its next write; one deleted in a failed wave,
+like a deleted document whose `pending` mark failed too, keeps its rows until its
 address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
@@ -594,10 +596,12 @@ failed carry is logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
-(`behind`). A copy whose record is missing, at another revision, or neither `current`
-nor set aside after a derive that failed alone (below) is behind: when it is unchanged
-upstream, the turn derives it again from its stored text once its listing ends
-(`catch_up`), 100 copies at a time under their claims, with no fetch. The catch-up runs
+(`behind`). A copy whose record is missing or at another revision is behind, and so is
+one whose record is not `current` or was derived under another profile digest
+([profiles and trust](#profiles-and-trust)) unless it is set aside after a derive that
+failed alone (below): when it is unchanged upstream, the turn derives it again from its
+stored text once its listing ends (`catch_up`), 100 copies at a time under their
+claims, with no fetch. The catch-up runs
 after the turn's revalidation pass, on what the pass's bound leaves, so it never takes
 the bound from the source's own freshness, and it derives at most 2,000 copies a turn,
 so one source's backlog is bounded per turn. A wave whose claims are busy, and every
@@ -697,6 +701,118 @@ retraction failed or was cut (`source_governance._retired_links`).
   mirrored source added again under its name gets a new id, and its row replaces the
   removed one's: the removed id's leftovers are not read again, and stay until each item
   is written again or purged.
+
+## Profiles and trust
+
+A source's profile (`server/knowledge/domain/source_profile.py`) drives the contributors
+of the `links` class: `link_edges` (on by default) turns both off; `links` holds field
+rules, each turning the values of one metadata field into links of a registered relation
+to an item, an entity or a person; `person_edges` (off by default) lets a person rule
+run; `trust` lists the origins whose links are strong. The guide is
+[source profiles](../guides/source-profiles.md).
+
+**Contributors.** `declared_links.declared` reads each field rule's values from the
+stored metadata, at most 100 a rule (the rest counted `values_cut`), and asserts one
+link a value under `field:<name>`, from the item to the value's address (`reverse`: the
+other way). A value that is not text or an integer, names no valid address or holds a
+contact, alone or in the rule's template, is counted (`field_value`, `address_invalid`,
+`contact_dropped`), never asserted, whatever the rule's `to`, and so is a value whose
+address is a person's while `person_edges` is off (`person_edges_off`), however the rule
+or the value spells it. `declared_links.stated` asserts one `references` link under
+`stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
+skipped), at most 500 (each address past them counted `urls_cut`): each address once
+over the stored forms a person may paste of the same document (`document_addresses`),
+none to the item's own address, and none to a URL that holds a contact in its user, path
+or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
+test a field value or URL as it stands and percent-decoded once, since a query keeps its
+bytes and an email in a query value is most often encoded (`ada%40example.com`). The
+contact rule is broad on purpose, so a path that pins a version after an `@`
+(`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
+clear, and both read the stored row only. A worker's copy, at an assigned source's copy
+address, derives with `link_edges` off: its source takes no profile, and its items are
+its worker's.
+
+**Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
+rule id, the field, the item's canonical address and its stored author) and asks
+`trust_policy.decide`, which answers `strong` and the id of the first entry whose set
+fields all match (`container` as a prefix, `author` without case), else `lead`. The
+relation's authority class is settled afterwards, once, in the writer's plan
+(`settle_authority`): a `lead` relation stays a lead whatever an entry says, and a field
+rule's link (basis `declared`) of a `strong` relation is strong whether or not an entry
+matched. The link's `authority_rule` is the entry's id, or `relation:<name>` for a link
+its relation alone made strong.
+
+**Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
+registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
+switches, the field rules, the version and the digest) and `trust` (one row per entry,
+its position kept), both in `PROFILE_RULE_KINDS`, which the exclusion reader skips. A
+source with no row of its id runs the defaults at version 0. A reader takes the rows of
+the source's own id alone, as an exclusion rule's reader does, so rows a retired source
+left under its name are no later source's, which starts from the defaults, and an apply
+writes them removed. An apply runs under the namespace's sources lease: it reads the
+live rows, merges the patch, checks it against the namespace's relation registry
+(`source_profile.validate`: a reserved id, a person rule while `person_edges` is off, a
+rule that names people without `to` person, a template, an unknown or retired relation,
+ends the relation's types refuse, an attribute it does not define), audits `knowledge.source.profile_changed` with each rule's id and
+hash and no rule text, and writes the rows at the next version. A profile equal to the
+stored one writes nothing. Keys and kinds of a later build are kept as read; a row of a
+kind this build runs that it cannot decode refuses an apply and a dry run (409
+`profile_unreadable`, naming the row), since a change merged over the defaults would
+drop what that row holds. A governance drop of the source writes its profile rows
+removed with its rules.
+
+**Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
+one statement per namespace, plus one for the registered ids of the names that hold rows,
+kept for the sync pass), and each derivation record keeps the profile version and a
+digest per class it ran (`links=<16 hex>`, over the class's fields and `trust`).
+`behind` marks a copy whose record's digest differs from the stored profile's for the
+classes this build runs, so a profile change derives unchanged copies again from their
+stored text; a class another build runs is not compared, and a build that runs no class
+marks none behind. A profile row that does not decode, or a read of the profiles that
+fails, fails the wave, as a failed derive does; a store that cannot answer stops the
+turn's catch-up, and a row that does not decode defers that wave alone.
+
+A record a build before the profile writers wrote holds no digest, and the defaults'
+`links` digest is not empty, so the first turns after the upgrade mark every stored copy
+of a source whose turns compare their copies behind: each is derived again from its
+stored text, as a profile change derives it, at most 2,000 copies a turn
+(`CATCH_UP_WAVES` waves of `WAVE_MAX`). Each copy derived writes a new record version
+and the links its text states; a copy of a source whose turns compare no stored copies
+takes the defaults at its next write.
+
+**Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
+stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
+and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
+nothing. It answers the rule changes by key, the sums over the sample, and up to 50 items
+with up to 20 links of each side: `added` (a key the item does not hold), `changed` (a
+key it holds whose authority, trust entry or attributes the change rewrites, shown as
+it would be stored) and `removed`.
+
+**Moves.** When a sync finds an item at a new address, `record_move` writes, before the
+fetch, `moved` aliases from the old address and from each address the old one had moved
+from, under the item's new address, skipping any that already resolves to it. The
+aliases carry the identity columns of the old copy's stored row, which the sync writes
+the new copy with, so a user's erasure selects them with the item. A new address with no
+live derivation record takes a `pending` one under the source's key before its aliases:
+until the fetch writes the item, the source's catch-up retracts them by it, as for any
+pending item with no stored row, and the source's removal retracts them with its other
+items; the next pass that meets the move writes them again.
+
+**Gate.** A profile write waits for the link writers' gate (`links_open`) and answers
+`rollout_incomplete` (503) before it, so every live replica's exclusion reader skips the
+profile rows; a refused profile on `knowledge.source.add` stores no source. A dry run,
+of an update or an add, writes nothing and runs before the gate. A build that predates
+`profile` writes nothing for a profile update: its transport refuses a dry run, whose
+`dry_run` it has no field for (422 `UNKNOWN_ARGUMENT`), and its handler reads an apply
+as an update that names no change (403 for a writer, 422 `BAD_CONFIG` for an
+administrator). On `knowledge.source.add` it stores the source without the profile and
+names `profile` in `ignored_args`. After a rollback the earlier build reads and erases
+the links and `moved` aliases written, and retracts them with their item's deletion or
+its source's removal, but its derive owns no `field:` or `stated:` link: those links
+stop following their items' edits, so a URL taken out of a text or a changed field value
+keeps its link until the item is deleted, its source is removed, or this build serves
+again and derives every copy whose record holds no digest.
 
 ## Reading links
 
@@ -1016,10 +1132,12 @@ read from both tables of a pair, so a run that stopped between two deletes finds
 left on the retry. Another item's link that names an erased address stays: that item's
 own text states it.
 
-A person erasure (a `speaker` scope) binds none of these steps. Its
-`speaker.purge_versions` purge reaches the tables as any privacy purge does (below): a
-removed document's rows go from all eight, and below each rewritten head the keys its
-owner no longer asserts. The person's link ends, aliases, person facet values and
+A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
+source's item is a write of the item, which derives it again from the rewritten text, so
+a link only the removed turns stated is tombstoned. Its `speaker.purge_versions` purge
+then reaches the tables as any privacy purge does (below): a removed document's rows go
+from all eight, and below each rewritten head the keys its owner no longer asserts. The
+person's link ends, aliases, person facet values and
 `person:` assertions go in a `user_id` erasure of the person.
 
 A legal hold keeps a held owner's rows. A link or alias row belongs to the item that
@@ -1105,7 +1223,7 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
   `namespace.list_ontology`, `load_relations`.
 - `server/identity/store/ontology.py`: the statements over `loom.namespace_ontology`.
 - `server/knowledge/domain/addresses.py`: `canonical`, `key`, `entity_address`,
-  `parse_entity`, `person_address`, `strip_mirror`.
+  `parse_entity`, `person_address`, `is_person_address`, `strip_mirror`.
 - `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
   `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
   keys; `diff`, `alias_diff`, `cap`, `statements`, a retraction's page sizes
@@ -1119,7 +1237,14 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
   inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
-  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`.
+  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
+  `preview_plan`.
+- `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
+  `TrustEntry`, `merge`, `digest`, `class_digests`, `digest_current`, `encode`, `decode`.
+- `server/knowledge/domain/declared_links.py`: `declared`, `stated`.
+- `server/knowledge/domain/trust_policy.py`: `Origin`, `origin_of`, `decide`.
+- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `validate`, `apply`,
+  `preview`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,

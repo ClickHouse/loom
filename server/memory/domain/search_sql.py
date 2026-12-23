@@ -107,7 +107,7 @@ def label_of(q: SearchQuery) -> LabelScope:
         return q.label
     if label_scope.installed():
         raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
-    return LabelScope(targets=(q.namespace,))
+    return label_scope.every_row(q.namespace)
 
 
 def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:

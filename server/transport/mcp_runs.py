@@ -36,6 +36,11 @@ CHECK_INTERVAL_S = 60.0
 # the deployment's, resolved in the handler) and questions (a question is asked
 # on the run the call names or claims, never on the session's own).
 _NEVER_STAMPED_PREFIXES = ("run.", "code.", "question.")
+# Ops that take the run the X-Loom-Run-Id header claims when they name none
+# (`mcp_call._stamp_claimed_run`), so an agent whose plugin or application began the run
+# reports on it without knowing its id, and leaves it open. Neither the listed schema nor
+# the `loom_op` catalog requires it.
+CLAIM_RUN_OPS = frozenset({"run.complete"})
 # Ops whose `run_id` is part of the row's SCOPE, not its
 # provenance. A working-memory block written with the session's run lands at
 # run scope, where no other connection, the primer, or a later `replace`

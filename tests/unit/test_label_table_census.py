@@ -2,11 +2,14 @@
 dependent of a labelled table, a labelled history, or listed in
 `label_scope.UNLABELLED_TABLES` with its reason, and every labelled table's columns are in
 `schemas/schema.sql` (docs/architecture/labels.md). A table added to the census fails here
-until it is classified."""
+until it is classified, and a table that carries removals until the rollback note of
+`docs/operations/upgrades.md` counts them in it."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
+from pathlib import Path
 
 from server.core import label_scope
 from server.erasure.store import census
@@ -106,3 +109,12 @@ def test_the_defaults_are_fresh_lists() -> None:
         "derived_from_run": "",
     }
     assert first["input_namespaces"] is not second["input_namespaces"]
+
+
+def test_the_rollback_note_counts_the_removals_of_every_table_that_carries_them() -> None:
+    page = (Path(__file__).parents[2] / "docs/operations/upgrades.md").read_text()
+    counted = re.findall(
+        r"^SELECT count\(\) FROM (loom\.\w+) WHERE notEmpty\(reach_removed\);$", page, re.M
+    )
+    carriers = _LISTS["LABELLED_TABLES"] | _LISTS["DEPENDENT_TABLES"] | _LISTS["LABELLED_HISTORY"]
+    assert sorted(counted) == sorted(carriers)

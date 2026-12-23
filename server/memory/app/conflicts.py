@@ -76,7 +76,6 @@ from server.memory.store.conflict_candidates import (
     peer_candidates,
     pinned_peers_sql,
 )
-from server.memory.store.sql import with_label
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -337,7 +336,7 @@ async def nearest_peer_rows(
     if inside and from_heads:
         rows = await _peer_heads(params, inside, label)
     elif inside:
-        sql = with_label(_PEER_ROWS_SQL, label, params)
+        sql = label_scope.fill(_PEER_ROWS_SQL, label, params)
         rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
     live = {_ident(r): r for r in rows}
     out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
@@ -367,7 +366,9 @@ async def _pinned_past(
     foreign pinned arm's (`_foreign_pinned_rows`), and under `label`, the label scope the
     candidates were read under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
-    rows = await ch.query_all(with_label(pinned_peers_sql(bound), label, params), params=params)
+    rows = await ch.query_all(
+        label_scope.fill(pinned_peers_sql(bound), label, params), params=params
+    )
     return [dict(r) for r in rows if _ident(r) not in seen]
 
 
@@ -454,7 +455,7 @@ async def _foreign_pinned_rows(
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
     label = await label_scope.scope(params["org"], [params["ns"]])
-    sql = with_label(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+    sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
     pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 

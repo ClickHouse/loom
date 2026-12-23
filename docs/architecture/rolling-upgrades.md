@@ -16569,7 +16569,103 @@ in ClickHouse as before.
      `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
      gate does not check this rule.
 
-719. **The ledger and the audit log keep no hash of a text a secret's screen or the
+719. **Sources write links by their profiles** (no migration; rows of kinds `profile`
+     and `trust` in `loom.knowledge_source_rules`; wire change): N writes a source's
+     profile rows only once the link writers' gate reads open (`links_open`, rule 602),
+     and before it answers an apply, and an add that carries a profile, 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`). N-1's exclusion readers skip both kinds
+     (`PROFILE_RULE_KINDS`), so a profile row never blocks N-1's sync. N-1 reads no
+     profile and runs no contributor: its derive owns no `field:` or `stated:` link, so
+     it writes none and retracts none of N's, and an item it writes while it serves gets
+     no field or URL link from it. Each derivation record N writes holds the profile's
+     digest per class (`links=<16 hex>`), and N marks a copy behind whose record holds
+     another digest or none, which covers every record written before the upgrade and
+     every one N-1 writes in the mixed window. So, once N serves, the turns that compare
+     a source's stored copies derive each of them once again from its stored text, at
+     most 2,000 a turn, as a profile change does; a copy of a source whose turns compare
+     no stored copies takes its profile at its next write. N-1 compares no digest, so it
+     never marks N's records behind. N-1 names `profile` and `dry_run` in
+     `ignored_args`: its transport refuses a dry run (422 `UNKNOWN_ARGUMENT`), its update
+     handler reads an apply as an update that names no change and refuses it, and its
+     add stores the source without the profile, which
+     `loom knowledge source add --profile-file` reports with exit 1. A rollback leaves the
+     profile rows, which the earlier build skips, and the links and `moved` aliases
+     written, which it reads and erases as any link row and retracts with their item's
+     deletion or its source's removal. Since its derive owns no `field:` or `stated:`
+     link, the links N derived stop following their items' edits: a URL taken out of a
+     text, or a changed field value, keeps its link until the item is deleted, its source
+     is removed, or N serves again, when `behind` derives again every copy whose record
+     holds no digest ([links](links.md#profiles-and-trust)).
+     `tests/unit/test_profile_mixed_version.py` checks both builds' derives over each
+     other's rows; the mixed-version gate does not check this rule.
+
+720. **A run records what misled it, and an agent's report over MCP leaves a run it does
+     not end open** (no migration: two lists and a mark in a run row's `metadata`,
+     `memories_misled`, `memories_likely_used` and `begun_over_mcp`, and two usage event
+     types, `misled` and `likely_used`):
+     N-1 refuses a `run.complete` that carries either argument (422, it reads the name
+     as a misspelling of `memories_used`), so a client sends one only when it has keys
+     to name, and sends the call again without it when the server refuses it. Over MCP,
+     N-1 requires `run_id` and closes the run on an agent's report; the plugin's close
+     at the session's end then lands as a later one, as on a deployment of N-1 alone. On
+     a run N took a report for, N-1's first close credits and stores the `memories_used`
+     it was sent in place of the reported ones and keeps the two lists; its begin sent
+     again, and its cut of metadata over the limit, drop them and the mark. The usage
+     events stay in each case, so N credits none of those keys again. N-1 stores a
+     client's metadata under the three names as sent, and N answers a value that is no
+     list as no keys. A run N-1 began carries no `begun_over_mcp`, so N takes one an agent
+     opened over MCP with a plugin's `environment` in a connection with no session run for
+     the plugin's: the agent's `run.complete` leaves it open, and the idle sweep closes it.
+     A plugin's run on which N-1 took an agent's `run.begin` over MCP names the MCP
+     session's run and no mark, so N takes it for the agent's, whose `run.complete` closes
+     it, as on N-1.
+     Neither build's totals count the two event types, so neither label ranks a memory
+     on either; N-1's `run.retract_credit` leaves them, and N's, run later, cancels them.
+     A usage fold pass of N-1 takes a cancelled `likely_used` for a retraction: the
+     memory's boost then decays from its last write, or replaces the one another session's
+     copy of the key earned, until N folds the memory's next activity. A rollback leaves
+     the lists in the `metadata` N-1 answers.
+     `tests/unit/test_run_report.py`, `tests/unit/test_mcp_claimed_run.py` and
+     `tests/unit/test_usage_fold_sql.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+721. **A legal hold read by address counts the head committed in Postgres**
+     (`legal_holds._presence` and `legal_holds.held_originals` under the Postgres
+     authority; no migration, no stored form, no step name, no wire change): N covers an
+     address by the `source:` tags of the head ClickHouse stores and of the head committed
+     in Postgres there, published or not, so a delete, a move, a retirement and a person's
+     erasure take such a document as held, and a document purge keeps the originals that
+     the versions stored at its address name. A server of N-1 reads the head ClickHouse
+     stores alone, and its purge slice keeps an original by that head alone, until every
+     server runs N. Each step of a person's erasure reads the holds itself and is
+     checkpointed: a document N listed as held has its wait row, which a server of N-1
+     that resumes the erasure skips as any listed document and whose release erases it,
+     and a document a server of N-1 reads as not held is rewritten by that server. A
+     release pass of either build lists a wait row as free by the head ClickHouse stores,
+     the address and the source the row recorded; the runner of a person's erasure on N
+     then reads both heads and leaves a document either covers, and that runner on a
+     server of N-1 reads the head ClickHouse stores alone, until every server runs N. Under
+     the Postgres authority, start a person's erasure in a namespace with an active hold
+     on a source once every server runs N. A preview of a release or of a target removal
+     counts such a document under each other hold that keeps it on N, so a confirm
+     computed by one build and sent to the other can answer `preview_stale` with the
+     receiving build's preview: confirm that one. The preview of an attribution opt-out
+     change on N leaves the meeting map of such a document out of the maps it would
+     rewrite and counts it as held, and a server of N-1 takes the map as free, in its
+     preview and in each run of the list's rewrite (after a confirm, after a move of a
+     meeting into the namespace and in the worker's run of a listed namespace, which needs
+     no change of the list), whose purge leg purges the versions below such a map, until
+     every server runs N: a confirm computed by one build and sent to the other answers
+     `preview_changed`, and the client sends the dry run again. Change the opt-out list of
+     such a namespace once every
+     server runs N. Both builds store rows of one form, so a
+     rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
+     `tests/unit/test_speaker_saga_steps.py`,
+     `tests/unit/test_purge_keeps_held_originals.py` and
+     `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+722. **The ledger and the audit log keep no hash of a text a secret's screen or the
      `high` tier withholds** (no migration, no statement; the stored forms are the `args`
      map of a `loom.agent_events` row, its `_sha256`, and the `subject` of a
      `loom.audit_log` row): N builds the map and its digest without each field whose

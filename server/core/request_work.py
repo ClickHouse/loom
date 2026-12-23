@@ -181,6 +181,9 @@ class RequestWork:
     rechecks: dict[tuple[str, str, str, str], RecheckOutcome] = field(
         default_factory=dict, repr=False
     )
+    # What the caller reads of an org's code (`code.app.source.readable_code`), None where it
+    # is not known, so that the call and its refusal look it up once.
+    readable_code: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)

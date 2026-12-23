@@ -10,7 +10,7 @@ import functools
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import org_registry
+from server.core import label_scope, org_registry
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -385,25 +385,26 @@ async def held_entity_spellings(
 
     Reads every version, not only the latest: a spelling only a replaced version holds
     joins the entity filter and matches no row, which costs a share of the entity boost
-    and never a result, and the read stays on the `entities` skip index without a merge."""
+    and never a result, and the read stays on the `entities` skip index without a merge.
+    For the same reason it reads the namespaces by their names alone: a spelling only a
+    row the request may not read holds matches no row the search serves."""
     if not spellings:
         return set()
-    rows = await ch.query_all(
+    params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
+    sql = await label_scope.filled(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
         FROM loom.memory_embeddings
         WHERE org = {org:String}
-          AND namespace IN {namespaces:Array(String)}
+          AND /*key*/
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,
-        params={
-            "org": org,
-            "namespaces": sorted(set(namespaces)),
-            "spellings": list(spellings),
-            "n": len(spellings),
-        },
+        params,
+        org=org,
+        targets=namespaces,
     )
+    rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}
 
 
@@ -421,14 +422,16 @@ async def row_entities(
     scope: ReadFilters,
 ) -> RowEntities:
     """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
-    writer, in one keyed statement, so a narrowed token never reads another user's row."""
-    params: dict[str, Any] = {"org": org, "nss": list(namespaces), "keys": sorted(set(keys))}
+    writer, in one keyed statement, so a narrowed token never reads another user's row,
+    and only of the rows the request's label condition admits."""
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await ch.query_all(
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(entities) AS entities
         FROM loom.memory_embeddings FINAL
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scoped}
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """,

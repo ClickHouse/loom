@@ -598,7 +598,7 @@ class _World:
                 raise world.run_links_error
             return world.run_links
 
-        mp.setattr(records, "decision_record_history", record_history)
+        mp.setattr(records, "held_decision_record_history", record_history)
         mp.setattr(records, "decision_keys_for_runs", keys_for_runs)
         mp.setattr(run_links, "for_prs", for_prs)
 
