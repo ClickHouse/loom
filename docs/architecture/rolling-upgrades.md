@@ -15706,7 +15706,7 @@ in ClickHouse as before.
      gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
      once N-1 stops.
 
-685. **A cut task briefing replays from its parked hits** (no migration; wire change;
+687. **A cut task briefing replays from its parked hits** (no migration; wire change;
      `search_pages.store_page`). N cuts a `code.context_pack` reply over its budget by
      its `context`, then its `lessons`, and names a `cut.next` that replays the call from
      a position (`reply_offset`, `reply_item_offset`, `reply_set`); N-1 cuts it with no
