@@ -169,7 +169,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no TypeScript file changed
             logger.info("code_scip_ts_delta: %s no TypeScript changes in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await _set_watermark(repo, cfg, target)
             return
         from server.code.app.index.scip_delta import FEATURE_FULL, apply_delta
 
@@ -186,7 +186,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await _set_watermark(repo, cfg, target)
     result.deltas_applied += 1
     logger.info(
         "code_scip_ts_delta: %s %s..%s applied %s",
@@ -195,6 +195,25 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         target[:8],
         stats.model_dump(),
     )
+
+
+async def _set_watermark(repo: CodeRepo, cfg: RepoConfig, target: str) -> None:
+    """Move the watermark to `target`, then read the entry's project list back: when it is
+    no longer the list this pass indexed (`code.repo.update` changed it while the pass ran,
+    or before this process's registry snapshot caught up), clear the watermark, so the
+    next pass indexes the list the entry names now. The update clears it after its own
+    write, so whichever of the two writes lands last, the watermark ends cleared. A
+    maintainer's access row names no projects: its operator entry keeps the configured
+    list."""
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    row = await repo.code_repo_row(cfg.org, cfg.namespace)
+    if not row or row.get("row_kind") == "access":
+        return
+    now = tuple(str(p) for p in row.get("scip_ts_projects") or () if str(p))
+    if now != cfg.scip_ts_projects:
+        await repo.set_state(
+            cfg.org, cfg.namespace, WATERMARK, "", detail="scip_ts_projects changed"
+        )
 
 
 def _delta_shape(cfg: RepoConfig) -> dict[str, object]:

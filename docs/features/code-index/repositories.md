@@ -411,7 +411,9 @@ changing what is indexed. A maintainer (role `admin` on the namespace) names the
 
 A changed `scip_ts_projects` clears the TypeScript tier's watermark under the entry's claim,
 so its next pass indexes the new list in full, without waiting for a commit, and retires
-the rows of a project the list no longer names.
+the rows of a project the list no longer names. A pass that ran on the old list (one in
+flight during the update, or one whose registry snapshot had not caught up) reads the
+entry's list back after it writes the watermark and clears it again when the list changed.
 
 The call takes the entry's account claim, waiting as the other registry writers do,
 reads the row under it and writes only that row: if another change still holds the entry

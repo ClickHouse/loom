@@ -282,3 +282,119 @@ async def test_a_changed_typescript_project_list_is_indexed_at_the_next_pass(
     await scip_ts_delta._run_repo(store, cfg, result)
     assert result.skipped and "missing" in result.skipped[0], result.skipped
     assert await store.get_state(org, added.namespace, scip_ts_delta.WATERMARK) in ("", None)
+
+
+def _ts_pass_runs_without_tools(
+    monkeypatch: pytest.MonkeyPatch, target: str, during: Any = None
+) -> list[tuple[str, tuple[str, ...]]]:
+    """The TypeScript tier's `_run_repo` with its checkout, dependencies and harness
+    stood in for: the harness records (base, projects), runs `during` (a write made while
+    the pass runs) and writes no delta, the window with no TypeScript change."""
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    from server.code.workers import scip_ts_delta as w
+
+    runs: list[tuple[str, tuple[str, ...]]] = []
+
+    async def harness(checkout, base, head, delta_path, projects, *, paths, cfg):
+        runs.append((base, tuple(projects)))
+        if during is not None:
+            await during()
+
+    monkeypatch.setattr(w, "compiler_target", AsyncMock(return_value=target))
+    monkeypatch.setattr(w, "_resolve_paths", lambda cfg: (Path("/nonexistent"), Path("/x"), None))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_lockfile_changed", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "_harness_env", lambda *a: {})
+    monkeypatch.setattr(w, "prepare_dependencies", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    return runs
+
+
+async def _typescript_entry(org: str) -> tuple[Any, Any]:
+    """A TypeScript entry for `web`, its tier watermark at A, the branch at B."""
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from server.code.workers import scip_ts_delta
+
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=org,
+            repo="team-a/web",
+            branch="main",
+            scip_producer="typescript",
+            scip_ts_projects=["web"],
+        )
+    )
+    store = CodeRepo()
+    await store.set_state(org, added.namespace, "git_head", "b" * 40)
+    await store.set_state(org, added.namespace, scip_ts_delta.WATERMARK, "a" * 40)
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(org, added.namespace)
+    assert cfg is not None and cfg.scip_ts_projects == ("web",)
+    return store, cfg
+
+
+async def _next_pass_indexes_tools(store: Any, cfg: Any, runs: list[Any]) -> None:
+    """The watermark the late pass left is empty, and the next pass, its snapshot
+    current, indexes `web` and `tools` in full."""
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.workers import scip_ts_delta
+
+    assert await store.get_state(cfg.org, cfg.namespace, scip_ts_delta.WATERMARK) in ("", None)
+    await reg.refresh_db_repos(force=True)
+    now = repo_for_namespace(cfg.org, cfg.namespace)
+    assert now is not None
+    await scip_ts_delta._run_repo(store, now, scip_ts_delta.CodeScipTsDeltaResult())
+    assert runs[-1] == ("--full", ("web", "tools"))
+    assert await store.get_state(cfg.org, cfg.namespace, scip_ts_delta.WATERMARK) == "b" * 40
+
+
+async def test_a_project_list_changed_while_a_typescript_pass_runs_is_indexed_next(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass indexing `web` from A to B; while it runs, the update to `web` and `tools`
+    clears the watermark. The pass's own watermark write does not stand for the new list:
+    the next pass indexes `tools`."""
+    from server.code.api.models_repos import CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.workers import scip_ts_delta
+
+    store, cfg = await _typescript_entry(admin_of)
+
+    async def update() -> None:
+        await repo_admin.handle_code_repo_update(
+            CodeRepoUpdateInput(
+                org=cfg.org, namespace=cfg.namespace, scip_ts_projects=["web", "tools"]
+            )
+        )
+
+    runs = _ts_pass_runs_without_tools(monkeypatch, "b" * 40, during=update)
+    await scip_ts_delta._run_repo(store, cfg, scip_ts_delta.CodeScipTsDeltaResult())
+    assert runs == [("a" * 40, ("web",))]
+    await _next_pass_indexes_tools(store, cfg, runs)
+
+
+async def test_a_pass_on_a_snapshot_older_than_the_update_leaves_the_new_list_due(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The update to `web` and `tools` lands first; a pass whose registry snapshot still
+    names `web` alone runs in full on that list. Its watermark write does not stand for
+    the new list: the next pass indexes `tools`."""
+    from server.code.api.models_repos import CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.workers import scip_ts_delta
+
+    store, cfg = await _typescript_entry(admin_of)
+    await repo_admin.handle_code_repo_update(
+        CodeRepoUpdateInput(org=cfg.org, namespace=cfg.namespace, scip_ts_projects=["web", "tools"])
+    )
+    runs = _ts_pass_runs_without_tools(monkeypatch, "b" * 40)
+    await scip_ts_delta._run_repo(store, cfg, scip_ts_delta.CodeScipTsDeltaResult())
+    assert runs == [("--full", ("web",))]
+    await _next_pass_indexes_tools(store, cfg, runs)

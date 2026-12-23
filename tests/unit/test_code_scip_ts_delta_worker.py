@@ -48,6 +48,7 @@ def _repo(git_head: str, scip_commit_ts: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit_ts": scip_commit_ts}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    repo.code_repo_row.return_value = None  # a configured entry: no registry row
     return repo
 
 
