@@ -1349,6 +1349,22 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
   --concurrency 8 --search-queries 100 --out /tmp/locomo_latency.csv
 ```
 
+`bench/search_speed.py` compares builds on the same data, offline: `load` writes memory
+namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `proxy` adds a
+network round trip in front of it, and `measure` sends the same requests to each server and
+prints each stage's p50 and p99 with the statements a request sent and how many of them ran
+one after another. Run each server from its own checkout, with its `LOOM_CH_PORT` on the
+proxy, the fake embedder and the workers off:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
+    --target 127.0.0.1:18471
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
+    --namespace speed-80000 --base-url http://127.0.0.1:7872 \
+    --base-url http://127.0.0.1:7871
+```
+
 `memory.set` and `knowledge.add` load runs write into a fresh `bench-…` namespace and leave
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
