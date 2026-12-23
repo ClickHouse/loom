@@ -1726,12 +1726,15 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
-    await _fill_profiles(input.org, input.namespace, found, entries, states, counted)
-    if any(e.extractors for e in entries) and await viewer.admin(found[0]):
-        # Imported here: the audit reads links, whose readers import this module.
-        from server.knowledge.app import link_audits
-
-        await link_audits.fill_serving(input.org, input.namespace, entries)
+    await _fill_profiles(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        states,
+        counted,
+        admin=lambda: viewer.admin(found[0]),
+    )
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -1768,12 +1771,15 @@ async def _fill_profiles(
     entries: Sequence[KnowledgeSourceEntry],
     states: Mapping[str, Mapping[str, str]],
     counted: Set[str],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Each listed source's reference extractors and re-derivation, from its stored
     profile, read for every source this server syncs in one statement per batch of
     sources (`source_profile.read_profile_rows`). Its extractors: id, version and origin
-    wherever the source is listed, and the counters its sync state holds since each
-    version first ran for the sources in `counted`, zero for the others; its
+    wherever the source is listed, the counters its sync state holds since each
+    version first ran for the sources in `counted`, zero for the others, and each one's
+    audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
     re-derivation from the same profiles (`_fill_derivations`).
     A failed read, or a source's row that does not decode, leaves both empty and is
     noted."""
@@ -1808,6 +1814,11 @@ async def _fill_profiles(
             for spec in profiles.extractor_specs(stored.profile.extractors, shipped)
         ]
     await _fill_derivations(org, found, entries, out, counted)
+    if any(e.extractors for e in entries) and await admin():
+        # Imported here: the audit reads links, whose readers import this module.
+        from server.knowledge.app import link_audits
+
+        await link_audits.fill_serving(org, namespace, entries)
 
 
 async def _fill_derivations(

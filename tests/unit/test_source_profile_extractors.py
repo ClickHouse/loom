@@ -1522,6 +1522,10 @@ def test_the_sync_state_keeps_extractor_counts_only_while_there_are_some() -> No
 # ---- the source list ----
 
 
+async def _not_admin() -> bool:
+    return False
+
+
 async def test_the_list_names_each_sources_extractors_with_their_counts(
     profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1541,9 +1545,11 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
         )
     }
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles("acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"})
+    await sources._fill_profiles(
+        "acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"}, admin=_not_admin
+    )
     shipped = reference_rules.default_rule("url_references")
-    # The audit's fields, which an admin's list fills apart (`link_audits.fill_serving`).
+    # The audit's fields, which a list fills for an admin alone (`link_audits.fill_serving`).
     unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
     assert [e.model_dump() for e in entries[0].extractors] == [
         {
@@ -1568,7 +1574,9 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
         },
     ]
     hidden = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles("acme", "eng", [SOURCE], hidden, {"tickets": state}, set())
+    await sources._fill_profiles(
+        "acme", "eng", [SOURCE], hidden, {"tickets": state}, set(), admin=_not_admin
+    )
     assert [e.matched for e in hidden[0].extractors] == [0, 0]
 
 
@@ -1582,6 +1590,8 @@ async def test_a_list_whose_profile_does_not_decode_notes_it_and_names_none(
     profile_world.store(_profile(extractors=[TICKET]), 1)
     profile_world.rows[0]["value"] = "[]"
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles("acme", "eng", [SOURCE], entries, {}, {"tickets"})
+    await sources._fill_profiles(
+        "acme", "eng", [SOURCE], entries, {}, {"tickets"}, admin=_not_admin
+    )
     assert entries[0].extractors == []
     assert noted == [("knowledge.source.list", "profile_unread")]
