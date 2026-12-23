@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -4706,6 +4707,62 @@ def test_a_request_whose_first_checkpoint_fails_closes_its_ledger_row(
     # Deleted, not ended: the insert may have landed, and a resumed saga records the row
     # again (`run_saga`), which its completion then closes.
     assert calls == ["record", "forget"]
+
+
+def test_a_request_whose_ledger_write_raises_closes_its_ledger_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One statement sent alone reports a commit whose answer was lost as not committed,
+    so the registration deletes the row whichever of its two writes raised."""
+    from server.core import pg
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+    from tests.unit.pg_pool_fake import LostAnswers, pooled
+
+    class _Kept(LostAnswers):
+        """Each `execute`'s statement with its first two arguments, in the order sent."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.sent: list[tuple[str, Any, Any]] = []
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            self.sent.append((sql, args[0], args[1]))
+            return await super().execute(sql, *args)
+
+    checkpoints: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(kw)
+
+    conn = _Kept()
+    pooled(monkeypatch, conn)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    with (
+        caplog.at_level(logging.WARNING, logger=saga.log.name),
+        pytest.raises(pg.PostgresUnavailableError) as raised,
+    ):
+        asyncio.run(
+            saga.begin_erasure(
+                ErasureRequestInput(
+                    org="org-a", scope_type="user_id", scope_value="u", requester="r"
+                )
+            )
+        )
+    assert raised.value.extra["outcome_unknown"] is False
+    assert [sql.partition(" loom.erasure_ledger ")[0] for sql, _, _ in conn.sent] == [
+        "INSERT INTO",
+        "DELETE FROM",
+    ]
+    assert conn.landed == [sql for sql, _, _ in conn.sent]
+    (_, org, erasure_id), (_, deleted_org, deleted_id) = conn.sent
+    assert org == "org-a" and (deleted_org, deleted_id) == (org, erasure_id)
+    assert checkpoints == []
+    # The delete's answer is lost on this connection too: logged with the erasure's id, and
+    # the error raised is still the ledger write's.
+    (warning,) = [r for r in caplog.records if r.name == saga.log.name]
+    assert warning.levelno == logging.WARNING and str(erasure_id) in warning.getMessage()
 
 
 def test_a_replay_runs_nothing_for_an_erasure_the_restored_row_completed(

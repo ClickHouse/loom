@@ -386,10 +386,10 @@ async def begin_erasure(
 
     # Before the saga's first write, so a restore past this point erases the scope again.
     await governance_journal.record(_erasure_change(input, erasure_id, row["actor"]))
-    if pg.enabled():
-        # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
-        await erasure_pg_ledger.record(row)
     try:
+        if pg.enabled():
+            # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
+            await erasure_pg_ledger.record(row)
         await checkpoint(
             row=row,
             status="in_progress",
@@ -401,7 +401,10 @@ async def begin_erasure(
             # The request fails: its open ledger row goes, or a reconcile after a
             # ClickHouse restore would find it and run an erasure its caller was told had
             # failed. Not marked ended: the insert may have landed, and a saga the
-            # recovery worker then resumes records the row again (`run_saga`).
+            # recovery worker then resumes records the row again (`run_saga`). The delete
+            # follows whichever write raised: the ledger write is one statement sent
+            # alone, which reports a commit whose answer was lost as not committed
+            # (`pg.execute`).
             await _forget_ledger_row(input.org, erasure_id)
         raise
 
@@ -941,8 +944,9 @@ async def _audit_completed(
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:
-    """The open Postgres ledger row of a request that failed before its first checkpoint,
-    deleted; never raises, since the request's own error is what it reports."""
+    """The open Postgres ledger row of a request whose registration failed, at its ledger
+    write or its first checkpoint, deleted; never raises, since the request's own error is
+    what it reports."""
     try:
         await erasure_pg_ledger.forget(org, erasure_id)
     except Exception as e:  # noqa: BLE001 — the request already fails with its own error
