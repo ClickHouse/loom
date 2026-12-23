@@ -19,6 +19,7 @@ import pytest
 
 from server import boot
 from server.code.app.index import repo_registry
+from server.code.domain import inheritance
 from server.code.store.index import CodeRepo
 from server.core import mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.errors import ValidationError
@@ -336,6 +337,19 @@ async def test_a_removal_is_one_update_and_false_with_no_active_row(
     head["answer"] = None
     assert not await pg_code_repos.deactivate(ORG, "gone")
     assert len(head["sent"]) == 1  # no delivery owed, no change marked
+
+
+async def test_a_decision_sets_the_value_and_the_version_and_no_time(
+    head: dict[str, Any],
+) -> None:
+    """The registrar orders the row's `updated_at` against the directory row's, and a
+    decision of `inherits_trunk_access` changes no access."""
+    assert await pg_code_repos.decide_inheritance(ORG, "code-a", inheritance.YES)
+    (update, args), (owe, _) = _marked(head["sent"])
+    assert "SET inherits_trunk_access = $3, version = " in update
+    assert "updated_at" not in update
+    assert args == (ORG, "code-a", inheritance.YES, inheritance.UNDECIDED)
+    assert "mirror_deliveries" in owe
 
 
 async def test_an_external_entry_keeps_its_indexer_in_the_head_its_mirror_and_the_registry(

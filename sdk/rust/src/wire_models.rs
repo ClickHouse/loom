@@ -10914,6 +10914,22 @@ pub struct UpstreamChange {
     pub keep_call: Option<KeepCall>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamesReplaced {
+    pub name: String,
+    pub about: String,
+    pub change: String,
+    pub changed_at: String,
+    pub namespace: String,
+    pub memory_key: String,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum QuoteOutLinkKind {
@@ -11379,6 +11395,18 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub upstream_changes_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced: Option<Vec<NamesReplaced>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced_more: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -19096,6 +19124,27 @@ impl CodeCalibrateInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OverlayUnused {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OverlayChangeWire {
+    pub change: String,
+    pub path: String,
+    pub line: Integer,
+    #[serde(default = "default_overlay_change_wire_was_line")]
+    pub was_line: Integer,
+    #[serde(default = "default_overlay_change_wire_caller")]
+    pub caller: String,
+    #[serde(default = "default_overlay_change_wire_callee")]
+    pub callee: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeEdgeWire {
     pub edge_kind: String,
     pub from_symbol: String,
@@ -19212,6 +19261,14 @@ pub struct CrossRepoBlock {
 pub struct CodeCallersOutput {
     #[serde(default = "default_code_callers_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_callers_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_callers_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_callers_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_callers_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_callers_output_lessons")]
     pub lessons: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_callers_output_lessons_left_out")]
@@ -19303,6 +19360,24 @@ pub struct CodeCalleesInput {
         deserialize_with = "present_value"
     )]
     pub lesson_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -19439,6 +19514,9 @@ impl CodeCalleesInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -19510,6 +19588,24 @@ impl CodeCalleesInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -19663,6 +19759,24 @@ pub struct CodeCallersInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pr_files: Option<std::collections::HashMap<String, String>>,
     #[serde(
         default,
@@ -19794,6 +19908,9 @@ impl CodeCallersInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -19865,6 +19982,24 @@ impl CodeCallersInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -25468,6 +25603,14 @@ impl CodeHookEventsInput {
 pub struct CodeImpactOutput {
     #[serde(default = "default_code_impact_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_impact_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_impact_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_impact_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_impact_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_impact_output_lessons")]
     pub lessons: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_impact_output_lessons_left_out")]
@@ -25566,6 +25709,24 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub lesson_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -25720,6 +25881,9 @@ impl CodeImpactInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -25794,6 +25958,24 @@ impl CodeImpactInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -31700,6 +31882,14 @@ pub enum CodeReviewBriefOutputOrder {
 pub struct CodeReviewBriefOutput {
     #[serde(default = "default_code_review_brief_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_review_brief_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_review_brief_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_review_brief_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_review_brief_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     #[serde(default = "default_code_review_brief_output_verdict")]
     pub verdict: CodeReviewBriefOutputVerdict,
     #[serde(default = "default_code_review_brief_output_verdict_causes")]
@@ -31833,6 +32023,24 @@ pub struct CodeReviewBriefInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pr_files: Option<std::collections::HashMap<String, String>>,
     #[serde(
         default,
@@ -31956,6 +32164,9 @@ impl CodeReviewBriefInput {
             reply_offset: None,
             reply_item_offset: None,
             reply_set: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -32015,6 +32226,24 @@ impl CodeReviewBriefInput {
     }
     pub fn reply_set_null(mut self) -> Self {
         self.reply_set = Some(None);
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -35500,6 +35729,14 @@ impl CodeVerifyInput {
 pub struct CodeVerifyCitationsOutput {
     #[serde(default = "default_code_verify_citations_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_code_verify_citations_output_overlay_unused")]
+    pub overlay_unused: Vec<OverlayUnused>,
+    #[serde(default = "default_code_verify_citations_output_overlay_changes")]
+    pub overlay_changes: Vec<OverlayChangeWire>,
+    #[serde(default = "default_code_verify_citations_output_overlay_changes_more")]
+    pub overlay_changes_more: Integer,
+    #[serde(default = "default_code_verify_citations_output_overlay_changes_known")]
+    pub overlay_changes_known: bool,
     pub verdict: String,
     #[serde(default = "default_code_verify_citations_output_counts")]
     pub counts: std::collections::HashMap<String, Integer>,
@@ -35515,6 +35752,10 @@ pub struct CodeVerifyCitationsOutput {
     pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_verify_citations_output_pr_diff")]
     pub pr_diff: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_code_verify_citations_output_overlay")]
+    pub overlay: bool,
+    #[serde(default = "default_code_verify_citations_output_overlay_head_sha")]
+    pub overlay_head_sha: String,
     #[serde(default = "default_code_verify_citations_output_namespaces")]
     pub namespaces: Vec<String>,
     #[serde(default = "default_code_verify_citations_output_took_ms")]
@@ -35560,6 +35801,24 @@ pub struct CodeVerifyCitationsInput {
         deserialize_with = "present_nullable"
     )]
     pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_files: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_deleted: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub working_diff: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -35654,6 +35913,9 @@ impl CodeVerifyCitationsInput {
             reply_offset: None,
             reply_item_offset: None,
             reply_set: None,
+            working_files: None,
+            working_deleted: None,
+            working_diff: None,
             pr_files: None,
             pr_diff: None,
             pr_head_sha: None,
@@ -35709,6 +35971,24 @@ impl CodeVerifyCitationsInput {
     }
     pub fn reply_set_null(mut self) -> Self {
         self.reply_set = Some(None);
+        self
+    }
+    pub fn working_files(
+        mut self,
+        working_files: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.working_files = Some(working_files);
+        self
+    }
+    pub fn working_deleted(
+        mut self,
+        working_deleted: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.working_deleted = Some(working_deleted.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn working_diff(mut self, working_diff: impl Into<String>) -> Self {
+        self.working_diff = Some(working_diff.into());
         self
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -87630,6 +87910,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced: Option<Vec<NamesReplaced>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub quote: Option<Option<QuoteOut>>,
@@ -93893,6 +94185,10 @@ pub struct MemoryGetByIdOutput {
     pub upstream_changes: Vec<UpstreamChange>,
     #[serde(default = "default_memory_get_by_id_output_upstream_changes_more")]
     pub upstream_changes_more: Integer,
+    #[serde(default = "default_memory_get_by_id_output_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_get_by_id_output_names_replaced_more")]
+    pub names_replaced_more: Integer,
     #[serde(default = "default_memory_get_by_id_output_quote")]
     pub quote: Option<QuoteOut>,
     #[serde(default = "default_memory_get_by_id_output_source_gone")]
@@ -146670,6 +146966,27 @@ fn default_code_calibrate_output_strata() -> Option<Integer> {
 fn default_code_callers_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_callers_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_overlay_change_wire_was_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_overlay_change_wire_caller() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_overlay_change_wire_callee() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_callers_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_callers_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_callers_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_callers_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -147939,6 +148256,18 @@ fn default_code_hook_events_output_dropped_reasons() -> std::collections::HashMa
 fn default_code_impact_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_impact_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_impact_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_impact_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -148967,6 +149296,18 @@ fn default_code_repos_output_self_service() -> bool {
 fn default_code_review_brief_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_review_brief_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_review_brief_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_review_brief_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_review_brief_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -149472,6 +149813,18 @@ fn default_code_verify_output_trace_run_id() -> String {
 fn default_code_verify_citations_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_code_verify_citations_output_overlay_unused() -> Vec<OverlayUnused> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_changes() -> Vec<OverlayChangeWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_changes_known() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_verify_citations_output_counts() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -149493,6 +149846,12 @@ fn default_code_verify_citations_output_at_commit() -> std::collections::HashMap
 }
 fn default_code_verify_citations_output_pr_diff() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_verify_citations_output_overlay_head_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_verify_citations_output_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -158560,6 +158919,12 @@ fn default_memory_get_by_id_output_upstream_changes() -> Vec<UpstreamChange> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_get_by_id_output_upstream_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_get_by_id_output_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_get_by_id_output_names_replaced_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {

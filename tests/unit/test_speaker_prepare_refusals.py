@@ -2,15 +2,17 @@
 does: a namespace at its keep-out cap, a hash that is not the record's, a mirror the
 preview did not list, a passage of the person changed or moved since the preview, and a
 fleet in which a replica cannot yet read an upstream id or a mirror line in a stored scope,
-or purge the copies of a passage its source removed. A passage the source removed refuses
-nothing once the fleet can, whether a copy still holds it or none does, and an entry holds
-the person's upstream ids only once every replica reads them.
+purge the copies of a passage its source removed, or read an included mirror by every
+stored version. A passage the source removed refuses nothing once the fleet can, whether a
+copy still holds it or none does, and an entry holds the person's upstream ids only once
+every replica reads them.
 
 A defect these fail on: a refusal answered after a write, a closed fleet gate that lets a
 request through or writes an upstream id hash, a scope stored with a mirror line or a
-removed passage accepted while a replica behind cannot read or purge it, a moved passage
-erased without a new preview, a removed one refused, and a gate number that no longer
-names its migration.
+removed passage accepted while a replica behind cannot read or purge it, an included mirror
+accepted while a replica behind would read it by its heads alone, a scope that includes a
+mirror stored without the key such a replica refuses, a moved passage erased without a new
+preview, a removed one refused, and a gate number that no longer names its migration.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.domain.scopes import PERSON_SOURCES_MIGRATION
+from server.erasure.domain.scopes import MIRROR_VERSIONS_MIGRATION, PERSON_SOURCES_MIGRATION
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
 from server.knowledge.app.speaker_documents import LoadedDoc
@@ -126,7 +128,7 @@ async def test_the_refusals_answer_in_order_and_each_erases_nothing(world: World
         elif fix == "passage":
             world.add(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
         elif fix == "fleet":
-            world.fleet_runs = PERSON_SOURCES_MIGRATION
+            world.fleet_runs = MIRROR_VERSIONS_MIGRATION
     assert answers == [
         "suppressions_full",
         "preview_mismatch",
@@ -166,6 +168,27 @@ async def test_the_fleet_gate_closed_answers_503_for_what_a_replica_behind_canno
     assert world.calls == [] and world.entries == {}
 
 
+@pytest.mark.parametrize("choice", ["include", "leave"])
+async def test_an_included_mirror_waits_for_every_replica_to_read_it_by_every_version(
+    world: World, choice: str
+) -> None:
+    """A fleet that reads mirror lines but reads a mirror by its heads alone refuses an
+    included mirror and stores a left one as before; once every replica reads it by every
+    stored version, the scope that includes it holds the key a replica behind refuses."""
+    _previewed(world)
+    world.fleet_runs = MIRROR_VERSIONS_MIGRATION - 1
+    body = _body(world, mirrors={MIRROR: choice})
+    if choice == "include":
+        with pytest.raises(OverloadedError) as e:
+            await speaker_saga.prepare(body, decisions_reach="scope")
+        assert e.value.extra.get("reason") == "rollout_incomplete"
+        assert world.calls == [] and world.entries == {}
+        world.fleet_runs = MIRROR_VERSIONS_MIGRATION
+    stored = json.loads((await speaker_saga.prepare(body, decisions_reach="scope")).scope_value)
+    assert stored["mirrors"] == {MIRROR: choice}
+    assert stored.get("mirror_versions") is (True if choice == "include" else None)
+
+
 async def test_a_request_by_email_alone_with_every_passage_in_place_needs_no_new_build(
     world: World,
 ) -> None:
@@ -199,11 +222,15 @@ async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
 
 
 def test_the_gates_name_their_migrations_in_order() -> None:
-    """A renumbered gate file fails here, not silently in the confirmation's gate, and the
-    confirmation's gate implies the one an entry's upstream ids wait for."""
+    """A renumbered gate file fails here, not silently in the confirmation's gate, the
+    confirmation's gate implies the one an entry's upstream ids wait for, and the gate of
+    an included mirror implies the confirmation's."""
     gate = MIGRATIONS_DIR / f"{PERSON_SOURCES_MIGRATION:03d}_person_erasure_sources_gate.sql"
     assert "PERSON_SOURCES_MIGRATION" in gate.read_text()
     assert PERSON_SOURCES_MIGRATION > KEEP_OUT_UIDS_MIGRATION
+    versions = MIGRATIONS_DIR / f"{MIRROR_VERSIONS_MIGRATION:03d}_speaker_mirror_versions_gate.sql"
+    assert "MIRROR_VERSIONS_MIGRATION" in versions.read_text()
+    assert MIRROR_VERSIONS_MIGRATION > PERSON_SOURCES_MIGRATION
 
 
 async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) -> None:

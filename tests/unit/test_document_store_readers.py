@@ -342,6 +342,7 @@ APPLIES = frozenset(
         "knowledge.app.source_profile.preview",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
+        "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
     }
@@ -575,6 +576,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 # that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
+    # A restore's note of the settings that shape a table's definition names the table.
+    "server/cli/backup.py": "text",
+    # The vector copy line of `loom doctor` names the table a search rescores from.
+    "server/cli/doctor.py": "text",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
@@ -591,6 +596,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
+    # The statement that counts each namespace's live chunk rows of a model: the copy
+    # back-fill's list of namespaces and `loom doctor`'s vector copy line.
+    "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
@@ -631,6 +639,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
     "server/knowledge/app/speaker_documents.py": "text",
+    # The copy back-fill's statements are `vector_copy`'s; its text names the table a
+    # search rescores from until a namespace's copy is complete.
+    "server/knowledge/app/vector_copy_backfill.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
@@ -712,8 +723,10 @@ TABLE_MODULES: dict[str, str] = {
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
-    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks.
-    "server/knowledge/store/vector_copy.py": "writer",
+    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
+    # and the back-fill's statements: the rows it fills, a namespace's counts of chunk
+    # rows and of rows its copy lacks, and the repair check of a complete copy.
+    "server/knowledge/store/vector_copy.py": "writer, count",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",

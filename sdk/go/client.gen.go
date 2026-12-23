@@ -4316,6 +4316,9 @@ type NameMatch = wire.NameMatch
 // NameMember is a model used by Loom operations.
 type NameMember = wire.NameMember
 
+// NamesReplaced is a model used by Loom operations.
+type NamesReplaced = wire.NamesReplaced
+
 // NamespaceAccessibleEntry is a model used by Loom operations.
 type NamespaceAccessibleEntry = wire.NamespaceAccessibleEntry
 
@@ -4861,6 +4864,12 @@ type OutlineSession = wire.OutlineSession
 
 // Overlap is a model used by Loom operations.
 type Overlap = wire.Overlap
+
+// OverlayChangeWire is a model used by Loom operations.
+type OverlayChangeWire = wire.OverlayChangeWire
+
+// OverlayUnused is a model used by Loom operations.
+type OverlayUnused = wire.OverlayUnused
 
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow = wire.OwnerReadsRow

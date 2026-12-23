@@ -603,15 +603,50 @@ workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
-`loom compliance verify-chain [--from DATE] [--to DATE] [--all] [--json]` recounts every
-audit checkpoint window of the range (the audit rows and the read receipts), checks each
-signed note and link, and recomputes every `audit_log` row's content hash. It exits 1 on
-a break, 2 when it could not read the chain (bad arguments, no database, a failed query,
-an unreadable key history), 0 otherwise. It prints one state per window, never a count,
-digest, org, namespace or person. The `audit_verifier` worker runs the same checks on a
-schedule ([verifying offline](../features/observability/audit.md#verifying-offline)).
-The notes verify after a reseal restore: a reseal moves the audit key's private part and
-keeps every public part, retired keys included.
+`loom compliance verify-chain [--from DATE] [--to DATE] [--all] [--json]
+[--journal | --no-journal]` recounts every audit checkpoint window of the range (the audit
+rows and the read receipts), checks each signed note and link, and recomputes every
+`audit_log` row's content hash. It exits 1 on a break, 2 when it could not read the chain
+(bad arguments, no database, a failed query, an unreadable key history), 0 otherwise. It
+prints one state per window, never a count, digest, org, namespace or person. The
+`audit_verifier` worker runs the same checks on a schedule
+([verifying offline](../features/observability/audit.md#verifying-offline)). The notes
+verify after a reseal restore: a reseal moves the audit key's private part and keeps every
+public part, retired keys included.
+
+With a governance journal store configured, `--journal` is on by default. The command
+then verifies the journal from the last record appended an hour before the range through
+the head it reads after the checkpoint rows, checks each note under the journal's key
+history (its genesis and rotation records), read once after that head, and matches each
+window's checkpoint rows against the journal's latest `audit.checkpoint` record of the
+window. Each window line ends with `journal=` and one of:
+
+| State              | Meaning                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `matched`          | the row is the journal's one record of the window                                                                                                                                                                                                                                                                                                                             |
+| `restored`         | the row is one of several records, each later one recorded after a signed `restore.reconciled` record whose earliest point precedes the commit of the record before it and whose run ended after that commit; a row of an earlier record only after such a restore recorded after the latest one                                                                              |
+| `pending`          | the outbox holds the row's own record, its kind and body, under an id the journal does not hold yet, committed where the drainer still reads the outbox; or the verifier has not handed the window yet, and the journal holds no record of it or a restore took the latest record's row back; or a restore took the row back and the verifier has not sealed the window again |
+| `journal_missing`  | the verifier handed the row to the journal, which holds no record of it                                                                                                                                                                                                                                                                                                       |
+| `journal_mismatch` | a row is no record of the window, or none is its latest record and no restore is recorded after it                                                                                                                                                                                                                                                                            |
+| `journal_rewrite`  | the journal holds two records of the window with no restore recorded between them                                                                                                                                                                                                                                                                                             |
+| `ch_missing`       | the journal holds a record of a window the table has no row for, and no restore took it back since; the line shows `-` for the recount's state                                                                                                                                                                                                                                |
+
+The last four are breaks: the command exits 1 and names the first on stderr. So does a
+journal that does not verify, and then no window is matched. A record of a window with
+no row that was committed after the command read the rows is left out until the next
+run: the verifier sealed that window meanwhile. An outbox row committed before the
+journal head's commit less ten hold-backs keeps no row `pending`: the drainer's watermark
+is at or after that commit, so it appends such a row only when its day leaves the
+outbox. A note signed by a key rotated for compromise whose own record
+is past the key's last trusted record, or not in the journal yet, is a `signature` break
+and covers no unsigned window. A journal store that cannot be read or holds no genesis
+yet exits 2, and so does `--journal` with no store configured, before the range is read:
+the notes are checked under the journal's key history alone, never the audit key
+table's. `--no-journal` leaves out the match and the compromise check alone: with a
+store configured, the command still reads the key history from it once and exits 2 when
+it cannot. The tally adds the journal's states, and `--json` adds `journal` to each
+window and to `tally`, and `journal_fault`: why the journal did not verify, by its record
+id and seq, or null.
 
 After a ClickHouse restore the `audit_verifier` worker seals the windows after the
 restore point again. With a governance journal store configured, `loom reconcile --apply`
@@ -620,16 +655,30 @@ the restore before the checkpoint records of the windows sealed again ([evidence
 records](../architecture/governance-journal.md#evidence-records)). The record names the
 store restored and its point, counts the erasures listed to run again, the open erasures
 left to the recovery worker and the redactions listed, counts those, the journal's
-records made again and the index reset that did not complete, and says whether every step
-completed. It is written however a run past its refusals ends, since the steps before the
-end may have changed a store: after a step that failed, stopped the run (a failed read of
-the code repository registry among them, which comes after the mirror steps) or raised
-too, with `completed` false and no listed counts when the run stopped before listing. A
-run on a ClickHouse-only deployment, which has no other store to list from, writes no
-listed counts either. The run exits 1 when the outbox refuses it. A dry run writes none,
-nor does a run refused before it changes anything. A `--journal-read-only` drill writes
-none either, nor any other outbox row: a drainer of its outbox would append them to the
-journal it reads ([restoring one store](#restoring-one-store)).
+records made again and the index reset that did not complete, says whether every step
+completed, names the journal head the run verified and when the run ended, and carries
+the audit key's note over the run, its point and its end. `verify-chain` relies on a
+restore record only when that note verifies under the journal's key history, since the
+outbox takes a record from any writer: when the audit key does not sign, the run says why
+on stderr and writes its record without a note, and the windows sealed again after it
+read `journal_rewrite`. A signed record of a later run excuses only the windows sealed
+again after it: when the line says a store did not answer, or the key did not open, run
+`loom reconcile --apply` again before starting the deployment. When it says the journal's
+key history does not list the key yet, or marks it rotated for compromise (after a
+restore of `loom.audit_keys` to before that rotation), the key signs only once the
+drainer, a worker of the deployment, records a rotation; after a compromise, to a new key
+from `loom secrets rotate --audit-key`. The windows sealed again before the next signed
+restore record then read `journal_rewrite`. It is written however a run past its refusals
+ends, since the steps before the end may have changed a store: after a step that failed,
+stopped the run (a failed read of the code repository registry among them, which comes
+after the mirror steps) or raised too, with `completed` false and no listed counts when
+the run stopped before listing. A run on a ClickHouse-only deployment, which replays the
+journal alone, counts the journal's erasures and redactions. The run exits 1 when the
+outbox refuses it. A dry run writes none, nor does a run refused before it changes
+anything. A `--journal-read-only` drill writes none either, nor any other outbox row: a
+drainer of its outbox would append them to the journal it reads, and `verify-chain` would
+then take a window the deployment sealed again as restored ([restoring one
+store](#restoring-one-store)).
 
 ## Undoing changes inside a namespace
 
@@ -1566,11 +1615,19 @@ revocations are in force first, each in journal order:
   namespaces, collections, sources, code repositories, retention, runtime overrides) takes
   the changed columns as an update guarded by the version, and the namespaces' and code
   repositories' mirrors are rebuilt from their heads after;
-- `erasure.request` runs the erasure again in the restored store. Without the Postgres
-  authority its residue census follows, counted as the erasure's own census counts it and
-  bounded at the second the erasure was recorded in: what the person wrote after asking is
-  theirs. Under the Postgres authority one store was restored, and a census would count
-  the person's later writes in the other;
+- `erasure.request` runs the erasure again in the restored store, under the requester,
+  times and mirror mark of its `erasure.receipt`, the record the saga writes once every
+  step ran. An erasure with no receipt did not complete: the run leaves it to the
+  recovery worker, which runs its saga again once the workers start, under the requester
+  and urgency its `erasure.request` names. Without the Postgres
+  authority a speaker erasure finds the decisions that quote the person again from the
+  preview record its saga erases by, since the restore took back the items its saga
+  recorded, and its residue census follows, as does every erasure's, counted as the
+  erasure's own census counts it and bounded at the second the erasure was recorded in:
+  what the person wrote after asking is theirs. Under the Postgres authority one store was
+  restored, and a census would count the person's later writes in the other. The evidence
+  records (a checkpoint, a pack's manifest, a receipt, a restore) change nothing and are
+  never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
@@ -1587,10 +1644,10 @@ The run lists for the operator (`re-issue`):
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
   it;
-- every erasure of an org with a legal hold that the run did not make again: each one the
-  journal records, whose record holds no completion time, so the erasure may have been
-  running when the hold was placed, and each one of the erasure ledger under the Postgres
-  authority that completed after the hold. The restored store lacks the hold, and an
+- every erasure of an org with a legal hold that the run did not make again: each one
+  that completed after the hold, by its receipt or by the erasure ledger under the
+  Postgres authority, and each one the journal records with no receipt, which may have
+  been running when the hold was placed. The restored store lacks the hold, and an
   erasure keeps the documents a hold names only through the holds it reads. Place the hold
   again, then make each of those erasures again. A hold covers documents alone, so a
   redaction or a clear runs;
@@ -1606,7 +1663,11 @@ The run lists for the operator (`re-issue`):
   other store holds it redacted. Rewrite or delete the key, then redact the version again;
 - a value the record holds by its digest, a row it deleted whole, and a lowered runtime
   override the restored store lacks or holds cleared: no override is the default, wider
-  than the limit.
+  than the limit;
+- without the Postgres authority, a speaker erasure whose preview record the restore took
+  back too (the preview was made after the point), or that is past the age a saga copies
+  it at: its saga erases the documents that record lists, and would stop at its first
+  step. Preview the person again and erase again.
 
 A dry run lists each record with what an apply would do, reading the legal holds the apply
 writes back before its replay as restored. A record listed `re-issue`, a journal held in the
@@ -1632,10 +1693,13 @@ It holds each group's point and replay start, the journal's coverage start and l
 the range verified, the outbox rows the journal lacked and whether they were appended
 (`appended`; `append interrupted` when the journal store failed during the append, which
 may have left some of them in the journal; `to append` in a dry run; or `not appended` with
-`--journal-read-only` or a journal with no genesis yet), every restrictive record selected
-with its status (`would apply`, `applied`, `held`, `skipped`, `re-issue` or `failed`) and
-why, each census, the document vector indexes asked to be built again, the step times, and
-whether the recovery target is met. It names ids, kinds, orgs and namespaces, never a value.
+`--journal-read-only` or a journal with no genesis yet), how many evidence records of each
+kind it read (`evidence`), every restrictive record selected with its status (`would
+apply`, `applied`, `held`, `skipped`, `re-issue` or `failed`) and why, each census, the
+document vector indexes asked to be built again, the step times, and whether the recovery
+target is met. An erasure's line names its scope type, `discover` beside it when the run
+finds a speaker erasure's decisions again. It names ids, kinds, orgs and namespaces, never
+a value.
 
 ### The re-issue checklist
 

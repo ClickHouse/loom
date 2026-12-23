@@ -407,7 +407,7 @@
         "verify-chain": {
          "prog": "loom compliance verify-chain",
          "usage": null,
-         "description": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
+         "description": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read. With a governance journal store, each window's checkpoint is also matched against the journal's latest record of it.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -429,7 +429,8 @@
             "start",
             "end",
             "all",
-            "json"
+            "json",
+            "journal"
            ]
           }
          ],
@@ -509,6 +510,22 @@
            "type": null,
            "required": false,
            "help": "Print one JSON object",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--journal",
+            "--no-journal"
+           ],
+           "dest": "journal",
+           "action": "BooleanOptionalAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Match each window's checkpoint against the governance journal's latest record of it (default: on when a governance journal store is configured)",
            "metavar": null
           }
          ]
