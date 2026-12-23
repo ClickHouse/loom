@@ -323,6 +323,7 @@ describe("Evidence pack: Export", () => {
     setDay("To", "2026-01-31");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read receipts, summarized by day" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Erasures" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Security canary checks" }));
     await userEvent.click(screen.getByRole("switch", { name: "Include read-audit rows" }));
     await check();
     const estimate = await screen.findByRole("region", { name: "Estimate" });
