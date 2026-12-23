@@ -224,25 +224,36 @@ async def delete_working_memory_by_user(
 
 # The `args` entries of a ledger row that name or digest what its call addressed: an
 # identifier key that `UNPLACED_ROW_KEYS` does not class as a count, a flag, a mode or a
-# fixed word; a text key (a digest and a length); the digest of the call's arguments; the
-# entries of the request's work that hold document addresses or set names; and the cause
-# its client declared for a recall, a command or the end of a path. Each stands under its
-# own name and under the result prefix. `source_id` is kept: the id of a registered
-# source, which the cost reports and a source's spend group by. A key that leaves
-# `IDENTIFIER_KEYS` or `TEXT_KEYS` leaves this list, and an entry derived from an answer
-# or the request's work is kept unless `_ARGS_WORK` names it.
+# fixed word; a text key (a digest and a length); and the names of the three sets below.
+# Each stands under its own name and under the result prefix. The entry under `source_id`
+# stays as written, whatever the call sent there: the cost reports and a source's spend
+# group by it. A key that leaves `IDENTIFIER_KEYS` or `TEXT_KEYS` leaves this list, and an
+# entry derived from an answer or the request's work, or one the ledger adds itself, is
+# kept unless one of the sets names it.
 _ARGS_KEPT = frozenset({"source_id"})
-_ARGS_WORK = frozenset(
-    {"_sha256", "marked_sections", "document_sections", "doc_sets", "recall_cause"}
+# What the ledger writes itself: the digest of the call's arguments, the first line of a
+# failed call's message, and the cause its client declared for a recall, a command or the
+# end of a path.
+_ARGS_LEDGER = frozenset({"_sha256", "error", "recall_cause"})
+# The entries of the request's work that hold document addresses or set names.
+_ARGS_WORK = frozenset({"marked_sections", "document_sections", "doc_sets"})
+# The names `UNPLACED_ROW_KEYS` keeps that some op fills with a text, a key or names: what
+# was decided or a task's result, the key of a memory, a word its writer chose, member
+# names, the keys of proposals, a commit or the namespaces of a service
+# (`tests/unit/test_ledger_scrub_args.py` holds the fields of every op to this set).
+_ARGS_NAMED = frozenset(
+    {"outcome", "premise_conflict", "kind", "role", "removed", "proposed", "as_of"}
 )
-_ARGS_NAMES = ((IDENTIFIER_KEYS - UNPLACED_ROW_KEYS) | TEXT_KEYS | _ARGS_WORK) - _ARGS_KEPT
+_ARGS_NAMES = (
+    (IDENTIFIER_KEYS - UNPLACED_ROW_KEYS) | TEXT_KEYS | _ARGS_LEDGER | _ARGS_WORK | _ARGS_NAMED
+) - _ARGS_KEPT
 ARGS_SCRUB_KEYS: tuple[str, ...] = tuple(
     sorted(_ARGS_NAMES | {RESULT_PREFIX + name for name in _ARGS_NAMES})
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
 # What a row pointed at: the memory_key column and the listed entries of the args map,
 # rewritten in place. An empty one stays empty, so "none" stays distinguishable from
-# "rewritten". The map keeps its keys and every count, flag and measurement.
+# "rewritten". The map keeps its keys and every entry the list does not name.
 _EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "

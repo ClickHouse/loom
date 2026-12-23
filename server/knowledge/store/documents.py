@@ -2595,9 +2595,9 @@ async def agent_opens(
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
     left out, and so is a call that continues a cut reply (its `reply_offset`
     recorded past 0: `knowledge.get` continues by no other position), a later page
-    of a read already counted, and a read whose address an erasure rewrote; `source_uris`
-    (when not empty) narrows to those documents. A primary-key range on (org, namespace)
-    and the window."""
+    of a read already counted, and a read whose address an erasure rewrote, so a document
+    stored at the marker itself is not counted; `source_uris` (when not empty) narrows to
+    those documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
