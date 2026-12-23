@@ -1166,9 +1166,14 @@ namespace nor your notes hold. A note you reported as used, misleading or likely
 same events in your own namespace, `run.complete` counts the used ones in `private_used`, and
 your own `run.get` and `run.list` show them in `private_signals` (`memory_key`, `signal`,
 `at`), up to 500 for a page of runs. Nobody else is shown any of it. `run.complete` waits
-until these events are stored, so a report sent again counts none of them twice. When your
-own namespace does not take them within 5 seconds they are lost, and `degraded` says
-`private_notes_unread`: send the report again.
+until these events are stored, so a report sent again counts none of them twice. When it
+cannot, `degraded` says which of two things happened:
+
+- `private_notes_unread`: your notes could not be read or credited in time, and were left out
+  of the report. Send it again.
+- `private_labels_pending`: the events are recorded but not stored yet. The server holds them
+  in memory and sends them again itself. Do not send the report again: one that arrives before
+  they are stored counts a note twice.
 
 A run counts a key once in each list, however many calls name it, and a key that one call
 puts in several lists goes to the first of misled, used and likely used. A key used in one

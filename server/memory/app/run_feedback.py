@@ -351,8 +351,9 @@ async def retractions_held(
 
 
 async def labels_landed(wait_s: float) -> bool:
-    """Whether the labels this process recorded landed within `wait_s`, so the next read of
-    a run's labels finds them."""
+    """Whether the labels this process recorded have landed, so the next read of a run's
+    labels finds them; on False it still holds them and sends them again. `wait_s` bounds
+    the wait for flushes already sending, not the insert this call sends."""
     return await usage_store.labels_landed(wait_s)
 
 

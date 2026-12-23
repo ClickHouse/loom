@@ -46,6 +46,7 @@ from server.memory.app import private_notes, run_feedback, run_reads, run_retent
 from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.invocation import call_transport
 from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
@@ -138,8 +139,9 @@ LIKELY_USED = "memories_likely_used"
 RECALLED = "recalled_keys"
 # The fields of a report that are plain lists of memory keys.
 _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used", "recalled_keys")
-# What crediting a person's private notes, or taking that credit back, may add to an answer.
-# Not a setting: a write that is cut is lost, so only a store that is down is cut.
+# How long an answer waits for a person's private notes to be credited, for those labels to
+# land, or for the credit to be taken back. Not a setting: only a store that is down takes
+# longer. A label insert this call sends is not cut: `ch_timeout_write_s` bounds it.
 _PRIVATE_WRITE_S: Final = 5.0
 # The metadata key that says who ends a run with a coding plugin's `environment`
 # (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
@@ -1134,8 +1136,10 @@ async def _credit_private(
 ) -> None:
     """Label the caller's private notes `input`, their part of a report, names. The labels go
     to their home, `input`'s namespace, under the run, so the run's row says nothing of them
-    and only `out`, which the caller reads, counts them. A store that has not taken them
-    within `_PRIVATE_WRITE_S` loses the report of these notes: no client sends it again."""
+    and only `out`, which the caller reads, counts them. `degraded` says
+    `private_notes_unread` when this part of the report was cut, for the caller to send
+    again, and `private_labels_pending` when this process still holds the labels and sends
+    them itself: a report sent again before they land counts the notes twice."""
     credit = await private_notes.beside(
         "run.complete",
         _credit_used(
@@ -1149,10 +1153,11 @@ async def _credit_private(
         seconds=_PRIVATE_WRITE_S,
     )
     counts = credit.counts
-    if counts.used_keys or counts.misled_keys or counts.likely_keys:
-        # The labels alone say what the run reported of a note: a report sent again and
-        # `run.get` find them only once they landed.
-        await run_feedback.labels_landed(_PRIVATE_WRITE_S)
+    labelled = counts.used_keys or counts.misled_keys or counts.likely_keys
+    # The labels alone say what the run reported of a note: a report sent again and
+    # `run.get` find them only once they landed.
+    if labelled and not await run_feedback.labels_landed(_PRIVATE_WRITE_S):
+        degradations.partial("run.complete", "private_labels_pending")
     if counts.used:
         out._team_part = out.model_copy()
         out.private_used = counts.used

@@ -148,6 +148,36 @@ async def test_a_report_sent_again_counts_a_note_once(
     assert row is not None and int(row["n"]) == 1
 
 
+async def test_labels_the_store_refused_are_told_and_land_later(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed insert keeps the note's labels in the process: the answer counts the note and
+    says they are pending, and they land without the report being sent again."""
+    await _noted(team, memory_key=NOTE_KEY)
+    await _begin(team)
+    ch = get_client()
+    insert = ch.insert
+
+    async def refused(table: str, *args: Any, **more: Any) -> Any:
+        if table == "loom.memory_usage_events":
+            raise ConnectionError("no answer")
+        return await insert(table, *args, **more)
+
+    with monkeypatch.context() as down:
+        down.setattr(ch, "insert", refused)
+        out = await _complete(team)
+    assert out["private_used"] == 1
+    assert "run.complete: private_labels_pending" in out["degraded"]
+    assert not any("private_notes_unread" in told for told in out["degraded"])
+
+    await usage.drain()
+    for run in await _runs(team, "ann"):
+        assert [(s["memory_key"], s["signal"]) for s in run["private_signals"]] == [
+            (NOTE_KEY, "used")
+        ]
+    assert "private_used" not in await _complete(team)
+
+
 async def test_a_retraction_takes_the_credit_of_the_callers_notes_too(team: _Team) -> None:
     await _rule(team)
     await _noted(team, memory_key=NOTE_KEY)
