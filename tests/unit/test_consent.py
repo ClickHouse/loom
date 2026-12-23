@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -958,7 +958,7 @@ async def test_an_approval_spends_nothing_while_no_code_can_be_signed(
     assert url.startswith(f"{RETURN}?code=")
 
 
-def _bound_link(person: str = "ada") -> consent.LinkState:
+def _bound_link(person: str) -> consent.LinkState:
     state, _ = consent.link(
         "acme",
         "helpdesk",
@@ -979,8 +979,24 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
     unbound, until it expires, after they approve a consent that binds audiences: the
     approval revokes their opt-out id, a parent of every such token, under the canonical
     subject a member's token reads as, before it spends the link, past the end of every
-    token issued before it. A link that names no audience revokes nothing."""
+    token issued before it, counted from a time taken under the bot's claim, not from
+    before the page's reads and the claim's wait. A link that names no audience revokes
+    nothing."""
     from server.auth import oauth
+
+    later = timedelta(0)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+            return datetime.now(tz) + later
+
+    async def shown(m: machines.Machine) -> list[tuple[str, str]]:
+        nonlocal later
+        later = timedelta(seconds=30)  # what the reads and the claim's wait take
+        return [("support", "viewer")]
+
+    monkeypatch.setattr(consent, "datetime", Clock)
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
@@ -991,8 +1007,7 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
         return await use_once(key, until)
 
     monkeypatch.setattr(oauth.store, "use_once", spend)
-    shown = AsyncMock(return_value=[("support", "viewer")])
-    approval = {"org": "acme", "verified_email": "", "shown": shown}
+    approval: dict[str, Any] = {"org": "acme", "verified_email": "", "shown": shown}
     person = "ada.alias@example.com"  # the directory's canonical subject for it is ada
     c, _ = await consent.approve(
         _bound_link(person), person=person, signed_in_at=_iat(), **approval
@@ -1003,7 +1018,7 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
     token_id, kw = store.log[0][1]
     assert token_id == consent.opt_out_id("acme", "helpdesk", "ada")
     assert (kw["reason"], kw["revoked_by"]) == ("delegation_bound", "ada")
-    left = kw["expires_at"] - datetime.now(UTC)
+    left = kw["expires_at"] - Clock.now(UTC)
     # Past every token issued before the change lands, under any replica's leeway.
     lands = grant_claims.TTL_S + revocation.CLOCK_SKEW_S
     lasts = consent.TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + lands
@@ -1026,22 +1041,27 @@ async def test_an_approval_that_cannot_end_the_group_consent_tokens_spends_nothi
 
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
-    revoke, canonical = consent.revocation.revoke, aliases.canonical_subject
+    revoke, canonical = revocation.revoke, aliases.canonical_subject
     away = AsyncMock(side_effect=RuntimeError("store away"))
     if unread == "directory":
         monkeypatch.setattr(aliases, "canonical_subject", away)
     else:
-        monkeypatch.setattr(consent.revocation, "revoke", away)
+        monkeypatch.setattr(revocation, "revoke", away)
     link = _bound_link("ada@example.com")
     shown = AsyncMock(return_value=[("support", "viewer")])
-    approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
+    approval: dict[str, Any] = {
+        "person": "ada",
+        "org": "acme",
+        "verified_email": "",
+        "shown": shown,
+    }
     with pytest.raises(consent.ConsentUnavailable) as raised:
         await consent.approve(link, signed_in_at=_iat(), **approval)
     assert not isinstance(raised.value, consent.LinkSpentUnrecorded)
     assert raised.value.to_detail()["retryable"] is True
     assert store.rows == [] and "revocation" not in [step for step, _ in store.log]
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
-    monkeypatch.setattr(consent.revocation, "revoke", revoke)
+    monkeypatch.setattr(revocation, "revoke", revoke)
     c, _ = await consent.approve(link, signed_in_at=_iat(), **approval)
     assert [row["consent_id"] for row in store.rows] == [c.consent_id]
 

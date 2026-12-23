@@ -1592,9 +1592,8 @@ async def approve(
                 )
             keyring.signing_key()  # unread, stale or keyless: refused before any spend
             if state.audiences:
-                # No group consent reads for them while this consent is live
-                # (`binding_consent`); end the tokens issued before it, under the subject
-                # `exchange_for_member` mints them for.
+                # The subject `exchange_for_member` mints member tokens for, and a `now`
+                # taken under the bot's claim, which bounds when the consent lands.
                 with unavailable("read who the person is"):
                     member = await aliases.canonical_subject(org, person)
                 await _end_group_tokens(

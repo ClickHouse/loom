@@ -1091,7 +1091,7 @@ def test_a_member_whose_group_consent_tokens_are_revoked_gets_the_one_refusal(
     bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the exchange mints a group-consent token the revocation list refuses on
-    every request: for some 20 minutes after a person approves a consent that binds
+    every request: for some 21 minutes after a person approves a consent that binds
     audiences, their opt-out id is revoked (`consent.approve`), even after they revoke
     that consent. The answer is the one a person no group consent covers gets, counted
     `inactive` once their coverage is read: `not_member` or `opted_out` before it, and

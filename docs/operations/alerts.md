@@ -801,14 +801,15 @@ First step: the outcome that rose.
   endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
   bot or person, an inactive account or an unprovisioned person, and a person-assertion
   exchange for a member whose group-consent tokens are revoked while no live consent of
-  their own binds them: within about 20 minutes of approving a consent bound to audiences
+  their own binds them: within about 21 minutes of approving a consent bound to audiences
   that they then revoked or whose approval failed after the revocation, or before an
-  opt-out's row lands. A disabled bot's redemption and exchange answer `invalid_client` at
-  its key proof, and with the setting off the token endpoint answers `unauthorized_client`
-  before any key is proved: neither is counted. Once the revocation list holds a disabled
-  bot or a SCIM deactivation, the request answers `revoked` instead (or `invalid` where
-  SCIM refuses first), which this metric does not count. Turn the setting back on if that
-  was not meant, or tell the bot's owner which people left.
+  opt-out's row lands. Both clear on their own, within those 21 minutes or once the row
+  lands, and need no action. A disabled bot's redemption and exchange answer
+  `invalid_client` at its key proof, and with the setting off the token endpoint answers
+  `unauthorized_client` before any key is proved: neither is counted. Once the revocation
+  list holds a disabled bot or a SCIM deactivation, the request answers `revoked` instead
+  (or `invalid` where SCIM refuses first), which this metric does not count. Turn the
+  setting back on if that was not meant, or tell the bot's owner which people left.
 - `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
   that do not hold. The people need to approve the bot again through a new consent link.
 - `opted_out`: a bot under an org admin's group consent keeps asking for members who
