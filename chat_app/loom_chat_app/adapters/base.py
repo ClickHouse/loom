@@ -107,6 +107,9 @@ class Person:
     external: bool  # a member of another organisation
     display_name: str
     workspace: str = ""  # the workspace the person belongs to, when the platform says
+    # The organisation of several workspaces the person belongs to, when the platform
+    # groups workspaces into one.
+    organisation: str = ""
 
 
 @dataclass(frozen=True)

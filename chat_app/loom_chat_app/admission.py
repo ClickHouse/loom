@@ -1,10 +1,11 @@
-"""Whether the app answers in a conversation, decided before any Loom call.
+"""Whether a conversation passes admission, decided before any Loom call.
 
-The app answers in a direct conversation with it and in a channel of its own
-organisation. It refuses a direct conversation of several people, a conversation shared
-with another organisation, and any conversation it could not look up: a failed lookup
-never admits. What a lookup answered is kept for `CONVERSATION_TTL_S`, so a turn's
-second pass repeats the checks with no new call.
+Admission passes a direct conversation with the app and a channel of its own
+organisation; the runner then answers only in a direct one. It refuses a direct
+conversation of several people, a conversation shared with another organisation, and any
+conversation it could not look up: a failed lookup never admits, and is logged with the
+platform's error code. What a lookup answered is kept for `CONVERSATION_TTL_S`, so a
+turn's second pass repeats the checks with no new call.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
+from loom_chat_app import logs
 from loom_chat_app.adapters.base import (
     Adapter,
     ConversationInfo,
@@ -37,7 +39,6 @@ class Refused:
 
 @dataclass(frozen=True)
 class ConversationFacts:
-    ref: ConversationRef
     kind: ConversationKind
 
 
@@ -56,12 +57,14 @@ async def lookup(
     adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache
 ) -> ConversationInfo | None:
     """The conversation as the cache holds it, else as the platform answers it; None
-    when the lookup failed."""
+    when the lookup failed. The failure's code is logged: `missing_scope` names an app
+    installed without a scope its build uses."""
     info = cache.get(ref)
     if info is None:
         try:
             info = await adapter.conversation(ref)
-        except PlatformError:
+        except PlatformError as e:
+            logs.warning("conversation_lookup_failed", error=e.code)
             return None
         cache.put(ref, info)
     return info
@@ -83,4 +86,4 @@ async def admit(
         return Refused("group_dm", "refused", "group_dm")
     if info.external:
         return Refused("shared_conversation", "refused", "external")
-    return ConversationFacts(ref, info.kind)
+    return ConversationFacts(info.kind)

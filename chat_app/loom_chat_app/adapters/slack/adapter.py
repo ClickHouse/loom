@@ -39,6 +39,8 @@ _now = time.monotonic
 def _person(user_id: str, user: Mapping[str, Any]) -> Person:
     profile = user.get("profile")
     profile = profile if isinstance(profile, Mapping) else {}
+    enterprise = user.get("enterprise_user")
+    enterprise = enterprise if isinstance(enterprise, Mapping) else {}
     email = str(profile.get("email") or "")
     return Person(
         user_id=user_id,
@@ -51,6 +53,7 @@ def _person(user_id: str, user: Mapping[str, Any]) -> Person:
         external=bool(user.get("is_stranger")),
         display_name=str(profile.get("display_name") or user.get("real_name") or ""),
         workspace=str(user.get("team_id") or ""),
+        organisation=str(enterprise.get("enterprise_id") or ""),
     )
 
 
@@ -79,7 +82,7 @@ class SlackAdapter:
         self._web = web
         self._events = SocketEvents(web)
         self._people: TtlCache[str, Person] = TtlCache(PERSON_TTL_S, PEOPLE_MAX, clock=_now)
-        self._own_bot_id = ""
+        self._own: tuple[str, str] | None = None  # the app's bot id and organisation
 
     @property
     def connected(self) -> bool:
@@ -116,8 +119,17 @@ class SlackAdapter:
         if kind == "direct" and not external:
             # The other party of a direct conversation with the app is the asker.
             other = await self.person(str(channel.get("user") or ""))
-            external = other.external or bool(other.workspace and other.workspace != ref.workspace)
+            external = other.external or not await self._same_organisation(other, ref.workspace)
         return ConversationInfo(kind, external)
+
+    async def _same_organisation(self, person: Person, workspace: str) -> bool:
+        """Whether `person` belongs to the event's workspace, or to the organisation of
+        several workspaces the app is installed in, within which a channel is not shared
+        either (`_shared`)."""
+        if not person.workspace or person.workspace == workspace:
+            return True
+        organisation = (await self._install())[1]
+        return bool(organisation) and person.organisation == organisation
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.
@@ -185,7 +197,7 @@ class SlackAdapter:
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.thread_key:
             return []
-        own = await self._bot_id()
+        own = (await self._install())[0]
         found: list[FoundPost] = []
         cursor = ""
         while True:
@@ -211,13 +223,16 @@ class SlackAdapter:
             if not cursor:
                 return found
 
-    async def _bot_id(self) -> str:
-        """The app's own bot id, read once."""
-        if not self._own_bot_id:
-            self._own_bot_id = str((await self._web.call("auth.test")).get("bot_id") or "")
-            if not self._own_bot_id:
+    async def _install(self) -> tuple[str, str]:
+        """The app's own bot id and the organisation of several workspaces it is
+        installed in ('' outside one), read once."""
+        if self._own is None:
+            resp = await self._web.call("auth.test")
+            bot_id = str(resp.get("bot_id") or "")
+            if not bot_id:
                 raise PlatformError("invalid_response")
-        return self._own_bot_id
+            self._own = (bot_id, str(resp.get("enterprise_id") or ""))
+        return self._own
 
 
 def _answer_post(item: object, own_bot_id: str, turn_id: str) -> tuple[str, str] | None:

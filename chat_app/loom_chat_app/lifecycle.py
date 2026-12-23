@@ -165,11 +165,12 @@ class Runner:
 
     async def _in_direct(self, turn: Turn) -> bool:
         """Whether the turn is in a direct conversation, the only kind an answer is posted
-        in, so no other kind's thread is read for one. A failed lookup reads False, and
-        the checks look the conversation up again."""
+        in, so no other kind's thread is read for one. When the lookup fails, the turn's
+        event kind tells, as in `post`: a direct event comes only from a conversation of
+        the asker and the app, so an answer an earlier attempt posted is still found."""
         ref = ConversationRef(turn.workspace, turn.conversation)
         info = await admission.lookup(self.adapter, ref, cache=self.conversations)
-        return info is not None and info.kind == "direct"
+        return info.kind == "direct" if info is not None else turn.event_kind == "direct"
 
     async def _checks(self, turn: Turn) -> TurnContext | None:
         """The turn's checks, in order, before any answer is asked for; None once a

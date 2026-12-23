@@ -403,26 +403,39 @@ async def test_a_conversation_s_kind_and_sharing_come_from_its_info(
     assert api.sent("conversations.info") == [{"channel": "C1"}]
 
 
+ORG_MEMBER = {"team_id": "T2", "enterprise_user": {"enterprise_id": "E1"}}
+
+
 @pytest.mark.parametrize(
-    ("user", "external"),
+    ("user", "installed_in", "external"),
     [
-        ({"team_id": "T1"}, False),
-        ({"team_id": "T2"}, True),
-        ({"team_id": "T1", "is_stranger": True}, True),
+        ({"team_id": "T1"}, "", False),
+        ({"team_id": "T2"}, "", True),
+        ({"team_id": "T1", "is_stranger": True}, "", True),
+        # Another workspace of the organisation the app is installed in, as a channel
+        # shared within it.
+        (ORG_MEMBER, "E1", False),
+        (ORG_MEMBER, "E2", True),
+        (ORG_MEMBER, "", True),
+        ({"team_id": "T2"}, "E1", True),
     ],
 )
 async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_elsewhere(
-    user: dict[str, Any], external: bool
+    user: dict[str, Any], installed_in: str, external: bool
 ) -> None:
     api = Api(
         **{
             "conversations.info": [ok(channel={"id": "D1", "is_im": True, "user": "U1"})],
             "users.info": [ok(user={"id": "U1", **user})],
+            "auth.test": [ok(bot_id=OWN_BOT, enterprise_id=installed_in)],
         }
     )
     info = await adapter(api).conversation(ConversationRef("T1", "D1"))
     assert info == ConversationInfo("direct", external)
     assert api.sent("users.info") == [{"user": "U1"}]
+    # The install is read only for a person of another workspace.
+    read = [r for r in api.requests if r.url.path.endswith("/auth.test")]
+    assert len(read) == (user["team_id"] != "T1")
 
 
 async def test_a_private_post_goes_to_the_asker_alone_in_the_thread() -> None:

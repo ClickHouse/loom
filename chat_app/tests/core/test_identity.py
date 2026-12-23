@@ -11,11 +11,13 @@ from typing import Any
 import pytest
 from conftest import ask
 from fake_loom import ABSENT, FakeLoom
+from loom.errors import AuthInvalid
 from loom_chat_app import cli, identity, intake, inventory
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.admission import Refused
 from loom_chat_app.config import IdentityConfig
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.loom_client import LoomFailure
 from loom_chat_app.store.base import Store, turn_id
 
 from core.turns import TTL, both_passes, put, turn
@@ -119,6 +121,13 @@ async def test_a_bot_the_config_does_not_list_starts_no_turn(
             ("error", "not_authenticated"),
             None,
         ),
+        # Any other refusal asking again cannot change, named by its code.
+        (
+            {},
+            (401, {"code": "AUTH_INVALID", "message": "the token expired"}),
+            ("error", "auth_invalid"),
+            None,
+        ),
         (
             {"impersonated_by": ""},
             None,
@@ -137,6 +146,7 @@ async def test_a_bot_the_config_does_not_list_starts_no_turn(
         "no_grant",
         "whoami_refused",
         "not_authenticated",
+        "token_refused",
         "untrusted",
         "contract_too_old",
     ],
@@ -169,6 +179,42 @@ async def test_a_person_loom_does_not_confirm_is_refused_before_the_answer_is_as
     logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     failed = [line["reason"] for line in logged if line["event"] == "grant_check_failed"]
     assert failed == ([] if text else [done.reason])
+
+
+@embedded
+async def test_a_grant_check_the_sdk_refuses_to_send_reads_unavailable_at_once(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The SDK refused the app's own key before anything was sent: a status-0 failure
+    # asking again cannot change, so the turn is not put back to wait for it.
+    runner = make_runner()
+
+    async def key_refused(**_: Any) -> dict[str, Any]:
+        raise LoomFailure.of(AuthInvalid("the bot's key was refused"), "chat-0")
+
+    monkeypatch.setattr(runner.loom, "whoami", key_refused)
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason, done.attempts) == (
+        "failed",
+        "error",
+        "auth_invalid",
+        1,
+    )
+    [note] = platform.posts
+    assert note.payload.entry == "unavailable"
+    assert fake_loom.requests == []
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    failed = [line["reason"] for line in logged if line["event"] == "grant_check_failed"]
+    assert failed == ["auth_invalid"]
 
 
 @pytest.mark.parametrize(

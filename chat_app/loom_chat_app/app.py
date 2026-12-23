@@ -15,11 +15,12 @@ from loom_chat_app.scheduler import Scheduler
 
 async def main(cfg: ChatAppConfig) -> None:
     """Refuse a config Loom says the app cannot serve (`config.live_checks`, raising
-    `ConfigError`) before any event connection opens. Then serve until a stop signal,
-    and drain: no new event or turn is taken, the turns in flight get `shutdown_grace_s`
-    to end, and the rest go back to the store. An error that ends intake, the end of the
-    adapter's events included (`intake.IntakeEnded`), drains the same way and is then
-    raised, so a crash is not taken for a stop."""
+    `ConfigError`) before any event connection opens, then open the store; either
+    failure closes the Loom client. Then serve until a stop signal, and drain: no new
+    event or turn is taken, the turns in flight get `shutdown_grace_s` to end, and the
+    rest go back to the store. An error that ends intake, the end of the adapter's events
+    included (`intake.IntakeEnded`), drains the same way and is then raised, so a crash
+    is not taken for a stop."""
     loom = LoomClient(cfg.loom)
     try:
         await config.live_checks(cfg, loom)
@@ -30,12 +31,12 @@ async def main(cfg: ChatAppConfig) -> None:
             raise ConfigError(
                 "unknown_adapter", "platform.adapter", "the adapter names itself otherwise"
             )
+        turns = store.for_config(cfg)
+        await turns.open()
     except BaseException:
         await loom.close()
         raise
     holder = uuid.uuid4().hex  # this process's leases
-    turns = store.for_config(cfg)
-    await turns.open()
     runner = Runner(cfg, turns, adapter, loom, holder=holder)
     scheduler = Scheduler(turns, runner, cfg, holder=holder)
     stop = asyncio.Event()

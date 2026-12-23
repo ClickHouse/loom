@@ -34,9 +34,7 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
         "conversations.info": Method(
             "bot", frozenset({"channels:read", "groups:read", "im:read", "mpim:read"}), "GET"
         ),
-        "conversations.replies": Method(
-            "bot", frozenset({"im:history", "channels:history", "groups:history"}), "GET"
-        ),
+        "conversations.replies": Method("bot", frozenset({"im:history"}), "GET"),
         "reactions.add": Method("bot", frozenset({"reactions:write"})),
         "users.info": Method("bot", frozenset({"users:read", "users:read.email"}), "GET"),
     }

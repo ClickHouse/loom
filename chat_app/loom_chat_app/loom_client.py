@@ -26,7 +26,7 @@ from loom.assistant import (
     AssistantStep,
     AssistantTextRetry,
 )
-from loom.errors import LoomError, Overloaded, RateLimited
+from loom.errors import LoomError
 from loom.machine import MachineLogin
 
 from loom_chat_app import inventory, logs
@@ -397,13 +397,13 @@ class LoomClient:
 
 
 def _wait(e: LoomError) -> float | None:
-    """The seconds Loom asked the caller to wait: its detail's `retry_after_s`, else the
-    `Retry-After` the SDK read; None when it named none."""
+    """The seconds Loom asked the caller to wait: its detail's `retry_after_s`, which
+    Loom's `Retry-After` header repeats; None when it named none. The SDK's own
+    `retry_after_s` is not read, since it holds a one-second default when Loom named no
+    wait."""
     named = e.detail.get("retry_after_s")
     if isinstance(named, int | float) and not isinstance(named, bool) and named >= 0:
         return float(named)
-    if isinstance(e, Overloaded | RateLimited):
-        return float(e.retry_after_s)
     return None
 
 

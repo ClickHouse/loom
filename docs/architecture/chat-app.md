@@ -132,7 +132,9 @@ asked for. A check that refuses posts the entry named below and settles the turn
 
 1. **Conversation** (`admission.admit`). The conversation is looked up; a failed lookup
    refuses with `check_failed` (reason `conversation_lookup`): an unchecked conversation
-   is never admitted. A direct conversation of several people refuses with `group_dm`.
+   is never admitted. It logs a `conversation_lookup_failed` warning with the platform's
+   error code, such as `missing_scope` for an app installed without a scope the build
+   uses. A direct conversation of several people refuses with `group_dm`.
    One shared with, or pending to, another organisation refuses with
    `shared_conversation` (reason `external`). No member of the conversation is read.
 2. **Person** (`identity.decide`, see [Asking for the person](#asking-for-the-person)). A
@@ -207,8 +209,10 @@ at the answer target (`Adapter.find_post`, posts whose `part` is `answer` only).
 exists, an earlier attempt posted the answer before it could settle: the turn settles
 `posted` with the reason `found_post`, records the posts, and asks Loom nothing. This
 runs before the other checks, in either pass. The conversation's kind comes through the
-admission cache, and no thread of another kind is read. A note is never taken for the
-answer.
+admission cache, and no thread of another kind is read. When the lookup fails, as it can
+right after a deploy, while the cache is empty and the platform limits calls, the turn's
+event kind tells: a direct message comes only from a conversation of the asker and the
+app. A note is never taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -263,33 +267,40 @@ Under `identity.required_grant` (the default), a question of a mapped person who
 grant is not confirmed in the cache asks `/v1/whoami` acting for them, and Loom's answer
 decides:
 
-| `/v1/whoami` answered                            | The turn                                                 |
-| ------------------------------------------------ | -------------------------------------------------------- |
-| `403`                                            | `unavailable`; reason `whoami_refused`                   |
-| `authenticated: false`                           | `unavailable`; reason `not_authenticated`                |
-| `impersonated_by` other than the app's subject   | `unavailable`; reason `not_trusted_caller`               |
-| `acted_for_active: false`                        | `revoked`; outcome `refused`, reason `acted_for_refused` |
-| no `holds_own_grant` (a Loom too old to send it) | `unavailable`; reason `contract_too_old`                 |
-| `holds_own_grant: null`, or no answer            | back to `stored` after 30 seconds, reason `whoami`       |
-| `holds_own_grant: false`                         | `no_grant`; outcome `refused`, reason `no_grant`         |
-| `holds_own_grant: true`                          | confirmed and cached for 600 seconds                     |
+| `/v1/whoami` answered                             | The turn                                                       |
+| ------------------------------------------------- | -------------------------------------------------------------- |
+| `403`                                             | `unavailable`; reason `whoami_refused`                         |
+| `authenticated: false`                            | `unavailable`; reason `not_authenticated`                      |
+| `impersonated_by` other than the app's subject    | `unavailable`; reason `not_trusted_caller`                     |
+| `acted_for_active: false`                         | `revoked`; outcome `refused`, reason `acted_for_refused`       |
+| no `holds_own_grant` (a Loom too old to send it)  | `unavailable`; reason `contract_too_old`                       |
+| any other failure that asking again cannot change | `unavailable`; reason the error's code, such as `auth_invalid` |
+| `holds_own_grant: null`, or a retryable failure   | back to `stored` after 30 seconds, reason `whoami`             |
+| `holds_own_grant: false`                          | `no_grant`; outcome `refused`, reason `no_grant`               |
+| `holds_own_grant: true`                           | confirmed and cached for 600 seconds                           |
 
 An `unavailable` row is the app's own setup, never the person's: the turn settles with
 the outcome `error`, and the app logs a `grant_check_failed` error line with the reason.
 `/v1/whoami` answers `403` only for an acting-for header the app's token may not send,
 such as a strict caller's delegated token, never for the person's state, which it
 reports in `acted_for_active`; `authenticated: false` means Loom refused the app's own
-token.
+token. A failure that is not retryable is the app's own too: Loom refused the app's
+token (`401`), or the SDK refused the app's credential or the request before sending
+it, as when Loom's token endpoint refuses the bot's key at sign-in. Asking again
+changes none of them, so the turn settles at once instead of waiting out
+`store.max_attempts`.
 
 `impersonated_by` names the app only when Loom honours its acting-for, that is when the
 app's subject is a trusted caller. `holds_own_grant` says whether the person holds a
 grant of their own, not one through a group or everyone, on a namespace of the app's
-token. A grant revoked within the cached 600 seconds is still refused by Loom, which
-checks the person on every answer. Without `required_grant` nothing is asked before the
-answer, and the chat route still refuses a person Loom revoked. Nothing then checks that
-Loom honours the app's acting-for: a Loom that does not list the app's subject as a
-trusted caller ignores the header and runs every answer as the app itself, with the
-app's reach and no person on the ledger.
+token. Under the bot's `acting_for: strict` flag an answer reads only what the person's
+live grants allow, so a grant revoked within the cached 600 seconds reaches nothing.
+Without strict acting-for the cached confirmation holds for up to 600 seconds after the
+grant is revoked. Without `required_grant` nothing is asked before the answer, and the
+chat route still refuses a person Loom revoked. Nothing then checks that Loom honours
+the app's acting-for: a Loom that does not list the app's subject as a trusted caller
+ignores the header and runs every answer as the app itself, with the app's reach and no
+person on the ledger.
 
 Under `identity.unmapped: service`, `chat-app serve` first asks Loom whether answering
 an unmapped person as the app is safe (`config.live_checks`), and refuses to start with
@@ -417,7 +428,10 @@ The first chat platform's adapter, `slack`:
 - **Conversations.** `conversation` reads `conversations.info`: a direct conversation,
   one of several people, a private or a public channel, and shared when it is shared
   with, or pending to, another organisation. A direct conversation is also shared when
-  its other party is a stranger to the workspace or belongs to another one.
+  its other party is a stranger to the workspace, or belongs to another workspace that
+  is not part of the organisation of several workspaces the app is installed in
+  (`auth.test`'s organisation id against the person's), as a channel shared within that
+  organisation is not shared.
 - **Private posts and marks.** `post_private` posts with `chat.postEphemeral`, which only
   the asker sees, in the question's thread. `mark` adds a reaction to the question, and
   a reaction already there is no failure.

@@ -18,11 +18,12 @@ from typing import Final
 from loom_chat_app.adapters.base import Person
 from loom_chat_app.admission import Refused
 from loom_chat_app.config import IdentityConfig
-from loom_chat_app.loom_client import LoomClient, LoomFailure, Retry
+from loom_chat_app.loom_client import LoomClient, LoomFailure, Retry, bounded
 from loom_chat_app.ttl_cache import TtlCache
 
-# How long a confirmed grant is taken as held. A grant revoked within it is still
-# refused by Loom itself, which checks the person on every answer.
+# How long a confirmed grant is taken as held. Under the bot's `acting_for: strict` an
+# answer reads only what the person's live grants allow, so a grant revoked within it
+# reaches nothing; without strict acting-for the confirmation holds for all of it.
 GRANT_TTL_S: Final = 600.0
 GRANT_CACHE_MAX: Final = 10_000
 # How long a turn whose grant Loom could not confirm waits before it is checked again.
@@ -123,7 +124,11 @@ async def confirm_grant(
     refused the app's token (`not_authenticated`) or its acting-for header
     (`whoami_refused`: `/v1/whoami` answers 403 only for a header the token may not
     send, never for the person's state), did not act for the person
-    (`not_trusted_caller`), or sent no `holds_own_grant` (`contract_too_old`)."""
+    (`not_trusted_caller`), or sent no `holds_own_grant` (`contract_too_old`). Any other
+    failure that asking again cannot change reads the same, with its code as the reason:
+    the SDK refused the app's own credential or the request before sending it, or Loom
+    refused the request. Only a retryable failure, such as no answer or no token yet, is
+    checked again later."""
     if not required:
         return m
     if cache.get(m.subject) is not None:
@@ -131,9 +136,10 @@ async def confirm_grant(
     try:
         who = await loom.whoami(on_behalf_of=m.subject, request_id=request_id)
     except LoomFailure as f:
-        if f.status == 403:
-            return Refused("unavailable", "error", "whoami_refused")
-        return Retry(GRANT_RETRY_S, "whoami")
+        if f.retryable:  # no answer came, no token yet, or Loom asked for a wait
+            return Retry(GRANT_RETRY_S, "whoami")
+        reason = "whoami_refused" if f.status == 403 else bounded(f.code)
+        return Refused("unavailable", "error", reason)
     if who.get("authenticated") is not True:
         return Refused("unavailable", "error", "not_authenticated")
     if not who.get("impersonated_by") or who.get("impersonated_by") != who.get("subject"):

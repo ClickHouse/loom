@@ -40,18 +40,26 @@ app's reach and no person on the ledger: do step 1 before you turn it off.
 1. Create the app from its manifest,
    `chat_app/loom_chat_app/adapters/slack/manifest.yaml`, in the platform's app
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
-   uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-   `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
-   `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
-   messages (`message.im`) and mentions of the app (`app_mention`), and turns on socket
-   mode, so the chat app opens an outbound connection and takes no inbound traffic. An
-   installed app gets a scope the manifest adds only once it is installed again.
+   uses: `app_mentions:read`, `channels:read`, `chat:write`, `groups:read`,
+   `im:history`, `im:read`, `mpim:read`, `reactions:write`, `users:read` and
+   `users:read.email`. It subscribes to direct messages (`message.im`) and mentions of
+   the app (`app_mention`), and turns on socket mode, so the chat app opens an outbound
+   connection and takes no inbound traffic. An installed app gets a scope the manifest
+   adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
 
 Edit the manifest only together with the adapter: the chat app's tests fail when the
 manifest asks for a scope the code does not use, or lacks one it does.
+
+When an upgrade changes the manifest, install the app again from the new manifest
+before you deploy the new build. A build whose scopes the installed app lacks refuses
+every question it cannot check: without `im:read`, every direct message reads "I
+couldn't check this conversation; please try again.", and each failed lookup logs a
+`conversation_lookup_failed` warning whose `error` is `missing_scope`. The earlier build
+runs on the wider install unchanged, since it only acknowledges the events it does not
+handle.
 
 ## Credentials
 
@@ -165,8 +173,10 @@ team is told. Alert too on any `grant_check_failed` error line: Loom refused the
 own setup, and every mapped person is refused. Its reason names why:
 `not_trusted_caller` (Loom does not list the app's subject as a trusted caller),
 `whoami_refused` (Loom refuses the acting-for header from the app's token, such as a
-strict caller's delegated token), `not_authenticated` (Loom refuses the app's token) or
-`contract_too_old` (Loom sends no `holds_own_grant`).
+strict caller's delegated token), `not_authenticated` (Loom refuses the app's token),
+`contract_too_old` (Loom sends no `holds_own_grant`), or the code of a failure asking
+again cannot change, such as `auth_invalid` when Loom refuses the app's token or the
+bot's key.
 
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
 person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight

@@ -9,7 +9,13 @@ import pytest
 from conftest import Backend, ask
 from fake_loom import FakeLoom, refusal
 from loom_chat_app import intake, inventory
-from loom_chat_app.adapters.base import ConversationInfo, MessageRef, Posted, Target
+from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    MessageRef,
+    PlatformError,
+    Posted,
+    Target,
+)
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store, Turn, turn_id
@@ -154,6 +160,26 @@ async def test_a_resumed_turn_settles_from_its_answer_post_before_any_check(
     ]
     assert len(platform.posts) == 1
     assert fake_loom.requests == []
+
+
+async def test_a_resumed_direct_turn_finds_its_answer_while_the_lookup_fails(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    # A new process's empty cache meets a rate-limited platform: the direct event tells
+    # the kind, and the answer an earlier attempt posted settles the turn.
+    runner = make_runner()
+    tid = await put(store, platform)
+    await posted_earlier(platform, tid, "answer", "answer", "run-0")
+    platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    await runner.run_turn(await picked_again(store, backend, tid))
+    done = await turn(store, tid)
+    assert (done.state, done.reason) == ("posted", "found_post")
+    assert [p.payload.entry for p in platform.posts] == ["answer"]
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
 async def test_a_replayed_turn_settles_from_the_answer_its_last_attempt_posted(

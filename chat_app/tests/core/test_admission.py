@@ -3,6 +3,7 @@ own sentence before any Loom call."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -131,15 +132,17 @@ async def test_a_shared_direct_conversation_is_refused_in_its_thread(
 
 
 @embedded
-async def test_a_conversation_that_cannot_be_looked_up_is_refused(
+async def test_a_conversation_that_cannot_be_looked_up_is_refused_and_its_error_logged(
     store: Store,
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # An app installed without a scope this build uses: the log names the scope error.
     async def failed(ref: ConversationRef) -> ConversationInfo:
-        raise PlatformError("channel_not_found", retryable=False)
+        raise PlatformError("missing_scope", retryable=False)
 
     monkeypatch.setattr(platform, "conversation", failed)
     tid = await put(store, platform)
@@ -149,6 +152,11 @@ async def test_a_conversation_that_cannot_be_looked_up_is_refused(
     [note] = platform.posts
     assert note.text == "I couldn't check this conversation; please try again."
     assert fake_loom.requests == [] and fake_loom.who_asked == []
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    failed = [line for line in logged if line["event"] == "conversation_lookup_failed"]
+    assert failed == [
+        {"level": "warning", "event": "conversation_lookup_failed", "error": "missing_scope"}
+    ]
 
 
 @embedded
@@ -193,7 +201,7 @@ async def test_admission_reads_the_conversation_once_and_never_keeps_a_failure()
     )
     platform.conversation_error = None
     facts = await admission.admit(platform, REF, cache=cache)
-    assert facts == admission.ConversationFacts(REF, "public")
+    assert facts == admission.ConversationFacts("public")
     assert await admission.admit(platform, REF, cache=cache) == facts
     # The failed lookup was asked again, the one that answered was not; nothing else is
     # read, not even a channel's members.
