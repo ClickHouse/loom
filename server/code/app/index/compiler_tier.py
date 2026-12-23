@@ -845,7 +845,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    677). The pass's claim, at its first apply or its first read of the marks (a Go full
+    696). The pass's claim, at its first apply or its first read of the marks (a Go full
     run's read of the files with compiler rows), finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""

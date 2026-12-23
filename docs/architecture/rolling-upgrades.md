@@ -15963,17 +15963,19 @@ in ClickHouse as before.
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its
      read: a module it does not name stays owed from that entry's base past its move
-     unless a run of the pass built it from there or in full, and one it names from
-     another commit is owed in full. N writes a module that failed to the key before it
-     marks the module's files `unbuilt:`, so an N pass that stops between leaves no mark
-     that no retry ends; N-1 writes no such mark. N-1 writes the key from the map it
-     read, holding no such lease, just before its move, so where no `code_tier:go` lease
-     keeps the two builds' passes apart (the ClickHouse authority), an N-1 pass that
-     overlaps one of N's can drop a module N owes in full, or bring back one N built and
-     dropped: the module then runs from its old base, and the rows of a later build can
-     read as current after a window that puts that base back, as with two overlapping
-     N-1 passes. Of a module N marked so and an N-1 pass dropped from the key, each file
-     N-1 does not apply stays stale until a delta applies it. N's
+     unless a run of the pass built it from there or in full, or in full where its own
+     run of the module failed from another base, and one it names from another commit is
+     owed in full. N writes a module that failed to the key before it marks the module's
+     files `unbuilt:`, so an N pass that stops between leaves no mark that no retry ends;
+     N-1 writes no such mark. N-1 writes the key from the map it read, holding no such
+     lease, just before its move, and after its checkout where it drops a name that is no
+     module of it, so where no `code_tier:go` lease keeps the two builds' passes apart
+     (the ClickHouse authority), an N-1 pass that overlaps one of N's can drop a module
+     N owes in full, or bring back one N built and dropped: the module then runs from
+     its old base, and the rows of a later build can read as current after a window that
+     puts that base back, as with two overlapping N-1 passes. Of a module N marked so
+     and an N-1 pass dropped from the key, each file N-1 does not apply stays stale
+     until a delta applies it. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
@@ -16057,7 +16059,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     676), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     695), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
