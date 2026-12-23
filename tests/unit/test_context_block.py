@@ -31,6 +31,16 @@ class Hit:
     score_components: dict[str, Any] = field(default_factory=dict)
     memory_type: str = "semantic"
     _row_tags: tuple[str, ...] = ()
+    _row_identity: tuple[str, str, str] | None = None
+
+
+# A row a pack may drop after the block is assembled: an idea by its tags, or a promoted
+# copy, which holds none and reads as its source does.
+_dropped_later = pytest.mark.parametrize(
+    "idea",
+    [{"_row_tags": ("decision:proposed",)}, {"_row_identity": ("_shared", "-", "-")}],
+    ids=["proposed", "promoted-copy"],
+)
 
 
 def _fact(i: int, *, score: float, chars: int = 200, source: str = "fact") -> Hit:
@@ -147,23 +157,24 @@ def test_exact_duplicate_excerpt_collapses() -> None:
     assert "k2" not in keys, "exact-duplicate excerpt collapses to the higher-ranked"
 
 
-def test_a_row_a_pack_drops_later_collapses_no_repeat() -> None:
+@_dropped_later
+def test_a_row_a_pack_drops_later_collapses_no_repeat(idea: dict[str, Any]) -> None:
     """Fails when one writer's idea takes another's decided memory of the same text with it
     out of a pack."""
-    idea = Hit("idea", "Cache CI in Redis", 0.90, _row_tags=("decision:proposed",))
+    floated = Hit("idea", "Cache CI in Redis", 0.90, **idea)
     decided = Hit("decided", "Cache CI in Redis", 0.80)
     again = Hit("again", "Cache CI in Redis", 0.70)
-    pool = [idea, decided, again]
-    assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
-    assert assemble_context_block(pool, top_k=5) == [idea]
+    pool = [floated, decided, again]
+    assert assemble_context_block(pool, top_k=5, settled_only=True) == [floated, decided]
+    assert assemble_context_block(pool, top_k=5) == [floated]
     # So for an idea in a hint note, and for a passage that holds an idea's words.
-    idea.memory_key = "hint:s1"
-    assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
-    idea.memory_key, decided.source = "idea", "chunk"
+    floated.memory_key = "hint:s1"
+    assert assemble_context_block(pool, top_k=5, settled_only=True) == [floated, decided]
+    floated.memory_key, decided.source = "idea", "chunk"
     decided.content_excerpt = "cache ci in redis now"
-    pool = [idea, decided]
-    assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
-    assert assemble_context_block(pool, top_k=5) == [idea]
+    pool = [floated, decided]
+    assert assemble_context_block(pool, top_k=5, settled_only=True) == [floated, decided]
+    assert assemble_context_block(pool, top_k=5) == [floated]
 
 
 def test_summary_normalized_into_pool_band() -> None:
@@ -261,10 +272,11 @@ def test_per_key_cap_keeps_the_newest_row_of_a_key() -> None:
     assert [h.valid_at for h in out] == ["2025-03-01", "2025-03-02", "2025-03-10", ""]
 
 
-def test_rows_a_pack_drops_later_take_no_seat_of_their_key() -> None:
+@_dropped_later
+def test_rows_a_pack_drops_later_take_no_seat_of_their_key(idea: dict[str, Any]) -> None:
     """Fails when ideas that outrank a key's decided row, or a newer idea of the key, take
     its seat: the pack drops them later, and the key would serve nothing."""
-    ideas = [replace(h, _row_tags=("decision:proposed",)) for h in _key_rows(3)]
+    ideas = [replace(h, **idea) for h in _key_rows(3)]
     decided = Hit("user_city", "decided", rank_score=0.5, valid_at="2025-01-01")
     pool = [*ideas, decided]
     out = assemble_context_block(pool, top_k=10, per_key_cap=3, settled_only=True)
@@ -272,7 +284,7 @@ def test_rows_a_pack_drops_later_take_no_seat_of_their_key() -> None:
     assert decided not in assemble_context_block(pool, top_k=10, per_key_cap=2)
     # Three decided rows and a newer idea.
     rows = _key_rows(4)
-    rows[3]._row_tags = ("decision:proposed",)
+    rows[3] = replace(rows[3], **idea)
     out = assemble_context_block(rows, top_k=10, per_key_cap=3, settled_only=True)
     assert [h.session_id for h in out] == ["s1", "s2", "s3", "s4"]
 

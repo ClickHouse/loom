@@ -3378,8 +3378,8 @@ person. Tags match as stored, case-sensitively.
   copies, so neither rests on an undecided hit. A promoted copy holds no tags
   (`loom.shared`), so it takes the stage of the memory it was promoted from while that
   memory holds the copied text (`guidance._undecided_copies`), and its repository and scope
-  are not judged. Until that read, a row whose tags read
-  undecided (`memory_stage.may_be_undecided`) takes no other row with it: it drops no
+  are not judged. Until that read, a row whose tags read undecided, and any promoted copy
+  (`memory_stage.may_be_undecided`), takes no other row with it: it drops no
   repeat, and no digest or chunk that holds its words, and it is capped apart from the
   decided rows of its key. The pack
   judges the hits again on their head's tags, a hit that shows a chunk of a long memory on
@@ -3402,7 +3402,8 @@ person. Tags match as stored, case-sensitively.
   that names no writer, when every live row of the key holds the same tags
   (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
   whose tags were not read is left out, never served for want of them, and the answer
-  notes `fact_scope_unverified` as partial.
+  notes `fact_scope_unverified` as partial. A pack leaves out a promoted copy whose row or
+  source could not be read, and notes `guidance_heads_unread`.
 - **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:

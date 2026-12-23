@@ -39,13 +39,13 @@ from server.memory.app.use_guidance import guidance_source_states, procedure_sta
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.promotion_source import parse_promotion_source
+from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store.reads import guidance_heads
-from server.memory.store.rows import IdentityKey, identity_key
+from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
 
@@ -220,23 +220,37 @@ def _shared_evidence(
     return denied, evidence
 
 
-async def _undecided_copies(heads: dict[int, dict[str, Any]], timeout_s: float) -> set[int]:
-    """The hits, of the shared copies whose `loom.shared` rows are `heads`, promoted from a
-    memory that is undecided and still holds the copied text. `loom.shared` holds no tags,
-    so a copy by itself never reads undecided."""
+async def _undecided_copies(
+    org: str,
+    copies: dict[int, tuple[str, str]],
+    heads: dict[tuple[str, str], dict[str, Any]] | None,
+    timeout_s: float,
+) -> set[int]:
+    """The hits, of the shared copies `copies` (each its namespace and key) whose
+    `loom.shared` rows are `heads`, promoted from a memory that is undecided and still holds
+    the copied text. `loom.shared` holds no tags, so a copy by itself never reads undecided:
+    one whose row or source could not be read counts as undecided. An entry whose fields
+    hold a `/` can name several rows, and each is read."""
+    if heads is None:
+        return set(copies)
     sources = {
-        i: identity_key(source)
-        for i, head in heads.items()
-        if (entries := head["promoted_from"]) and (source := parse_promotion_source(entries[0]))
+        i: keys
+        for i, copy in copies.items()
+        if (keys := promotion_keys(heads[copy]["promoted_from"][:1], org, copy[0]))
     }
-    read = guidance_heads(list(set(sources.values())))
-    rows = await _read_heads(read, timeout_s=timeout_s, parked=False) or {}
+    read = guidance_heads(sorted({key for keys in sources.values() for key in keys}))
+    rows = await _read_heads(read, timeout_s=timeout_s, parked=False)
+    if rows is None:
+        return set(sources)
+    undecided = {
+        (key, hash_text(row["content_sha256"]))
+        for key, row in rows.items()
+        if memory_stage.row_stage(row) == "undecided"
+    }
     return {
         i
-        for i, key in sources.items()
-        if (row := rows.get(key))
-        and memory_stage.row_stage(row) == "undecided"
-        and hash_text(row["content_sha256"]) == heads[i]["content_sha256"]
+        for i, keys in sources.items()
+        if any((key, heads[copies[i]]["content_sha256"]) in undecided for key in keys)
     }
 
 
@@ -400,9 +414,9 @@ async def attach_search_guidance(
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
     undecided_copies: set[int] = set()
-    if input._serve_line is not None and shared:  # a pack's search, which drops them
-        copies = {i: shared[shared_keys[i]] for i in shared_evidence}
-        undecided_copies = await _undecided_copies(copies, timeout_s)
+    if input._serve_line is not None:  # a pack's search, which drops them
+        copies = {i: key for i, key in shared_keys.items() if i not in denied}
+        undecided_copies = await _undecided_copies(input.org, copies, shared, timeout_s)
     usable = {
         i: row
         for i, row in evidence.items()

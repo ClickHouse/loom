@@ -186,8 +186,9 @@ def test_restatement_of_a_higher_ranked_fact_leaves():
         {"_row_tags": ("decision:proposed",)},
         # The type of the passage it shows: the row is the assistant's own preference.
         {"_row_tags": ("source:codex", "source_role:assistant"), "_chunk_typed": True},
+        {"_row_identity": ("_shared", "-", "-")},  # a promoted copy: it holds no tags
     ],
-    ids=["proposed", "passage"],
+    ids=["proposed", "passage", "promoted-copy"],
 )
 def test_a_fact_a_pack_drops_later_stands_for_no_other(idea):
     """Fails when the idea takes the decided fact with it out of a pack. A decided fact

@@ -36,6 +36,20 @@ def _hit(*, version: int = 42, user: str = "u") -> _MemorySearchHit:
     return hit
 
 
+def _copy_hit() -> _MemorySearchHit:
+    """A decision's promoted copy, which holds no tags."""
+    hit = _hit()
+    hit.memory_type = "decision"
+    hit._row_identity, hit._row_tags = ("_shared", "-", "-"), ()
+    return hit
+
+
+def _pack_input() -> MemorySearchInput:
+    pack = _INPUT.model_copy()
+    pack._serve_line = ServeLine()
+    return pack
+
+
 def _head(**fields: Any) -> dict[str, Any]:
     return {
         "version": 42,
@@ -699,33 +713,56 @@ async def test_a_passage_of_a_long_memory_takes_the_stage_of_its_row(
     ],
     ids=["proposed", "pinned", "rewritten-since", "gone"],
 )
+@pytest.mark.parametrize("agent", ["a", "ci/bot"])
 async def test_a_promoted_copy_takes_the_stage_of_its_source_for_a_pack_alone(
-    monkeypatch: pytest.MonkeyPatch, source: dict[str, Any] | None, stage: str
+    monkeypatch: pytest.MonkeyPatch, source: dict[str, Any] | None, stage: str, agent: str
 ) -> None:
     """Fails when a pack is served the promoted copy of a decision nobody made, or loses one
-    whose source a person pinned or that the copy no longer repeats."""
+    whose source a person pinned or that the copy no longer repeats. The copy names its
+    source in one string, which a `/` in the agent leaves ambiguous."""
+    promoted = (*_KEY[:2], agent, *_KEY[3:])
     asked: list[list[tuple[str, ...]]] = []
 
     async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
-        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": ["/".join(_KEY)]}
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": ["/".join(promoted)]}
         return dict.fromkeys(keys, head)
 
     async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
         asked.append(keys)
         row = {"memory_type": "decision", "verified_by": "", "pinned": 0}
-        return {} if source is None else {_KEY: _head(**{**row, **source})}
+        return {} if source is None else {promoted: _head(**{**row, **source})}
 
     monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
-    pack = _INPUT.model_copy()
-    pack._serve_line = ServeLine()
-    for request, served in ((_INPUT, "decided"), (pack, stage)):
-        hit = _hit()
-        hit.memory_type = "decision"
-        hit._row_identity, hit._row_tags = ("_shared", "-", "-"), ()
+    for request, served in ((_INPUT, "decided"), (_pack_input(), stage)):
+        hit = _copy_hit()
         await guidance.attach_search_guidance(request, [hit])
         assert hit.stage == served
-    assert [keys for keys in asked if keys] == [[_KEY]]  # a search reads no source
+    [read] = [keys for keys in asked if keys]  # a search reads no source
+    assert promoted in read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unread", ["shared_guidance_heads", "guidance_heads"])
+async def test_a_pack_leaves_out_a_promoted_copy_it_could_not_judge(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a pack prints a copy as decided because the read of its row, or of the
+    memory it was promoted from, failed."""
+
+    async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": ["/".join(_KEY)]}
+        return dict.fromkeys(keys, head)
+
+    async def failed(*_: Any) -> dict[Any, Any]:
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    monkeypatch.setattr(guidance, unread, failed)
+    for request, served in ((_INPUT, "decided"), (_pack_input(), "undecided")):
+        hit = _copy_hit()
+        await guidance.attach_search_guidance(request, [hit])
+        assert hit.stage == served
 
 
 @pytest.mark.asyncio
