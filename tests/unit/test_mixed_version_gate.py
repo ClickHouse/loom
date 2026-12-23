@@ -3359,7 +3359,7 @@ class _GroupConsentWorld:
         pytest.param((), {"delegation_group": "gate-team"}, False, 0, id="across"),
         pytest.param((), {"delegation_group": "gate-team"}, True, 1, id="set-beside-n-1"),
         pytest.param((), {"sub": "bea@example.com"}, False, 1, id="no-group-claim"),
-        pytest.param(("350_group_consents.sql",), {}, False, 0, id="base-carries-it"),
+        pytest.param(("351_group_consents.sql",), {}, False, 0, id="base-carries-it"),
     ],
 )
 def test_a_group_consent_and_its_exchange_wait_for_the_fleet(
