@@ -1065,18 +1065,19 @@ class KnowledgeSourceUnshare(BaseModel):
     # unshared from the integration may be served past the bound.
     pass_age_s: int | None = None
     # The pages the source stores, and the smallest bound it holds for them, in seconds, as
-    # its last turn counted them: twice the sync interval plus a sync pass at the least,
-    # more when an id pass over the pages needs it of the rate budget. Above `bound_s`, the
-    # passes run as often as the turns and the budget let them, and the source falls behind
-    # its bound.
+    # its last turn counted them: twice the sync interval plus four times the longest sync
+    # pass at the least, more when an id pass over the pages needs it of the rate budget.
+    # Above `bound_s`, the passes run as often as the turns and the budget let them, and
+    # the source falls behind its bound.
     pages: int = 0
     smallest_bound_s: int = 0
     # Stored pages the search missed past the lookups of the pass that listed last, left to
-    # a later pass. While any wait, the bound counts from before the pass that first left
-    # them, so the source may be past it however recent the last pass.
+    # a later pass. The passes look them up in rounds, and while any wait the bound counts
+    # from the start of the last round that looked up each of them, so the source may be
+    # past it however recent the last pass.
     deferred: int = 0
-    # Pages retired more than the bound after the pass before ended, or after pages a pass
-    # left began to wait, every pass counted.
+    # Pages retired more than the bound after the pass before ended, or while pages wait,
+    # after the start of the last round of lookups, every pass counted.
     missed: int = 0
 
 
@@ -2068,7 +2069,7 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "turns, listing the integration's page ids through the search and looking up each "
         "stored page the search no longer returns. A bound below the smallest the source "
         "holds is refused (VALIDATION_FAILED, reason cadence_unmeetable, naming it in "
-        "smallest_s): twice knowledge_source_sync_interval_seconds plus "
+        "smallest_s): twice knowledge_source_sync_interval_seconds plus four times "
         "knowledge_source_sync_max_pass_seconds, or more when the source's rate budget needs "
         "it for the pages it stores. "
         f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "

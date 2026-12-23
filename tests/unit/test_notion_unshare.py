@@ -46,6 +46,13 @@ from tests.unit.test_notion_workspace_items import store_answers as store_answer
 ROOT = oid(1)
 BOUND = 3600
 TURN = timedelta(minutes=15)
+# The refusal of a bound below what the sync turns hold, at the default settings.
+TURNS_REFUSAL = (
+    "unshare_bound_s: an id pass is due every half bound and runs in a sync turn, and a "
+    "source's next turn can end 2,100 s after the last one starts "
+    "(knowledge_source_sync_interval_seconds plus twice "
+    "knowledge_source_sync_max_pass_seconds); set at least 4,200 s"
+)
 
 
 @pytest.fixture
@@ -80,6 +87,17 @@ def _turns(w: Workspace, n: int) -> None:
         _run()
 
 
+def _add_pages(w: Workspace, numbers: range) -> None:
+    """Pages under the root, written by a full turn and the traversal's turns after it."""
+    for n in numbers:
+        w.add_page(oid(n), under_page(ROOT))
+    asyncio.run(source_sync.run_sync(full=True))
+    for _ in range(20):
+        if w.detail()["traversal"]["phase"] == "done":
+            break
+        _run()
+
+
 def _lookups(w: Workspace) -> list[str]:
     return [p.removeprefix("/pages/") for p in w.paths("GET") if p.startswith("/pages/")]
 
@@ -106,6 +124,28 @@ def test_an_unshared_page_leaves_within_the_bound_decided_by_its_lookup(world: W
 def test_a_page_the_search_leaves_out_but_the_store_answers_is_kept(world: Workspace) -> None:
     hidden = oid(2)
     world.unlisted.add(hidden)
+    world.ledger.clear()
+    _turns(world, 2)
+    assert _lookups(world) == [hidden]
+    assert hidden in world.written() and world.removals == []
+    assert _pass(world)["step"] == "done" and "missing" not in _pass(world)
+
+
+def test_a_page_in_the_trash_or_archived_is_retired_by_its_lookup(world: Workspace) -> None:
+    trashed, archived = oid(3), oid(4)
+    world.pages[trashed]["in_trash"] = True
+    world.pages[archived]["archived"] = True
+    world.unlisted.update({trashed, archived})
+    old = {world.uri(trashed), world.uri(archived)}
+    _turns(world, 4)  # two passes, one lookup each: the cap of four pages
+    assert world.written() == {ROOT, oid(2)}
+    assert {(uri, d.mechanism) for uri, d in world.removals} == {(u, "lookup") for u in old}
+
+
+def test_a_refused_lookup_keeps_the_page_and_decides_it(world: Workspace) -> None:
+    hidden = oid(2)
+    world.unlisted.add(hidden)
+    world.answers[f"/pages/{hidden}"] = httpx.Response(403)
     world.ledger.clear()
     _turns(world, 2)
     assert _lookups(world) == [hidden]
@@ -183,23 +223,59 @@ def test_pages_past_the_lookup_cap_wait_their_turn_and_count_once_late(
         oid(3): t0 + timedelta(minutes=60),
         oid(4): t0 + timedelta(minutes=90),
     }
-    # Waiting past the bound, counted from the pass before the one that first left them:
-    # overdue until the pass that leaves none, and its retirement counted late.
+    # Waiting past the bound, counted from the pass before the first that left them while
+    # no round of lookups has ended: overdue until the pass that leaves none, and its
+    # retirement counted late.
     assert overdue_at == [t0 + timedelta(minutes=75)]
     assert missed == [1] and _pass(world)["missed"] == 1
     assert (_pass(world)["deferred"], _pass(world)["deferred_since"]) == (0, "")
 
 
+def _overdue_each_turn(w: Workspace, turns: int) -> list[int]:
+    found = []
+    for _ in range(turns):
+        _turns(w, 1)
+        found.append(kind.unshare_overdue_s(UnsharePass.of(_pass(w)), BOUND, w.now))
+    return found
+
+
+def test_pages_the_search_keeps_leaving_out_past_the_cap_hold_the_bound_round_after_round(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missed: list[int] = []
+    monkeypatch.setattr(metrics, "record_unshare_bound_missed", missed.append)
+    # Two stored pages the search leaves out, though the store answers them: a pass looks
+    # up one of the four stored pages, so one waits after every pass.
+    world.unlisted.update({oid(2), oid(3)})
+    # Each pass ends a round of two that started a pass before it: the bound counts from
+    # the end of that pass, never from the first that left one.
+    assert _overdue_each_turn(world, 16) == [0] * 16
+    assert _pass(world)["deferred"] == 1
+    assert _pass(world)["deferred_since"] == (world.now - timedelta(minutes=30)).isoformat()
+    # A page unshared now leaves within the bound and is not counted late.
+    t0 = world.now
+    world.unshared.add(oid(3))
+    while oid(3) in world.written():
+        _turns(world, 1)
+    assert world.now - t0 <= timedelta(seconds=BOUND)
+    assert missed == [] and _pass(world)["missed"] == 0
+
+
+def test_a_source_whose_rounds_outlast_the_bound_is_overdue_until_the_next_round_ends(
+    world: Workspace,
+) -> None:
+    # Three of the four stored pages left out of the search: a round of lookups takes three
+    # passes, longer than the bound, so the source falls past it between the passes that
+    # end a round and is back inside at each of them.
+    world.unlisted.update({oid(2), oid(3), oid(4)})
+    minutes = [s // 60 for s in _overdue_each_turn(world, 16)]
+    assert minutes == [0, 0, 0, 0, 15, 0, 15, 30, 45, 0, 15, 30, 45, 0, 15, 30]
+
+
 def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     world: Workspace,
 ) -> None:
-    for n in range(10, 160):
-        world.add_page(oid(n), under_page(ROOT))
-    asyncio.run(source_sync.run_sync(full=True))
-    for _ in range(20):
-        if world.detail()["traversal"]["phase"] == "done":
-            break
-        _run()
+    _add_pages(world, range(10, 160))
     assert len(world.written()) == 154
     asked: list[str] = []
     limited: list[str] = []
@@ -231,6 +307,24 @@ def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     assert asked == ["", "100"]
     assert _pass(world)["step"] == "done" and len(world.written()) == 154
     assert world.detail()["unshare_seen"] == {}
+
+
+def test_a_rate_limit_on_a_lookup_ends_the_turn_and_keeps_the_rest_to_look_up(
+    world: Workspace,
+) -> None:
+    _add_pages(world, range(10, 36))
+    assert len(world.written()) == 30 and kind.lookup_cap(30) == 2
+    first, second = oid(10), oid(11)
+    world.unshared.update({first, second})
+    world.answers[f"/pages/{second}"] = httpx.Response(429)
+    _turns(world, 2)
+    assert world.detail()["status"] == "rate_limited"
+    assert first not in world.written() and second in world.written()
+    assert (_pass(world)["step"], _pass(world)["missing"]) == ("lookup", [second])
+    del world.answers[f"/pages/{second}"]
+    _turns(world, 1)
+    assert second not in world.written() and _pass(world)["step"] == "done"
+    assert [d.mechanism for _, d in world.removals] == ["lookup", "lookup"]
 
 
 def test_an_overdue_pass_and_a_late_retirement_each_log_the_source_never_a_page(
@@ -295,14 +389,15 @@ def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retire
 def test_the_smallest_bound_two_passes_fit_in_a_quarter_of_the_rate_and_the_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert kind.unshare_min_bound(50_000, 3.0) == 2700
+    assert kind.unshare_min_bound(100_000, 3.0) == 5340
     assert kind.unshare_min_bound(200_000, 3.0) == 10_680
-    assert kind.unshare_min_bound(50_000, notion.DOCUMENTED.rps) == 2820
-    # A pass runs only in a sync turn: twice the 900 s interval plus a 600 s sync pass.
-    assert kind.unshare_turn_floor_s() == 2400
-    assert kind.unshare_min_bound(0, 3.0) == kind.unshare_min_bound(10_000, 3.0) == 2400
+    assert kind.unshare_min_bound(100_000, notion.DOCUMENTED.rps) == 5640
+    # A pass due runs in the source's next sync turn, which can end the 900 s interval and
+    # two 600 s sync passes after the turn before it started: the bound holds twice that.
+    assert kind.unshare_turn_gap_s() == 2100
+    assert kind.unshare_min_bound() == kind.unshare_min_bound(50_000, 3.0) == 4200
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 3600)
-    assert kind.unshare_min_bound(50_000, 3.0) == 7800
+    assert kind.unshare_min_bound(100_000, 3.0) == 9600
     assert kind.lookup_cap(0) == 0 and kind.lookup_cap(1) == 1 and kind.lookup_cap(1000) == 40
 
 
@@ -354,28 +449,28 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     fake.rows[key] = dataclasses.replace(
         fake.rows[key], rate_budget={"declared_rps": 3.0, "burst": 1}
     )
-    fake.documents["wiki"] = 50_000
-    detail = _refusal(_update(kind_options={"unshare_bound_s": 1800}))
+    fake.documents["wiki"] = 100_000
+    detail = _refusal(_update(kind_options={"unshare_bound_s": 4800}))
     assert (detail["code"], detail["reason"], detail["smallest_s"]) == (
         "VALIDATION_FAILED",
         "cadence_unmeetable",
-        2700,
+        5340,
     )
     assert detail["message"] == (
-        "unshare_bound_s: an id pass runs in this source's sync turns, 900 s apart at the "
-        "least, and lists its 50,000 pages within a quarter of its rate budget; set at least "
-        "2,700 s"
+        "unshare_bound_s: two id passes a bound list this source's 100,000 pages within a "
+        "quarter of its rate budget; set at least 5,340 s"
     )
     assert "unshare_bound_s" not in _stored(fake).kind_options
-    asyncio.run(_update(kind_options={"unshare_bound_s": 2700}))
-    assert _stored(fake).kind_options["unshare_bound_s"] == 2700
-    # A small source holds no bound below what its sync turns hold.
+    asyncio.run(_update(kind_options={"unshare_bound_s": 5340}))
+    assert _stored(fake).kind_options["unshare_bound_s"] == 5340
+    # A small source holds no bound below what its sync turns hold, and is told so.
     fake.documents["wiki"] = 40
-    assert _refusal(_update(kind_options={"unshare_bound_s": 2340}))["smallest_s"] == 2400
+    small = _refusal(_update(kind_options={"unshare_bound_s": 4140}))
+    assert (small["smallest_s"], small["message"]) == (4200, TURNS_REFUSAL)
     # Before every process runs the build that holds the bound, the option is not set.
     fleet["at"] = NOTION_UNSHARE_MIGRATION - 1
     assert _rollout(_update(kind_options={"unshare_bound_s": 7200})) == ROLLOUT
-    assert _stored(fake).kind_options["unshare_bound_s"] == 2700
+    assert _stored(fake).kind_options["unshare_bound_s"] == 5340
 
 
 def test_an_add_below_what_the_sync_turns_hold_is_refused(
@@ -383,10 +478,19 @@ def test_an_add_below_what_the_sync_turns_hold_is_refused(
 ) -> None:
     page = [{"type": "page", "id": PAGE}]
     detail = _refusal(_added(page, kind_options={"unshare_bound_s": 900}))
-    assert (detail["reason"], detail["smallest_s"]) == ("cadence_unmeetable", 2400)
+    assert (detail["reason"], detail["smallest_s"], detail["message"]) == (
+        "cadence_unmeetable",
+        4200,
+        TURNS_REFUSAL,
+    )
     assert not fake.rows
-    asyncio.run(_added(page, kind_options={"unshare_bound_s": 2400}))
-    assert _stored(fake).kind_options["unshare_bound_s"] == 2400
+    # Before every process runs the build that holds the bound, no source is added with it.
+    fleet["at"] = NOTION_UNSHARE_MIGRATION - 1
+    assert _rollout(_added(page, kind_options={"unshare_bound_s": 4200})) == ROLLOUT
+    assert not fake.rows
+    fleet["at"] = NOTION_UNSHARE_MIGRATION
+    asyncio.run(_added(page, kind_options={"unshare_bound_s": 4200}))
+    assert _stored(fake).kind_options["unshare_bound_s"] == 4200
 
 
 def test_an_entry_shows_the_pass_against_the_bound(world: Workspace) -> None:
@@ -402,7 +506,7 @@ def test_an_entry_shows_the_pass_against_the_bound(world: Workspace) -> None:
         720,
         4,
     )
-    assert shown.unshare.smallest_bound_s == kind.unshare_turn_floor_s()
+    assert shown.unshare.smallest_bound_s == kind.unshare_min_bound()
     other = dataclasses.replace(src, kind="gdrive", items=[])
     assert app._shown_sync(other, state, detail, later, details=True, excluded=()).unshare is None
     # A source this build does not serve shows no count of its copies.

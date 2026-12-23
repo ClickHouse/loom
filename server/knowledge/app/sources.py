@@ -2402,10 +2402,8 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
     if notion_kind.UNSHARE_BOUND.key in options:
-        # A new source stores no page yet.
-        _require_unshare_held(
-            options[notion_kind.UNSHARE_BOUND.key], 0, notion_client.DOCUMENTED.rps
-        )
+        # A new source stores no page yet: its sync turns' floor alone.
+        _require_unshare_held(options[notion_kind.UNSHARE_BOUND.key])
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
@@ -3356,17 +3354,27 @@ async def _require_options_taken(
         )
 
 
-def _require_unshare_held(bound_s: int, pages: int, rps: float) -> None:
+def _require_unshare_held(bound_s: int, pages: int = 0, rps: float = 0.0) -> None:
     """Refuse a page store source's unshare bound below the smallest it holds over `pages`
-    stored pages at `rps` requests a second (`kinds.notion.unshare_min_bound`): an id pass
-    runs every half bound, only in a sync turn, within a quarter of the rate."""
-    if bound_s < (smallest := notion_kind.unshare_min_bound(pages, rps)):
-        raise source_draw.cadence_refusal(
-            smallest,
-            "unshare_bound_s: an id pass runs in this source's sync turns, "
-            f"{settings.knowledge_source_sync_interval_seconds:,} s apart at the least, and "
-            f"lists its {pages:,} pages within a quarter of its rate budget",
+    stored pages at `rps` requests a second (`kinds.notion.unshare_min_bound`), saying
+    which binds: its sync turns, which an id pass due every half bound waits for, or its
+    rate budget, a quarter of which two passes a bound fit in."""
+    smallest = notion_kind.unshare_min_bound(pages, rps)
+    if bound_s >= smallest:
+        return
+    if smallest > notion_kind.unshare_min_bound():
+        why = (
+            f"two id passes a bound list this source's {pages:,} pages within a quarter of "
+            "its rate budget"
         )
+    else:
+        why = (
+            "an id pass is due every half bound and runs in a sync turn, and a source's next "
+            f"turn can end {notion_kind.unshare_turn_gap_s():,} s after the last one starts "
+            "(knowledge_source_sync_interval_seconds plus twice "
+            "knowledge_source_sync_max_pass_seconds)"
+        )
+    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}")
 
 
 async def _update(

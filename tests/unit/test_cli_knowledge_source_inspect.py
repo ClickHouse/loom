@@ -593,11 +593,11 @@ def test_an_unshare_bound_prints_in_hours_and_minutes(
         unshare = KnowledgeSourceUnshare(**({"bound_s": 7200, "pages": 50_000} | fields))
         return _shown(monkeypatch, capsys, _plain(sync=KnowledgeSourceSync(unshare=unshare)))[-1]
 
-    assert line(pass_age_s=720, smallest_bound_s=2700) == (
-        "  unshare: bound 2 h · last id pass 12 min ago · smallest it holds: 45 min"
+    assert line(pass_age_s=720, smallest_bound_s=4200) == (
+        "  unshare: bound 2 h · last id pass 12 min ago · smallest it holds: 1 h 10 min"
     )
-    assert line(smallest_bound_s=2400) == (
-        "  unshare: bound 2 h · no id pass yet · smallest it holds: 40 min"
+    assert line(smallest_bound_s=2700) == (
+        "  unshare: bound 2 h · no id pass yet · smallest it holds: 45 min"
     )
     assert line(bound_s=9000, pass_age_s=30, deferred=2, missed=3) == (
         "  unshare: bound 2 h 30 min · last id pass 30 s ago · 2 left to a later pass"

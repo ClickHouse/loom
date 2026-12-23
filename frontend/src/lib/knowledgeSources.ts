@@ -1005,7 +1005,7 @@ export const UNSHARE_BOUND_MIN_S = 900;
 export const UNSHARE_BOUND_MAX_S = 604_800;
 export const UNSHARE_BOUND_LABEL = "Unshare bound";
 export const UNSHARE_BOUND_HELP =
-  "Up to 7 days, and at least twice the server's sync interval plus a sync pass (40 min by default). A page unshared from the integration stops being served within this time; a shorter bound spends more of the source's rate budget.";
+  "Up to 7 days, and at least twice the server's sync interval plus four times its longest sync pass (1 h 10 min by default). A page unshared from the integration stops being served within this time; a shorter bound spends more of the source's rate budget.";
 export const UNSHARE_BOUND_PROBLEM = "Unshare bound: 15 min to 7 days, in whole hours and minutes.";
 
 /** `seconds` in hours and minutes: `2 h 30 min`, `2 h`, `45 min`; seconds under one. */

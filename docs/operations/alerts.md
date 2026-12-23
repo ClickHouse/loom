@@ -590,16 +590,24 @@ Causes and remedies:
 1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
    line: the bound, the last id pass's age, the smallest bound the source holds for the
    pages it stores, and the pages left to a later pass.
-2. A source that grew past what its budget meets for the bound, or a sync interval raised
-   past it: set the bound to at least that smallest one, or raise the source's rate
-   budget. `loom knowledge source update --kind-option unshare_bound_s=<seconds>` sets it.
-3. Pages left to a later pass: more of the source's pages were unshared at once than one
-   pass looks up (4% of its pages). Each pass looks up the next of them, and the source
-   is back inside its bound once a pass leaves none.
+2. A source that grew past what its budget meets for the bound, or a sync interval or
+   sync pass raised past it: set the bound to at least that smallest one, or raise the
+   source's rate budget. `loom knowledge source update --kind-option unshare_bound_s=<seconds>` sets it.
+3. Pages left to a later pass: the search missed more of the source's pages than one pass
+   looks up (4% of its pages), unshared at once or left out of the search. The passes look
+   them up in rounds, each starting after the page the last one reached, and the bound
+   counts from the start of the last round to end: the more pages wait, the longer a
+   round and the further the source falls behind. It is back inside its bound once a pass
+   leaves none or the rounds are short again; pages the search keeps leaving out show as
+   `kept` on the workers' INFO line of the pass's lookups.
 4. Turns of the source that end `rate_limited` or `credential_invalid` stop the pass
-   until the next turn: the source's `status` and `error` in `inspect` say which. A
-   turn the pass's budget cut resumes the pass at the next one; one that keeps being cut
-   needs a longer pass (`knowledge_source_sync_max_pass_seconds`).
+   until the next turn: the source's `status` and `error` in `inspect` say which. A turn
+   cut short resumes the pass at the next one, and its `cut_reason` in `inspect` says what
+   cut it. `documents`: the turn's writes spent its document budget, which the pass's
+   lookups share, so a source that keeps writing leaves them waiting; raise
+   `knowledge_source_sync_documents_per_turn`. `time`: the pass ran out of time; raise
+   `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the
+   sync turns hold.
 
 ## LoomRecordingDiscoveryStalled
 

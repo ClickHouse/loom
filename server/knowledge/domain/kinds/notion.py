@@ -355,22 +355,26 @@ def unshare_requests(pages: int) -> int:
     return ceil(pages / PAGE_IDS_PER_REQUEST) + ceil(pages * LOOKUP_ALLOWANCE)
 
 
-def unshare_turn_floor_s() -> int:
-    """The smallest unshare bound the sync turns hold: a pass runs only in a turn, and a
-    turn starts `knowledge_source_sync_interval_seconds` after the last sync pass ended,
-    which runs `knowledge_source_sync_max_pass_seconds` at most. Twice the interval plus
-    a pass."""
+def unshare_turn_gap_s() -> int:
+    """The longest from the start of a source's sync turn to the end of its next one: the
+    turn may start its sync pass, which runs `knowledge_source_sync_max_pass_seconds` at
+    most, the next sync pass starts `knowledge_source_sync_interval_seconds` after that one
+    ended, and the next turn may end it."""
     interval = settings.knowledge_source_sync_interval_seconds
-    return 2 * interval + settings.knowledge_source_sync_max_pass_seconds
+    return interval + 2 * settings.knowledge_source_sync_max_pass_seconds
 
 
-def unshare_min_bound(pages: int, rate_rps: float) -> int:
+def unshare_min_bound(pages: int = 0, rate_rps: float = 0.0) -> int:
     """The smallest unshare bound a source holds over `pages` stored pages at `rate_rps`
-    requests a second: a pass runs every half bound and spends UNSHARE_SHARE of the rate at
-    most, so unshare_requests(pages) * 2 / bound <= rate_rps * UNSHARE_SHARE, and the sync
-    turns it runs in hold no bound below `unshare_turn_floor_s`. Rounded up to a minute,
-    and UNSHARE_BOUND_MIN_S at least."""
-    seconds = max(unshare_requests(pages) * 2 / (rate_rps * UNSHARE_SHARE), unshare_turn_floor_s())
+    requests a second. A pass is due half a bound after the last one ended and runs in the
+    source's first turn from then, which may end `unshare_turn_gap_s` after the start of
+    the turn before it: the turns hold no bound below twice the gap. A pass spends
+    UNSHARE_SHARE of the rate at most, so unshare_requests(pages) * 2 / bound <= rate_rps *
+    UNSHARE_SHARE; without pages, the turns' floor alone. Rounded up to a minute, and
+    UNSHARE_BOUND_MIN_S at least."""
+    seconds = 2.0 * unshare_turn_gap_s()
+    if pages and rate_rps:
+        seconds = max(seconds, unshare_requests(pages) * 2 / (rate_rps * UNSHARE_SHARE))
     return max(UNSHARE_BOUND_MIN_S, ceil(seconds / 60) * 60)
 
 
@@ -403,8 +407,16 @@ class UnsharePass:
     # Stored pages the search missed past the lookups of the pass that listed last, left to
     # a later pass.
     deferred: int = 0
-    # While pages a pass left to a later one wait, what the bound is counted from: the end
-    # of the pass before the one that first left them; '' with none waiting.
+    # While pages wait, the passes look them up in rounds: a round starts after the page
+    # `round_from` and ends in the pass whose lookups reach it again, which starts the next
+    # round (`starts_round`, set when its listing ends). Each page was then looked up or
+    # listed since `round_since`, the end of the round's first pass. '' with none waiting.
+    round_from: str = ""
+    round_since: str = ""
+    starts_round: bool = False
+    # While pages wait, what the bound is counted from: the `round_since` of the last round
+    # to end, or before one has, the end of the pass before the first that left pages; ''
+    # with none waiting.
     deferred_since: str = ""
     # Pages retired more than the bound after the pass before had ended, or after
     # `deferred_since`, all passes counted.
@@ -526,5 +538,5 @@ __all__ = [
     "unshare_overdue_s",
     "unshare_requests",
     "unshare_shown",
-    "unshare_turn_floor_s",
+    "unshare_turn_gap_s",
 ]

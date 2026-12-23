@@ -14,11 +14,14 @@ until every one is decided. The search cursor, the stored pages listed so far
 rate limit, a refused token or the pass's budget stops the pass and the next turn resumes
 it.
 
-Every turn measures the source against its bound, whether or not the pass ran: a source is
-overdue once more than the bound has passed since its last pass ended, or, while pages a
-pass left to a later one wait, since the pass before the one that first left them ended.
-A page retired more than the bound after that time may have been served past it. Each
-logs a WARNING naming the source, never a page, which
+Pages a pass leaves to a later one are looked up in rounds, each pass starting after the
+page the last one reached: a round ends in the pass whose lookups reach the page it
+started after, and that pass starts the next. Every turn measures the source against its
+bound, whether or not the pass ran: a source is overdue once more than the bound has passed
+since its last pass ended, or, while pages wait, since the end of the first pass of the
+last round to end (before one has, of the pass before the first that left pages). A page
+retired more than the bound after that time may have been served past it. Each logs a
+WARNING naming the source, never a page, which
 `loom.knowledge.unshare_pass_overdue_seconds` and `loom.knowledge.unshare_bound_missed`
 cannot name.
 """
@@ -84,11 +87,7 @@ async def id_pass(
     if _fit(result) and kind.unshare_due(p, bound, now):
         t = _Go(src, token, run, result, p, bound, seen=_seen(detail.get(UNSHARE_SEEN)))
         if await _go_on(t, stored, now):
-            # Pages left to a later pass keep the bound counted from before the pass that
-            # first left them: they may have been unshared since then.
-            since = p.since()
-            p.deferred_since = _iso(since) if p.deferred and since is not None else ""
-            p.step, p.done_at, p.cursor, p.missing = "done", _iso(_now()), "", []
+            _done(p)
         result.kind_state[UNSHARE_SEEN] = dict.fromkeys(sorted(t.seen), 1)
     _record(src, p, bound, result)
 
@@ -121,6 +120,21 @@ async def _go_on(t: _Go, stored: set[str], now: datetime) -> bool:
             return False
         _to_look_up(t, stored)
     return await _look_up(t)
+
+
+def _done(p: UnsharePass) -> None:
+    """The pass is done: with pages left to a later pass, the one that starts a round counts
+    the bound from the round it ends (`UnsharePass.round_since`), or when it starts the
+    first, from the pass before; one that leaves none counts it from its own end."""
+    done = _iso(_now())
+    if not p.deferred:
+        p.deferred_since = p.round_from = p.round_since = ""
+    elif p.starts_round:
+        before = p.since()
+        p.deferred_since = p.round_since or (_iso(before) if before else "")
+        p.round_since = done
+    p.starts_round = False
+    p.step, p.done_at, p.cursor, p.missing = "done", done, "", []
 
 
 def _fit(result: sync.TurnResult) -> bool:
@@ -190,16 +204,25 @@ async def _list(t: _Go, stored: set[str]) -> bool:
 def _to_look_up(t: _Go, stored: set[str]) -> None:
     """The listing is done: the stored pages it did not list become the pass's lookups,
     those after the page the last pass reached first, `lookup_cap` of them at most; the
-    rest are left to a later pass."""
+    rest are left to a later pass. A pass that leaves some starts a round of lookups when
+    none is under way, or when its lookups reach the page the one under way started after."""
     p = t.p
     absent = sorted(stored - t.seen)
     after = [i for i in absent if i > p.looked_up_to]
     ordered = after + absent[: len(absent) - len(after)]
     cap = kind.lookup_cap(len(stored))
     p.missing, p.deferred = ordered[:cap], max(0, len(ordered) - cap)
+    if p.deferred and (not p.round_since or _reaches(p.round_from, p.looked_up_to, ordered[cap])):
+        p.round_from, p.starts_round = p.looked_up_to, True
     # The pass is not done until each of them is decided, so the next one starts after.
     p.looked_up_to = p.missing[-1] if p.missing else p.looked_up_to
     p.step, p.cursor, t.seen = "lookup", "", set()
+
+
+def _reaches(mark: str, after: str, left: str) -> bool:
+    """Whether a pass that looked up each waiting page after `after` and before `left`, the
+    first it left, in id order and on from the last id to the first, went past `mark`."""
+    return after < mark < left if after < left else mark > after or mark < left
 
 
 async def _look_up(t: _Go) -> bool:
@@ -274,9 +297,9 @@ async def _gone(t: _Go, file_id: str) -> bool | None:
 
 def _count_missed(t: _Go, retired: int) -> None:
     """The pages this turn retired more than the bound after what it is counted from
-    (`UnsharePass.since`: the last pass's end, or before pages a pass left to a later one),
-    which may have been served past it: counted, and logged naming the source. A source's
-    first pass counts none."""
+    (`UnsharePass.since`: the last pass's end, or while pages wait, the start of the last
+    round of lookups to end), which may have been served past it: counted, and logged
+    naming the source. A source's first pass counts none."""
     since = t.p.since() if t.p.done_at else None
     if not retired or since is None:
         return

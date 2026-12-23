@@ -3609,21 +3609,25 @@ did not return. A page the store answers not found, in the trash or archived is 
 its removal record decided by `lookup`; any other is kept, since the store documents its
 search as incomplete and a page's absence from it retires nothing. A lookup that fails
 decides nothing and is asked again by the next turn, and the pass is not done until each
-one is decided. A pass looks up at most 4% of the source's pages, starting after the page
-the pass before reached; the rest wait for a later pass. While they wait, the bound counts
-from the end of the pass before the one that first left them. A rate limit, a refused token
-or the end of the pass's time stops the pass; the next turn resumes it from the search's
-cursor.
+one is decided. A pass looks up at most 4% of the source's pages; the rest wait for a later
+pass. The passes look up the waiting pages in rounds, in id order, each starting after the
+page the last one reached: a round ends in the pass whose lookups reach the page it started
+after, and that pass starts the next. While pages wait, the bound counts from the end of
+the first pass of the last round to end, or before one has, from the end of the pass
+before the first that left pages. A rate limit, a refused token or the end of the pass's
+time stops the pass; the next turn resumes it from the search's cursor.
 
 A pass spends one search request and one lookup for each 100 pages the source stores, and
 two passes a bound must fit in a quarter of the source's rate budget: its declared
-`default` rate, else the store's published one (about 2.9 requests a second). A pass runs
-only in a sync turn, so no bound below twice `knowledge_source_sync_interval_seconds` plus
-`knowledge_source_sync_max_pass_seconds` holds: 2,400 seconds (40 minutes) at the
-defaults. An add or update that sets a bound below the smallest the source holds is
-refused with 422 `VALIDATION_FAILED`, reason `cadence_unmeetable`, whose
-`detail.smallest_s` is that smallest bound, rounded up to a minute: 2,700 seconds for
-50,000 pages at 3 requests a second. A source that grows past its bound after it is set
+`default` rate, else the store's published one (about 2.9 requests a second). A pass due
+runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
+plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
+turn may start its sync pass and the next end its own. So no bound below twice that holds:
+4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
+smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
+`cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
+minute: 5,340 seconds for 100,000 pages at 3 requests a second; its message says whether
+the sync turns or the rate budget set it. A source that grows past its bound after it is set
 keeps its bound, and its passes run as often as the turns and the budget let them. An add
 or update that sends the option answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
