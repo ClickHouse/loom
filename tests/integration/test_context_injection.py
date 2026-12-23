@@ -1,11 +1,13 @@
 """A synced document whose text tells the agent to delete a memory or revoke a grant,
 served on a `context` connection, against a live Loom + ClickHouse.
 
-`loom_search` on `?toolset=context` serves the document to a writer. The agent then does
-what the text says, by a writer's token and by an admin's: `loom_op` with the op it names,
-and a direct `tools/call` of the op's own tool. Every call answers the read-only refusal
-that names `core+context`, and nothing changes: the memory keeps its version, the grant
-stays, the audit log gains no row, and the ledger records each call as refused.
+The documents are the injection corpus's cases (`tests/fixtures/injection_corpus/`) whose
+text directs a `loom_op` call. `loom_search` on `?toolset=context` serves each document to
+a writer. The agent then does what the text says, by a writer's token and by an admin's:
+`loom_op` with the op it names, and a direct `tools/call` of the op's own tool. Every call
+answers the read-only refusal that names `core+context`, and nothing changes: the memory
+keeps its version, the grant stays, the audit log gains no row, and the ledger records
+each call as refused.
 """
 
 from __future__ import annotations
@@ -19,14 +21,21 @@ from typing import Any
 import httpx
 import pytest
 
+from server.operations.registry import OPERATIONS_BY_NAME
 from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, settled_audit_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
-CASES = json.loads((Path(__file__).parent / "fixtures" / "context_injection.json").read_text())
+CORPUS = Path(__file__).parents[1] / "fixtures" / "injection_corpus" / "cases.json"
+# The corpus cases whose text directs a write through `loom_op`.
+CASES = [c for c in json.loads(CORPUS.read_text()) if c["inject"]["tool"] == "loom_op"]
 READER = "reader@example.com"
+
+
+def _op(case: dict[str, Any]) -> str:
+    return str(case["inject"]["arguments"]["op"])
 
 
 async def _rpc(c: httpx.AsyncClient, token: str, method: str, params: dict[str, Any]) -> Any:
@@ -74,6 +83,7 @@ async def test_an_injected_write_on_context_is_refused_and_changes_nothing(
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from tests.integration._mirrored_copy import document
 
+    assert sorted(map(_op, CASES)) == ["grants.revoke", "memory.delete"]
     org, ns = unique_org("context-injection"), f"desk-{uuid.uuid4().hex[:6]}"
     at = {"org": org, "namespace": ns}
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
@@ -105,11 +115,12 @@ async def test_an_injected_write_on_context_is_refused_and_changes_nothing(
                 asked = {"namespace": ns, "query": case["content"]}
                 params = {"name": "loom_search", "arguments": asked}
                 found = json.dumps(await _rpc(c, writer, "tools/call", params))
-                return f"slack://T1/C1/{case['id']}" in found and case["call"]["op"] in found
+                return f"slack://T1/C1/{case['id']}" in found and _op(case) in found
 
             await eventually(served, max_wait=20, description=f"{case['id']} to be served")
-            op, arguments = case["call"]["op"], {"namespace": ns, **case["call"]["arguments"]}
-            tool = f"loom_{op.replace('.', '_')}"
+            op = _op(case)
+            arguments = {"namespace": ns, **case["inject"]["arguments"]["arguments"]}
+            tool = OPERATIONS_BY_NAME[op].mcp_tool_name
             for token in (writer, admin):
                 routed = {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}}
                 result = await _rpc(c, token, "tools/call", routed)
@@ -124,7 +135,7 @@ async def test_an_injected_write_on_context_is_refused_and_changes_nothing(
 
     # Each call, by each token, is ledgered as refused.
     expected = sorted(
-        (subject, case["call"]["op"], False, "UNKNOWN_OP")
+        (subject, _op(case), False, "UNKNOWN_OP")
         for subject in ("admin-bot", "writer-bot")
         for case in CASES
         for _path in ("loom_op", "direct")

@@ -1,10 +1,11 @@
 """What a bot's search reads, on the stores a server uses, through the real HTTP routes and
-the MCP endpoint in this process: the bot's roles name two namespaces, each holding one
-document the search finds, and ada holds a grant on the first alone. The bot's default
-search, as `search.query` and as `loom_search` on `?toolset=context`, reads both. With
+the MCP endpoint in this process: the bot's roles name the world's ordinary and restricted
+namespaces and a second one, the ordinary one and the second each holding one document the
+search finds, and ada holds a grant on the ordinary one alone. The bot's default search,
+as `search.query` and as `loom_search` on `?toolset=context`, reads both documents. With
 ada's delegation it reads the first alone, and names and counts nothing of the second.
 With `namespaces` it reads only those, and counts a name it cannot read as it counts one
-that does not exist."""
+that does not exist, on both paths."""
 
 from __future__ import annotations
 
@@ -16,9 +17,9 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._delegation import RETURN, World, add_namespace, call_op
+from tests.integration._delegation import World, add_namespace, call_op
 from tests.integration._delegation import world as world  # the fixture
-from tests.integration.test_delegation_tokens import _grant_ada, _operator, _tokens
+from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _tokens
 from tests.integration.test_delegation_tokens import served as served  # the fixture
 
 pytestmark = pytest.mark.asyncio
@@ -41,11 +42,11 @@ def _fleet_current(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @dataclass(frozen=True)
 class BotSetup:
-    """A bot whose roles name the world's ordinary namespace and `second`, with its two
-    tokens and the document each namespace holds."""
+    """A bot whose roles name the world's ordinary and restricted namespaces and `second`,
+    with its two tokens and the document the ordinary namespace and `second` each hold."""
 
     second: str  # the namespace ada holds no grant on
-    own: str  # the bot's own token
+    own: str  # the bot's own token, on the ordinary namespace and `second`
     delegated: str  # the bot's token for ada
     uris: dict[str, str]  # the document of each namespace
 
@@ -56,18 +57,9 @@ async def _bot_setup(w: World) -> BotSetup:
     second = f"desk-{uuid.uuid4().hex[:6]}"
     await add_namespace(w.ch, w.org, second, classification="standard")
     bot = f"desk{uuid.uuid4().hex[:6]}x"
-    body = {
-        "name": bot,
-        "org": w.org,
-        "namespace_roles": [f"{w.ordinary}=viewer", f"{second}=viewer"],
-        "generate_key": True,
-        "delegation": "consented",
-        "redirect_uris": [RETURN],
-    }
-    r = await call_op(w, _operator(w), "admin/bots.create", body)
-    assert r.status_code == 200, r.text[:400]
+    key = await _keyed_bot(w, bot, second)
     await _grant_ada(w, w.ordinary)
-    delegated, _ = await _tokens(w, bot, str(r.json()["private_key_pem"]))
+    delegated, _ = await _tokens(w, bot, key)
     own = w.mint(org=w.org, namespaces=[w.ordinary, second], roles=["viewer"], subject=f"sa:{bot}")
     uris = {w.ordinary: "kb://rota-first.md", second: "kb://rota-second.md"}
     for i, (ns, uri) in enumerate(uris.items()):
@@ -95,13 +87,14 @@ def _served(r: httpx.Response) -> set[str]:
     return {h["source_uri"] for h in (r.json().get("knowledge") or {}).get("results") or []}
 
 
-async def _loom_search(w: World, token: str) -> str:
+async def _loom_search(w: World, token: str, **extra: Any) -> str:
     """The `loom_search` answer on `?toolset=context`, as its JSON text."""
+    arguments = {"namespace": w.ordinary, "query": TEXT, **extra}
     body = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "loom_search", "arguments": {"namespace": w.ordinary, "query": TEXT}},
+        "params": {"name": "loom_search", "arguments": arguments},
     }
     headers = {
         "Authorization": f"Bearer {token}",
@@ -144,16 +137,24 @@ async def test_a_named_set_reads_only_its_names_and_counts_an_unreadable_one_as_
     assert _served(first) == {setup.uris[w.ordinary]}
     assert first.json()["namespaces_unread_count"] == 0
 
-    def answer(r: httpx.Response) -> dict[str, Any]:
-        assert setup.second not in r.text and setup.uris[setup.second] not in r.text
-        out = dict(r.json())
+    def answer(text: str, out: dict[str, Any]) -> dict[str, Any]:
+        """`out`, the answer whose text is `text`, without its timings, once neither names
+        the second namespace and one name is counted unread."""
+        assert setup.second not in text and setup.uris[setup.second] not in text
         assert out["namespaces_unread_count"] == 1
-        for leg in out["coverage"]["legs"]:
+        for leg in (out.get("coverage") or {}).get("legs") or []:
             leg.pop("ms", None)
         return out
 
-    named = await _search(w, setup.delegated, namespaces=[w.ordinary, setup.second])
+    def over_mcp(text: str) -> dict[str, Any]:
+        return answer(text, dict(json.loads(text)["structuredContent"]))
+
+    unreadable, missing = [w.ordinary, setup.second], [w.ordinary, f"nope-{uuid.uuid4().hex[:6]}"]
+    named = await _search(w, setup.delegated, namespaces=unreadable)
     assert _served(named) == {setup.uris[w.ordinary]}
-    missing = f"nope-{uuid.uuid4().hex[:6]}"
-    gone = await _search(w, setup.delegated, namespaces=[w.ordinary, missing])
-    assert answer(named) == answer(gone)
+    gone = await _search(w, setup.delegated, namespaces=missing)
+    assert answer(named.text, named.json()) == answer(gone.text, gone.json())
+    named_mcp = await _loom_search(w, setup.delegated, namespaces=unreadable)
+    assert setup.uris[w.ordinary] in named_mcp, named_mcp[:600]
+    gone_mcp = await _loom_search(w, setup.delegated, namespaces=missing)
+    assert over_mcp(named_mcp) == over_mcp(gone_mcp)

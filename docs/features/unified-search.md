@@ -310,7 +310,7 @@ keeps its place. An item's hit counts its source's card's reads, and an operatio
 - A call whose receipts would not tell its reads from another caller's leaves no `catalog_card` receipt and reads no
   prior: a token another subject minted for it, a bearer acting for another subject unless the bearer is a bot and
   the subject a person, an end user's agent, a token that reads as an end user or under a read scope, and a request
-  that names an end user other than its subject.
+  that names an end user other than its subject or an unmapped person.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the

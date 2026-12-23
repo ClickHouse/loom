@@ -3187,24 +3187,32 @@ def test_a_request_its_receipts_do_not_tell_apart_reads_no_card_reads(
     assert card_reads == []
 
 
-def test_a_named_person_reads_its_own_card_reads_and_none_with_receipts_off(
+def _for_unmapped_person(monkeypatch: pytest.MonkeyPatch, person: str | None) -> None:
+    """A trusted caller names the unmapped `person` (none for None), and the transport
+    records the call under that person as its user, as `ledger_identity` files it."""
+    from server.auth import unmapped_person
+    from server.observability import genai
+
+    monkeypatch.setattr(unmapped_person, "person", lambda: person)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": person} if person else {})
+
+
+def test_a_call_for_an_unmapped_person_or_with_receipts_off_reads_no_card_reads(
     card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A person a trusted caller names is the person its receipts name, so the reads
-    match it; with receipts off nothing is read."""
-    from server.auth import unmapped_person
-
+    """Fails when a call for an unmapped person a trusted caller names reads the card
+    reads: its receipts name the person as their user, and the prior counts no read made
+    for an end user. With receipts off nothing is read."""
     cards = [("n", "source:chat")]
-    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42")
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    _for_unmapped_person(monkeypatch, None)
     assert rr.card_reads_readable()
-    asyncio.run(rr.card_reads("o", cards, days=30))
-    [(_, _, asked)] = card_reads
-    assert asked["person"] == "unmapped:U0ACME42"
-    monkeypatch.setattr(unmapped_person, "person", lambda: None)
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert not rr.card_reads_readable()
     assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
-    assert len(card_reads) == 1
+    assert card_reads == []
 
 
 @pytest.mark.parametrize("acting", _ACTING)
@@ -3223,23 +3231,26 @@ def test_a_card_read_another_party_makes_under_the_subject_leaves_no_receipt(
 
 
 @pytest.mark.usefixtures("chat_card")
-def test_a_card_read_for_a_named_person_leaves_a_receipt_that_names_the_person(
+def test_a_card_read_for_an_unmapped_person_leaves_no_card_receipt(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a card read for a person a trusted caller names leaves no receipt, or
-    one that names another person: that person's usage prior counts the read."""
+    """Fails when a card read for an unmapped person a trusted caller names leaves a
+    `catalog_card` receipt, which no usage prior reads; the same caller's read as itself
+    leaves one."""
     from server.auth import context as auth_context
-    from server.auth import unmapped_person
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
-    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42")
+    _get_card("chat")
+    assert written == []
+    _for_unmapped_person(monkeypatch, None)
     _get_card("chat")
     [[row]] = written
     assert (row["kind"], row["item_key"], row["actor"], row["person"]) == (
         CATALOG_CARD,
         "source:chat",
         "alice",
-        "unmapped:U0ACME42",
+        "alice",
     )
 
 

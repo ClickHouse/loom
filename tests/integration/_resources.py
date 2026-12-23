@@ -7,10 +7,10 @@ across every MergeTree table with an `org` column, then counts again to prove
 nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
 memory rows for a check that an op wrote nothing, and `settled_audit_rows` its audit
-rows. `minted_identity` gives a test a fresh org and a writer token for it, and
-`delegation_token` a bot's token for a person. `remove_worker_sources` deletes the source
-registry rows a test wrote for a source worker, which the restore drills would verify,
-remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+rows. `minted_identity` gives a test a fresh org and a writer token for it.
+`remove_worker_sources` deletes the source registry rows a test wrote for a source
+worker, which the restore drills would verify, remove or refuse, and
+`worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
@@ -115,17 +115,6 @@ def minted_identity(mint_test_token: Callable[..., str], label: str) -> dict[str
     subject = f"{label}@loom.test"
     token = mint_test_token(org=org, namespaces=["*"], subject=subject)
     return {"org": org, "namespace": label, "subject": subject, "token": token}
-
-
-def delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
-    """A token that reads as `person` for bot `bot` under a new consent, with the claims
-    the token exchange mints (`consent.token_claims`)."""
-    from server.auth.consent import token_claims
-    from server.auth.jwt import mint_token
-
-    since = int(time.time())
-    claims = token_claims(person, f"sa:{bot}", uuid.uuid4().hex, ns_roles, since=since, ttl=300)
-    return mint_token(person, org, list(ns_roles), [], **claims)
 
 
 def minted_orgs() -> frozenset[str]:

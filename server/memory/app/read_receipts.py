@@ -695,12 +695,10 @@ def _reset_for_tests() -> None:
     _unrecorded, _raised = 0, 0
 
 
-def _caller_subject() -> str:
-    """The subject of the request's token, '' with authentication off: the `actor` a
-    receipt names, and the caller a request match (`recorded`) is made for."""
-    from server.auth.context import current_auth
-
-    return str(getattr(current_auth(), "subject", "") or "")
+def _caller_subject(auth: AuthInfo | None) -> str:
+    """The subject of the request's token `auth`, '' with authentication off: the `actor`
+    a receipt names, and the caller a request match (`recorded`) is made for."""
+    return str(getattr(auth, "subject", "") or "")
 
 
 async def recorded(
@@ -712,28 +710,31 @@ async def recorded(
     reads nothing and matches nothing. A failed read raises."""
     if not settings.read_receipts_enabled or not items:
         return set()
-    return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+    caller = _caller_subject(auth_context.current_auth())
+    return await store.request_items(org, namespace, request_id, caller, items)
 
 
 def principal_recorded(auth: AuthInfo | None) -> bool:
     """Whether the receipts a request writes tell it from another caller's. They name its
     subject, the bot behind it, the person it reads for and its audience (`_principal`),
     and no other party, so they cannot when another party minted its token, when a bearer
-    acts for another subject unless the bearer is a bot and the subject a person, or when
-    it reads for an end user (an end-user token's agent, `read_user_id`, `read_scope`, or
-    a user other than its subject it names to the transport, which `_read_as` files a
-    receipt under)."""
+    acts for another subject and is not the bot they name (`agents.bot_is_bearer`), or
+    when it reads for an end user (an end-user token's agent, `read_user_id`,
+    `read_scope`, an unmapped person a trusted caller names, or a user other than its
+    subject it names to the transport, which `_read_as` files a receipt under)."""
+    from server.auth import agents, unmapped_person
     from server.observability.genai import admitted_identity
 
+    # A trusted caller naming an unmapped person reads for them: its receipts name the
+    # person as their user (`_read_as`).
+    if unmapped_person.person():
+        return False
     # The transports record a request that names no user as the token's subject.
     named_user = named(admitted_identity().get("user_id"))
     if auth is None:
         return named_user is None
     minted_by_another = auth.creator and auth.creator != auth.subject
-    # The bot a receipt names is the subject's, else the bearer's (`agents.bot_of`).
-    unnamed_bearer = auth.impersonated_by and (
-        auth.subject.startswith("sa:") or not auth.impersonated_by.startswith("sa:")
-    )
+    unnamed_bearer = auth.impersonated_by and not agents.bot_is_bearer(auth)
     return named_user in (None, auth.subject) and not (
         minted_by_another
         or unnamed_bearer
@@ -790,7 +791,7 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         return 0
     with own_write_reads():
         return await store.cursor_watermark(
-            org, namespace, CODE_CATCH_UP, item_key, _caller_subject()
+            org, namespace, CODE_CATCH_UP, item_key, _caller_subject(auth_context.current_auth())
         )
 
 
@@ -887,7 +888,7 @@ def _principal(auth: AuthInfo | None, bound: Reach | None) -> _Principal:
     from server.auth import agents
 
     return _Principal(
-        actor=str(getattr(auth, "subject", "") or ""),
+        actor=_caller_subject(auth),
         bot=as_valid_unicode(agents.bot_of(auth)),
         person=as_valid_unicode(_person(auth, bound)),
         audience=_audience(bound),

@@ -735,8 +735,9 @@ filed for no end user (`user_id` `-`). A card read leaves its receipt, and the s
 runs, only for a request whose receipts would tell it from another caller
 (`principal_recorded`): a token whose `creator` is another subject, a bearer acting for
 another subject unless the bearer is a bot and the subject a person, an end user's agent,
-and a request that reads as an end user (its token pins one, or it names one other than
-the subject) or under a read scope leave no `catalog_card` receipt and read no prior.
+a trusted caller naming [an unmapped person](#an-unmapped-person), and a request that
+reads as an end user (its token pins one, or it names one other than the subject) or
+under a read scope leave no `catalog_card` receipt and read no prior.
 Each pair with the window is a range of the sort key. A card read while the request read
 a mirror is in the private store, which the statement does not read, and with
 `read_receipts_enabled` off the statement does not run.

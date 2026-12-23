@@ -5,8 +5,9 @@ person's live grants) applies in `server.auth.context.resolve_my_namespaces`, wh
 fan-out (`server.auth.fanout`) reads, or in the per-namespace read check behind
 `server.knowledge.app.readable` and the tracker's read gate. A search module that asked
 another resolver for its namespaces would read past those narrowings, so this test holds
-the search modules to the names `RESOLVERS` allows of each module that resolves
-namespaces, and fails on any other name they take from one."""
+the search modules, those of `loom_search` at any depth, to the names `RESOLVERS` allows of
+each module that resolves namespaces, and fails on any other name they take from one or
+on a relative import."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 SEARCH_MODULES = (
-    *sorted((ROOT / "server/memory/app/loom_search").glob("*.py")),
+    *sorted((ROOT / "server/memory/app/loom_search").rglob("*.py")),
     ROOT / "server/knowledge/app/knowledge_search.py",
 )
 # Each module that resolves which namespaces a caller reads, and the names a search may
@@ -64,12 +65,16 @@ def resolver_calls(source: str) -> list[tuple[int, str]]:
     `RESOLVERS` allows of it: a name it imports from one, or an attribute it reads on one
     through any name an import binds to it or to a package above it
     (`from server.auth import context` then `context.resolve_my_namespaces`,
-    `import server.auth` then `server.auth.context.resolve_my_namespaces`)."""
+    `import server.auth` then `server.auth.context.resolve_my_namespaces`). A relative
+    import names its module by where the file sits, which this does not resolve, so each
+    one is reported, whatever it imports."""
     tree = ast.parse(source)
     bound: dict[str, str] = {}
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            found.append((node.lineno, f"{'.' * node.level}{node.module or ''} (relative)"))
+        elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             for alias in node.names:
                 name = f"{module}.{alias.name}"
@@ -106,6 +111,15 @@ def test_the_search_modules_resolve_namespaces_through_the_fanout_alone() -> Non
         "A search resolves its namespaces through the names `RESOLVERS` allows; fix the "
         "fan-out (`server/auth/fanout.py`) instead of resolving them here:\n" + "\n".join(offenders)
     )
+
+
+def test_a_relative_import_is_reported_whatever_it_imports() -> None:
+    seeded = """
+from . import fanout
+from ...auth.context import current_auth
+from server.auth.context import current_auth
+"""
+    assert resolver_calls(seeded) == [(2, ". (relative)"), (3, "...auth.context (relative)")]
 
 
 def test_the_search_modules_exist() -> None:

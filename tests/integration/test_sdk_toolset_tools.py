@@ -262,11 +262,16 @@ async def test_a_viewers_read_is_served_and_every_write_and_ask_is_refused_uncha
             ttl_seconds=600,
         ),
     )
-    query = {"op": "insights.query", "arguments": {"sql": "SELECT 1 AS one"}}
+    sql = {"sql": "SELECT 1 AS one"}
     async with _agent(viewer) as agent, agent.tools(toolset="context") as tools:
-        served = await tools.execute("loom_op", dict(query))
-    assert "core+context" not in served
-    assert served == await viewer.text("loom_op", query, "toolset=context")
+        served = await tools.execute("loom_op", {"op": "insights.query", "arguments": sql})
+    answer = _answer(served)
+    assert "error" not in answer, served[:400]
+    assert ([c["name"] for c in answer["columns"]], answer["row_count"]) == (["one"], 1)
+    # The helper fills in the Agent's namespace, which the raw call names: one left to
+    # the token's default would answer with a note of the namespace it landed in.
+    sent = {"op": "insights.query", "arguments": {**sql, "namespace": tenant.ns}}
+    assert served == await viewer.text("loom_op", sent, "toolset=context")
 
     async with _agent(tenant) as agent:
         async with agent.tools(toolset="context") as tools:

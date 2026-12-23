@@ -22,9 +22,9 @@ from typing import Any
 import pytest
 
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
-from tests.integration._delegation import add_grant, add_namespace
+from tests.integration._delegation import add_grant, add_namespace, delegation_token
 from tests.integration._eventually import eventually
-from tests.integration._resources import delegation_token, unique_org
+from tests.integration._resources import unique_org
 
 DESCRIPTION = "Quarterly ledger review notes kept by the finance team."
 NAMES = ("ledger-notes", "ledger-plans", "ledger-specs", "ledger-calls", "ledger-mail")
