@@ -136,7 +136,7 @@ burst raised with the rate cut records both.
 | `loom.collections` | `deleted` | `flag_on_restrictive` | namespace | `collection.create` | 279 |
 | `loom.collections` | `owner` | `any_restrictive` | namespace | never widens | 279 |
 | `loom.collections` | `parent` | `parent_reach` | namespace | `collection.move` | 279 |
-| `loom.delegation_consents` | `audiences` | `set_diff` (an added item widens; empty is the widest: the first item restricts, the last removed widens) | org | `delegation.grant` | 355 |
+| `loom.delegation_consents` | `audiences` | `set_diff` (an added item widens; empty is the widest: the first item restricts, the last removed widens) | org | `delegation.grant` | 356 |
 | `loom.delegation_consents` | `expires_at` | `limit` (lower restricts) | org | `delegation.grant` | 335 |
 | `loom.delegation_consents` | `kind` | `per_value` (admin_group widening, opt_out restrictive, person widening; another value unclassified) | org | `delegation.admin_consent.set` (admin_group), `delegation.grant` (person) | 351 |
 | `loom.delegation_consents` | `ns_roles` | `set_diff` (an added item widens) | org | `delegation.grant` | 335 |
