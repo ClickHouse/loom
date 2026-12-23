@@ -331,6 +331,7 @@ _REDACTIONS = (
     "SELECT v.namespace AS namespace, v.memory_id AS memory_id, v.version AS version, "
     "v.agent AS agent, v.user_id AS user_id, v.session_id AS session_id, "
     "v.memory_key AS memory_key, v.memory_type AS memory_type, v.tags AS tags, "
+    "v.source_trace AS source_trace, "
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
@@ -436,6 +437,13 @@ _SCRUBBED_SHARED = (
     "SELECT namespace, memory_key FROM loom.shared_versions WHERE org = {org:String} "
     "AND value = {redacted:String}) GROUP BY namespace, memory_key, version)) "
     "WHERE scrubbed ORDER BY namespace, memory_key, version"
+)
+# The history rows an apply wrote of the versions its copy lacked, whose traces name the
+# shared copies the store's redaction scrubbed (`_absent_version`).
+_APPLY_REDACTED = (
+    "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, source_trace "
+    "FROM loom.memory_versions WHERE org = {org:String} AND redacted_at IS NOT NULL "
+    "AND startsWith(source_trace, {carried:String})"
 )
 # The copy's versions of the entries, each as its newest row holds it: a row written again
 # without the mark serves its text again, which any() over the rows would read as marked.
@@ -1119,16 +1127,34 @@ def _second_end_ns(at: datetime) -> int:
 
 async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list[Any]]]:
     """The shared copies of `org` a redaction scrubbed (`_SCRUBBED_SHARED`), by namespace
-    and each source they were promoted from: (key, version, next shared version)."""
+    and each source they were promoted from: (key, version, next shared version). With
+    those an apply's history row of a version its copy lacked names (`_APPLY_REDACTED`),
+    which a backup that copied the shared tables before the promotion holds no row of,
+    under the store's next version, which the copy may lack."""
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_redaction
+    from server.memory.domain.promotion_source import promotion_source
     from server.memory.store.redaction import REDACTED_VALUE
 
-    by_source: dict[tuple[str, str], list[list[Any]]] = {}
+    by_copy: dict[tuple[str, str], dict[tuple[str, int], int]] = {}
     params = {"org": org, "redacted": REDACTED_VALUE}
     for r in await ch.query_all(_SCRUBBED_SHARED, params=params):
-        copy = [str(r["memory_key"]), int(r["version"]), int(r["next_shared_version"])]
+        copy = (str(r["memory_key"]), int(r["version"]))
         for source in r["promoted_from"]:
-            by_source.setdefault((str(r["namespace"]), str(source)), []).append(copy)
-    return by_source
+            by_copy.setdefault((str(r["namespace"]), str(source)), {})[copy] = int(
+                r["next_shared_version"]
+            )
+    marks = {"org": org, "carried": RESTORE_CARRY_TRACE}
+    for r in await ch.query_all(_APPLY_REDACTED, params=marks):
+        if (carried := restore_carry_redaction(str(r["source_trace"]))) is None:
+            continue
+        key = (str(r[c]) for c in ("agent", "user_id", "session_id", "memory_key"))
+        source = (str(r["namespace"]), promotion_source(org, str(r["namespace"]), *key))
+        for k, v, after in carried.shared:
+            by_copy.setdefault(source, {})[(k, v)] = after
+    return {
+        source: [[k, v, after] for (k, v), after in sorted(copies.items())]
+        for source, copies in by_copy.items()
+    }
 
 
 async def _key_history(
@@ -1148,13 +1174,18 @@ def _redaction_entry(
 ) -> tuple[dict[str, Any], tuple[str, str, str, str]]:
     """A `_REDACTIONS` row's entry, with its key less its org and namespace
     (`_record_key`), and the record schemas its version's typed records are in, by its
-    type and tags, which the entry does not keep."""
+    type and tags, which the entry does not keep, or, for the row an apply wrote of a
+    version its copy lacked, which holds neither, as its trace names them
+    (`_absent_version`)."""
     from server.memory.app.curation import schemas_of
+    from server.memory.domain.delete_marks import restore_carry_redaction
 
     at, head_sha, head_served = r.pop("redacted_at"), r.pop("head_sha"), r.pop("head_served")
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
     ended, ended_at = r.pop("ended"), r.pop("ended_at")
-    schemas = list(schemas_of(str(r.pop("memory_type")), [str(t) for t in r.pop("tags")]))
+    typed = str(r.pop("memory_type")), [str(t) for t in r.pop("tags")]
+    carried = restore_carry_redaction(str(r.pop("source_trace")))
+    schemas = list(schemas_of(*typed) if carried is None else carried.schemas)
     key = _record_key(r)
     entry = (
         {"kind": "redaction", "at": _when(at), "org": org, **r}
@@ -3608,7 +3639,36 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
         found = await _key_caches(run, org, key) or found
     if not found:
         return _NOT_HELD
+    if run.apply:
+        await _keep_redaction(run, e)
     return f"{ISSUED if run.apply else WOULD}, {_KEY_ROWS}"
+
+
+async def _keep_redaction(run: _Apply, e: dict[str, Any]) -> None:
+    """The redacted version's history row, which the copy lacks, written as the redaction
+    leaves it once what the copy held of its text is scrubbed, with the record schemas of
+    its typed records and the shared copies of its key the record names, which the copy
+    may hold no row of, in its trace; then the version's `memory.redact` row, which says
+    the redaction ended. A later export of the copy reads the redaction and those bounds
+    from it (`_REDACTIONS`, `_scrubbed_shared`), so a restore of the same backup again and
+    an apply of that record scrub that text again; a later apply of this record finds the
+    version redacted."""
+    import server.memory.store as memory_repo
+    from server.memory.domain.delete_marks import CarriedRedaction, restore_carry_redaction_trace
+
+    shared = tuple((str(k), int(v), int(n)) for k, v, n in run.shared.get(_entry_key(e), []))
+    carried = CarriedRedaction(tuple(sorted(map(str, e.get("record_schemas") or []))), shared)
+    await memory_repo.keep_history_redaction(
+        _entry_key(e),
+        str(e["memory_id"]),
+        int(e["version"]),
+        content_sha256=str(e["sha"]),
+        at=_naive(e["at"]),
+        reason=str(e["redaction_reason"]),
+        trace=restore_carry_redaction_trace(run.record, carried),
+        ch=run.ch,
+    )
+    await _redacted(e)
 
 
 def _shared_left(run: _Apply, e: dict[str, Any]) -> list[tuple[str, int, int]]:

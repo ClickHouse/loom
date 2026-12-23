@@ -35,7 +35,12 @@ A later apply of the record finishes what the tombstone left, a redaction of tha
 version scrubs the tombstone with it, and a later export reads the tombstone as that
 delete, at the time of its last delete and of those types, whatever value, version, time
 and type it keeps. Every other version drops the marker, as it does
-memory.delete_version's.
+memory.delete_version's. For a redaction of a version the copy lacks, the apply writes
+the version's history row as the redaction leaves it, stamped with the record schemas of
+the version's typed records and the shared copies of its key the store's redaction
+scrubbed, each by its key, version and next shared version:
+`restore-carry:<export time>@redaction/<schemas>/<key>:<version>:<next>`, a later export
+reading the redaction and those bounds from it.
 
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
@@ -203,6 +208,57 @@ def restore_carry_removed(trace: str | None) -> dict[str, Removed] | None:
     None for any other trace."""
     parts = _carried_parts(trace)
     return None if parts is None else parts.types
+
+
+_REDACTION_MARK = "@redaction/"
+
+
+class CarriedRedaction(NamedTuple):
+    """What a `loom restore-carry` redaction of a version a restored copy lacked kept on
+    the version's history row it wrote: the record schemas the version's typed records
+    are in, and the shared copies of its key the store's redaction scrubbed, by key,
+    version and next shared version (0 for none)."""
+
+    schemas: tuple[str, ...]
+    shared: tuple[tuple[str, int, int], ...]
+
+
+def restore_carry_redaction_trace(exported_at: str, carried: CarriedRedaction) -> str:
+    """The trace of the history row an apply of the record exported at `exported_at`
+    writes for a redaction of a version the copy lacked:
+    `restore-carry:<export time>@redaction/<schemas>/<key>:<version>:<next>,...`, each
+    schema and key percent-encoded and each list sorted and joined by `,`."""
+    return f"{RESTORE_CARRY_TRACE}{exported_at}{_REDACTION_MARK}{_redaction_names(carried)}"
+
+
+def _redaction_names(carried: CarriedRedaction) -> str:
+    schemas = ",".join(quote(s, safe="") for s in sorted(carried.schemas))
+    shared = ",".join(f"{quote(k, safe='')}:{int(v)}:{int(n)}" for k, v, n in sorted(carried.shared))
+    return f"{schemas}/{shared}"
+
+
+def restore_carry_redaction(trace: str | None) -> CarriedRedaction | None:
+    """What a trace `restore_carry_redaction_trace` wrote names; None for any other. An
+    export time holds no `@` and no `/`."""
+    trace = trace or ""
+    if not trace.startswith(RESTORE_CARRY_TRACE):
+        return None
+    _, sep, named = trace.rpartition(_REDACTION_MARK)
+    named_schemas, slash, named_shared = named.partition("/")
+    if not (sep and slash):
+        return None
+    schemas = tuple(unquote(s) for s in named_schemas.split(",")) if named_schemas else ()
+    shared: list[tuple[str, int, int]] = []
+    for item in named_shared.split(",") if named_shared else ():
+        key, _, bound = item.partition(":")
+        version, _, after = bound.partition(":")
+        if not (version.isdigit() and after.isdigit()):
+            return None
+        shared.append((unquote(key), int(version), int(after)))
+    carried = CarriedRedaction(tuple(sorted(schemas)), tuple(sorted(shared)))
+    if named != _redaction_names(carried):
+        return None  # each name as `restore_carry_redaction_trace` writes it
+    return carried
 
 
 def cascade_trace(cause: str) -> str:

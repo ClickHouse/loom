@@ -1489,7 +1489,11 @@ live head of the copy writes, made by the last delete, and a procedure's runs, m
 last delete that removed a procedure (another writer's procedure may record a run at the
 key after it and before a later delete of another type, and that run stays), each to its
 second, a later write's in that second too, and the live search rows of a summary built
-from the key that the copy holds tombstoned; the dry run counts them), retires so, within
+from the key that the copy holds tombstoned; the dry run counts them; once it retired any
+of a key the copy holds no row of, it writes the tombstone of the file's newest delete of
+the key into the copy's history alone, with no value and with the bound its trace names,
+so a later export of the copy carries the delete and a restore of the same backup again
+retires them again), retires so, within
 the delete's own version and time, what a backup that copied the derived tables before a
 delete and `loom.memory` after a later write of the key holds of the deleted value, and
 keeps that later head and its chunks (a `memory.delete_version` removed no write after its
@@ -1527,9 +1531,15 @@ that copied the shared tables before the promotion), and the link and kind sugge
 bound to it, unless the copy's head holds the same text; the typed records of the version,
 told by the key's versions in the store that the file holds, as the store's redaction
 tells them, less those it kept; and the cached answers and precedents of the key and of
-those copies' keys. The corrections and drafts made from the version are not reached: the
-store's redaction finds them through the version's own row, which the copy lacks (its
-source trace; a definition's drafts by its text's hash too). A redaction may have stopped
+those copies' keys. Once it scrubbed any of them, the apply writes the version's history
+row as the redaction leaves it, with the version's hash and the redaction's time and
+reason, naming in its trace the record schemas of the version's typed records and the
+shared copies of its key the file names, with the store's next shared version of each,
+and then its `memory.redact` row: a later export of the copy carries the redaction and
+those copies from it, so a restore of the same backup again scrubs them again, and a later
+apply of the file finds the version redacted. The corrections and drafts made from the
+version are not reached: the store's redaction finds them through the version's own row,
+which the copy lacks (its source trace; a definition's drafts by its text's hash too). A redaction may have stopped
 when its call ended after the backup started, by the store's audit row of the version or
 of the version on its key whose call gave it the same mark, else by its time; or when a
 failed apply's call marked it. The apply also writes each refusal fingerprint the copy

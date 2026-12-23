@@ -145,6 +145,7 @@ def _store(
     shared: Answer | None = None,
     redactions: list[dict[str, Any]] | None = None,
     history: Answer | None = None,
+    applied: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -223,6 +224,7 @@ def _store(
         **_KEY,
         "memory_type": "semantic",  # no typed record
         "tags": [],
+        "source_trace": "",
         "redaction_reason": "leak|human:erin",
         "redacted_at": "2000-01-01T00:00:00Z",
         "sha": "c" * 64,
@@ -237,6 +239,8 @@ def _store(
         "moved_at": 0,
         "head_version": 0,
     }
+    # The history rows an apply wrote of versions its copy lacked, by default none.
+    ch.on("AND startsWith(source_trace, {carried:String})", applied or [])
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
     ch.on(re.compile(r"AS sha FROM loom\.memory_versions\s+WHERE org"), history or [])
@@ -329,7 +333,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert redaction["head_records"] == []
     assert {c: redaction[c] for c in _KEY} == _KEY
     # An expiry's anonymized row is no redaction: its marker value under the reason's prefix.
-    (redactions,) = ch.statements("redacted_at IS NOT NULL")
+    (redactions,) = [st for st in ch.statements("redacted_at IS NOT NULL") if st.params.get("anonymized")]
     assert redactions.params["anonymized"] == "expired:anonymize"
     assert redactions.params["anonymized_sha"] == ANONYMIZED_SHA
     assert redactions.params["anonymized_value"] == json.dumps(ANONYMIZED_VALUE)
@@ -628,8 +632,10 @@ class _Copy:
         self.texts: dict[tuple[str, ...], tuple[bool, set[str]]] = {}
         self.absent: list[tuple[Any, ...]] = []
         # The history tombstones `keep_history_tombstone` was asked for: of a delete of a
-        # key the copy holds no row of, with its version, type and trace.
+        # key the copy holds no row of, with its version, type and trace. And the history
+        # rows `keep_history_redaction` was asked for, of a version it lacks, with its trace.
         self.tombstones: list[tuple[Any, ...]] = []
+        self.redacted: list[tuple[Any, ...]] = []
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it
@@ -695,6 +701,11 @@ class _Copy:
         ) -> None:
             self.tombstones.append((key, memory_id, version, memory_type, trace))
 
+        async def keep_history_redaction(
+            key: Any, memory_id: str, version: int, *, trace: str, **_: Any
+        ) -> None:
+            self.redacted.append((key, memory_id, version, trace))
+
         async def scrub_absent(
             key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
         ) -> tuple[bool, set[str]]:
@@ -712,6 +723,7 @@ class _Copy:
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
         monkeypatch.setattr(memory_repo, "keep_history_row", keep_history_row)
         monkeypatch.setattr(memory_repo, "keep_history_tombstone", keep_history_tombstone)
+        monkeypatch.setattr(memory_repo, "keep_history_redaction", keep_history_redaction)
         monkeypatch.setattr(handlers, "carry_tombstone", issuer("memory.delete", 99))
         ch.on("(scope_kind, scope_value, agent, user_id, session_id, kind", held_fingerprints)
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
@@ -1872,6 +1884,19 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
         assert delete_marks.restore_carry_delete(malformed) is None, malformed
         assert delete_marks.restore_carry_copied(malformed) is None, malformed
         assert delete_marks.restore_carry_removed(malformed) is None, malformed
+    # The history row of a redaction of a version the copy lacked names the record schemas
+    # and the shared copies the record names, read back whole; it names no delete.
+    kept = delete_marks.CarriedRedaction(("decision",), (("s/1", 3, 5), ("a,b", 1, 0)))
+    redaction = delete_marks.restore_carry_redaction_trace(_iso(NOW), kept)
+    assert redaction == f"restore-carry:{_iso(NOW)}@redaction/decision/a%2Cb:1:0,s%2F1:3:5"
+    assert delete_marks.restore_carry_redaction(redaction) == kept._replace(
+        shared=(("a,b", 1, 0), ("s/1", 3, 5))
+    )
+    assert delete_marks.restore_carry_delete(redaction) is None
+    assert delete_marks.restore_carry_redaction(TRACE) is None
+    for malformed in (f"{unnamed}@redaction/", f"{unnamed}@redaction//s1:3", f"{unnamed}@redaction//s1:x:5"):
+        assert delete_marks.restore_carry_redaction(malformed) is None, malformed
+    assert delete_marks.carried_trace(redaction) == ""
     assert delete_marks.restore_carry_delete("memory.delete_version:10") is None
     assert delete_marks.delete_version_checked("memory.delete_version:10") == 10
     assert delete_marks.delete_version_checked(TRACE) is None
@@ -2915,10 +2940,12 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     tables after, holds rows of its text that the store's redaction scrubbed: the key's
     search rows, a shared copy promoted from the key, answers cached from it. The copy does
     not hold the version: the apply scrubs what the entry's identity and hash select, and
-    deletes the cached answers and precedents of the key and of the shared copy's key, with
-    no audit row; the dry run counts them and writes nothing; the next apply finds none and
-    skips the entry, as the dry run does. A copy of its text on the key that the redaction
-    marked too is an entry of its own, whose rows the first entry's run already took."""
+    deletes the cached answers and precedents of the key and of the shared copy's key, then
+    writes the version's history row as the redaction leaves it, with the record schemas
+    and shared copies the record names in its trace, and its `memory.redact` row; the dry
+    run counts them and writes nothing; the next apply finds none and skips the entry, as
+    the dry run does. A copy of its text on the key that the redaction marked too is an
+    entry of its own, whose rows the first entry's run already took."""
     import server.memory.store as memory_repo
 
     held = {
@@ -2962,11 +2989,48 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     assert f"{line}issued, {only}\n" in out and f"{copied}{skipped}" in out
     assert asked == each * 2 and copy.texts[key] == (False, {"shared-k"})
     assert copy.absent[1:] == [(key, entry["memory_id"], "c" * 64, {"apply": True, **flags})]
+    trace = f"restore-carry:{_iso(NOW)}@redaction//"
+    assert copy.redacted == [(key, entry["memory_id"], 4, trace)]
+    ((op, audit),) = copy.audits
+    assert op == "memory.redact" and audit["subject"]["version"] == 4
     for apply in (True, False):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
         assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
-    assert len(copy.absent) == 4 and copy.audits == [] and copy.issued == []
+    assert len(copy.absent) == 4 and len(copy.audits) == 1 and copy.issued == []
+    assert len(copy.redacted) == 1
+
+
+def test_a_record_of_a_copy_carries_a_redaction_an_apply_kept_of_a_version_it_lacked(
+    tmp_path: Path,
+) -> None:
+    """An apply wrote the history row of a version its copy lacked, which holds neither
+    the version's type nor its tags, with the record schemas of its typed records and the
+    shared copies of its key the store scrubbed in its trace: a record of the copy names
+    the redaction with those schemas, and the key's first entry those copies, under the
+    store's next version where the copy holds one of its own too, beside the copies the
+    copy holds scrubbed. A trace of another kind names none."""
+    from server.memory.domain.delete_marks import CarriedRedaction, restore_carry_redaction_trace
+
+    source = "o/n/a/u1/-/k"
+    trace = restore_carry_redaction_trace(
+        _iso(NOW), CarriedRedaction(("decision",), (("s1", 3, 5), ("s2", 1, 0)))
+    )
+    shared = [
+        {"namespace": "n", "memory_key": "s1", "version": 3, "next_shared_version": 0},
+        {"namespace": "n", "memory_key": "s4", "version": 2, "next_shared_version": 0},
+    ]
+    shared = [c | {"promoted_from": [source]} for c in shared]
+    row = {"namespace": "n", **_KEY, "source_trace": trace}
+    other = row | {"memory_key": "j", "source_trace": f"restore-carry:{_iso(NOW)}@9/1/x:9:1"}
+    lacked = {"memory_type": "", "tags": [], "source_trace": trace}
+    ch = _store(shared=shared, redactions=[lacked], applied=[row, other])
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(ch, out)) == 0
+    entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
+    (redaction,) = [e for e in entries if e["kind"] == "redaction"]
+    assert redaction["record_schemas"] == ["decision"]
+    assert redaction["shared"] == [["s1", 3, 5], ["s2", 1, 0], ["s4", 2, 0]]
 
 
 def test_a_redaction_entry_carries_its_key_s_scrubbed_shared_copies_and_a_kind_s_history(

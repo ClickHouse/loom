@@ -1857,7 +1857,10 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     `memory.search_trace` reads directly, and the shared copy's, which the record names
     when the copy holds no row of it, and deletes the cached answer and the precedent of
     its key; the dry run counts them and leaves them, and a second apply finds nothing
-    left."""
+    left. A record of the applied copy carries the redaction, which the apply keeps in the
+    copy's history with the shared copies the record names: an apply of it to another
+    restore of the backup scrubs them all again, and a second finds the version
+    redacted."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1968,6 +1971,25 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert {t: held(t) for t in texts} == ({t: 0 for t in texts} if apply else copied), out
         assert bool(await traced()) is not apply, out
         assert bool(await traced("shared")) is not apply, out
+    second = tmp_path / "second.jsonl"
+    assert await restore_carry.export(store, second, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert {t: held(t) for t in texts} == copied
+    statuses = []
+    for _ in range(2):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                second, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v" in x]
+        statuses.append(line.split(": ", 1)[1])
+        assert {t: held(t) for t in texts} == {t: 0 for t in texts}, out
+        assert not await traced() and not await traced("shared"), out
+    assert statuses[0].startswith(f"issued, {cleared}"), statuses
+    assert statuses[1] == "skipped: redacted in the copy", statuses
 
 
 async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_its_record(
@@ -1984,7 +2006,9 @@ async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_
     new record and redacted the version it was recorded with, which deleted the record.
     The copy holds the record and not the version: the apply deletes it, matched by the
     key's history the record carries, and `memory.record.history` no longer serves it; the
-    dry run leaves it, and a second apply finds nothing left."""
+    dry run leaves it, and a second apply finds the version redacted. A record of that
+    copy carries the redaction and the record's schema, and its apply to another restore
+    of the backup deletes the record too."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2053,8 +2077,22 @@ async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_
         statuses.append(line.split(": ", 1)[1])
         assert bool(await record_history()) is not apply, out
     cleared = "only the rows its key and text select: the copy does not hold the version"
-    skipped = "skipped: the copy does not hold the version"
+    skipped = "skipped: redacted in the copy"
     assert statuses == [f"would issue, {cleared}", f"issued, {cleared}", skipped]
+    # A record of the applied copy names the version, which the apply kept in its history
+    # with the schema of its record: its apply to another restore deletes the record too.
+    second = tmp_path / "second.jsonl"
+    assert await restore_carry.export(store, second, orgs={o.org}) == 0
+    for t, held in backup.items():
+        _put_back(ch_client, o.org, t, held.result_rows, held.column_names)
+    assert await record_history()
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            second, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0 and f"issued, {cleared}" in out, out
+    assert await record_history() == [], out
 
 
 @pytest.mark.parametrize("older", ["kept", "redacted"])

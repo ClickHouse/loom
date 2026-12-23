@@ -534,6 +534,50 @@ async def keep_history_tombstone(
         await ch.execute(_HISTORY_TOMBSTONE, row)
 
 
+_HISTORY_REDACTED = (
+    "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+    "memory_key, value, memory_id, version, content_sha256, redacted_at, redaction_reason, "
+    f"created_at, updated_at, source_trace) SELECT {_IDENTITY_PARAMS}, {{value:String}}, "
+    "{mid:UUID}, {v:UInt64}, {sha:String}, {at:DateTime}, {reason:String}, {at:DateTime}, "
+    "{at:DateTime}, {trace:String}"
+)
+
+
+async def keep_history_redaction(
+    key: IdentityKey,
+    memory_id: str,
+    version: int,
+    *,
+    content_sha256: str,
+    at: datetime,
+    reason: str,
+    trace: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """Write the history row of `key`'s version `(memory_id, version)` as a redaction at
+    `at` (naive UTC) for `reason` leaves it, keeping `content_sha256` and holding the
+    marker for a value, with `trace`, into loom.memory_versions alone, when it holds no
+    row of that version: `loom restore-carry apply` writes it for a redaction of a version
+    a restored copy lacks, once it scrubbed what the copy held of the version's text, so a
+    later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`)."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+    }
+    held = await ch.query_one(_HISTORY_HELD, params)
+    if held is None or not int(held["n"]):
+        row = params | {"value": REDACTED_VALUE, "sha": content_sha256, "at": at}
+        await ch.execute(_HISTORY_REDACTED, row | {"reason": reason, "trace": trace})
+
+
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
     """The key's live search rows, which copy the head's terms and tags, re-emitted without
     what `scrub_beside_value` clears on the head: with `terms` the terms, every row, and
