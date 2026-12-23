@@ -79,8 +79,9 @@ _REDACTION = (
     "before the caller is authorized on the key's namespace"
 )
 _RESOLVER = (
-    "the conflict resolver's reads of the pairs it judges and settles: a background judge "
-    "serves no caller, and each settle it writes carries the row's label columns"
+    "the conflict resolver's reads of the pairs it judges and settles, and the assertion "
+    "order a reviewed accept checks with it: each decides an action and serves no row, and "
+    "each settle it writes carries the row's label columns"
 )
 _GUARD = (
     "a sensitivity guard: a 'high' version keeps an item back or audits a read whatever its "

@@ -65,7 +65,7 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     async def edge_rows_out(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
         return [{"to_key": HYP, "relation": "refutes", "tombstoned_at": None}]
 
-    async def kind_heads(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
+    async def kind_heads_for_write(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
         h = newest()
         fields = {"namespace": "a", "agent": "b", "memory_id": h.memory_id}
         return [replace(kinds_rows.head("hypothesis", h.tags, **fields), version=h.version)]
@@ -86,7 +86,7 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     monkeypatch.setattr(kind_status, "experiment_keys_of_user", experiment_keys_of_user)
     monkeypatch.setattr(kind_records, "kinds_open", opened)
     monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
-    monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
+    monkeypatch.setattr(kind_status, "kind_heads_for_write", kind_heads_for_write)
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids_)
     monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", by_keys_)
 

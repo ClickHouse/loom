@@ -221,7 +221,9 @@ or by key and filters them in Python (`heads_by_ids`, the conflict check's peer 
 applies `admits` to each head. `live_heads` judges the heads of the namespaces it is given
 under their scope: in the `WHERE` of the Postgres heads, and with `admits` after
 ClickHouse resolves each key's head in the namespaces `key_sql` names. Read for every
-namespace, as an id's holders are, it judges each head by its own namespace's scope. The
+namespace, as an id's holders are, it judges each head by its own namespace's scope, and
+reads the heads' label columns only while the request's org-wide scope leaves rows out, so
+a caller with nothing to leave out in its org sends no label column. The
 conflict check, the dedupe reads and the pinned-peer statement take the condition too, so
 a write is judged only against the rows its caller may read, and a hidden row reads as
 absent to the request; a dedupe read of the rows a search pooled, or of the ids they name,
@@ -246,7 +248,10 @@ new version's label columns, and the set's check that the key's head still serve
 reads every row. A redaction refuses the live version and honours a lock whatever its
 caller may read, and its 423 over a hidden head names no lock details; a consolidation
 never writes its summary over a live row it did not merge. A write reads the ids it holds
-and rewrites with `heads_by_ids_for_write`.
+and rewrites with `heads_by_ids_for_write`. A hypothesis's status is the namespace's, so
+its recompute reads every row at its keys and at its experiments' keys
+(`kind_heads_for_write`), and the status a write sets does not depend on what its caller
+may read.
 A write by key that first lists the key's live rows (`memory.update`, `memory.amend`,
 `memory.apply_everywhere`) lists them under the condition, as its read by id does, so a
 hidden row makes no key ambiguous.

@@ -919,7 +919,8 @@ _NARROWING = {
 
 async def _narrowed_by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads by id that resolve versions with argMax, under a scope that leaves rows
-    out: they select the newest version's label columns and test them in the HAVING."""
+    out: they select the newest version's label columns and test them in the HAVING, and
+    the id resolution over every namespace selects them to judge each head."""
     from server.core import label_scope
     from server.memory.store import conflicts, reads
 
@@ -935,6 +936,7 @@ async def _narrowed_by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
         await reads.versions_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=ch)
         await conflicts.ids_in_scope(ch, ORG, NS, ids, WHOLE_NAMESPACE)
         await reads.live_heads(ORG, ids, [NS], strong=True, ch=ch)
+        await reads.live_heads(ORG, ids, strong=True, ch=ch)
     finally:
         label_scope._loader = saved
 

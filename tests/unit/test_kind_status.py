@@ -3,11 +3,12 @@ heads and runs `skip` and `update` on them: a row already holding its status is 
 written; a pass that read older evidence never overwrites a newer status; a pass that wrote
 is checked by the next, and one whose rows are gone by its write ends the call; the answer
 names each status the call wrote; a status that keeps moving answers 503; an experiment a
-reader of the hypothesis cannot read assesses nothing; the reads take the whole namespace,
-the calling writer's row first; and the records read hold the newest of every hypothesis
-row's writer, however many write a key. A planned experiment assesses nothing, and
-`after_experiments` recomputes what the live evidence edges out of its experiments reach,
-a slice of keys at a time, only while the kinds gate is open."""
+reader of the hypothesis cannot read assesses nothing, and one the caller's label scope
+leaves out still does; the reads take the calling writer's row first; and the records read
+hold the newest of every hypothesis row's writer, however many write a key. A planned
+experiment assesses nothing, and `after_experiments` recomputes what the live evidence
+edges out of its experiments reach, a slice of keys at a time, only while the kinds gate
+is open."""
 
 from __future__ import annotations
 
@@ -22,11 +23,13 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import kind_status
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
-from server.memory.store import KindRecord, operator_edges, pg_memory
+from server.memory.store import KindRecord, operator_edges, pg_memory, reads
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.records import active_kind_records
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -54,7 +57,6 @@ class _World:
         # The writers each pass read the records of.
         self.writers: list[list[tuple[str, str, str, str]]] = []
         self.passes = 0
-        self.scopes: list[Any] = []
         self.firsts: list[Any] = []  # the identity each heads read keeps first at its key
         self.writes: list[dict[str, tuple[str, ...]]] = []
         # Run at each pass's read (with its number) and before each write: another writer.
@@ -80,10 +82,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.at_read(w.passes)
         return [e for e in w.edges if e.to_key in keys]
 
-    async def kind_heads(
-        org: str, ns: str, keys: list[str], *, scope: Any, first: Any
+    async def kind_heads_for_write(
+        org: str, ns: str, keys: list[str], *, first: Any
     ) -> list[KindHead]:
-        w.scopes.append(scope)
         w.firsts.append(first)
         return [h for h in w.heads.values() if h.memory_key in keys]
 
@@ -118,7 +119,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return len(rows)
 
     monkeypatch.setattr(operator_edges, "evidence_into", evidence_into)
-    monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
+    monkeypatch.setattr(kind_status, "kind_heads_for_write", kind_heads_for_write)
     monkeypatch.setattr(kind_status, "active_kind_records", active_kind_records)
     monkeypatch.setattr(kind_status, "write_versions_by_ids", write_versions_by_ids)
     return w
@@ -344,9 +345,39 @@ def test_tests_assesses_nothing_and_a_missing_experiment_row_counts_for_nothing(
     assert _recompute() == [] and world.writes == []
 
 
-def test_recompute_reads_the_whole_namespace(world: _World) -> None:
-    _recompute()
-    assert world.scopes == [WHOLE_NAMESPACE]
+def test_an_experiment_the_caller_cannot_read_still_sets_the_status(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the recompute reads its rows through the caller's label scope: a status
+    is the namespace's, so an experiment that scope leaves out still decides the status
+    the caller's write sets, as it does for a caller who reads it."""
+    entry = "finance#0:default_label"
+    # A later refutation the caller cannot read, and an earlier support it can.
+    world.heads |= {"exp:a": _exp("exp:a"), "exp:b": _exp("exp:b")}
+    world.edges = [_edge("exp:a", "refutes", T0 + timedelta(days=1)), _edge("exp:b", "supports")]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": (entry,)})
+
+    async def live_key_heads(
+        org: str, ns: str, keys: list[str], *, scope: Any, status: str = ""
+    ) -> list[dict[str, Any]]:
+        return [
+            dataclasses.asdict(h)
+            | {"value": h.text, "status": "active", "expires_at": None, "valid_to": None}
+            | {"reach_removed": [entry] if h.memory_key == "exp:a" else []}
+            for h in world.heads.values()
+            if h.memory_key in keys
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(kind_status, "kind_heads_for_write", reads.kind_heads_for_write)
+    served = asyncio.run(reads.kind_heads("o", "n", ["exp:a", "exp:b"], scope=WHOLE_NAMESPACE))
+    assert [h.memory_key for h in served] == ["exp:b"]
+    out = _recompute()
+    assert [(s.status, s.status_by) for s in out] == [("refuted", "exp:a")]
 
 
 def test_recompute_reads_the_writers_row_first(world: _World) -> None:

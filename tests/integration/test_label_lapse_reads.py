@@ -631,7 +631,8 @@ def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
     the version that carries the entry. The key read and the history test the removals
     where versions are resolved; the id read finds no namespace for the id, since its
     resolution leaves out the head the scope does not admit, and reads no row by it. A
-    reader who holds the removed namespace reads the row under the plain filter."""
+    reader who holds the removed namespace reads the row under the plain filter, and the
+    id resolution selects no label column for a scope that leaves nothing out."""
     _skip_under_postgres(control_plane_url)
     org, tag = unique_org("label-lapse-keyed"), uuid.uuid4().hex[:6]
     target, removed = f"t-{tag}", f"r-{tag}"
@@ -666,8 +667,11 @@ def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
 
     calls = _keyed_calls(control_plane_url, holding, org, target, memory_id)
     assert _found(calls["memory.get"]) and _found(calls["memory.get_by_id"])
-    for op, queries in _selects(ch_client, calls).items():
+    selects = _selects(ch_client, calls)
+    for op, queries in selects.items():
         assert not any(_REMOVALS_TERM.search(q) for q in queries), (op, queries)
+    by_id = selects["memory.get_by_id"]
+    assert not any(_SELECTS_REMOVALS in q for q in by_id), by_id
 
 
 async def _seed_head(dsn: str, org: str, target: str, removed: str) -> None:

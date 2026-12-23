@@ -149,6 +149,20 @@ async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     assert list(await memory_reads.heads_by_ids_for_write(ORG, NS, [MID, other])) == [MID, other]
 
 
+async def test_a_status_recompute_reads_every_kind_row(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the rows a hypothesis's status is derived from are read through the
+    caller's label scope, so the status a write sets depends on who wrote last."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.kind_heads(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
+    await memory_reads.kind_heads_for_write(ORG, NS, ["k"], ch=ch)
+    served, written = ch.calls
+    assert TESTS in served.sql
+    assert "reach_removed" not in written.sql and "(namespace = {ls_t0:String})" in written.sql
+    assert hiding == [(ORG, (NS,))]
+
+
 async def test_the_heads_of_an_id_are_judged_by_their_own_namespace(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
@@ -166,7 +180,41 @@ async def test_the_heads_of_an_id_are_judged_by_their_own_namespace(
     ch = RecordingCH().on("argMax(memory_id", [head(NS, [ENTRY]), head("other", [])])
     heads = await memory_reads.live_heads(ORG, [MID], strong=False, ch=ch)
     assert [h.namespace for h in heads] == ["other"]
-    assert sorted(hiding) == [(ORG, ("other",)), (ORG, (NS,))]
+    # The org-wide scope leaves rows out, so the heads carry their label columns.
+    (statement,) = ch.calls
+    assert "argMax(reach_removed, version) AS reach_removed" in statement.sql
+    assert sorted(hiding) == [(ORG, ()), (ORG, ("other",)), (ORG, (NS,))]
+
+
+async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the id resolution behind a read by id selects the label columns for a
+    caller whose org-wide scope leaves no row out, under either authority."""
+    asked: list[tuple[str, ...] | None] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append(targets)
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    head = {"namespace": NS, "id": MID, "deleted_at": None, "head_status": "active"}
+    ch = RecordingCH().on("argMax(memory_id", [head | {"redacted": False}])
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    (statement,) = ch.calls
+    assert "reach_removed" not in statement.sql and "label_set_id" not in statement.sql
+    assert asked == [None, (NS,)]
+    calls: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        calls.append(sql)
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True) == []
+    (sql,) = calls
+    assert "reach_removed" not in sql and "label_set_id" not in sql
 
 
 async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
@@ -913,10 +961,9 @@ async def test_a_plain_scope_selects_no_label_column() -> None:
             rendered = with_label(sql, label, {})
             assert ("argMax(reach_removed" in rendered) is selected
             assert "/*newest_label*/" not in rendered and "/*key*/" not in rendered
-        rendered = memory_reads._live_heads_sql(label, {})
-        assert ("argMax(reach_removed" in rendered) is selected
-    # Every namespace's heads, each judged by its own namespace's scope, carry them.
-    assert "argMax(reach_removed, version)" in memory_reads._live_heads_sql(None, {})
+        for scope in (label, replace(label, targets=None)):
+            rendered = memory_reads._live_heads_sql(scope, {})
+            assert ("argMax(reach_removed" in rendered) is selected
 
 
 async def test_with_nothing_left_out_a_key_read_is_the_plain_filter() -> None:

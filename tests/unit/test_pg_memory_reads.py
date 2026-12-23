@@ -8,6 +8,7 @@ import contextlib
 import re
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from operator import itemgetter
 from typing import Any
@@ -26,6 +27,7 @@ NUL = "a\x00b"
 OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s")
 OWN_USER = ReadFilters(scope="own_user", user_id="u", session_id=None)
 _PLAIN = LabelScope(targets=("n",))
+_ORG_WIDE = LabelScope(targets=None)
 
 
 class _PG:
@@ -527,7 +529,8 @@ async def test_the_namespaces_of_an_id_are_read_only_for_a_real_id(
     sql, args = fake.only()
     assert args == ("o", [mid])
     assert "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])" in sql
-    assert pg_memory._LABEL_FIELDS in sql  # each head judged by its own namespace's scope
+    # A scope that leaves nothing out reads no label column.
+    assert pg_memory._LABEL_FIELDS not in sql
 
 
 def _id_head(namespace: str, memory_id: uuid.UUID, **over: Any) -> dict[str, Any]:
@@ -552,27 +555,33 @@ async def test_live_heads_reads_only_real_ids_and_storable_names(fake: _PG) -> N
     from server.memory.store import LIVE_HEADS_IDS_MAX, IdHead
 
     a, b = sorted([uuid.uuid4(), uuid.uuid4()])
-    assert await pg_memory.live_heads("o", [], None) == []
-    assert await pg_memory.live_heads("o", ["not-a-uuid"], None) == []
-    assert await pg_memory.live_heads(NUL, [str(a)], None) == []
+    assert await pg_memory.live_heads("o", [], _ORG_WIDE) == []
+    assert await pg_memory.live_heads("o", ["not-a-uuid"], _ORG_WIDE) == []
+    assert await pg_memory.live_heads(NUL, [str(a)], _ORG_WIDE) == []
     assert await pg_memory.live_heads("o", [str(a)], LabelScope(targets=(NUL,))) == []
     # no namespace, not every one
     assert await pg_memory.live_heads("o", [str(a)], LabelScope(targets=())) == []
     with pytest.raises(ValueError, match="at most 1000 ids"):
-        await pg_memory.live_heads("o", [str(a)] * (LIVE_HEADS_IDS_MAX + 1), None)
+        await pg_memory.live_heads("o", [str(a)] * (LIVE_HEADS_IDS_MAX + 1), _ORG_WIDE)
     assert fake.calls == []
 
     fake.rows = [
         _id_head("n", a, deleted_at="2026-02-03T04:05:06"),
         _id_head("n", b, head_status="rejected", redacted=True),
     ]
-    heads = await pg_memory.live_heads("o", [str(b), "not-a-uuid", str(a).upper(), str(a)], None)
+    asked = [str(b), "not-a-uuid", str(a).upper(), str(a)]
+    heads = await pg_memory.live_heads("o", asked, _ORG_WIDE)
     assert heads == [
         IdHead("n", str(a), datetime(2026, 2, 3, 4, 5, 6), "active", False),
         IdHead("n", str(b), None, "rejected", True),
     ]
     sql, args = fake.only()
     assert args == ("o", [a, b])
+    assert "namespace = ANY" not in sql and pg_memory._LABEL_FIELDS not in sql
+    # An org-wide scope that leaves rows out reads each head's label columns.
+    fake.calls.clear()
+    await pg_memory.live_heads("o", asked, replace(_ORG_WIDE, summary_unread=True))
+    sql, _args = fake.only()
     assert "namespace = ANY" not in sql and pg_memory._LABEL_FIELDS in sql
     assert sql.endswith("ORDER BY namespace, memory_id")
     assert "row->>'tombstoned_at' AS deleted_at" in sql

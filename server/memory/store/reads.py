@@ -469,11 +469,12 @@ async def derived_sources(
     return out
 
 
-def _live_heads_sql(label: LabelScope | None, params: dict[str, Any]) -> str:
+def _live_heads_sql(label: LabelScope, params: dict[str, Any]) -> str:
     """One row for each key whose newest row carries one of the ids, in `label`'s names
-    (`key_sql`), each with the newest version's label columns while `label`'s condition
-    reads them; with no `label`, in every namespace of the org, each with its label
-    columns, for a judge by its own namespace's scope (`_readable`).
+    (`key_sql`), or in every namespace of the org for an org-wide `label`, each with the
+    newest version's label columns while `label`'s condition reads them: an org-wide
+    scope reads them while it leaves out rows of some namespace, and each head is then
+    judged by its own namespace's scope (`_readable`).
 
     Judged per key: a namespace restored into itself under another agent holds an id
     under two keys, one deleted leaves the other live, and a restore over a key replaces
@@ -481,11 +482,8 @@ def _live_heads_sql(label: LabelScope | None, params: dict[str, Any]) -> str:
     expression reads, and argMax skips a null argument, so the nullable time is read
     through a tuple; the label columns keep their names, since no other expression reads
     them. The answer is bounded by the ids asked and the keys that hold them."""
-    if label is None:
-        names, columns = "", NEWEST_LABEL
-    else:
-        names = " AND " + label_scope.key_sql(label, params)
-        columns = NEWEST_LABEL if label.reads_labels else ""
+    names = "" if label.targets is None else " AND " + label_scope.key_sql(label, params)
+    columns = NEWEST_LABEL if label.reads_labels else ""
     return f"""
         SELECT namespace,
                toString(argMax(memory_id, version)) AS id,
@@ -516,7 +514,8 @@ async def live_heads(
     answers two. `namespaces`: only heads in these and their readable shadows, the same
     names under either authority, judged by the request's label scope of them; None reads
     every namespace of `org`, each head judged by its own namespace's scope
-    (`_readable`); an empty list none. A head its scope leaves out is absent. An id that
+    (`_readable`), with the label columns read only while the request's org-wide scope
+    leaves rows out; an empty list none. A head its scope leaves out is absent. An id that
     is no UUID holds no head. `strong`: read with sequential consistency. More than
     `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the namespaces go a form
     field a statement, and each head is judged after its version is resolved
@@ -531,15 +530,15 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
-    label = None if namespaces is None else await label_scope.scope(org, namespaces)
+    label = await label_scope.scope(org, namespaces)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label)
-        return heads if label is not None else await _readable(org, heads)
+        return heads if label.targets is not None else await _readable(org, heads)
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
     params: dict[str, Any] = {"org": org, "ids": sorted(wanted)}
     sql = _live_heads_sql(label, params) + (_SEQUENTIAL if sequential else "")
-    if label is None:
+    if label.targets is None:
         rows = await ch.query_all(sql, params=params)
     else:
         rows = await query_all_sliced(ch, sql, params, label_scope.names_param())
@@ -555,7 +554,7 @@ async def live_heads(
         )
         for r in rows
     ]
-    if label is None:
+    if label.targets is None:
         return await _readable(org, heads)
     return [h for h in heads if label_scope.admits(h, label)]
 
@@ -1227,15 +1226,63 @@ async def kind_heads(
     proposal too), expired or past its validity or not, as a worklist ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
     the identity `first` names leads its key, so the cut never drops it. A row the
-    namespace's label scope leaves out is not read.
+    namespace's label scope leaves out is not read; a write that derives what it sets from
+    the rows it reads calls `kind_heads_for_write`.
     Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
     the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
+    return await _kind_heads(
+        org,
+        namespace,
+        keys,
+        label=await label_scope.scope(org, [namespace]),
+        scope=scope,
+        held=held,
+        first=first,
+        ch=ch,
+    )
+
+
+async def kind_heads_for_write(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    first: tuple[str, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[record_kinds.KindHead]:
+    """The rows `kind_heads` reads over the whole namespace, none left out by the
+    request's label scope: a hypothesis's status is the namespace's, so its recompute
+    (`kind_status`) reads every row it sets and every experiment that assesses it, whoever
+    asked. A read that serves rows calls `kind_heads`."""
+    return await _kind_heads(
+        org,
+        namespace,
+        keys,
+        label=LabelScope(targets=(namespace,)),
+        scope=WHOLE_NAMESPACE,
+        held=False,
+        first=first,
+        ch=ch,
+    )
+
+
+async def _kind_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    held: bool,
+    first: tuple[str, str, str] | None,
+    ch: _CHClient | None,
+) -> list[record_kinds.KindHead]:
+    """`kind_heads`' read under `label`."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
     statuses = VALUE_STATUSES if held else SERVED_STATUSES
     chars = KIND_HEAD_TEXT_CHARS * 3
-    label = await label_scope.scope(org, [namespace])
     if pg.enabled():
         now = naive_utc_now()
         identity = itemgetter("agent", "user_id", "session_id")

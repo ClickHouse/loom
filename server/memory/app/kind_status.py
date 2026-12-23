@@ -1,14 +1,14 @@
 """A hypothesis's status, derived from its assessments and written to its rows' tags.
 
 `recompute` reads every evidence edge into the keys (`operator_edges.evidence_into`), every
-live row at the keys and at the edges' experiments (`reads.kind_heads`, over the whole
-namespace: a status is the namespace's, whoever asked; at most `KIND_HEADS_PER_KEY` a key,
-the calling writer's row always among them), and the active record of the writer of each
-hypothesis row read, which holds the status that writer stated. Each live
-hypothesis row gets the status of its latest assessment (`record_kinds.status_from`) as its
-`kind-status*` tags. An experiment assesses a row only when every reader of the row can
-read the experiment (`record_kinds.reaches`), so no label names an experiment its reader
-cannot read.
+live row at the keys and at the edges' experiments (`reads.kind_heads_for_write`, over the
+whole namespace, whatever the caller may read: a status is the namespace's, whoever asked;
+at most `KIND_HEADS_PER_KEY` a key, the calling writer's row always among them), and the
+active record of the writer of each hypothesis row read, which holds the status that
+writer stated. Each live hypothesis row gets the status of its latest assessment
+(`record_kinds.status_from`) as its `kind-status*` tags. An experiment assesses a row only
+when every reader of the row can read the experiment (`record_kinds.reaches`), so no label
+names an experiment its reader cannot read.
 
 An experiment assesses only while it is done (`record_kinds.planned_experiment`): the
 outcome edges of a planned one stand and set nothing until it is recorded done.
@@ -43,7 +43,6 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, LoomServerError
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_kinds import StatusSet
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.record_kinds import (
@@ -71,7 +70,7 @@ from server.memory.store import (
     write_versions_by_ids,
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES
-from server.memory.store.reads import experiment_keys_of_user, kind_heads
+from server.memory.store.reads import experiment_keys_of_user, kind_heads_for_write
 
 log = logging.getLogger(__name__)
 
@@ -119,12 +118,8 @@ async def _pass(
     at = set(keys)
     with sequential_reads():
         edges = await operator_edges.evidence_into(org, namespace, keys)
-        heads = await kind_heads(
-            org,
-            namespace,
-            [*keys, *(e.from_key for e in edges)],
-            scope=WHOLE_NAMESPACE,
-            first=writer,
+        heads = await kind_heads_for_write(
+            org, namespace, [*keys, *(e.from_key for e in edges)], first=writer
         )
         hypotheses = [h for h in heads if h.memory_key in at and h.memory_type == "hypothesis"]
         # The records of the rows read, each its writer's alone, so the read holds one for
@@ -144,9 +139,9 @@ async def _pass(
     }
     if not changed:
         return None
-    # `kind_heads` and the write's re-read both spell an id as str() of the UUID column,
-    # and the write re-reads only the ids given here, so `str(row.memory_id)` in `skip`
-    # and `update` is always a key of `seen` and `changed`.
+    # `kind_heads_for_write` and the write's re-read both spell an id as str() of the UUID
+    # column, and the write re-reads only the ids given here, so `str(row.memory_id)` in
+    # `skip` and `update` is always a key of `seen` and `changed`.
     seen = {h.memory_id: h.version for h in heads}
     batch: dict[str, StatusSet] = {}
 
