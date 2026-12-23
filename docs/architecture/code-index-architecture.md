@@ -730,11 +730,12 @@ typedef of it in the file, since another file writes the type by any of them; on
 tag is named by its first typedef that is no pointer. `receiver` is the path for an array
 that no other file can name, so an array of the same name in another file is another table:
 a local variable, a parameter and, outside a header, a `static` array and in C++ one in an
-unnamed namespace or a `const` one that is not written `extern` or `inline`. A header's array
-has none, since each file that includes the header names it. A `const` array of a C++ file
-that only a header declares `extern` counts as the file's own. On a `file` row
-`symbol` is the blob the facts were read from and `facts_version` the rules they were read
-under; its empty key puts the markers of a namespace in one key range.
+unnamed namespace or a `const` one that is not written `inline` nor, there or in an earlier
+declaration of the file, `extern`. A header's array has none, since each file that includes
+the header names it. A `const` array of a C++ file that only a header declares `extern`
+counts as the file's own. On a `file` row `symbol` is the blob the facts were read from and
+`facts_version` the rules they were read under; its empty key puts the markers of a
+namespace in one key range.
 
 The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) finds
 its nodes with one tree-sitter query over the parse the ingest already has. A file with a

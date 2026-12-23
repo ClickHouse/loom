@@ -187,15 +187,20 @@ namespace n { const handler_t constant[] = { f }; }
 constexpr handler_t constexpr_[] = { f };
 void (*const pointers[])(int) = { f };
 namespace n { handler_t open[] = { f }; }
+extern "C" { const handler_t braced[] = { f }; }
 extern const handler_t declared[] = { f };
+extern const handler_t earlier[];
+const handler_t earlier[] = { f };
+extern "C" const handler_t linked[] = { f };
 inline constexpr handler_t inline_[] = { f };
 const char *(*returns[])(int) = { f };
 const handler_t T::member[] = { f };
 void run(int i) { unnamed[i](1); constant[i](1); open[i](1); }
 """
     found = _facts(source, "src/a.cpp")
-    own = {"unnamed[]", "constant[]", "constexpr_[]", "pointers[]"}
-    others = {"open[]", "declared[]", "inline_[]", "returns[]", "T::member[]"}
+    own = {"unnamed[]", "constant[]", "constexpr_[]", "pointers[]", "braced[]"}
+    others = {"open[]", "declared[]", "earlier[]", "linked[]"}
+    others |= {"inline_[]", "returns[]", "T::member[]"}
     assert {f.key for f in found if f.receiver == "src/a.cpp"} == own
     assert {f.key for f in found if not f.receiver} == others
     assert [f.key for f in found if f.role == "list_call"] == ["unnamed[]", "constant[]", "open[]"]

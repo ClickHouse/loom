@@ -180,6 +180,7 @@ class _File:
         self._read_types()
         self._data = {node_text(n, self._source) for n in self._nodes["enumerator"]}
         self._private: set[tuple[int, str]] = set()  # (scope, variable no other file can name)
+        self._extern: set[str] = set()  # the variables declared `extern` so far
         self._tables: list[tuple[Any, int, _Table]] = []  # (initialiser, dimensions, table)
         self._read_variables()
         self._function_fields: set[str] = set()
@@ -229,6 +230,8 @@ class _File:
             written = declaration.child_by_field_name("type")
             type_name = type_name_of(written, self._source)
             said = _said(declaration, self._source)
+            if declaration.parent.type == "linkage_specification":
+                said.add("extern")  # `extern "C" T x;`: with braces the parent is their list
             scope, static = self._scope(declaration), "static" in said
             for declarator in declaration.children_by_field_name("declarator"):
                 values = None
@@ -238,6 +241,8 @@ class _File:
                 var = _declared(declarator, self._source, "const" in said)
                 if var.function and not var.pointer:
                     continue  # a function's declaration
+                if "extern" in said:
+                    self._extern.add(var.name)
                 private = self._is_private(var, declaration, said, scope)
                 if private:
                     self._private.add((scope, var.name))
@@ -264,14 +269,15 @@ class _File:
     def _is_private(self, var: _Declared, node: Any, said: set[str], scope: int) -> bool:
         """Whether no other file can name a variable. Every file that includes a header has
         the header's, a `static` one too. C++ also keeps to its file what an unnamed
-        namespace holds and what is `const`."""
+        namespace holds and what is `const`, unless a declaration up to it says `extern`."""
         if scope:
             return "extern" not in said
         if self._in_header:
             return False
         constant = (
             (var.const or "constexpr" in said)
-            and said.isdisjoint({"extern", "inline"})
+            and "inline" not in said
+            and var.name not in self._extern
             and "::" not in var.name  # a class's static member
         )
         unnamed = (n.byte_range for n in self._nodes["unnamed"])
