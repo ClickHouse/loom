@@ -1341,6 +1341,7 @@ def apply_saved_configuration(monkeypatch: pytest.MonkeyPatch) -> Iterator[Calla
         ("_applied_version", ""),
         ("_maintenance_config_id", None),
         ("_sealed_held", False),
+        ("_held_unopened", False),
     ):
         monkeypatch.setattr(provider_runtime, name, value)
     # The fields the environment's capture names are the ones an apply sets. The capture

@@ -195,7 +195,12 @@ def _health_provider_fields(
             refused_configuration=provider_runtime.refused_configuration(),
             # Unknown while the committed configuration is held sealed, as the doctor
             # grades it: the process started, and that configuration may serve instead.
-            models_served=None if sealed_unread else True,
+            # One held so that no root opens serves, unopened, as the doctor grades it.
+            models_served=(
+                False
+                if provider_runtime.held_configuration_unopened()
+                else (None if sealed_unread else True)
+            ),
             models_unread=sealed_unread,
             # A saved configuration's embedder that cannot embed is named as the doctor
             # names it: the environment's key does not replace one it saves empty.

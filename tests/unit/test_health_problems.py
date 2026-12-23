@@ -455,7 +455,7 @@ def test_the_rerank_default_is_graded_as_the_boot_reads_it(
 
 
 @pytest.mark.parametrize("caller", ["health", "doctor"])
-def test_the_doctor_passes_the_rerank_refusal_read_as_the_process_started(
+def test_only_the_doctor_passes_the_rerank_refusal_read_as_the_process_started(
     monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
     """The doctor hands the grader the rerank refusal read from the values the process
@@ -1335,6 +1335,27 @@ def test_a_configuration_held_behind_a_refused_root_names_the_refusal(
     [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
     assert missing["severity"] == "warn"
     assert f"could not be read ({refusal})" in missing["message"]
+
+
+def test_a_held_configuration_no_root_opens_is_graded_as_one_that_does_not_open(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A configuration held sealed whose envelope the root the key manager answered does
+    not open keeps model work held and serves nothing of the environment's: the missing
+    key is a warn naming the saved configuration that does not open, as `loom doctor`
+    grades it, not an error whose fix is a key that would not help. Fails with the
+    environment's embedder graded as the one served."""
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_held_unopened", True)
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    assert missing["severity"] == "warn"
+    assert "serves instead, which does not open with" in missing["message"]
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])

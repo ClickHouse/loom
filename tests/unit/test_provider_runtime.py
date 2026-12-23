@@ -608,13 +608,16 @@ async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_
 
 
 @pytest.mark.asyncio
-async def test_a_configuration_held_sealed_is_held_so_no_more_once_its_root_opens_no_envelope(
+async def test_a_configuration_held_sealed_whose_root_opens_no_envelope_is_held_unopened(
     monkeypatch,
 ):
     """Where the root the key manager answers does not open the envelope (a key rotated
-    without the previous root kept), the refresh pass's load raises the load's refusal and
-    the configuration is no longer held sealed, so `/v1/health` stops blaming a sealing
-    root the process holds. Fails with the hold left set after that refusal."""
+    without the previous root kept), the refresh pass's load raises the load's refusal:
+    the configuration is no longer held sealed but unopened, with model work still held,
+    so `/v1/health` names an envelope that does not open rather than a sealing root the
+    process lacks, through every refresh that refuses it, until one opens it. Fails with
+    the sealed hold left set after that refusal, or the unopened state not kept or not
+    cleared."""
     from server.core.secrets_at_rest import SealingUnavailable
 
     row = {"config_id": "sealed", "state": "active", "version": 126, "envelope": "saved"}
@@ -629,11 +632,19 @@ async def test_a_configuration_held_sealed_is_held_so_no_more_once_its_root_open
     monkeypatch.setattr(runtime, "open_configuration", open_configuration)
     await runtime.load_active_configuration(hold_sealed=True)
     assert runtime.sealed_configuration_held() is True
+    assert runtime.held_configuration_unopened() is False
     unwrapped = True
-    with pytest.raises(RuntimeError):
-        await runtime.load_active_configuration()
-    assert runtime.sealed_configuration_held() is False
-    assert runtime.sealed_configuration_unread() == ""
+    for _ in range(2):  # each refresh pass that refuses it
+        with pytest.raises(RuntimeError):
+            await runtime.load_active_configuration()
+        assert runtime.sealed_configuration_held() is False
+        assert runtime.sealed_configuration_unread() == ""
+        assert runtime.held_configuration_unopened() is True
+        assert runtime.get_model_work_gate().closed
+    monkeypatch.setattr(runtime, "open_configuration", lambda envelope: setup_input())
+    await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime._applied_version == "126" and not runtime.get_model_work_gate().closed
 
 
 @pytest.mark.asyncio

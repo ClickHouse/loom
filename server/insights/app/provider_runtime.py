@@ -38,6 +38,9 @@ _maintenance_config_id: str | None = None
 # Whether the committed configuration is held unopened, sealed under a sealing root this
 # process does not hold: `sealed_configuration_held`.
 _sealed_held = False
+# Whether a configuration held so opens under none of the roots since answered:
+# `held_configuration_unopened`.
+_held_unopened = False
 
 
 def environment_settings() -> dict[str, Any]:
@@ -233,6 +236,14 @@ def sealed_configuration_held() -> bool:
     return _sealed_held
 
 
+def held_configuration_unopened() -> bool:
+    """Whether the committed configuration this process held sealed opens under none of its
+    sealing roots now one answered (a key rotated without the previous root kept): model
+    work stays held, nothing of it applies, and `/v1/health` and `ops.health` grade it as
+    a saved configuration that serves and does not open, as `loom doctor` does."""
+    return _held_unopened
+
+
 def sealed_configuration_unread() -> str:
     """Why which configuration serves is not known here while the committed one is held
     sealed (`sealed_configuration_held`), as `loom doctor` words it: the sealing
@@ -349,7 +360,7 @@ async def load_active_configuration(
     if pending is not None:
         _hold_admission(str(pending["config_id"]))
     active = committed_configuration(rows)
-    global _applied_version, _maintenance_config_id, _sealed_held
+    global _applied_version, _maintenance_config_id, _sealed_held, _held_unopened
     if active is None:
         return
     if str(active["version"]) == _applied_version:
@@ -368,9 +379,12 @@ async def load_active_configuration(
             _hold_admission(str(active["config_id"]))
         return
     except RuntimeError:
-        _sealed_held = False  # a root answered and opens no envelope: the hold is not why
+        # The load refuses to start on the committed row, so the sealing root is not why it
+        # is held: an envelope no root opens, or a reset to other embedding settings.
+        _held_unopened = (_sealed_held or _held_unopened) and active["state"] != "environment"
+        _sealed_held = False
         raise
-    _sealed_held = False
+    _sealed_held = _held_unopened = False
     target = _embedding_target(setup)
     changed = target != current_embedding()
     if setup is not None and _refuse(setup, pending is None, str(active["config_id"])):

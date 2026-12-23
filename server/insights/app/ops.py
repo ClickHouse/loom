@@ -668,15 +668,18 @@ async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     """`session_search_checks` for the model configuration this server applied: the saved
     one's embedder (`applied_saved_embedder`), why the gateway check refuses it, and
     whether the committed one is held sealed (`sealed_configuration_held`), which holds
-    model work as that refusal does."""
+    model work as that refusal does, or was and opens under no root
+    (`held_configuration_unopened`)."""
     from server.embedding.embedder import applied_saved_embedder
     from server.insights.app.provider_runtime import (
+        held_configuration_unopened,
         refused_configuration,
         sealed_configuration_held,
     )
 
     return await session_search_checks(
         ch,
+        models_served=not held_configuration_unopened(),
         saved_embedder=applied_saved_embedder(),
         refused=refused_configuration(),
         held_sealed=sealed_configuration_held(),
