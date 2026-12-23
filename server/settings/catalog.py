@@ -9522,9 +9522,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "grants.create": 50,
     # A mail server's round trip when an invitation or notice is emailed.
     "grants.invite": 3000,
-    "grants.list": 80,
+    # Two statements, or three when an alias is found: the verified aliases at the addresses
+    # granted on the namespace, their admission, then the folded page. Against a local
+    # server, a namespace of 2,000 grants in an org of 20,000 accounts, 200 calls in process
+    # after 20 warm-up calls measured p50 67 to 84 ms and p99 85 to 106 ms over seven runs.
+    "grants.list": 150,
     "grants.list_invites": 80,
     "grants.pending_for_me": 150,
+    # grants.list's statements, the aliases at up to 500 spellings among them, read past
+    # another replica's write. Measured as grants.list, 500 spellings a call: p50 78 to
+    # 93 ms, p99 98 to 218 ms over seven runs (median 161 ms), the statements' own p99 71 ms
+    # over 1,000 calls; the rest of the tail is building and reading 500 rows in process.
+    "grants.resolve": 250,
     "grants.revoke": 80,
     "grants.share_agent": 80,
     "grants.unshare_agent": 80,

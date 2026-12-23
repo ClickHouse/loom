@@ -111,6 +111,7 @@ from server.auth import (
     sharing,
 )
 from server.auth.delegation import creator_account_active
+from server.auth.grant_claims import TTL_S as CLAIM_TTL_S
 from server.auth.grant_claims import (
     bot_change,
     consent_change,
@@ -893,15 +894,19 @@ def opt_out_id(org: str, bot: str, person: str) -> str:
 async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> None:
     """Revoke every group-consent token of `bot` issued for `person`, the canonical subject
     an exchange names: each names `opt_out_id` among its parents. The revocation outlives
-    every token issued before it, past the longest lifetime and the leeway at the setting's
-    cap, which a replica whose leeway was raised during a roll verifies within, so they end
-    on every replica within the revocation list's refresh; one issued while it holds
-    answers 401 `revoked` on each request too. ConsentUnavailable when it cannot be
-    written."""
+    every token issued before the change it precedes lands, an exchange that read before
+    that change racing it included: past the longest lifetime and the leeway at the
+    setting's cap, which a replica whose leeway was raised during a roll verifies within,
+    so they end on every replica within the revocation list's refresh. While it holds, the
+    exchange refuses the person (`exchange_for_member`). Called under the change's claim.
+    ConsentUnavailable when it cannot be written."""
     from server.auth.oauth import setting_cap
 
     lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
-    until = datetime.now(UTC) + timedelta(seconds=lifetime)
+    # The change's write lands within its claim's TTL of now, which is taken under that
+    # claim (`to_its_end_within_claims`), and the minting replica's clock may run ahead.
+    lands = CLAIM_TTL_S + revocation.CLOCK_SKEW_S
+    until = _now() + timedelta(seconds=lifetime + lands)
     with unavailable("revoke the bot's tokens"):
         await revocation.revoke(
             opt_out_id(org, bot, person), expires_at=until, reason=reason, revoked_by=person
@@ -1989,8 +1994,12 @@ async def exchange_for_member(
     the bot binds audiences gets that `delegation_required` answer too, with a link that
     asks for those audiences, before their groups are read: a group consent's token would
     read wider than they consented to, and the answer says nothing of their membership.
-    `since` was taken before anything was read; `jkt`, when given, the DPoP key the token
-    is bound to."""
+    A member whose opt-out id this process's revocation list holds revoked gets the answer
+    a person no group consent covers gets, once their coverage is read: until that
+    revocation lapses after the approval of a consent of theirs that binds audiences
+    (`approve`), even once it binds none, or before their opt-out's row lands. A token
+    minted then would be refused on every request. `since` was taken before anything was
+    read; `jkt`, when given, the DPoP key the token is bound to."""
     from server.auth import login
     from server.auth.oauth_store import token_id
 
@@ -2027,6 +2036,8 @@ async def exchange_for_member(
             raise required("not_member")
         if coverage.consent is None:
             raise required("opted_out")
+        if revocation.is_revoked(opt_out_id(org, bot, person)):
+            raise required("inactive")
         try:
             ns_roles = await _checked_roles(m, coverage.consent, since, member=person)
         except machines.Refused:

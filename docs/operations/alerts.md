@@ -811,13 +811,19 @@ First step: the outcome that rose.
   `delegation_inactive` while the setting is off, for a disabled bot until the revocation
   list holds its cutoff, and for a person whose account is not active. At the token
   endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
-  bot or person, an inactive account or an unprovisioned person. A disabled bot's
-  redemption and exchange answer `invalid_client` at its key proof, and with the setting
-  off the token endpoint answers `unauthorized_client` before any key is proved: neither
-  is counted. Once the revocation list holds a disabled bot or a SCIM deactivation, the
-  request answers `revoked` instead (or `invalid` where SCIM refuses first), which this
-  metric does not count. Turn the setting back on if that was not meant, or tell the
-  bot's owner which people left.
+  bot or person, an inactive account or an unprovisioned person, and a person-assertion
+  exchange for a member whose group-consent tokens are revoked while no live consent of
+  their own binds them: within about 21 minutes of approving a consent bound to audiences
+  that has since been revoked or approved again without them, or whose approval failed
+  after the revocation, or before an opt-out's row lands. Each such refusal stops within
+  those 21 minutes, or once the opt-out row lands, when it counts as `opted_out`; a bot
+  that needs the person sooner shows them a consent link (the refusal's `consent_link`, or
+  `delegation.consent_link`). A disabled bot's redemption and exchange answer
+  `invalid_client` at its key proof, and with the setting off the token endpoint answers
+  `unauthorized_client` before any key is proved: neither is counted. Once the revocation
+  list holds a disabled bot or a SCIM deactivation, the request answers `revoked` instead
+  (or `invalid` where SCIM refuses first), which this metric does not count. Turn the
+  setting back on if that was not meant, or tell the bot's owner which people left.
 - `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
   that do not hold. The people need to approve the bot again through a new consent link.
 - `opted_out`: a bot under an org admin's group consent keeps asking for members who

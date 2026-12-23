@@ -5395,6 +5395,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::GrantsListOutput>, crate::CallFailure> {
         self.call("grants.list", &request, options)
     }
+    /// Call `grants.resolve`.
+    pub fn grants_resolve(
+        &self,
+        request: crate::GrantsResolveInput,
+    ) -> Result<crate::GrantsResolveOutput, crate::Error> {
+        self.grants_resolve_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.resolve` with per-request options and metadata.
+    pub fn grants_resolve_with_options(
+        &self,
+        request: crate::GrantsResolveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsResolveOutput>, crate::CallFailure> {
+        self.call("grants.resolve", &request, options)
+    }
     /// Call `grants.pending_for_me`.
     pub fn grants_pending_for_me(
         &self,

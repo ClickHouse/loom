@@ -84,6 +84,51 @@ async def live_embedding_rows_for_key(
     )
 
 
+# The most models `vector_models` lists for one key, which holds a row per model.
+VECTOR_MODELS_MAX = 64  # not a setting: a bound on one statement's rows
+
+
+async def vector_models(
+    org: str,
+    namespace: str,
+    ident: KeyInNamespace,
+    content_sha256: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The embedding models of which the key at `ident` (agent, user_id, session_id,
+    memory_key) holds a live vector of the text whose hash is `content_sha256`, sorted:
+    memory.get's `embedding_models`. A vector stored with no content hash (written before
+    hashes, or copied from such a row) counts, as search serves it; a stub
+    (`embedding_dim = 0`), a tombstone and a vector of another text's hash do not. Only the
+    key's own rows (`private`), one per model under FINAL, with the sort-key columns in
+    PREWHERE; no vector column is read."""
+    if not content_sha256:
+        return []
+    agent, user_id, session_id, memory_key = ident
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT embedding_model
+        FROM loom.memory_embeddings FINAL
+        PREWHERE {EMB_KEY_PREWHERE} AND scope = 'private'
+        WHERE tombstoned_at IS NULL AND embedding_dim > 0
+          AND (content_sha256 = {{sha:String}} OR NOT match(content_sha256, '^[0-9a-f]{{64}}$'))
+        ORDER BY embedding_model
+        LIMIT {VECTOR_MODELS_MAX}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "a": agent,
+            "u": user_id,
+            "s": session_id,
+            "k": memory_key,
+            "sha": content_sha256,
+        },
+    )
+    return [str(r["embedding_model"]) for r in rows]
+
+
 async def mirror_status_to_embeddings(
     memory_rows: list[dict[str, Any]],
     *,
