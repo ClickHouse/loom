@@ -905,12 +905,12 @@ from the file too; an Admin → Settings override that turns link suggestions on
 **Timeouts.** Each POST the run sends may take `--capture-timeout-s` (default 300 seconds),
 an inline capture's included; a capture on a model on a CPU can need far more. With
 `--deferred` the run polls each batch for at most 900 seconds whatever the flag says, so a
-slow model runs inline. `make bench-capture-precision` passes no flags; run the harness
-directly to set it:
+slow model runs inline. `make bench-capture-precision` does not pass `--capture-timeout-s`;
+run the harness directly to set it:
 
 ```bash
-PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --base-url http://localhost:7777 \
-  --token ... --capture-timeout-s 3600
+LOOM_ENV_FILE=... PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py \
+  --base-url http://localhost:7777 --token ... --capture-timeout-s 3600 --out /tmp/cp.csv
 ```
 
 **Before and after a change.** Two runs of one model at temperature are not comparable

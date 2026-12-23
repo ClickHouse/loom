@@ -299,8 +299,8 @@ MSG_HOSTED_MODELS = (
     "capture-precision: {url} runs its model on a free local server, but these models the "
     "run's writes may call do not run there: {models}. Their tokens count under the local "
     "model, at $0, or not at all, so --max-usd cannot cap the run. Set those settings to "
-    "local models (a verifier or fallback model may be empty), restart the server, then run "
-    "again."
+    "local models or to empty (an empty verifier or fallback model is off; an empty resolver "
+    "or link-suggestion model runs on LOOM_LLM_MODEL), restart the server, then run again."
 )
 
 Post = Callable[[str, dict[str, Any]], Awaitable[Any]]

@@ -1755,8 +1755,9 @@ async def test_a_local_run_it_cannot_price_refuses_before_a_write(
     """On a metered server a local model has no price under the name the server bills it
     by, and on a free one a hosted verifier or fallback model, whose tokens a reply counts
     under the local model, or a hosted conflict resolver or link-suggestion model, whose
-    calls no reply counts, cannot be priced: each refuses before a write, naming what to change. Fails when the
-    check prices a metered model or any of those hosted models at $0."""
+    calls no reply counts, cannot be priced: each refuses before a write, naming what to
+    change. Fails when the check prices a metered model or any of those hosted models at
+    $0."""
     server, settings = _local_run(model, free=free, **named)
     code = await run_live(tmp_path, server, settings=settings)
     assert (code, capsys.readouterr().out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
