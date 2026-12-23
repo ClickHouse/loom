@@ -96,7 +96,7 @@ async def test_query_relevance_keeps_older_matching_lessons_inside_the_cap(
     # Listing order would spend the cap on the unrelated row.
     lesson = path_lessons._lesson(older, "a.py")
     assert lesson is not None
-    cap = path_lessons._tokens(lesson)
+    cap = code_plane_reads.lesson_tokens(lesson)
     rows = await _lessons(
         monkeypatch, {"a.py": [recent, older]}, ["a.py"], budget=cap, query="retries"
     )
@@ -278,7 +278,7 @@ async def test_query_matches_in_later_files_can_use_the_shared_token_budget(
     relevant = _hit("retry", files=("b.py",), value="A retry preserves the request identifier.")
     lesson = path_lessons._lesson(relevant, "b.py")
     assert lesson is not None
-    cap = path_lessons._tokens(lesson)
+    cap = code_plane_reads.lesson_tokens(lesson)
     by_path = {"a.py": [unrelated], "b.py": [relevant]}
     found = await _lessons(monkeypatch, by_path, ["a.py", "b.py"], budget=cap, query="retry")
     assert [(row["path"], row["memory_key"]) for row in found] == [("b.py", "retry")]
@@ -454,6 +454,21 @@ def test_a_lesson_names_the_changed_code_that_its_own_code_relies_on() -> None:
     )
 
 
+@pytest.mark.asyncio
+async def test_the_changed_code_a_lesson_names_leaves_no_lesson_out_of_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mark = {"path": "b.py", "name": "b::one", "commit": "c" * 40, "at": datetime(2026, 9, 11)}
+    marked = _hit("calls", state="moved") | {"links": [_moved_link(deps_changed=[mark])]}
+    hits = {"a.py": [marked, _hit("plain")]}
+    first, second = await _lessons(monkeypatch, hits, ["a.py"])
+    assert first["dependencies_changed"]
+    alone = code_change.without_dependencies(first)
+    for rows in ([first, second], [alone, second], [alone]):
+        cap = sum(map(code_plane_reads.lesson_tokens, rows))
+        assert await _lessons(monkeypatch, hits, ["a.py"], budget=cap) == rows
+
+
 @pytest.mark.parametrize("state", ["unresolved", "missing"])
 def test_a_pinned_row_whose_code_is_gone_reads_fresh_once_somebody_said_it_holds(
     state: str,
@@ -590,7 +605,7 @@ async def test_a_row_left_out_for_one_file_but_served_for_another_is_not_counted
         path_lessons, "listing_rows", _listing({deep: [big, shared], "x.py": [shared]}, [])
     )
     # the cap fits the shared row under the short path only: a row's cost includes its path
-    cap = path_lessons._tokens(path_lessons._lesson(shared, "x.py") or {})
+    cap = code_plane_reads.lesson_tokens(path_lessons._lesson(shared, "x.py") or {})
     found = await path_lessons.lessons_for_paths(
         "acme", ["mem-home"], "", [deep, "x.py"], token_budget=cap
     )
@@ -607,7 +622,7 @@ async def test_the_token_cap_holds_on_serialized_rows_without_cutting_notes(
     first = path_lessons._lesson(by_path["a.py"][0], "a.py")
     second = path_lessons._lesson(by_path["a.py"][1], "a.py")
     assert first is not None and second is not None
-    cap = path_lessons._tokens(first) + path_lessons._tokens(second)
+    cap = code_plane_reads.lesson_tokens(first) + code_plane_reads.lesson_tokens(second)
     rows = await _lessons(monkeypatch, by_path, ["a.py"], budget=cap)
     # The first whole note and the short note fit; the next whole note does not.
     assert [r["memory_key"] for r in rows] == ["k/long", "k/short"]

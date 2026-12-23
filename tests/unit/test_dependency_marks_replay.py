@@ -1,22 +1,30 @@
 """`bench/dependency_marks.py`: which note is written at which commit, the sample drawn from
-the marks, and what its labels say."""
+the marks, what its labels say, and one mark for a change whose file is renamed later."""
 
 from __future__ import annotations
 
+import argparse
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from bench.dependency_marks import by_commit, sample, score
+from bench.dependency_marks import Replay, by_commit, sample, score
+from server.memory.app import code_state
+from server.memory.domain.code_change import DependencyChange
+from tests.unit.test_anchor_follow_subject import _Repo
+
+_REMOTE = "https://github.com/acme/widgets.git"
 
 
 def _mark(n: int, language: str = "python") -> dict[str, Any]:
     return {
-        "repository": "https://github.com/acme/widgets.git",
+        "repository": _REMOTE,
         "agent": "a",
         "memory_key": f"note-{n:03}",
         "path": "src/rules.py",
-        "symbol": "src.rules::price_limit",
+        "symbol": "price_limit",
         "commit": "b" * 40,
         "language": language,
     }
@@ -84,3 +92,45 @@ def test_a_note_is_written_at_the_last_commit_made_by_then() -> None:
         ["no time zone"],
         ["at a commit", "after the last"],
     ]
+
+
+async def test_a_mark_is_kept_once_with_its_diff_when_the_file_is_renamed(
+    tmp_path, monkeypatch
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    text = "def price_limit(n):\n    return n > 1\n"
+    repo.commit({"src/rules.py": text})
+    changed = repo.commit({"src/rules.py": text.replace("1", "2")})
+    renamed = repo.commit({"src/rules.py": None, "src/limits.py": text.replace("1", "2")})
+    run = Replay(argparse.Namespace(git_dir=repo.root / ".git", remote=_REMOTE, run="r", prefix=[]))
+    run.heads = [{"mid": "m", "agent": "a", "memory_key": "k", "value": '"A note"'}]
+
+    async def shown_at(path: str, commit: str) -> None:
+        name = f"src.{path[4:-3]}::price_limit"
+        link = {
+            "path": "src/use.py",
+            "qualified_name": "src.use::price",
+            "deps_changed": [{"path": path, "name": name}],
+        }
+        change = DependencyChange(path=path, symbol=name, changed_since=changed)
+        state = SimpleNamespace(deps=[change], links=[link])
+        monkeypatch.setattr(code_state, "page_states", AsyncMock(return_value={"m": state}))
+        await run._collect(commit)
+
+    # the link pass moves a mark with its file: one read before the rename and after it, and
+    # one of a change and a rename that no pass came between
+    await shown_at("src/rules.py", changed)
+    before = dict(run.marks)
+    await shown_at("src/limits.py", renamed)
+    assert run.marks == before
+    run.marks.clear()
+    await shown_at("src/limits.py", renamed)
+    assert run.marks == before
+    (mark,) = before.values()
+    assert (mark["path"], mark["symbol"], mark["commit"]) == (
+        "src/rules.py",
+        "price_limit",
+        changed,
+    )
+    assert mark["linked_code"] == [{"path": "src/use.py", "symbol": "src.use::price"}]
+    assert "-    return n > 1\n+    return n > 2" in mark["diff"]

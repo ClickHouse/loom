@@ -2080,11 +2080,12 @@ were last written at, `''` on a link they are not computed for.
   (`anchored_commit`). The same text there means a revert, which takes the mark away. A
   callee marked already keeps its commit and time through further changes, and through a
   rename of its file that git detects. A link is left uncomputed when its callee's text at
-  the new head or at `anchored_commit` cannot be told, and when a callee without a mark
-  changed while `deps_more` counts others, which it may be among. A mark made before
-  somebody said the memory is still true is replaced when the callee changes again; until
-  then it stays stored below the later ones, while the five have room (the oldest commits
-  go first), and shows again when what they said is revoked.
+  the new head or at `anchored_commit` cannot be told, and, while `deps_more` counts others,
+  when a callee without a mark changed, which may be among them, or a revert takes a named
+  one away, whose place one of them takes. A mark made before somebody said the memory is
+  still true is replaced when the callee changes again; until then it stays stored below the
+  later ones, while the five have room (the oldest commits go first), and shows again when
+  what they said is revoked.
 - **A link anchored again** (made from a text the pass revised after a rename, or judged to
   hold) keeps its marks: nobody has read those changes. A mark older than its
   `anchored_commit` stays, whatever the callee's text, until somebody says the memory is
@@ -2100,12 +2101,14 @@ were last written at, `''` on a link they are not computed for.
 - **Who shows it.** `memory.get` and the lessons of a code answer, from the links they read
   for the code state, so no statement is added: at most five definitions in all, the last
   recorded first, and a callee of several links once (`dependencies` in
-  `server/memory/domain/code_change.py`). None is shown while one of those links is stale,
-  nor when a revert of the named ones left only the number in `deps_more`.
+  `server/memory/domain/code_change.py`). A `code.symbol` lesson of several matched members
+  names them in the order of the members. None is shown while one of those links is stale.
   `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
-  callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`, `memory.list`, search and recall do
-  not show it: a changed callee often leaves the memory true, and `bench/dependency_marks.py`
-  measures how often on a repository's history. It moves no rank and hides nothing.
+  callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
+  `memory.list`, search and recall do not show it: a changed callee often leaves the memory
+  true, and `bench/dependency_marks.py` measures how often on a repository's history. It
+  moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
+  it takes the room they leave.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found
   200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`

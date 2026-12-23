@@ -283,11 +283,10 @@ def dependencies(links: Sequence[Mapping[str, Any]]) -> tuple[list[DependencyCha
     """What the code of `links` (as a read shows them, `standing`) calls or reads that
     changed since their memory was written: the newest marks, each definition once, and how
     many more there are, one that several links count included each time. None while one of
-    the links is stale: the code the memory is about comes first. Nor when a revert of the
-    named ones left the links only a count, which gives a reader nothing to read."""
-    marks = [d for a in links for d in a["deps_changed"]]
-    if not marks or any(a["state"] in STALE for a in links):
+    the links is stale: the code the memory is about comes first."""
+    if any(a["state"] in STALE for a in links):
         return [], 0
+    marks = [d for a in links for d in a["deps_changed"]]
     marks.sort(key=itemgetter("path", "name"))
     marks.sort(key=itemgetter("at"), reverse=True)
     return _named_dependencies(
@@ -321,7 +320,9 @@ def dependency_note(changes: Sequence[DependencyChange], more: int) -> str:
         f"commit {c.changed_since[:7]}"
         for c in changes
     ]
-    items = "; ".join(named + [f"and {more} more"] * bool(more))
+    if more:
+        named.append(f"and {more} more")
+    items = "; ".join(named)
     it = "it" if len(changes) + more == 1 else "them"
     return f"Code it relies on changed: {items}. Read {it} before you rely on this note."
 
@@ -344,7 +345,7 @@ def without_dependencies(lesson: Mapping[str, Any]) -> dict[str, Any]:
 
 def joined_dependency_fields(lessons: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """`dependency_fields` of the one lesson that stands for `lessons`, each of another
-    link of one memory."""
+    link of one memory: in the order of `lessons`, each one's last recorded first."""
     changes = [
         DependencyChange.model_validate(d)
         for lesson in lessons

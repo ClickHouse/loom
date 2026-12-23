@@ -45,7 +45,7 @@ import json
 import os
 import random
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from difflib import unified_diff
@@ -154,7 +154,7 @@ class Replay:
             await self._write(due[i])
             if due[i] or i % self.args.every == 0 or commit == tip:
                 await self._follow(commit)
-                await self._collect()
+                await self._collect(commit)
             print(f"{i + 1}/{len(history)} {commit[:12]}: {len(self.marks)} marks", flush=True)
         return {
             "repository": self.args.remote,
@@ -269,11 +269,23 @@ class Replay:
                 return
         raise SystemExit(f"the links did not reach {commit} in {PASSES} passes")
 
-    async def _collect(self) -> None:
-        """Keep the marks a reader of each note is shown now that were not seen before."""
+    async def _collect(self, commit: str) -> None:
+        """Keep the marks a reader of each note is shown at `commit` that were not seen
+        before. A mark follows its definition through a rename of the file, so each is kept
+        under the path and the name inside it that the definition had when it changed."""
+        from server.code.app.memory_links import renamed_from
+        from server.code.domain.anchor import local_name
         from server.memory.app.code_state import page_states
 
         states = await page_states(ORG, self.heads, within_s=None)
+        paths: dict[str, set[str]] = defaultdict(set)
+        for shown in states.values():
+            for change in shown.deps:
+                paths[change.changed_since].add(change.path)
+        was = {
+            since: await renamed_from(ORG, self.code, since, commit, sorted(some)) or {}
+            for since, some in paths.items()
+        }
         for head in self.heads:
             if (state := states.get(head["mid"])) is None:
                 continue
@@ -282,40 +294,44 @@ class Replay:
                     "repository": self.args.remote,
                     "agent": head["agent"],
                     "memory_key": head["memory_key"],
-                    "path": change.path,
-                    "symbol": change.symbol,
+                    "path": was[change.changed_since].get(change.path, change.path),
+                    "symbol": local_name(change.symbol, change.path),
                     "commit": change.changed_since,
                 }
                 if _place(mark) not in self.marks:
-                    self.marks[_place(mark)] = mark | await self._shown(head, state.links, change)
+                    callee = change.path, change.symbol
+                    self.marks[_place(mark)] = mark | await self._shown(
+                        head, state.links, callee, mark
+                    )
 
-    async def _shown(self, head: Json, links: Sequence[Any], change: Any) -> Json:
-        """What the one who labels a mark reads: the note, its linked code that relies on
-        what changed, and the change."""
+    async def _shown(
+        self, head: Json, links: Sequence[Any], callee: tuple[str, str], mark: Json
+    ) -> Json:
+        """What the one who labels `mark` reads: the note, its linked code that relies on
+        what changed (`callee`, where that is now), and the change."""
         from server.code.domain.anchor import language
         from server.memory.app.code_link_pass import text_of
 
-        callee = change.path, change.symbol
         return {
-            "language": language(change.path),
+            "language": language(mark["path"]),
             "note": text_of(head["value"]),
             "linked_code": [
                 {"path": a["path"], "symbol": a["qualified_name"]}
                 for a in links
                 if any((d["path"], d["name"]) == callee for d in a["deps_changed"])
             ],
-            "diff": await self._diff(change.changed_since, *callee),
+            "diff": await self._diff(mark["commit"], mark["path"], mark["symbol"]),
         }
 
-    async def _diff(self, commit: str, path: str, symbol: str) -> str:
-        """The definition `symbol` before and after `commit`, not the rest of its file."""
+    async def _diff(self, commit: str, path: str, name: str) -> str:
+        """The definition `name` of `path` before and after `commit`, not the rest of its
+        file."""
         from server.code.app.index.gitrepo import resolve_commit
         from server.code.app.memory_links import renamed_from
-        from server.code.domain.anchor import local_name
 
         parent = await resolve_commit(self.git_dir, f"{commit}^")
         renamed = await renamed_from(ORG, self.code, parent, commit, [path]) or {}
-        old, name = renamed.get(path, path), local_name(symbol, path)
+        old = renamed.get(path, path)
         before, after = await self._text(parent, old, name), await self._text(commit, path, name)
         return "\n".join(unified_diff(before, after, old, path, n=1000, lineterm=""))
 

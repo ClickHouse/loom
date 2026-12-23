@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -28,6 +28,7 @@ from server.memory.domain.code_change import (
     dependency_fields,
     located,
     relocation,
+    without_dependencies,
     worst,
 )
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
@@ -159,7 +160,8 @@ async def lessons_for_symbol(
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
-        a["deps_changed"] or relocation(_on_branch(a, state)) for a, state, _ in matched
+        (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
+        for a, state, _ in matched
     ) and bool(await readable_namespaces(org, {trunk}))
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
@@ -229,19 +231,40 @@ def _moved_here(
     return [moved.model_dump(exclude_defaults=True) for moved in relocated([link])]
 
 
+def lesson_tokens(lesson: Mapping[str, Any]) -> int:
+    """The row's wire cost: its serialized JSON at 4 characters a token."""
+    return len(json.dumps(lesson, ensure_ascii=False)) // 4 + 1
+
+
 def fit_symbol_lessons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep whole lesson rows within the configured aggregate budget."""
+    """Keep whole lesson rows within the configured aggregate budget, the changed code they
+    name last (`fit_dependencies`)."""
     budget = settings.code_result_lessons_tokens
     if not budget:
         return rows
     kept: list[dict[str, Any]] = []
     spent = 0
     for lesson in rows:
-        cost = len(json.dumps(lesson, ensure_ascii=False)) // 4 + 1
+        cost = lesson_tokens(without_dependencies(lesson))
         if spent + cost <= budget:
             kept.append(lesson)
             spent += cost
-    return kept
+    return fit_dependencies(kept, budget - spent)
+
+
+def fit_dependencies(lessons: list[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """`lessons`, each with the changed code it names (`dependency_fields`) while the `room`
+    they left holds it: a change there leaves no lesson out."""
+    out = []
+    for lesson in lessons:
+        alone = without_dependencies(lesson)
+        cost = lesson_tokens(lesson) - lesson_tokens(alone)
+        if cost <= room:
+            room -= cost
+            out.append(lesson)
+        else:
+            out.append(alone)
+    return out
 
 
 # Each path's read keeps this many rows.

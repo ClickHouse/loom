@@ -61,6 +61,7 @@ from server.memory.app.code_state import (
     read_states,
     set_dependencies,
     set_states,
+    wants_dependencies,
     wants_states,
 )
 from server.memory.app.decision_trust import apply_row_trust, row_trust
@@ -873,7 +874,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     )
 
     async def code_states() -> dict[str, CodeStateOut]:
-        if not wants_states(input.fields):
+        if not (wants_states(input.fields) or wants_dependencies(input.fields)):
             return {}
         return await read_states("memory.get", input.org, [row], within_s=None)
 

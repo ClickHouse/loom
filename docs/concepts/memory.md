@@ -1062,8 +1062,9 @@ The links are read where the code is:
   and the whole as a sentence in `dependencies_note`: "Code it relies on changed:
   `apply_pricing_rules` in `billing/rules.py`, commit 9b5c03f. Read it before you rely on
   this note." It is apart from `code_state`, which keeps its value, and no memory is ranked
-  down or left out for it. While linked code is `changed`, `unresolved` or `missing`, that
-  mark comes first and the three fields are left out. `memory.get` goes by all of the
+  down or left out for it: where a token cap bounds the lessons, the three fields take the
+  room that the lessons leave. While linked code is `changed`, `unresolved` or `missing`,
+  that mark comes first and the three fields are left out. `memory.get` goes by all of the
   memory's links, and a lesson by those its own `code_state` is about. The changes are
   those of the trunk, so a lesson on another branch's answer carries none. The index does
   not hold every call and read

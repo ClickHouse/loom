@@ -375,6 +375,9 @@ async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on
     for entry in others:
         assert _coded(entry) == {"code_state": "fresh"}
         assert relied.keys().isdisjoint(entry.model_dump(mode="json"))
+    reads = len(links.reads)
+    await _bulk(fields=list(relied))
+    assert len(links.reads) == reads  # it answers none of them
     links.rows.append(_link(1, "changed"))
     whole = await got()
     assert _coded(await _by_id()) == _CHANGED and relied.keys().isdisjoint(whole)

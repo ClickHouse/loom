@@ -150,8 +150,9 @@ class CodeSymbolInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput)
     # against another path or symbol than the definition has now, `code_moved`: where it
     # is (`path`, `symbol`, `start_line`, `end_line`) and what the memory's text still
     # calls it (`was_path`, `was_symbol`). On the trunk, what that code calls or reads that
-    # changed since the memory was written: `dependencies_changed`,
-    # `dependencies_changed_more` and, as a sentence, `dependencies_note`.
+    # changed since the memory was written: `dependencies_changed` (the last recorded first;
+    # for several matched members, in their order), `dependencies_changed_more` and, as a
+    # sentence, `dependencies_note`.
     # `lessons_unread: true` when the read, or one matched member's, failed or ran
     # past its bound; the lessons then served may be incomplete.
     include_lessons: bool = True

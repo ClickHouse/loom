@@ -22,6 +22,7 @@ from server.identity.domain.read_scope import (
     bind_request_read_filters,
 )
 from server.memory.app import code_plane_reads
+from server.memory.domain.code_change import DependencyChange, dependency_fields
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -313,6 +314,20 @@ async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monke
     monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
     bounded = await _lessons(monkeypatch, links, excerpts, definitions)
     assert [row["memory_key"] for row in bounded] == ["short"]
+
+
+def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
+    change = DependencyChange(path="src/b.py", symbol="src.b::f", changed_since="c" * 40)
+    return lesson | dependency_fields([change], 0)
+
+
+def test_the_changed_code_a_symbol_lesson_names_leaves_no_lesson_out(monkeypatch) -> None:
+    first, second = {"memory_key": "one", "excerpt": "One."}, {"memory_key": "two"}
+    marked = [_names_changed_code(first), _names_changed_code(second)]
+    for rows in (marked, [marked[0], second], [first, second], [first]):
+        cap = sum(map(code_plane_reads.lesson_tokens, rows))
+        monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+        assert code_plane_reads.fit_symbol_lessons(marked) == rows
 
 
 @pytest.mark.asyncio
@@ -1085,6 +1100,20 @@ def test_symbol_request_budget_preserves_source_before_whole_lessons() -> None:
     assert unit.lessons == [lesson, short]
     unlimited, _, left_out = _budget_definitions([unit], 0)
     assert unlimited[0].lessons == [lesson, short] and left_out == 0
+
+
+def test_a_symbol_request_budget_takes_whole_lessons_before_the_changed_code_they_name() -> None:
+    from server.code.app.symbol.symbol import _budget_definitions
+    from server.code.domain.units import CodeUnit, estimate_unit_tokens
+
+    first, second = {"memory_key": "one", "excerpt": "One."}, {"memory_key": "two"}
+    notes = [_names_changed_code(first), _names_changed_code(second)]
+    unit = CodeUnit(path="src/a.py", symbol="a", body="def a(): ...\n", lessons=notes)
+    marked = unit.lessons
+    for lessons in (marked, [marked[0], second], [first, second]):
+        budget = estimate_unit_tokens(unit.model_copy(update={"lessons": lessons}))
+        (kept,), tokens, left_out = _budget_definitions([unit], budget)
+        assert (kept.lessons, tokens, left_out) == (lessons, budget, 0)
 
 
 async def test_unloaded_code_registry_keeps_recall_guidance_unknown(monkeypatch):

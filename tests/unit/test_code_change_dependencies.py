@@ -80,11 +80,6 @@ def test_the_newest_are_named_once_over_the_links_and_the_rest_counted() -> None
     assert dependencies([first, second])[0][0].changed_since == "2" * 40
 
 
-def test_a_count_with_no_name_left_is_not_shown() -> None:
-    assert _names([_link(more=2)]) == ([], 0)
-    assert _names([_link(more=2), _link(_mark("a"))]) == (["a"], 2)
-
-
 def _lesson(*names: str, more: int = 0, state: str = "fresh", key: str = "k") -> dict[str, Any]:
     fields = dependency_fields(*dependencies([_link(*map(_mark, names), more=more)]))
     return {"namespace": "n", "memory_key": key, "code_state": state} | fields
@@ -96,6 +91,14 @@ def test_a_lesson_of_several_members_names_what_each_relies_on() -> None:
     assert joined["linked_symbols"] == ["m1", "m2", "m3"]
     assert joined == _lesson("a", "b", more=1) | {"linked_symbols": ["m1", "m2", "m3"]}
     assert other == _lesson(key="other") | {"linked_symbols": ["m4"]}
+
+
+def test_a_changed_function_that_several_members_call_counts_once() -> None:
+    groups = [[_lesson(*"abcde")], [_lesson("f")], [_lesson("f")]]
+    (joined,) = _member_lessons(["m1", "m2", "m3"], groups, [])
+    assert [c["symbol"] for c in joined["dependencies_changed"]] == [f"x::{n}" for n in "abcde"]
+    assert joined["dependencies_changed_more"] == 1
+    assert "; and 1 more. " in joined["dependencies_note"]
 
 
 def test_a_member_that_changed_itself_leaves_the_others_dependencies_out() -> None:

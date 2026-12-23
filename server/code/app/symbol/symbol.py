@@ -8,7 +8,7 @@ import asyncio
 import dataclasses
 import logging
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -484,6 +484,7 @@ def _member_lessons(
     what any of them relies on that changed, unless another of them changed itself.
     A member whose read was cut off or failed (None) is added to `unread`."""
     notes: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    joined: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for name, group in zip(names, groups, strict=True):
         if group is None:
             unread.append(name)
@@ -496,18 +497,17 @@ def _member_lessons(
                 note.get("changed_since") or "",
                 note.get("suggestion") or "",
             )
-            linked = notes.get(key)
-            if linked is None:
-                notes[key] = {**note, "linked_symbols": [name]}
-                continue
+            joined[key].append(note)
+            linked = notes.setdefault(key, {**note, "linked_symbols": []})
             linked["linked_symbols"].append(name)
             listed = linked.get("code_moved", [])
             if more := [m for m in note.get("code_moved", []) if m not in listed]:
                 linked["code_moved"] = [*listed, *more]
-            linked |= code_change.joined_dependency_fields([linked, note])
     stale = {key[:2] for key in notes if key[2] in code_change.STALE}
     return [
-        code_change.without_dependencies(note) if key[:2] in stale else note
+        code_change.without_dependencies(note)
+        if key[:2] in stale
+        else note | code_change.joined_dependency_fields(joined[key])
         for key, note in notes.items()
     ]
 
@@ -746,7 +746,8 @@ def _alternatives(input: CodeSymbolInput, units: list[Any]) -> set[tuple[str, st
 
 
 def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any], int, int]:
-    """Reserve definitions and site metadata before optional context and lessons."""
+    """Reserve definitions and site metadata before optional context and lessons, and those
+    before the changed code a lesson names."""
     from server.code.domain.units import budget_units, estimate_unit_tokens
 
     if not token_budget or not any(
@@ -766,26 +767,37 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
         for u in units
     ]
     kept, tokens = budget_units(bare, token_budget)
+
+    def give(unit: Any, field: str, rows: list[Any]) -> bool:
+        """Set `field` of `unit` to `rows` when the budget holds them, and say if it did."""
+        nonlocal tokens
+        candidate = unit.model_copy(update={field: rows})
+        extra = estimate_unit_tokens(candidate) - estimate_unit_tokens(unit)
+        if tokens + extra > token_budget:
+            return False
+        setattr(unit, field, rows)
+        tokens += extra
+        return True
+
     left_out = sum(len(u.lessons) for u in units)
+    marked: list[tuple[Any, int, Any]] = []
     for unit, original in zip(kept, units, strict=False):
         for lesson in original.lessons:
-            candidate = unit.model_copy(update={"lessons": [*unit.lessons, lesson]})
-            extra = estimate_unit_tokens(candidate) - estimate_unit_tokens(unit)
-            if tokens + extra <= token_budget:
-                unit.lessons.append(lesson)
-                tokens += extra
+            alone = code_change.without_dependencies(lesson)
+            if give(unit, "lessons", [*unit.lessons, alone]):
                 left_out -= 1
+                if alone != lesson:
+                    marked.append((unit, len(unit.lessons) - 1, lesson))
         for index, site in enumerate(original.examples):
-            if "context" not in site:
-                continue
-            examples = list(unit.examples)
-            examples[index] = site
-            candidate = unit.model_copy(update={"examples": examples})
-            extra = estimate_unit_tokens(candidate) - estimate_unit_tokens(unit)
-            if tokens + extra <= token_budget:
-                unit.examples = examples
-                tokens += extra
+            if "context" in site:
+                give(unit, "examples", _with_row(unit.examples, index, site))
+    for unit, index, lesson in marked:
+        give(unit, "lessons", _with_row(unit.lessons, index, lesson))
     return kept, tokens, left_out
+
+
+def _with_row(rows: list[Any], index: int, row: Any) -> list[Any]:
+    return [*rows[:index], row, *rows[index + 1 :]]
 
 
 def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:

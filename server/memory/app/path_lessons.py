@@ -13,7 +13,6 @@ ranked as memory.for_file ranks them (constraint, pinned, confidence, newest).""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections import defaultdict
@@ -24,8 +23,8 @@ from typing import Any, NamedTuple
 from server.code.domain.anchor import local_name
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
-from server.memory.app.code_plane_reads import PER_PATH_ROWS
-from server.memory.app.for_file import CHARS_PER_TOKEN, listing_rows, value_text
+from server.memory.app.code_plane_reads import PER_PATH_ROWS, fit_dependencies, lesson_tokens
+from server.memory.app.for_file import listing_rows, value_text
 from server.memory.domain import code_change
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, is_whole_row
 from server.memory.domain.files import names_file
@@ -41,11 +40,6 @@ logger = logging.getLogger(__name__)
 def _excerpt(hit: dict[str, Any]) -> str | None:
     """Keep the whole fact; a cut condition or source reference cannot be trusted."""
     return None if hit.get("value_truncated") else " ".join(value_text(hit).split())
-
-
-def _tokens(lesson: dict[str, Any]) -> int:
-    """The row's wire cost: its serialized JSON at 4 characters a token."""
-    return len(json.dumps(lesson, ensure_ascii=False)) // CHARS_PER_TOKEN + 1
 
 
 def _held_back(hit: dict[str, Any]) -> dict[str, Any]:
@@ -332,8 +326,9 @@ async def lessons_for_paths(
     another path or symbol than the row was written against, when there are any;
     `dependencies_changed`, `dependencies_changed_more` and `dependencies_note`, what the
     code of those links calls or reads that changed (`code_change.dependencies`), when
-    something did; and `supersedes_key`, the key of the older row it replaces, when the
-    conflict check linked one. `timeout_s` bounds the file reads together;
+    something did and the rows leave room for it (`fit_dependencies`); and `supersedes_key`,
+    the key of the older row it replaces, when the conflict check linked one. `timeout_s`
+    bounds the file reads together;
     failed or unfinished reads leave the completed files' rows intact. A failed read is
     named in `degraded`, and so is one `timeout_s` cut when `cut_noted`. A nonempty `query`
     ranks matching excerpts after constraints and pins across the selected paths,
@@ -398,7 +393,7 @@ async def lessons_for_paths(
             continue
         stale = str(hit.get("memory_id")) in superseded
         lesson = None if stale else _source_lesson(hit, path, windows, unchecked=unchecked)
-        cost = _tokens(lesson) if lesson else 0
+        cost = lesson_tokens(code_change.without_dependencies(lesson)) if lesson else 0
         if lesson is None or (
             token_budget and spent + cost > token_budget
         ):  # a shorter row may still fit
@@ -407,6 +402,8 @@ async def lessons_for_paths(
         seen.add(key)
         out.append(lesson)
         spent += cost
+    if token_budget:
+        out = fit_dependencies(out, token_budget - spent)
     return Lessons(out, len(left - seen))
 
 

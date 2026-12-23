@@ -45,7 +45,9 @@ WITHIN_S = 0.25
 # the shape of a request that made a bounded link read
 SHAPE: Final = "code_links"
 # the fields a point read takes from its memory's links
-_FIELDS = frozenset({"code", *CodeStateOptional.model_fields, *DependenciesOptional.model_fields})
+_FIELDS = frozenset({"code", *CodeStateOptional.model_fields})
+# and those memory.get alone takes from them
+_DEPENDENCIES = frozenset(DependenciesOptional.model_fields)
 
 
 class LinksUnread(Exception):
@@ -69,6 +71,11 @@ class CodeStateOut:
 def wants_states(fields: Sequence[str]) -> bool:
     """Whether a point read of `fields` (empty: every field) serves any of its links."""
     return not fields or not _FIELDS.isdisjoint(fields)
+
+
+def wants_dependencies(fields: Sequence[str]) -> bool:
+    """Whether memory.get of `fields` serves what the code of those links relies on."""
+    return not fields or not _DEPENDENCIES.isdisjoint(fields)
 
 
 async def page_states(
