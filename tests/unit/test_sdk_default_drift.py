@@ -55,11 +55,15 @@ ALLOWED = {
 
 OPS = {op.name: op for op in so.ALL_OPERATIONS}
 
-# (client, method) -> the arguments a call needs when every parameter is optional but the
-# method refuses a call that names none of a set: `catch_up` names exactly one of path,
-# prefix or symbol.
+# Calls that need a specific argument or a richer input than _value_for supplies.
 CHOSEN = {
     ("CodeClient", "catch_up"): {"path": "x"},
+    ("ErasureClient", "request_speaker_from_preview"): {
+        "preview": {
+            "request": {"identifiers": {"speaker_names": ["speaker"]}},
+            "answer": {"preview_id": "p", "namespaces": [{"namespace": "ns"}]},
+        },
+    },
 }
 
 
