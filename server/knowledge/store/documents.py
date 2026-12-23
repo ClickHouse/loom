@@ -2595,8 +2595,9 @@ async def agent_opens(
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
     left out, and so is a call that continues a cut reply (its `reply_offset`
     recorded past 0: `knowledge.get` continues by no other position), a later page
-    of a read already counted; `source_uris` (when not empty) narrows to those
-    documents. A primary-key range on (org, namespace) and the window."""
+    of a read already counted, and a read whose address an erasure rewrote; `source_uris`
+    (when not empty) narrows to those documents. A primary-key range on (org, namespace)
+    and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -2606,7 +2607,7 @@ async def agent_opens(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
-          AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
+          AND args['source_uri'] NOT IN ('', {erased:String}) AND args['reply_offset'] IN ('', '0')
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri
@@ -2619,6 +2620,7 @@ async def agent_opens(
             "days": days,
             "skip": list(skip_consumers),
             "uris": source_uris,
+            "erased": ERASED,
         },
     )
 

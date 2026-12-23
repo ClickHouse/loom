@@ -169,6 +169,39 @@ async def test_a_later_page_of_a_read_is_no_open_of_its_own() -> None:
     assert [(r["source_uri"], int(r["reads"])) for r in rows] == [("doc://a", 2)]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_read_whose_address_was_rewritten_is_counted_under_no_document() -> None:
+    """Fails when a `knowledge.get` row whose `source_uri` an erasure rewrote to `<erased>`
+    is listed as a document of that name, or when a read that names its document is not
+    counted."""
+    from server.knowledge.store import documents
+
+    ch = _Ch([])
+    await documents.agent_opens("org-a", "team", days=7, skip_consumers=[], source_uris=[], ch=ch)
+    sql, params = ch.calls[0]
+    at = datetime.now(UTC) - timedelta(hours=1)
+
+    def read(seconds: int, address: str) -> str:
+        return (
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, consumer, success, request_id, latency_ms, args) VALUES "
+            f"('{at + timedelta(seconds=seconds):%Y-%m-%d %H:%M:%S}', 'org-a', 'team', 'api', "
+            f"'-', 's', 'knowledge.get', 'user', 1, 'read-{seconds}', 1, "
+            f"map('source_uri', '{address}'))"
+        )
+
+    setup = [
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        read(0, "doc://a"),
+        read(5, "<erased>"),
+        read(9, "doc://a"),
+    ]
+    rows = run(setup, sql, params)
+    assert [(r["source_uri"], int(r["reads"])) for r in rows] == [("doc://a", 2)]
+
+
 def test_the_reads_window_is_bounded() -> None:
     with pytest.raises(ValidationError):
         KnowledgeReadsInput(org="a", namespace="b", days=31)

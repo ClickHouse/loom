@@ -819,6 +819,15 @@ flowchart TD
   org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **The request ledger.** A user erasure and a person erasure keep the person's rows of
+  the request ledger for cost and write `<erased>` over the `user_id`, `subject` and
+  `audience` that name them, the `memory_key` column, and every entry of `args` that is
+  not empty and holds a key, an id, an address, a tag or another name of what the call
+  addressed, the digest of the call's arguments, or the digest and length of a text it
+  sent, on the request side and the result side (`out_…`). Counts, flags, modes,
+  measurements and the id of a registered source stay. `knowledge.reads` counts such a
+  read under no document, and a history rule's `args_equal` on a rewritten entry does not
+  match the row.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
   Beside it the process keeps, under the claims of each token that asked and the host its

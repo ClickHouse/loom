@@ -112,6 +112,12 @@ from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.observability.event_args import (
+    IDENTIFIER_KEYS,
+    RESULT_PREFIX,
+    TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -216,37 +222,28 @@ async def delete_working_memory_by_user(
     )
 
 
-# The `args` entries a request row keeps that name the subject's own rows:
-# the identifier-class keys of event_args.IDENTIFIER_KEYS that address a
-# memory, a thread, a block or a handoff. The other identifier
-# keys (`pattern`, `path`, `name`, `status`, …) are operator- or
-# schema-authored names, not the subject's; the free-text keys are digests
-# already. `user_id` / `session_id` never reach `args` (IDENTITY_KEYS).
-ARGS_SCRUB_KEYS: tuple[str, ...] = (
-    "memory_key",
-    "memory_keys",
-    "memory_id",
-    "memory_ids",
-    "target_key",
-    "from_memory_key",
-    "to_memory_key",
-    "thread_id",
-    "block_key",
-    "handoff_id",
-    "message_id",
-    "record_id",
-    "entity",
-    "subject",
+# The `args` entries of a ledger row that name or digest what its call addressed: an
+# identifier key that `UNPLACED_ROW_KEYS` does not class as a count, a flag, a mode or a
+# fixed word; a text key (a digest and a length); the digest of the call's arguments; and
+# the entries of the request's work that hold document addresses or set names. Each
+# stands under its own name and under the result prefix. `source_id` is kept: the id of
+# a registered source, which the cost reports and a source's spend group by. A key that
+# leaves `IDENTIFIER_KEYS` or `TEXT_KEYS` leaves this list, and an entry derived from an
+# answer or the request's work is kept unless `_ARGS_WORK` names it.
+_ARGS_KEPT = frozenset({"source_id"})
+_ARGS_WORK = frozenset({"_sha256", "marked_sections", "document_sections", "doc_sets"})
+_ARGS_NAMES = ((IDENTIFIER_KEYS - UNPLACED_ROW_KEYS) | TEXT_KEYS | _ARGS_WORK) - _ARGS_KEPT
+ARGS_SCRUB_KEYS: tuple[str, ...] = tuple(
+    sorted(_ARGS_NAMES | {RESULT_PREFIX + name for name in _ARGS_NAMES})
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# What a row pointed at: the memory_key column (kept '' when it was '' so "no key"
-# stays distinguishable from "a scrubbed key"), and the identifier entries of the
-# args map rewritten in place — the map keeps its keys so `args['_sha256']` and the
-# op-mix classifier (`kind`, `scope`, …) still read; only the values that named the
-# subject's rows are gone.
+# What a row pointed at: the memory_key column and the listed entries of the args map,
+# rewritten in place. An empty one stays empty, so "none" stays distinguishable from
+# "rewritten". The map keeps its keys and every count, flag and measurement.
 _EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
-    f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}), '{ERASED}', v)), args)"
+    f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
+    f"'{ERASED}', v)), args)"
 )
 # One UPDATE: the identity column and what the row pointed at.
 EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
@@ -279,8 +276,8 @@ async def scrub_events_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """Replace user_id with '<erased>' on both physical event streams, and the
-    `memory_key` column and the identifier entries of `args` that named the
-    subject's rows; on an end user's own calls, the `subject` that
+    `memory_key` column and the entries of `args` that name or digest what the call
+    addressed; on an end user's own calls, the `subject` that
     names them (`user:<user_id>`) too. A call another caller made and answered to them
     loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
     and what it pointed at, since what it read was read for them, and keeps its caller's

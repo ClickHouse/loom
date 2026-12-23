@@ -1106,7 +1106,8 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       tables, whose user rows the step counts again
 #                                       itself
 #                                       before the user's rows go.
-#   agent_events.scrub               — identity scrubbed, rows kept for cost;
+#   agent_events.scrub               — identity and what each call addressed
+#                                       rewritten, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace

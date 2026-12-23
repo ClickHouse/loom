@@ -484,13 +484,13 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         )
         for key in (
             "memory_key",
-            "memory_keys",
             "memory_id",
             "thread_id",
             "block_key",
-            "handoff_id",
             "entity",
             "subject",
+            "out_memory_key",
+            "_sha256",
         ):
             assert f"'{key}'" in sql, key
         # A gateway's end user is named by its subject too, and a call answered to the
