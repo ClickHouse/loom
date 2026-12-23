@@ -7645,11 +7645,11 @@ access plan admits its access list and counts once under its home's item.
 
 A facets dataset is read alone, with `group_by` and `aggregates`: no join, no second
 dataset and no `select`. Each field is read under the one type the selected sources
-declare for it.
+declare for it, by its column, its filters and its coverage alike.
 
 | Aggregate           | Fields                     | Answers                                                                                |
 | ------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
-| `count`             | none                       | the items, or with a column the items holding a value of the field                     |
+| `count`             | none, or any               | the items, or with a column the items holding a value of the field                     |
 | `count_distinct`    | any                        | the distinct values                                                                    |
 | `sum`               | number, duration           | the sum, or null over no value                                                         |
 | `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
@@ -7671,12 +7671,10 @@ order. `limit` caps the rows, and `truncated` says more groups matched.
 
 The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
-is empty. `complete` is false when the count set left readable items out, and
-`incomplete` says why: more access lists than
-`LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check, or source states that could not
-be read. A plan that needs more
-rows, time or memory than one request may use fails with `422`, never part of an
-aggregate.
+is empty. `complete` is false when the count set left readable items out, and `incomplete`
+says why: more access lists than `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check,
+or source states that could not be read. A plan that needs more rows, time or memory than
+one request may use fails with `422`, never part of an aggregate.
 
 **Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
 `facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
@@ -7692,8 +7690,7 @@ loom call knowledge.query \
   datasets:='[{"kind": "facets", "fields": ["severity", "time_to_resolve"]}]' \
   where:='[{"column": {"column": "severity"}, "op": "in", "values": ["high", "critical"]}]' \
   group_by:='[{"column": {"column": "severity"}}]' \
-  aggregates:='[{"fn": "count", "name": "items"},
-               {"fn": "p95", "column": {"column": "time_to_resolve"}, "name": "p95"}]'
+  aggregates:='[{"fn": "count", "name": "items"}, {"fn": "p95", "column": {"column": "time_to_resolve"}, "name": "p95"}]'
 ```
 
 ## Frontmatter properties

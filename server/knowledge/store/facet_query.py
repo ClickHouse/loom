@@ -22,7 +22,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.facet_counts import item_key_sql
 from server.knowledge.domain.facet_query import FacetOutput, FacetPlan, Pivot
 from server.knowledge.domain.item_links import FACET_TABLE
-from server.knowledge.store.dataset_query import _BUCKET, _Params
+from server.knowledge.store.dataset_query import BUCKET, Params
 
 # The stored column a field's values are read from, by its pivot.
 _PIVOT_SQL: Final[Mapping[Pivot, str]] = {
@@ -42,7 +42,7 @@ def _group(o: FacetOutput) -> str:
     if o.column.pivot != "time":
         return value
     instant = f"fromUnixTimestamp64Milli({value}, 'UTC')"
-    return _BUCKET[o.bucket].format(instant) if o.bucket else instant
+    return BUCKET[o.bucket].format(instant) if o.bucket else instant
 
 
 def _aggregate(o: FacetOutput) -> str:
@@ -69,7 +69,7 @@ def compile_facet_plan(
     """The statement and its parameters over the count set the chunk terms `where` keep
     (bound by `params`, whose `{org:String}` and `{nss:Array(String)}` it reads, and with
     `mirrors` the home map `item_key_sql` names)."""
-    p = _Params("fq")
+    p = Params("fq")
     key = item_key_sql(mirrors=mirrors)
     count_set = f"FROM loom.chunks WHERE {' AND '.join(where)}"
     arrays = [

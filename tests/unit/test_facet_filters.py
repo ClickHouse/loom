@@ -116,6 +116,19 @@ def test_a_condition_with_no_value_keeps_the_items_holding_any_value() -> None:
     assert params == {"fct0_f": "ttr"}
 
 
+def test_a_condition_with_types_reads_only_the_values_of_those_types() -> None:
+    (held,), params = facet_sql([FacetPredicate("ttr", types=("duration",))])
+    assert held.endswith(
+        "field = {fct0_f:String} AND removed = 0 AND toString(value_type) IN {fct0_t:Array(String)})"
+    )
+    assert params == {"fct0_f": "ttr", "fct0_t": ["duration"]}
+    (one_of,), params = facet_sql([FacetPredicate("component", values=("A",), types=("keyword",))])
+    assert one_of.endswith(
+        "toString(value_type) IN {fct0_t:Array(String)} AND value IN {fct0_v:Array(String)})"
+    )
+    assert params == {"fct0_f": "component", "fct0_t": ["keyword"], "fct0_v": ["A"]}
+
+
 def test_parameter_names_do_not_move_with_the_order_fields_are_listed_in() -> None:
     a = FacetPredicate("component", values=("A",))
     b = FacetPredicate("points", column="value_number", types=("number",), lo=1.0)

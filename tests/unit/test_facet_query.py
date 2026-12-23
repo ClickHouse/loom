@@ -171,7 +171,8 @@ def test_filters_become_count_set_predicates() -> None:
         ]
     )
     component, points, opened, release, missing, held, flaky = plan.filters
-    assert component == FacetPredicate("component", values=("A", "B"))
+    # Each reads the field's values under its one declared type, as its column does.
+    assert component == FacetPredicate("component", values=("A", "B"), types=("keyword",))
     assert (points.column, points.lo, points.lo_strict, points.hi) == (
         "value_number",
         3.0,
@@ -180,9 +181,14 @@ def test_filters_become_count_set_predicates() -> None:
     )
     assert (opened.column, opened.hi_strict, opened.lo) == ("value_time", False, None)
     assert (release.column, release.lo, release.lo_strict) == ("value_version", (26, 10), False)
-    assert missing == FacetPredicate("ttr", negate=True)
-    assert held == FacetPredicate("flaky")
-    assert flaky.values == ("true",)
+    assert missing == FacetPredicate("ttr", types=("duration",), negate=True)
+    assert held == FacetPredicate("flaky", types=("boolean",))
+    assert (flaky.values, flaky.types) == (("true",), ("boolean",))
+    assert [p.types for p in (points, opened, release)] == [
+        ("number",),
+        ("datetime",),
+        ("version",),
+    ]
 
 
 @pytest.mark.parametrize("op", ["ne", "not_in", "contains", "starts_with"])
@@ -299,12 +305,14 @@ class Reads:
         self.kinds = {"tickets": "tracker", "crashes": "crash_reports"}
         self.partial: str | None = None
         self.queries: list[Any] = []
+        self.lived: list[Any] = []
         self.declared_of: list[list[tuple[str, str, str]]] = []
         self.ran: list[tuple[str, dict[str, Any], bool]] = []
         self.rows: list[dict[str, Any]] = [{"c0": "A", "c1": 3}, {"c0": "B", "c1": 1}]
         self.present = {"": 5, "component": 4}
 
         async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[Any, str]:
+            self.lived.append(namespaces)
             return {k: v for k, v in self.sources.items() if not kinds or self.kinds[k[1]] in kinds}
 
         async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, set[str]], bool]:
@@ -440,15 +448,44 @@ def test_an_empty_count_set_has_no_share(reads: Reads) -> None:
     )
 
 
-def test_a_plan_mixing_a_facets_dataset_is_refused_before_the_count_set(reads: Reads) -> None:
+def test_a_statement_that_fails_cancels_the_other_and_raises_its_own_error(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cancelled: list[bool] = []
+
+    async def run(sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(0)  # the presence read has started
+        raise ValidationError("past a ceiling", reason="too_large")
+
+    async def presence(where: Any, params: Any, **_: Any) -> dict[str, int]:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return {}
+
+    monkeypatch.setattr(store, "run", run)
+    monkeypatch.setattr(document_facets, "presence", presence)
+    with pytest.raises(ValidationError) as refused:
+        _query()
+    assert refused.value.extra == {"reason": "too_large"}
+    assert cancelled == [True]
+
+
+@pytest.mark.parametrize("facets_first", [False, True])
+def test_a_plan_mixing_a_facets_dataset_is_refused_before_any_read(
+    reads: Reads, facets_first: bool
+) -> None:
+    # The facets dataset names no live source, which a read would refuse; the mix is
+    # refused before that read.
+    facets = {"alias": "f", "kind": "facets", "fields": ["component"], "sources": ["other"]}
+    slot = {"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "orders"}
     body = _body(
-        datasets=[
-            {"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "orders"},
-            {"alias": "f", "kind": "facets", "fields": ["component"]},
-        ],
+        datasets=[facets, slot] if facets_first else [slot, facets],
         joins=[{"left": _col("x", "o")["column"], "right": _col("component", "f")["column"]}],
     )
     with pytest.raises(ValidationError) as refused:
         asyncio.run(query_app.handle_knowledge_query(KnowledgeQueryInput.model_validate(body)))
     assert refused.value.extra == {"reason": "facet_dataset_alone"}
-    assert reads.queries == []
+    assert (reads.lived, reads.declared_of, reads.queries) == ([], [], [])

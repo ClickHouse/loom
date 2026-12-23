@@ -34,10 +34,10 @@ _COMPARE = {"eq": "=", "ne": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
 # Date32 throughout: Date ends at 1970-2149 and wraps a date past either end, while a
 # slot holds 1900-2299 (the statement asks for extended results, so a month or year
 # is a Date32 too).
-_BUCKET = {"day": "toDate32({})", "month": "toStartOfMonth({})", "year": "toStartOfYear({})"}
+BUCKET = {"day": "toDate32({})", "month": "toStartOfMonth({})", "year": "toStartOfYear({})"}
 
 
-class _Params:
+class Params:
     """A statement's parameters, named `<prefix>0`, `<prefix>1`, ... in the order added."""
 
     def __init__(self, prefix: str = "p") -> None:
@@ -77,10 +77,10 @@ def _of(o: Output) -> str:
 def _group(o: Output) -> str:
     """A group's value: its column's, or the start of its period (UTC)."""
     assert o.column is not None  # groups are built with one
-    return _BUCKET[o.bucket].format(_ref(o.column)) if o.bucket else _read(o.column)
+    return BUCKET[o.bucket].format(_ref(o.column)) if o.bucket else _read(o.column)
 
 
-def _condition(f: Filter, p: _Params) -> str:
+def _condition(f: Filter, p: Params) -> str:
     slot = _slot(f.column)
     typ = _PARAM[slot[0]]
     if f.op == "is_null":
@@ -123,7 +123,7 @@ def _aggregate(o: Output) -> str:
 
 def compile_plan(plan: Resolved, org: str, namespace: str) -> tuple[str, dict[str, Any]]:
     """The statement and its parameters."""
-    p = _Params()
+    p = Params()
     scope = f"org = {p.add(org, 'String')} AND namespace = {p.add(namespace, 'String')}"
     used: list[set[str]] = [set() for _ in plan.catalogs]
     for f in plan.filters:

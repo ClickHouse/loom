@@ -34,6 +34,7 @@ from server.core.background import retrieve_task
 from server.core.ch import caller_shaped, query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ScopeTooLargeError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
@@ -734,7 +735,7 @@ async def _selected_sources(
         if name not in held:
             of_kinds = f" of kind {' or '.join(kinds)}" if kinds else ""
             raise ValidationError(
-                f"no live source {name!r}{of_kinds} in {namespace!r}",
+                f"no live source {quoted_name(name)}{of_kinds} in {quoted_name(namespace)}",
                 reason="unknown_source",
                 field="sources",
             )
@@ -760,15 +761,16 @@ async def query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
     aggregate. The receipt binds the statement and its parameters, the share of the items
     holding each field and how many were read; a count set that left readable items out
     says so in `incomplete`."""
-    dataset = input.datasets[0]
+    plan = input.model_dump(
+        exclude={"org": True, "namespace": True, "datasets": {"__all__": _SLOT_KEYS}}
+    )
+    facet_query.only_dataset(plan)  # a mixed plan is refused before any read
+    (dataset,) = input.datasets
     narrowed = bool(dataset.sources or dataset.kinds)
     sources = await _selected_sources(
         input.org, input.namespace, dataset.sources or (), dataset.kinds or ()
     )
     known = await declared_of(input.org, sources)
-    plan = input.model_dump(
-        exclude={"org": True, "namespace": True, "datasets": {"__all__": _SLOT_KEYS}}
-    )
     fp = facet_query.resolve_facets(plan, known)
     read_plan = await source_access.prepare(input.org, [input.namespace])
     q = search.HybridSearchQuery(
@@ -790,15 +792,23 @@ async def query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
         private_work() if cs.mirrors else nullcontext(),
         caller_shaped(narrow=_NARROW),
     ):
-        rows, present = await asyncio.gather(
-            facet_query_store.run(sql, params),
-            document_facets.presence(
-                cs.where,
-                cs.params,
-                columns=[(c.field, c.type) for c in fp.columns],
-                mirrors=bool(cs.mirrors),
-            ),
-        )
+        # A task group: a statement that fails, past a ceiling or otherwise, cancels the
+        # other rather than leaving it running, and fails the call with its own error.
+        try:
+            async with asyncio.TaskGroup() as tg:
+                aggregated = tg.create_task(facet_query_store.run(sql, params))
+                presence = tg.create_task(
+                    document_facets.presence(
+                        cs.where,
+                        cs.params,
+                        columns=[(c.field, c.type) for c in fp.columns],
+                        mirrors=bool(cs.mirrors),
+                    )
+                )
+        except ExceptionGroup as eg:
+            first = eg.exceptions[0]
+            raise first from first.__cause__
+    rows, present = aggregated.result(), presence.result()
     metrics.record_facet_query("aggregate", (time.monotonic() - began) * 1000)
     total = present.get("", 0)
     outputs = fp.outputs

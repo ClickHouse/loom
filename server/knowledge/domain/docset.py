@@ -72,9 +72,9 @@ FacetBound = float | datetime | tuple[int, ...]
 @dataclass(frozen=True)
 class FacetPredicate:
     """One facet condition: the items holding a live value of `field` among `values`
-    (canonical texts), or, for a range, one whose typed `column` lies within `lo` and `hi`
-    and whose type is among `types`; with neither, any live value of `field`. With
-    `negate`, the items holding no such value."""
+    (canonical texts), or, for a range, one whose typed `column` lies within `lo` and `hi`;
+    with neither, any live value of `field`. A value's type is among `types` when it names
+    any (a range always does). With `negate`, the items holding no such value."""
 
     field: str
     values: tuple[str, ...] = ()
@@ -195,11 +195,12 @@ def facet_sql(preds: Sequence[FacetPredicate]) -> tuple[list[str], dict[str, Any
         name = f"fct{i}_"
         terms = [f"field = {{{name}f:String}}", "removed = 0"]
         params[f"{name}f"] = p.field
-        if p.column:
-            typed = _RANGE_TYPE[p.column]
+        if p.types:
             # An Enum8 compared by its name.
             terms.append(f"toString(value_type) IN {{{name}t:Array(String)}}")
             params[f"{name}t"] = list(p.types)
+        if p.column:
+            typed = _RANGE_TYPE[p.column]
             for bound, strict, side, op in (
                 (p.lo, p.lo_strict, "lo", ">"),
                 (p.hi, p.hi_strict, "hi", "<"),

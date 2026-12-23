@@ -121,16 +121,19 @@ def resolve(plan: Mapping[str, Any], catalogs: Mapping[str, Mapping[str, Any]]) 
     )
 
 
-def result_order(plan: Mapping[str, Any], names: list[str]) -> tuple[tuple[int, bool], ...]:
+def result_order(
+    plan: Mapping[str, Any], names: list[str], error: Callable[[str], Exception] = ValueError
+) -> tuple[tuple[int, bool], ...]:
     """The plan's `order_by` over its result columns `names`, as (column, descending).
-    Two result columns of one name, or an order by a name no column has, raise."""
+    Two result columns of one name, or an order by a name no column has, raise `error`
+    with the reason."""
     repeated = sorted({n for n in names if names.count(n) > 1})
     if repeated:
-        raise ValueError(f"result columns need names of their own: {', '.join(repeated)}")
+        raise error(f"result columns need names of their own: {', '.join(repeated)}")
     order = []
     for o in plan.get("order_by") or ():
         if o["by"] not in names:
-            raise ValueError(f"order_by {o['by']!r} is not a result column")
+            raise error(f"order_by {o['by']!r} is not a result column")
         order.append((names.index(o["by"]), bool(o.get("desc"))))
     return tuple(order)
 

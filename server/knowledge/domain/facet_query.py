@@ -15,7 +15,7 @@ where the refusal is a facets dataset's own.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -91,16 +91,23 @@ class FacetPlan:
         return self.groups + self.aggregates
 
 
-def resolve_facets(plan: Mapping[str, Any], declared: Mapping[str, DeclaredField]) -> FacetPlan:
-    """`plan` (a `knowledge.query` input's fields) over a facets dataset, against
-    `declared`, {field: how the sources in scope declare it}."""
-    datasets = plan["datasets"]
+def only_dataset(plan: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The one dataset of `plan` (a `knowledge.query` input's fields): a facets dataset is
+    read alone, with no join and no `select`."""
+    datasets: Sequence[Mapping[str, Any]] = plan["datasets"]
     if len(datasets) != 1 or plan.get("joins") or plan.get("select"):
         raise ValidationError(
             "a facets dataset is read alone, with group_by and aggregates",
             reason="facet_dataset_alone",
         )
     (dataset,) = datasets
+    return dataset
+
+
+def resolve_facets(plan: Mapping[str, Any], declared: Mapping[str, DeclaredField]) -> FacetPlan:
+    """`plan` (a `knowledge.query` input's fields) over a facets dataset, against
+    `declared`, {field: how the sources in scope declare it}."""
+    dataset = only_dataset(plan)
     columns = tuple(
         FacetColumn(i, field, _one_type(field, declared))
         for i, field in enumerate(dict.fromkeys(dataset["fields"]))
@@ -128,10 +135,7 @@ def resolve_facets(plan: Mapping[str, Any], declared: Mapping[str, DeclaredField
     )
     if not aggregates:
         raise ValidationError("a facets dataset is read with aggregates, per group or overall")
-    try:
-        order = result_order(plan, [o.name for o in groups + aggregates])
-    except ValueError as e:
-        raise ValidationError(str(e)) from None
+    order = result_order(plan, [o.name for o in groups + aggregates], error=ValidationError)
     return FacetPlan(columns, filters, groups, aggregates, order, int(plan["limit"]))
 
 
@@ -155,16 +159,18 @@ def _one_type(field: str, declared: Mapping[str, DeclaredField]) -> str:
 def _filter(
     c: FacetColumn, f: Mapping[str, Any], declared: Mapping[str, DeclaredField]
 ) -> FacetPredicate:
-    # The field's declaration, of the one type `_one_type` read, with an enum's values.
-    op, decl = f["op"], declared[c.field]
+    """A `where` condition as a predicate over the field's values under its one declared
+    type, the values its column reads, with an enum's values as `declared` lists them."""
+    op, decl, typed = f["op"], declared[c.field], (c.type,)
     if op == "is_null":
-        return FacetPredicate(c.field, negate=True)
+        return FacetPredicate(c.field, types=typed, negate=True)
     if op == "not_null":
-        return FacetPredicate(c.field)
+        return FacetPredicate(c.field, types=typed)
     if op == "in":
         if not f.get("values"):
             raise ValidationError(f"in on {c.field!r} needs values")
-        return FacetPredicate(c.field, values=canonical_values(c.field, decl, f["values"]))
+        values = canonical_values(c.field, decl, f["values"])
+        return FacetPredicate(c.field, values=values, types=typed)
     if op != "eq" and op not in _RANGE_OPS:
         raise ValidationError(
             "a facets dataset filters with eq, in, lt, le, gt, ge, is_null or not_null",
@@ -175,15 +181,15 @@ def _filter(
     if value is None:
         raise ValidationError(f"{op} on {c.field!r} needs a value; is_null finds items without one")
     if op == "eq":
-        return FacetPredicate(c.field, values=canonical_values(c.field, decl, [value]))
-    column, (value_type,) = range_column(c.field, decl.types)
-    bound = range_bound(c.field, value_type, value)
+        return FacetPredicate(
+            c.field, values=canonical_values(c.field, decl, [value]), types=typed
+        )
+    column, _ = range_column(c.field, decl.types)
+    bound = range_bound(c.field, c.type, value)
     side, strict = _RANGE_OPS[op]
     if side == "lo":
-        return FacetPredicate(
-            c.field, column=column, types=(value_type,), lo=bound, lo_strict=strict
-        )
-    return FacetPredicate(c.field, column=column, types=(value_type,), hi=bound, hi_strict=strict)
+        return FacetPredicate(c.field, column=column, types=typed, lo=bound, lo_strict=strict)
+    return FacetPredicate(c.field, column=column, types=typed, hi=bound, hi_strict=strict)
 
 
 def _group(c: FacetColumn, g: Mapping[str, Any]) -> FacetOutput:

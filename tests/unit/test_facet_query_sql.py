@@ -217,6 +217,21 @@ def test_filters_keep_the_count_set_and_null_tests_read_presence() -> None:
     assert (int(none["c0"]), none["c1"]) == (0, None)
 
 
+def test_a_value_of_another_type_is_no_value_of_the_field() -> None:
+    # r8's only time to resolve is stored as a keyword: its column is empty, and every
+    # filter reads it as an item without one.
+    setup = [*SETUP, _facet("r8", "ttr", "9", "keyword"), _chunk("r8")]
+    aggregates = [{"fn": "count", "name": "n"}, {"fn": "count", **_col("ttr"), "name": "with"}]
+    _, (missing,) = _plan(setup, where=[{**_col("ttr"), "op": "is_null"}], aggregates=aggregates)
+    assert (int(missing["c0"]), int(missing["c1"])) == (3, 0)  # r4, r5 and r8
+    _, (held,) = _plan(setup, where=[{**_col("ttr"), "op": "not_null"}], aggregates=aggregates)
+    assert (int(held["c0"]), int(held["c1"])) == (3, 3)  # r1, r2 and r3
+    _, (one_of,) = _plan(
+        setup, where=[{**_col("ttr"), "op": "eq", "value": 9}], aggregates=aggregates
+    )
+    assert int(one_of["c0"]) == 0
+
+
 def test_a_mirrored_copy_counts_as_its_homes_item() -> None:
     sid = "0" * 8 + "-0000-0000-0000-" + "0" * 12
     setup = [
