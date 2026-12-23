@@ -762,8 +762,8 @@ of ClickHouse (`config.xml`), not of Loom:
 | `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                                              |
 
 `knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
-(`memory_bytes`, `observed` or from the block model, and `estimate.memory_bytes` before
-it is built). The memory is the ClickHouse server's: size its memory limit for the cache
+(the documents scope's `memory_bytes`, `observed` or from the block model), and a dry
+run of `knowledge.vector_search_set` the bytes before it is built. The memory is the ClickHouse server's: size its memory limit for the cache
 beside what queries use. Read both with:
 
 ```sql

@@ -889,7 +889,7 @@ read the generation it served before, or the whole coded copy as one cluster whe
 served none.
 
 First step: `loom knowledge vector-search status` for the namespaces of the index the
-alert names: the failed one reports its state and checked recall. Data whose vectors
+alert names: the failed scope reports its phase and checked recall. Data whose vectors
 crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
 method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
 after it failed, on a new sample, or at its next reset, such as an erasure in it or an

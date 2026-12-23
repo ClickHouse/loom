@@ -334,6 +334,9 @@ _config_errors: dict[str, str] = {}
 _config_errors_logged: set[str] = set()
 # The keys of the errors that leave an entry served with no audience grants.
 _AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
+# The keys of the errors that skip no entry: the loader narrowed what the entry asked
+# for, and reads it unless another check skips it.
+_READ_ENTRY_ERRORS = ("classification:", "restricted_org_readable:", *_AUDIENCE_ERRORS)
 _config_evaluated = False
 
 
@@ -361,11 +364,14 @@ def _publish_config_errors(errors: dict[str, str]) -> None:
 
 def config_errors_for(namespace: str) -> list[str]:
     """Why this process could not use the entry for `namespace`, as of its last
-    `configured_repos()` call."""
+    `configured_repos()` call: the reasons the loader skipped it. An error that skips
+    no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
+    entry skipped for a name another org's entry holds is found too."""
     out = []
     for key, msg in _config_errors.items():
-        kind, _, ns = key.partition(":")  # per-entry keys end in the namespace
-        if ns == namespace and kind != "entry":  # `entry:<i>` is an index, not a name
+        if key.startswith(("entry:", *_READ_ENTRY_ERRORS)):  # `entry:<i>` is an index
+            continue
+        if key.partition(":")[2] == namespace:  # per-entry keys end in the namespace
             out.append(msg)
     return out
 
@@ -1002,7 +1008,7 @@ def _unnamed_entry(index: int, e: Any) -> str:
     for an object, what it is for any other value. None of its values, which can be a
     remote or a token: the error is logged."""
     if isinstance(e, dict):
-        what = f"its 'namespace' is missing or empty (its keys: {sorted(map(str, e))!r})"
+        what = f"its 'namespace' is missing or empty (its keys: {sorted(e)!r})"
     else:
         what = f"it is {_JSON_KINDS.get(type(e), 'a number')}, not an object"
     return f"code repo entry at index {index} of LOOM_CODE_REPOS_JSON skipped: {what}"

@@ -11,6 +11,7 @@ spec its plane reads the class's slots through, or whose graph is another index'
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -83,6 +84,14 @@ def test_a_code_label_table_is_code(monkeypatch: pytest.MonkeyPatch) -> None:
         assert classes.class_of("code_chunks_256") == "code"
     finally:
         code_tables.reset()
+
+
+@pytest.mark.parametrize("table", ["code_chunks_256\n", "loom.code_chunks_256\n"])
+def test_a_code_label_table_with_a_final_newline_is_refused(table: str) -> None:
+    # `$` alone matches before a final newline; the name lands in SQL unquoted.
+    raw = json.dumps({"small": {"table": table, "dim": 256}})
+    with pytest.raises(ValueError, match="bad table name"):
+        code_tables._parse(raw)
 
 
 def test_an_unmapped_column_raises() -> None:

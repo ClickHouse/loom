@@ -65,7 +65,9 @@ on a namespace, and for a call addressed by a row's id the op's role on the name
 that held the row. Some admissions record nothing, and a handler that decides one itself
 records it: [row-scoped operations](security.md#row-scoped-operations) lists both.
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
-stored answer (`replays=False`): its handler answers every repeat.
+stored answer (`replays=False`): its handler answers every repeat. A dry run of
+`knowledge.source.update` answers what its caller may read then, so it keeps none either
+(`dry_run_replays=False`), while the op's other calls keep theirs.
 
 ### The write deadline
 
