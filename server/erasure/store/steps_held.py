@@ -790,8 +790,10 @@ async def _naming_recorded(
     ClickHouse lists as held with a stored version that names one of them, read with
     one statement per 64 KiB of them and none with no such record; and of the held
     heads not yet published `others`, those that name one or at whose address a version
-    stored or not yet settled names one (`at_owed`, the rows of `_stored_at`).
-    HoldsUnreadable when a read fails."""
+    stored or not yet settled names one (`at_owed`, the rows of `_stored_at`). The
+    select that compares the hashes carries the bound by the held documents: no index
+    covers `blob_path` or `artifact_sha256`, so the key `(org, namespace, source_uri)`
+    cuts that read to the held addresses. HoldsUnreadable when a read fails."""
     rows = await _read(
         "SELECT DISTINCT namespace, toString(sha256) AS sha FROM loom.blob_uploads "
         f"WHERE {ORG_UID} AND namespace IN {_HELD_NS}",
@@ -804,9 +806,9 @@ async def _naming_recorded(
         "SELECT namespace, source_uri, "
         "arrayFirst(x -> startsWith(x, 'source:'), argMax(tags, version)) AS stag "
         f"FROM loom.documents WHERE org = {{org:String}} AND namespace IN {_HELD_NS} "
-        f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) "
         "AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents "
         f"WHERE org = {{org:String}} AND namespace IN {_HELD_NS} "
+        f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) "
         f"AND ((namespace, blob_path) IN {_RECORDED} "
         f"OR (namespace, artifact_sha256) IN {_RECORDED})) "
         "GROUP BY namespace, source_uri",
@@ -844,8 +846,10 @@ async def held_scope(
 ) -> HeldScope:
     """The held documents of the scope, their keys, chunk versions and originals, and
     the originals of the held namespaces the erasure deletes: a tiny read when nothing
-    is held, four bounded ones when something is, and for a user one more of the user's
-    upload records. A held document of the scope is one with a row in it, and for a
+    is held, four bounded ones when something is, and for a user two more: the user's
+    upload records and, when one names a kept original, the held documents that name
+    such an original, one statement per 64 KiB of those records, bound by the held
+    addresses. A held document of the scope is one with a row in it, and for a
     user also one that names an original of the user's upload records that the erasure
     keeps, whoever wrote it (`_naming_recorded`): its wait row stands for the record.
     For a namespace the kept

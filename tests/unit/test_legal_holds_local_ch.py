@@ -1593,6 +1593,49 @@ def test_a_users_release_takes_the_record_of_an_original_another_writers_unheld_
     assert asyncio.run(ch.query_all(sql, {"org": ORG, "uid": "ana", **bound})) == []
 
 
+# bo's docs://same written again: its head names x, and its replaced version, whose
+# row is still stored, names k.
+_SAME_REPLACED = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, version, superseded_at, ingested_at, user_id, blob_path)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://same', 'Same again', 2, NULL, '2026-12-02 10:00:00', 'bo', '{_o("x")}')
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_release_erases_an_original_only_a_replaced_version_of_another_writers_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An original a released document of the user's names stays in the user's filter
+    where the only other document that names it is another writer's unheld one, in a
+    replaced version whose row is still stored. Under the filter the delete of the
+    user's upload records takes the record, and the read of the user's own originals
+    answers the original: no live document of another writer names the bytes, so they
+    go with the record, as in the user's erasure with no hold."""
+    from server.core import pg
+    from server.erasure.store import mutations, steps_held, steps_memory
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _shared_world(tmp_path)
+    asyncio.run(ch.execute(_SAME_REPLACED))
+    stored = asyncio.run(
+        ch.query_all(
+            "SELECT blob_path FROM loom.documents WHERE source_uri = 'docs://same' ORDER BY version"
+        )
+    )
+    assert [r["blob_path"] for r in stored] == [_o("k"), _o("x")]  # both versions stored
+    keys = asyncio.run(
+        steps_held.release_keys(ORG, "team", _SHARED_RELEASED, user_id="ana", ch=ch)  # type: ignore[arg-type]
+    )
+    assert keys.originals == {("team", _o("k")): ("docs://held",)}
+    assert _records_taken(ch, keys.filter) == [_o("k")]
+    with mutations.doc_filter_scope(keys.filter):
+        sql, bound = steps_memory._users_own_originals()
+    own = asyncio.run(ch.query_all(sql, {"org": ORG, "uid": "ana", **bound}))
+    assert own == [{"namespace": "team", "sha": _o("k")}]
+
+
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
 def test_a_namespaces_release_keeps_out_an_original_any_other_head_names(tmp_path: Path) -> None:
     """A namespace's release runner carries no original that the head of a document

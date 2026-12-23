@@ -1635,15 +1635,19 @@ def test_a_users_held_scope_reads_the_held_documents_that_name_their_recorded_or
     user and those namespaces alone, with no bound list, cuts them to the originals the
     held documents name, and reads the held documents with a stored version that names
     one of those: each is a held document of the scope whoever wrote it, with its key
-    and the chunk versions stored at its address. The record of an original no held
-    version names stays erasable. With no record of a kept original the second read is
-    not sent, and a namespace's scope sends neither."""
+    and the chunk versions stored at its address. The select that compares the hashes
+    of the stored versions is bound by the held documents, so the table's key cuts it
+    to their addresses. The record of an original no held version names stays erasable.
+    With no record of a kept original the second read is not sent, and a namespace's
+    scope sends neither. Either read failing is one of holds that cannot be read."""
     from server.core import pg
 
     kept, free, theirs = "a" * 64, "b" * 64, "doc://theirs.md"
-    state = {"records": [kept, free]}
+    state: dict[str, Any] = {"records": [kept, free], "unread": ""}
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if state["unread"] and state["unread"] in sql:
+            raise ConnectionError("connection reset")
         if sql == _RECORDS_OF_USER:
             return [{"namespace": NS, "sha": sha} for sha in state["records"]]
         if " UNION ALL " in sql:  # the user's own originals no held version names
@@ -1665,8 +1669,17 @@ def test_a_users_held_scope_reads_the_held_documents_that_name_their_recorded_or
     assert (params["org"], params["uid"], params["held_ns"]) == (ORG, "ana", [NS])
     [(sql, params)] = [s for s in ch.statements if _RECORDED in s[0]]
     assert params["recorded"] == [(NS, kept)], "the records are cut to the kept originals"
-    assert sql.count(_RECORDED) == 2 and steps_held.HELD_DOCUMENTS_SQL in sql
-    assert sql.count("org = {org:String} AND namespace IN {held_ns:Array(String)}") >= 2
+    scoped = "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+    assert sql == (
+        "SELECT namespace, source_uri, "
+        "arrayFirst(x -> startsWith(x, 'source:'), argMax(tags, version)) AS stag "
+        f"FROM loom.documents {scoped}"
+        "AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents "
+        f"{scoped}AND (namespace, source_uri) IN ({steps_held.HELD_DOCUMENTS_SQL}) "
+        f"AND ((namespace, blob_path) IN {_RECORDED} "
+        f"OR (namespace, artifact_sha256) IN {_RECORDED})) "
+        "GROUP BY namespace, source_uri"
+    )
     [(_, params)] = [s for s in ch.statements if s[0].startswith(_VERSIONS_AT)]
     assert params["pairs"] == [(NS, theirs)]
     assert held.docs == ((NS, theirs, "plans"),)
@@ -1685,6 +1698,14 @@ def test_a_users_held_scope_reads_the_held_documents_that_name_their_recorded_or
     asyncio.run(steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
     sent = [sql for sql, _ in ch.statements]
     assert _RECORDS_OF_USER not in sent and not any(_RECORDED in sql for sql in sent)
+
+    state["records"] = [kept, free]
+    for unread in (_RECORDS_OF_USER, _RECORDED):
+        state["unread"] = unread
+        ch = _Recording(answer)
+        with pytest.raises(steps_held.HoldsUnreadable):
+            _user_scope(ch)
+        assert unread in ch.statements[-1][0], "the scope stops at the read that failed"
 
 
 @pytest.mark.legal_holds

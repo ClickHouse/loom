@@ -3963,6 +3963,72 @@ def test_a_postgres_replay_leaves_out_a_held_head_its_erasure_waits_on_and_a_nam
     assert reads == [asked] * len(steps) + rewrite
 
 
+_THEIRS = ("legal", "doc://made-up/one")  # held, another writer's, listed by ClickHouse
+_UPLOADED = ("legal", "a" * 64)  # the original it names, which an upload record of u names
+
+
+@pytest.mark.legal_holds
+def test_a_postgres_replay_leaves_out_a_held_document_its_erasure_waits_on_for_an_upload_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's replay after a Postgres restore reads the held scope with the held
+    documents that name an original of the user's upload records: another writer's
+    document is one of its addresses. Where a `waiting` row of the erasure names that
+    address the filter by address keeps it and no other, and carries the original as one
+    whose upload record stays. A Postgres statement on documents then leaves out that
+    address alone, so the user's rows at every other address go, and the one on the
+    user's upload records takes each but the record of that original."""
+    from server.erasure.store import steps_held, steps_pg
+    from server.knowledge.domain.legal_holds import originals_sql
+
+    reads = _two_held_addresses(monkeypatch, [(_REPLAYED, *_THEIRS, "waiting")])
+    listed = steps_held._read  # ClickHouse lists `_LISTED` among the scope's
+    recorded: list[Any] = []
+
+    async def read(sql: str, params: Any, **k: Any) -> list[dict[str, Any]]:
+        if sql == originals_sql(held=True, stored=True):  # what the held documents name
+            return [{"namespace": _UPLOADED[0], "sha": _UPLOADED[1]}]
+        if "{recorded:Array(Tuple(String, String))}" in sql:
+            recorded.append(params["recorded"])
+            return [{"namespace": _THEIRS[0], "source_uri": _THEIRS[1], "stag": "source:plans"}]
+        return await listed(sql, params, **k)
+
+    async def upload_record(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
+        return [_UPLOADED]
+
+    monkeypatch.setattr(steps_held, "_read", read)
+    monkeypatch.setattr(steps_held, "_own_postgres_originals", upload_record)
+    seen = _filters_seen(monkeypatch)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    status, _ = _recorded_replay(monkeypatch, "postgres", scope_type="user_id", scope_value="u")
+    assert status == "completed"
+
+    kept = DocFilter(
+        mode="exclude",
+        docs=(_THEIRS,),
+        namespaces=("legal",),
+        held_blobs=(_UPLOADED,),
+        by_address=True,
+    )
+    steps = ("pg_knowledge.delete", "pg_document_catalog.delete", "document_people.scrub")
+    assert {name: f for name, f in seen.items() if f is not None} == dict.fromkeys(steps, kept)
+    # Each step reads the scope: the records cut to the kept original, then the wait rows
+    # at every held address, the other writer's among them.
+    assert recorded == [[_UPLOADED]] * len(steps)
+    held = [_LISTED, _OWED, _THEIRS]
+    asked = {"org": "o", "eid": _REPLAYED, "pairs": held}
+    bound = _completed()["completed_at"] + timedelta(seconds=1)
+    assert reads == [asked] * len(steps) + [{"named before": bound, "pairs": held}]
+    assert steps_pg._pg_doc_filter(kept) == (
+        " AND NOT (namespace, source_uri) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
+        [[_THEIRS[0]], [_THEIRS[1]]],
+    )
+    assert steps_pg._pg_upload_filter(kept, 3) == (
+        steps_pg._not_held_originals(3),
+        [[_UPLOADED[0]], [_UPLOADED[1]]],
+    )
+
+
 def _owed_held_heads(
     monkeypatch: pytest.MonkeyPatch, committed: dict[str, datetime]
 ) -> list[dict[str, Any]]:
