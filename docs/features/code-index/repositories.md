@@ -163,8 +163,11 @@ Rules:
   read. So every claim it holds is left to expire, up to 60 seconds after the add took
   it, and until then `code.repo.add_branch`, `code.repo.set_access` and
   `code.repo.remove` on that entry answer 503 `GRANT_BUSY`. Where the entry is the
-  trunk, so does `code.repo.set_access` on each of its branches, except a call that
-  turns `inherits_trunk_access` off. A branch added from a
+  trunk, so does a `code.repo.set_access` call on one of its branches that changes the
+  branch's classification or join rule or turns `inherits_trunk_access` on: each holds
+  the trunk's claim with the branch's. A call that turns `inherits_trunk_access` off or
+  sets `audience_grants` holds the branch's claim alone, so it is answered, except on
+  the branch being added, whose claim the add holds too. A branch added from a
   self-service entry takes that entry's registry row: its remote, classification, whether
   it is open to join, path rules and access token. A branch of an operator-configured
   entry takes the entry's configuration, token included, under the classification and
@@ -1225,9 +1228,12 @@ Writes and admin ops on a branch keep their own grants, and so does a member's t
 there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
-  keep the new branch's readers its own from creation. On a repository with no trunk yet,
-  and from a branch added before its trunk, true leaves the branch undecided, and the
-  same rule as for a branch registered before the upgrade decides it.
+  keep the new branch's readers its own from creation. True leaves the branch undecided
+  on a repository with no trunk yet, from a branch added before its trunk, and where the
+  new branch is registered classified otherwise than its trunk or under a stricter join
+  rule, as a copy of a branch that keeps its own readers is. The same rule as for a
+  branch registered before the upgrade then decides it, and never opens it on a
+  restricted repository: an org admin turns it on there through the preview.
 - An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
   leaves it out takes its trunk's readers unless it is restricted or its join rule is
   stricter.
@@ -1325,8 +1331,10 @@ configured, records each write.
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk, on a branch registered before its
 trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
-controls say they reach the inheriting branches, and opening a restricted trunk lists the
-branches that keep their own readers and stay as they are. Each branch that keeps its own
+controls say they reach every branch that takes the trunk's readers, and that restricting
+the trunk also restricts a branch that only a stricter join rule keeps apart. Opening a
+restricted trunk lists the branches that keep their own readers and stay as they are.
+Each branch that keeps its own
 readers has its own controls. Opening one of them asks for that branch's own namespace,
 typed. When opening or loosening the trunk fails on the server's side, the page says that
 a branch the change had not reached keeps its own readers, to be changed on its own row.

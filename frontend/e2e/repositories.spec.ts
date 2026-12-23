@@ -559,7 +559,11 @@ test.describe("trunk readers", () => {
     await unfold(card(page), CODE_REPO);
     await card(page).getByRole("button", { name: "Settings" }).click();
     const panel = card(page).getByRole("region", { name: `Access to ${CODE_REPO}` });
-    await expect(panel.getByText("Applies to the trunk and every branch that takes its readers.")).toBeVisible();
+    await expect(
+      panel.getByText(
+        "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch that only a stricter join rule keeps apart.",
+      ),
+    ).toBeVisible();
     // 25.7's own join rule keeps it apart: its switch is off and only its reason line says why.
     await expect(panel.getByRole("switch", { name: "Inherit trunk access: 25.7" })).toBeDisabled();
     await expect(panel.getByRole("group", { name: "Access to 25.7" })).toBeVisible();

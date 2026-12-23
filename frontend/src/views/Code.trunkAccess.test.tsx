@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../api";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { INHERIT_NEEDS_GRANT, WIDENING_CUT_SHORT } from "../lib/repositoryCard";
+import { INHERIT_NEEDS_GRANT, TRUNK_CHANGE_REACHES, WIDENING_CUT_SHORT } from "../lib/repositoryCard";
 import { codeRepoFixture, stubCodeFetch } from "../test/codeRepos";
 import { CodeView } from "./Code";
 
@@ -116,7 +116,7 @@ afterEach(() => {
 it("changes the trunk in one call, which reaches every branch that takes its readers", async () => {
   serve(ROWS, (body) => accessAnswer(body, { applied_to: ["code-app-2-1"], left_unchanged: ["code-app-2-0"] }));
   const { user, panel } = await openAccess();
-  expect(panel).toHaveTextContent("Applies to the trunk and every branch that takes its readers.");
+  expect(panel).toHaveTextContent(TRUNK_CHANGE_REACHES);
   await choose(user, panel, "Join policy", "approval — a maintainer approves");
   await user.click(within(panel).getAllByRole("button", { name: "Save access" })[0]);
   await waitFor(() => expect(toast).toHaveBeenCalled());
@@ -132,7 +132,7 @@ it("a branch whose trunk is not listed changes on its own namespace, and its toa
   // A restricted trunk with a closed rule is hidden from a caller who holds no grant there.
   serve([row("2.1"), row("2.0", { inheritance: "off", inherits_trunk_access: false })], (body) => accessAnswer(body));
   const { user, panel } = await openAccess();
-  expect(panel).not.toHaveTextContent("Applies to the trunk and every branch that takes its readers.");
+  expect(panel).not.toHaveTextContent(TRUNK_CHANGE_REACHES);
   const own = screen.getByRole("group", { name: "Access to 2.1" });
   await choose(user, own, "Join policy", "approval — a maintainer approves");
   await user.click(within(own).getByRole("button", { name: "Save access" }));

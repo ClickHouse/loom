@@ -717,7 +717,8 @@ function RepositoriesHome({
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
 
-  // One call on the branch: a trunk's access reaches every branch that takes its readers.
+  // One call on the branch: a trunk's access reaches every branch that takes its readers,
+  // and a restriction also a branch that only a stricter join rule keeps apart.
   // Opening asks for that branch's own namespace, typed, never filled in from another's.
   const setAccess = async (
     g: RepoGroup,

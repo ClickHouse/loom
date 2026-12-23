@@ -13,6 +13,7 @@ import {
   inheritSwitch,
   keepsOwnReaders,
   takesTrunkReaders,
+  TRUNK_CHANGE_REACHES,
   leavable,
   maintainsOutOfScope,
   primaryAction,
@@ -470,6 +471,14 @@ describe("retireAllMessage and retireAllSummary", () => {
       { namespace: "code-w-1-2", repo: "acme/w", my_role: "admin" },
     ];
     expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w-1-2"]);
+  });
+});
+
+describe("TRUNK_CHANGE_REACHES", () => {
+  it("names the branches that take the trunk's readers and the one a restriction also reaches", () => {
+    expect(TRUNK_CHANGE_REACHES).toBe(
+      "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch that only a stricter join rule keeps apart.",
+    );
   });
 });
 

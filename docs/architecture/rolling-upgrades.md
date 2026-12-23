@@ -15930,8 +15930,11 @@ in ClickHouse as before.
      `GRANT_BUSY`, with nothing registered, where the entry's repository, remote, token
      or git proxy identity changed meanwhile, where another instance took over its index
      or the stem its branches are named with changed, and where the entry's account
-     claim is not free within the claim wait of 10 seconds. N's `code.repo.set_access`
-     reads the registry before it resolves the namespace and answers 503 `GRANT_BUSY`
+     claim is not free within the claim wait of 10 seconds. It stores the branch's
+     value undecided, for the refresher to decide, where the call asks for yes and the
+     branch is registered classified otherwise than its trunk or under a stricter join
+     rule, by the trunk's two rows read at the add. N's `code.repo.set_access` reads
+     the registry before it resolves the namespace and answers 503 `GRANT_BUSY`
      where that read fails, or where a branch a trunk call lists resolves to no entry.
      It decides an entry's access by its directory row and its registry row, and by the
      replica's copy of the entry only for an operator entry with no registry row. On a
@@ -15951,8 +15954,11 @@ in ClickHouse as before.
      decides whether it sets the branch apart by the trunk's rows read under that claim,
      and a call that has a branch take its trunk's readers, which decides by both
      entries' rows read under the two claims. A call that stops a branch taking them
-     holds the branch's claim alone. N's refresher decides an undecided branch's value
-     under the trunk's account claim and the branch's, by the two rows of each entry
+     holds the branch's claim alone. A change of the value that N serves writes the
+     registry row with the branch's access as it stands by its two rows: restricted
+     where either says so, under the directory row's join rule. N's refresher decides
+     an undecided branch's value under the trunk's account claim and the branch's, by
+     the two rows of each entry
      read under them, as an access change reads them. Where the claims of a branch's
      write stay busy for the claim wait, N answers 503 `GRANT_BUSY`. Where they cannot
      be taken, or the branch's change does not finish in time, N answers 503
@@ -15974,8 +15980,16 @@ in ClickHouse as before.
      a change of a branch that an N-1 replica serves holds no claim of the trunk, so a
      narrowing does not wait for it. An N-1 replica that holds the decide lease decides
      a branch's value under the branch's claim alone, so until every replica runs N a
-     yes can be decided beside a restriction of the trunk. The access change, the
-     removal and the registrar of either build hold the entry's account claim, so a
+     yes can be decided beside a restriction of the trunk. A change of the value that
+     an N-1 replica serves writes the registry row with the classification and join rule
+     that row stored. Where the directory row alone restricts the branch, or alone holds
+     a stricter join rule, that registry row is then the newer of the two and says a
+     wider access, which the registrar of either build brings the directory row to. An
+     N-1 replica's `code.repo.add_branch` stores yes for a branch it registers set apart
+     from its trunk, which then takes the trunk's readers once a change of its own
+     access ends the difference. Both hold until every replica runs N. The access
+     change, the removal and the registrar of either build hold the entry's account
+     claim, so a
      branch add N serves is ordered with each of them, whichever build serves it. A
      branch add cut off at its write leaves every claim it holds to expire, the entry's
      among them, since the insert may still land with the access it read: for up to 60

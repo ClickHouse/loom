@@ -1479,6 +1479,91 @@ async def test_a_branch_copied_from_one_registered_before_its_trunk_is_stored_un
     )
 
 
+_STANDARD_OPEN = {"join_policy": "open"}
+_STANDARD_APPROVAL = {"join_policy": "approval"}
+_RESTRICTED = {"classification": "restricted"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trunk", "source", "asked", "column"),
+    [
+        (_STANDARD_OPEN, _STANDARD_OPEN, True, 1),
+        (_RESTRICTED, _RESTRICTED, True, 1),
+        (_RESTRICTED, _STANDARD_OPEN, True, 2),
+        (_STANDARD_OPEN, _RESTRICTED, True, 2),
+        (_STANDARD_OPEN, _STANDARD_APPROVAL, True, 2),
+        (_RESTRICTED, _STANDARD_OPEN, False, 0),
+    ],
+    ids=[
+        "standard-as-its-trunk",
+        "restricted-as-its-trunk",
+        "standard-under-a-restricted-trunk",
+        "restricted-under-a-standard-trunk",
+        "under-a-stricter-join-rule",
+        "set-apart-and-not-asked",
+    ],
+)
+async def test_a_branch_added_from_one_set_apart_from_its_trunk_is_stored_undecided(
+    plane, trunk: dict[str, str], source: dict[str, str], asked: bool, column: int
+) -> None:
+    """Fails when a branch added from an entry that keeps its own readers, classified
+    otherwise than its trunk or under a stricter join rule, is stored taking the trunk's
+    readers: once a change of its own access ends the difference, which asks for no
+    preview, it would take the readers of a restricted trunk. A copy of an entry that
+    stands as its trunk does stores true. A copy of one set apart is stored undecided,
+    which the refresher decides by the rule, and false where the call says so."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **trunk)
+    )
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="develop", **source)
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=asked,
+        )
+    )
+    *_, added_from, branch = _registered(plane)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+    # The branch takes the access of the entry it is added from.
+    assert (branch["classification"], branch["join_policy"]) == (
+        added_from["classification"],
+        added_from["join_policy"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_branch_whose_name_is_taken_back_restricted_is_stored_undecided(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch given true for the access of the entry it is added from keeps
+    it under a name taken back restricted: the add registers the restriction the name
+    held, which sets the branch apart from its standard trunk, so the rule decides."""
+    rows = _directory(monkeypatch)
+    written_again = AsyncMock()
+    monkeypatch.setattr("server.code.app.index.registry.register_taken_back", written_again)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    rows["code-widgets-release-1-2"] = {
+        "active": False,
+        "classification": "restricted",
+        "join_policy": "approval",
+    }
+    out = await admin.handle_code_repo_add_branch(_release())
+    branch = _registered(plane)[-1]
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert (branch["classification"], branch["inherits_trunk_access"]) == ("restricted", 2)
+    written_again.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_a_branch_of_a_self_service_source_ignores_an_operator_entry_of_its_name(
     plane, links, monkeypatch
@@ -2192,6 +2277,41 @@ async def test_a_branch_add_reads_its_entry_s_directory_row_in_order(
     for settings_sent in sent:
         assert settings_sent.get("select_sequential_consistency") == 1
         assert settings_sent.get("use_query_condition_cache") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_reads_its_trunk_s_rows_in_order(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the trunk's directory row or registry row, by which an add from another
+    branch decides whether the new branch is set apart from its trunk, is not read, or is
+    read without sequential consistency or with the condition cache on: a lagging or a
+    short answer would store true for a branch whose trunk was restricted since."""
+    import server.core.ch as ch_mod
+
+    for branch in ("main", "develop"):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=branch)
+        )
+    sent: dict[str, list[dict[str, Any]]] = {"loom.namespaces": [], "loom.code_repos": []}
+    answer = plane.ch.query_one
+
+    async def _recorded(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if (params or {}).get("ns") == "code-widgets":
+            for table, settings_sent in sent.items():
+                if sql.lstrip().startswith(f"SELECT * FROM {table}"):
+                    settings_sent.append(ch_mod.query_settings())
+        return await answer(sql, params)
+
+    monkeypatch.setattr(plane.ch, "query_one", _recorded)
+
+    await admin.handle_code_repo_add_branch(_release("code-widgets-develop"))
+
+    for table, settings_sent in sent.items():
+        assert settings_sent, f"the trunk's {table} row was not read"
+        for one in settings_sent:
+            assert one.get("select_sequential_consistency") == 1
+            assert one.get("use_query_condition_cache") == 0
 
 
 @pytest.mark.asyncio
