@@ -137,11 +137,13 @@ export function silentLine(receipt: Pick<SessionReceipt, "running" | "silent" | 
 }
 
 /** Why a receipt lists no memory read. It holds what the caller may see, so only that of the
- *  caller's `own` session says that none was served. */
-export function noMemoryLine(receipt: Pick<SessionReceipt, "empty_reason">, own: boolean): string {
-  if (own && !receipt.empty_reason) return NO_MEMORY;
-  const unseen = receipt.empty_reason ? "memory step or cost" : "memory step";
-  return `You see no ${unseen} of this session. You see those of your own calls; an administrator of the memory's namespace sees everyone's.`;
+ *  caller's `own` session, or of a caller who `seesAll` (sign-in is off), says that none was
+ *  served. */
+export function noMemoryLine(receipt: Pick<SessionReceipt, "empty_reason">, own: boolean, seesAll: boolean): string {
+  if ((own || seesAll) && !receipt.empty_reason) return NO_MEMORY;
+  const unseen = `You see no ${receipt.empty_reason ? "memory step or cost" : "memory step"} of this session.`;
+  if (seesAll) return unseen;
+  return `${unseen} You see those of your own calls; an administrator of the memory's namespace sees everyone's.`;
 }
 
 /** What the receipt's memory reads may lack, a sentence each. */

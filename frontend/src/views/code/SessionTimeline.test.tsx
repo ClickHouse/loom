@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMemory, type CodeRepoSummary } from "../../api";
+import { getMemory, isAuthDisabled, type CodeRepoSummary } from "../../api";
 import { codeAgentSessions, codeSessionTimeline, type CodeSessionTimeline } from "../../api/agentUse";
 import { recordMemoryOutcome } from "../../api/memoryLifecycle";
 import { sessionReceipt, type SessionReceipt } from "../../api/session";
@@ -30,6 +30,7 @@ vi.mock("../../api/session", () => ({ sessionReceipt: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   getMemory: vi.fn(),
+  isAuthDisabled: vi.fn(),
   conflictKeys: vi.fn(async (): Promise<string[]> => []),
   listMine: vi.fn(async () => []),
 }));
@@ -687,6 +688,7 @@ describe("the memory steps and the cost", () => {
 
   beforeEach(() => {
     vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS));
+    vi.mocked(isAuthDisabled).mockReset().mockReturnValue(false);
     vi.mocked(toast).mockReset();
     vi.mocked(getMemory).mockReset().mockResolvedValue({
       found: true,
@@ -884,9 +886,11 @@ describe("the memory steps and the cost", () => {
     expect(names()).toEqual(["req-first", "c0", "c1", "req-shared", "c2"]);
   });
 
+  /** 250 answers, one a second from the session's start: all before the third code step. */
+  const many = Array.from({ length: 250 }, (_, i) => memoryRead({ ts: at(i), request_id: `req-${i}` }));
+
   it("draws 200 memory steps at first, and more at each Show more", async () => {
     const user = userEvent.setup();
-    const many = Array.from({ length: 250 }, (_, i) => memoryRead({ ts: at(i), request_id: `req-${i}` }));
     vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(many));
     show();
     // The steps after the 200th memory step wait with it.
@@ -901,6 +905,50 @@ describe("the memory steps and the cost", () => {
     await user.click(within(kinds()).getByRole("button", { name: "All 254" }));
     expect(rows(steps())).toHaveLength(254);
     expect(names().slice(-2)).toEqual(["c2", "c3"]);
+  });
+
+  it.each<[at: string, go: (last: HTMLElement) => void, drawn: number]>([
+    ["at the top", () => {}, 202],
+    [
+      "with the last code step open",
+      (last) => {
+        last.click();
+        last.blur();
+      },
+      254,
+    ],
+    ["with the focus on the last code step", (last) => last.focus(), 254],
+    ["scrolled to the last code step", () => (must(document.getElementById("main"), "main").scrollTop = 3 * 73), 254],
+  ])("late memory steps are drawn as far as the reader is: %s", async (_, go, drawn) => {
+    const late = pending<SessionReceipt>();
+    vi.mocked(sessionReceipt).mockReturnValue(late.promise);
+    layOut();
+    window.history.replaceState(null, "", `/repositories?session=${SESSION}`);
+    render(<Shell />);
+    await screen.findByText("Loading the memory steps", {}, { timeout: 2500 });
+    const last = head(row("c3"));
+    act(() => go(last));
+    await late.land(receiptOf(many));
+    expect(rows(steps())).toHaveLength(drawn);
+    expect(last.isConnected).toBe(drawn === 254);
+    expect(screen.queryAllByRole("button", { name: "Show more" })).toHaveLength(drawn === 254 ? 0 : 1);
+  });
+
+  it("Show more in Memory waits for no page of code steps", async () => {
+    const user = userEvent.setup();
+    const page = pending<CodeSessionTimeline>();
+    vi.mocked(codeSessionTimeline)
+      .mockResolvedValueOnce(timeline(STEPS.slice(0, 2), { total_steps: 4, next_cursor: "c2" }))
+      .mockReturnValueOnce(page.promise);
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(many));
+    show();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await user.click(within(kinds()).getByRole("button", { name: "Memory 250" }));
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(rows(steps())).toHaveLength(250);
+    expect(head(row("mreq-200-"))).toHaveFocus();
+    await page.land(timeline(STEPS.slice(2), { total_steps: 4 }));
+    expect(head(row("mreq-200-"))).toHaveFocus();
   });
 
   it("a failed Load more is said where Load more is", async () => {
@@ -918,6 +966,10 @@ describe("the memory steps and the cost", () => {
   it("a re-read that lacks a half keeps the one on screen", async () => {
     const user = userEvent.setup();
     const cost = "Cost $4.16: agent model $4.12, Loom $0.04.";
+    const cut = { receipts_on: true, kept_since: null, truncated: true, starts_before: false };
+    vi.mocked(sessionReceipt).mockResolvedValueOnce(
+      receiptOf(READS, { coverage: cut, totals: { reads: 9, memories: 5000 } }),
+    );
     show();
     await screen.findByText("13 steps", { exact: false });
     await user.click(head(row("mreq-first")));
@@ -926,6 +978,9 @@ describe("the memory steps and the cost", () => {
     expect(await screen.findByText("Showing the last read; couldn't refresh the memory steps.")).toBeInTheDocument();
     expect(kindsSaid()).toEqual(["All 13", "Code 4", "Memory 9"]);
     expect(head(row("mreq-first"))).toHaveFocus();
+    // With what the kept half says of itself: that it is cut, and when it began.
+    expect(screen.getByText("More than 5,000 memories.")).toBeInTheDocument();
+    expect(head(row("c0")).querySelector("time [aria-hidden]")?.textContent).toBe("+0:30");
     expect(screen.getByText(cost)).toBeInTheDocument();
     vi.mocked(sessionReceipt).mockResolvedValueOnce(receiptOf(READS.slice(0, 8), { cost: null }));
     await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -994,6 +1049,19 @@ describe("the memory steps and the cost", () => {
     vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([], { own: false }));
     show(`/repositories?session=${SESSION}&show=memory`);
     expect(await screen.findByText(`You see no memory step of this session. ${whose}`)).toBeInTheDocument();
+  });
+
+  it("with sign-in off, says that nothing was served and names no one else who sees more", async () => {
+    vi.mocked(isAuthDisabled).mockReturnValue(true);
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline(STEPS, { own: false, actor: "-" }));
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([], { own: false }));
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText("Loom served no memory in this session.")).toBeInTheDocument();
+    cleanup();
+
+    vi.mocked(sessionReceipt).mockResolvedValue(noReceipt());
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText("You see no memory step or cost of this session.")).toBeInTheDocument();
   });
 
   it("each half fails alone and is retried alone", async () => {

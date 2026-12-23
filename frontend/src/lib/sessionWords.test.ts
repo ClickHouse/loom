@@ -123,12 +123,21 @@ describe("what began a read", () => {
 
 describe("why no memory step is listed", () => {
   it("says that none was served only of the caller's own session", () => {
-    expect(noMemoryLine({ empty_reason: "" }, true)).toBe("Loom served no memory in this session.");
-    expect(noMemoryLine({ empty_reason: "" }, false)).toBe(
+    expect(noMemoryLine({ empty_reason: "" }, true, false)).toBe("Loom served no memory in this session.");
+    expect(noMemoryLine({ empty_reason: "" }, false, false)).toBe(
       "You see no memory step of this session. You see those of your own calls; an administrator of the memory's namespace sees everyone's.",
     );
     // An answer that names no such session is the same for one that is not the caller's to see.
-    expect(noMemoryLine({ empty_reason: "no_such_session" }, true)).toMatch(/^You see no memory step or cost of /);
+    expect(noMemoryLine({ empty_reason: "no_such_session" }, true, false)).toMatch(
+      /^You see no memory step or cost of /,
+    );
+  });
+
+  it("names no one who sees more to a caller who sees everyone's", () => {
+    expect(noMemoryLine({ empty_reason: "" }, false, true)).toBe("Loom served no memory in this session.");
+    expect(noMemoryLine({ empty_reason: "no_such_session" }, false, true)).toBe(
+      "You see no memory step or cost of this session.",
+    );
   });
 });
 

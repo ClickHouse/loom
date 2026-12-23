@@ -19,7 +19,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { CodeRepoSummary } from "../../api";
+import { isAuthDisabled, type CodeRepoSummary } from "../../api";
 import {
   codeAgentSessions,
   codeSessionTimeline,
@@ -61,7 +61,16 @@ import { readBackLabel } from "../../lib/place";
 import { isSessionId } from "../../lib/sessionId";
 import { coverageLines, noMemoryLine, silentLine, TRUNCATED } from "../../lib/sessionWords";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
-import { codeKey, firstReads, mergeSteps, rowKey, rowTime, secondOf, sharedSeconds } from "../../lib/timelineMerge";
+import {
+  codeKey,
+  firstReads,
+  mergeSteps,
+  rowKey,
+  rowTime,
+  secondOf,
+  sharedSeconds,
+  type Row,
+} from "../../lib/timelineMerge";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRowNav } from "../../lib/useRowNav";
 import { MemoryStepRow } from "./MemoryStepRow";
@@ -122,13 +131,21 @@ function outer(a: string | null, b: string | null, later: boolean): string | nul
 }
 
 /** A read of the receipt that came without a half: the half on screen from the read before
- *  stays, and is named. */
+ *  stays, with what describes it (the times it spans, what the memory reads may lack), and is
+ *  named. */
 function withLastRead(answer: SessionReceipt, had: SessionReceipt | null): [SessionReceipt, stale: string] {
   if (!had || answer.empty_reason) return [answer, ""];
   const reads = !answer.reads && !!had.reads;
   const cost = !answer.cost && !!had.cost;
+  if (!reads && !cost) return [answer, ""];
   return [
-    { ...answer, ...(reads && { reads: had.reads, totals: had.totals }), ...(cost && { cost: had.cost }) },
+    {
+      ...answer,
+      first_ts: outer(answer.first_ts, had.first_ts, false),
+      last_ts: outer(answer.last_ts, had.last_ts, true),
+      ...(reads && { reads: had.reads, totals: had.totals, coverage: had.coverage }),
+      ...(cost && { cost: had.cost }),
+    },
     [reads && "the memory steps", cost && "the cost"].filter(Boolean).join(" and "),
   ];
 }
@@ -164,8 +181,9 @@ function useOpenRows(): {
 }
 
 /** Holds the first row on screen where it is while rows land above it: `mark` is called
- *  before the state that adds them. Safari does not anchor a scroll by itself. */
-function useHeldPlace(list: RefObject<HTMLElement | null>): () => void {
+ *  before the state that adds them, and answers that row. Safari does not anchor a scroll by
+ *  itself. */
+function useHeldPlace(list: RefObject<HTMLElement | null>): () => Element | null {
   const held = useRef<{ row: Element; top: number } | null>(null);
   useLayoutEffect(() => {
     const was = held.current;
@@ -177,6 +195,7 @@ function useHeldPlace(list: RefObject<HTMLElement | null>): () => void {
     const top = document.getElementById("main")?.getBoundingClientRect().top ?? 0;
     const row = [...(list.current?.children ?? [])].find((r) => r.getBoundingClientRect().bottom > top);
     held.current = row ? { row, top: row.getBoundingClientRect().top } : null;
+    return row ?? null;
   }, [list]);
 }
 
@@ -242,14 +261,18 @@ export function SessionTimelinePage({
     setViewParam("show", kind === "all" ? null : kind);
   };
 
-  // Rows that land move nothing the reader is at. Those of a half that was late or failed take
-  // no row off the list either, and are said. `listed` is the time of the last row on screen
-  // that they could take, "" for none, and null before the list shows.
-  const listed = useRef<string | null>(null);
-  const land = (half: string, steps: number, first: boolean) => {
-    holdPlace();
+  // Rows that land move nothing the reader is at, and those of a half that was late or failed
+  // are said. Late code steps take no row off the list. Late memory steps can be thousands and
+  // all those before a row that stays are drawn, so only the rows the reader is at stay: the
+  // open ones, the focused one and the first on screen. `listed` is null before the list shows.
+  const listed = useRef<{ rows: Row[]; opened: ReadonlySet<string> } | null>(null);
+  const land = (half: "code" | "memory", steps: number, first: boolean) => {
+    const top = holdPlace();
     if (!first || listed.current === null) return;
-    setStays(listed.current);
+    const { rows, opened } = listed.current;
+    const at = [...(stepsList.current?.children ?? [])].map((el) => el === top || el.contains(document.activeElement));
+    const last = rows.filter((row, i) => half === "code" || at[i] || opened.has(rowKey(row))).at(-1);
+    setStays(last ? rowTime(last) : "");
     if (steps > 0) setLanded(`${counted(steps, `${half} step`)} added.`);
   };
 
@@ -359,7 +382,8 @@ export function SessionTimelinePage({
   }, [settled]);
 
   const markShown = useLastPageFocus({
-    loading: loadingMore,
+    // The memory steps wait for no page of code steps.
+    loading: loadingMore && kind !== "memory",
     more: goesOn,
     rows: () =>
       [...(stepsList.current?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [
@@ -515,7 +539,7 @@ export function SessionTimelinePage({
   const nothing =
     steps.length + reads.length === 0 && (data || codeAbsent) && (receiptAbsent || !!receipt?.empty_reason);
   const ready = settled || (!waiting && (codeSettled || receiptSettled));
-  listed.current = !ready ? null : kind === "all" && rows.length > 0 ? rowTime(rows[rows.length - 1]) : "";
+  listed.current = ready ? { rows, opened } : null;
 
   // A half that is not read, or that the caller sees nothing of, has no number, and All none
   // without both.
@@ -529,7 +553,7 @@ export function SessionTimelinePage({
   // What was not recorded, not kept or not read may have been served.
   const noMemory =
     receipt && (receipt.empty_reason || memoryCount === 0) && !cut && caveats.length === 0
-      ? noMemoryLine(receipt, own)
+      ? noMemoryLine(receipt, own, isAuthDisabled())
       : null;
   const served = receipt?.totals?.memories ?? 0;
   const silent = receipt && silentLine(receipt);
@@ -703,7 +727,7 @@ export function SessionTimelinePage({
                     <BusyButton
                       type="secondary"
                       htmlType="button"
-                      busy={loadingMore}
+                      busy={loadingMore && !undrawn}
                       onClick={() => {
                         markShown(rows.map(rowKey));
                         if (undrawn) drawMore();
