@@ -1030,7 +1030,7 @@ and show the erasure to an org-wide admin only. A request N-1 confirms is stored
 the key and runs on either build: N judges the decisions below the heads if it runs
 `speaker.decisions`, and N-1 judges them at the heads. The items either build records keep
 their shape, and each build purges the decision keys the other recorded
-([rolling upgrades](rolling-upgrades.md), rule 739).
+([rolling upgrades](rolling-upgrades.md), rule 740).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

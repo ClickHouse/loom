@@ -17213,7 +17213,7 @@ in ClickHouse as before.
      the earlier build skips, and a lap under way resumes at its cursor once N serves
      again ([links](links.md#re-deriving-after-a-profile-change)).
 
-739. **A person erasure judges a decision at the revision it was mined from**
+740. **A person erasure judges a decision at the revision it was mined from**
      (`376_speaker_scope_versions_gate.sql`, no statement;
      `scopes.SCOPE_VERSIONS_MIGRATION`): N's `speaker.decisions` also reads the stored
      map of each revision below a found document's head, or of every revision of one with
