@@ -779,8 +779,8 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
 
 
 def test_a_name_another_module_re_exports_is_followed() -> None:
-    # The chain d, c, b, a is listed so that each module re-exports a name only a later one
-    # binds, which one pass alone does not find; e's handler binds a name to a module only a
+    # d, c and b each re-export a name only a later module binds, which one pass alone does
+    # not find; a binds it from the package; e's handler binds a name to a module only a
     # second pass knows re-exports.
     modules = [
         ("server/d.py", ast.parse("from server import c\n")),
