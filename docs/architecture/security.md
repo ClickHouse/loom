@@ -4638,7 +4638,22 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   client for the source: a process that holds none answers its namespaces as unavailable,
   and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  `tracker.source.rotate` enters the credential again. Every op that writes a source's row
+  holds the source's claim and writes two versions or more past the newest stored; a
+  change of a registered source carries the row as read under the claim: a row holds the
+  credential of the newest rotation, and a change that began before a removal ended writes
+  nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
+  `GRANT_BUSY`). A registration is told from the next by its `created_at`, in whole
+  seconds: a name removed and registered again within the second it was first registered
+  reads as the same registration, and a change in flight is refused there only when the
+  namespaces differ or, for a mapping change or a rotation, the endpoint, credential or
+  mapping. `loom secrets reseal` takes no claim: it writes its copy of a row one version
+  past the one it read, so a change written meanwhile stays the newer row. A mapping
+  change or a rotation whose probe ran before another change replaced the source's
+  endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
+  credential and mapping are stored together that no probe read through
+  ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).
+  A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the
   session is refused at its next refresh and its owner signs in again, whether single
   sign-on is on or off, and a sign-in in flight starts again.

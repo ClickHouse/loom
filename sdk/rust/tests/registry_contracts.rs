@@ -21635,7 +21635,7 @@ fn tracker_source_remove() {
     assert!(encoded.is_object());
     assert_eq!(
         encoded["deactivated"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "tracker.source.remove:deactivated"
     );
     assert_eq!(

@@ -855,7 +855,7 @@ HTTP 422, raised as `server.core.errors.GlossaryOrderRecentError`. 422 — a `kn
 
 #### `GRANT_BUSY`
 
-HTTP 503, raised as `server.core.errors.GrantBusyError`. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+HTTP 503, raised as `server.core.errors.GrantBusyError`. 503 — the call lost a race on a grant, account, bot or tracker source: another change held it past the wait, changed it after the call read it, or moved the bot to another org; send it again. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `GRANT_WOULD_DOWNGRADE`
 
