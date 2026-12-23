@@ -69,7 +69,7 @@ _NOT_HELD = "skipped: the copy does not hold the version"
 # A redaction of a version the copy does not hold (`_absent_version`), and one of whose
 # text it holds nothing either, which keeps the version's history row alone.
 _KEY_ROWS = "only the rows its key and text select: the copy does not hold the version"
-_ROW_ONLY = "only its history row: the copy holds neither the version nor its text"
+_ROW_ONLY = "only its history row: the copy does not hold the version, nor any text left for it"
 # A delete of a key the copy holds no row of, or only the store's tombstone of (`_headless`).
 _DERIVED_ROWS = "only the rows derived from the key: the copy does not hold it"
 _DELETED_ROWS = "only the rows derived from the key: the copy holds it deleted"
@@ -3233,7 +3233,7 @@ async def _headless(
         return left
     if unproven:
         return await _unproven_rows(run, e, derived, summarized, left=left)
-    if run.apply and not deleted:  # first: a run again that finds the rows writes it again
+    if run.apply:  # first: a run again that finds the rows writes it again
         await _keep_delete(run, e)
     found = await handlers.retire_headless(
         key,
@@ -3250,15 +3250,16 @@ async def _headless(
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
 
 
-async def _keep_delete(run: _Apply, e: dict[str, Any]) -> None:
-    """The tombstone of the record's newest delete of a key the copy holds no row of, with
-    a sweep's marker for a sweep's, written into its history alone before the rows
-    derived from the deleted value are retired, with the trace the apply's tombstone over
-    a head names (`_trace`), over none: a later export of the copy reads the delete, with
-    its bound, from it, so a restore of the same backup again and an apply of that record
-    retire those rows again. A run again after a failed retire finds the rows and the
-    tombstone, which it leaves. The copy lacks the deleted value: the tombstone holds
-    none."""
+async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = None) -> None:
+    """The tombstone of the record's newest delete of a key whose deleted value the copy
+    holds no live row of, with a sweep's marker for a sweep's, written into its history
+    alone before the rows derived from that value are retired, with the trace the apply's
+    tombstone over a head names (`_trace`), over none: a later export of the copy reads
+    the delete, with its bound, from it, so a restore of the same backup again and an
+    apply of that record retire those rows again. The copy may hold no row of the key, its
+    tombstone, which no call in its audit log may prove, or a later head, which the
+    tombstone stays `below` (`keep_history_tombstone`). A run again after a failed retire
+    finds the rows and the tombstone, which it leaves. The tombstone holds no value."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import identity_key
 
@@ -3272,6 +3273,7 @@ async def _keep_delete(run: _Apply, e: dict[str, Any]) -> None:
         expire_reason=swept,
         at=run.deleted[key][0],
         trace=_trace(run, e, 0),
+        below=below,
         ch=run.ch,
     )
 
@@ -3341,7 +3343,8 @@ async def _later_head(
     the delete never removed it, and what a backup that copied the derived tables before
     the delete and loom.memory after holds of the value it removed is retired within the
     delete's own bound (`retire_headless`, which keeps the head's chunks), when the
-    batch's read found any may be held (`derived`)."""
+    batch's read found any may be held (`derived`), after the delete's tombstone is kept
+    in the copy's history below the head (`_keep_delete`)."""
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
@@ -3350,6 +3353,8 @@ async def _later_head(
         return later
     if e.get("unproven"):
         return await _unproven_rows(run, e, derived, summarized, left=later, head=head)
+    if run.apply:  # below the later head
+        await _keep_delete(run, e, below=int(head.version))
     found = await handlers.retire_headless(
         identity_key(e),
         derived.types,

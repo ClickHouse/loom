@@ -1360,7 +1360,11 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     the copy: the apply retires it with the key's. A delete the record does not prove
     leaves the key's rows, names its line and exits 3, and still retires the summary's,
     which the copy holds tombstoned; a write of the key and its delete retire them. The
-    dry run counts them and leaves them, and a second apply finds none left."""
+    dry run counts them and leaves them, and a second apply finds none left. The backup
+    copied the audit log with the search rows, before the delete, so no call in it proves
+    the store's tombstone: a record of the applied copy carries the delete by the
+    tombstone the apply kept in its history, below a later head, and its apply to another
+    restore of the backup retires the rows again."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1377,7 +1381,7 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     o = _Org(control_plane_url, mint_test_token)
     key, summary = f"split-{uuid.uuid4().hex[:8]}", f"summary-{uuid.uuid4().hex[:8]}"
     k = {"agent": "a", "user_id": "u", "memory_key": key}
-    derived = ("memory_embeddings", "memory_chunks")
+    derived = ("memory_embeddings", "memory_chunks", "audit_log")
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     # Longer than a search row's excerpt: it is chunked too.
@@ -1467,6 +1471,26 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
         assert not await o.served("u", key)
         rows, skipped = restore_carry._DELETED_ROWS, "skipped: deleted in the copy"
     assert statuses == [f"would issue, {rows}", f"issued, {rows}", skipped]
+    second = tmp_path / "second.jsonl"
+    assert await restore_carry.export(store, second, orgs={o.org}) == 0
+    for t, rows_of in backup.items():
+        _put_back(ch_client, o.org, t, rows_of.result_rows, rows_of.column_names)
+    assert held() == copied
+    for again in (False, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                second, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        found = [x.split(": ", 1)[1] for x in out.splitlines() if f"memory_delete {o.org}/" in x]
+        # The apply's tombstone carries the delete; the store's beside it, if the copy's
+        # history holds it, names no removal the audit log proves and is skipped.
+        issued = [x for x in found if x.startswith("issued")]
+        assert issued == ([] if again else [f"issued, {rows}"]), out
+        assert all(x == skipped for x in found if x not in issued), out
+        assert held() == {"search": 0, "chunks": 0, "summary": 0}, out
+        assert not await traced(), out
 
 
 @pytest.mark.parametrize("memory_type", ["semantic", "meeting-notes", ""])

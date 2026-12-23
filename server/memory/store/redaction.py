@@ -140,7 +140,7 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
-from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, version_over
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
@@ -506,10 +506,16 @@ _HISTORY_TOMBSTONE = (
 )
 
 
+_KEY_ROWS = (
+    "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String}"
+)
 _TRACE_HELD = (
-    "SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} "
-    "AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String} "
-    "AND session_id = {sid:String} AND memory_key = {key:String} AND source_trace = {trace:String}"
+    f"SELECT count() AS n FROM loom.memory_versions WHERE {_KEY_ROWS} "
+    "AND source_trace = {trace:String}"
+)
+_VERSION_TAKEN = (
+    f"SELECT count() AS n FROM loom.memory_versions WHERE {_KEY_ROWS} AND version = {{v:UInt64}}"
 )
 
 
@@ -522,24 +528,34 @@ async def keep_history_tombstone(
     expire_reason: str,
     at: datetime,
     trace: str,
+    below: int | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Write a tombstone of `key` with `trace`, and a sweep's marker as `expire_reason`
     for a sweep's, of `memory_id` at `at` (naive UTC), into loom.memory_versions alone,
     holding no value, when it holds no row of the key with that trace: `loom restore-carry
-    apply` writes it for the delete of `version` of a key a restored copy holds no row of,
-    before it retires what the copy holds derived from the deleted value, so a later
-    export of the copy reads the delete from it (`restore_carry._DELETES`), whose trace
-    names its version. It is written at a version of its own above `version`, as the
-    apply's tombstone over a head is: the copy's history may hold the store's tombstone at
-    `version`, which names no removal and would replace it. A head in loom.memory would
-    serve nothing either, and its key's next write lands above it."""
+    apply` writes it for the delete of `version` of a key whose deleted value a restored
+    copy holds no live row of, before it retires what the copy holds derived from it, so
+    a later export of the copy reads the delete from it (`restore_carry._DELETES`), whose
+    trace names its version. It is written at `version`, or the one above when the
+    history holds a row there, the store's tombstone that names no removal, which it
+    would replace; with a live head of the key, the write after the delete, only below
+    it (`below`), else not at all. A head in loom.memory would serve nothing either, and
+    its key's next write lands above it."""
     ch = ch or _default_client()
-    params = _version_params(key, memory_id, version_over(version))
+    params = _version_params(key, memory_id, version)
     held = await ch.query_one(_TRACE_HELD, params | {"trace": trace})
-    if held is None or not int(held["n"]):
-        row = params | {"type": memory_type, "at": at, "reason": expire_reason, "trace": trace}
-        await ch.execute(_HISTORY_TOMBSTONE, row)
+    if held is not None and int(held["n"]):
+        return
+    for v in (version, version + 1):
+        if below is not None and v >= below:
+            return
+        taken = await ch.query_one(_VERSION_TAKEN, params | {"v": v})
+        if taken is None or not int(taken["n"]):
+            row = {"type": memory_type, "at": at, "reason": expire_reason, "trace": trace}
+            await ch.execute(_HISTORY_TOMBSTONE, params | row | {"v": v})
+            return
+    raise RuntimeError("the copy's history holds rows of the key at the delete's version and above")
 
 
 _HISTORY_REDACTED = (
@@ -566,8 +582,8 @@ async def keep_history_redaction(
     `at` (naive UTC) for `reason` leaves it, keeping `content_sha256` and holding the
     marker for a value, with `trace`, into loom.memory_versions alone, when it holds no
     row of that version: `loom restore-carry apply` writes it for a redaction of a version
-    a restored copy lacks, once it scrubbed what the copy held of the version's text, so a
-    later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`)."""
+    a restored copy lacks, before it scrubs what the copy holds of the version's text, so
+    a later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`)."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)

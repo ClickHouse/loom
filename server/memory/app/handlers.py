@@ -1304,9 +1304,9 @@ async def _carried_retire(
     """`_retire_derived` of a delete `loom restore-carry` carries, strict, bounded as the
     delete was by its version, which its trace names, and its time `before`: a backup that
     copied the derived tables after a later write of the key holds that write's rows live.
-    The records and runs go by `types`, those of the rows its deletes removed, each by its
-    own last delete, as well as the copy's head's: a head older than the delete may be of
-    another type.
+    The records go by `types`, those of the rows its deletes removed, each by its own last
+    delete, as well as the copy's head's: a head older than the delete may be of another
+    type. The runs go only by the last delete that removed a procedure (`_retire_derived`).
     One whose trace names the version a memory.delete_version checked retires only the
     chunks of the removed value, as that op does, so another row's value of the key keeps
     its own. A copy's head older than the checked version is not that value: a backup that

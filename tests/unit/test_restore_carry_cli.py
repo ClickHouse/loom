@@ -1142,13 +1142,13 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     calls = [(identity, types, 10, versioned, a) for a in (False, True)]
     assert asked == ([] if held is None else calls)
     assert copy.issued == [] and copy.audits == []
-    # Over no row, before the read of what may be held derived from the value retires it,
-    # the apply keeps the newest delete's tombstone in the copy's history, which a record
-    # of the copy reads it from.
+    # Over no row or the store's tombstone, before the read of what may be held derived
+    # from the value retires it, the apply keeps the newest delete's tombstone in the
+    # copy's history, which a record of the copy reads it from.
     carried = "10" if checked is None else f"10:{checked}"
     trace = f"restore-carry:{_iso(NOW)}@{carried}/0/{memory_type}:10:{DELETED_AT}"
     kept = [(identity, "m-k1", 10, memory_type, trace)]
-    assert copy.tombstones == (kept if held is not None and not tombstoned else [])
+    assert copy.tombstones == (kept if held is not None else [])
     assert copy.swept == [""] * len(copy.tombstones)
 
 
