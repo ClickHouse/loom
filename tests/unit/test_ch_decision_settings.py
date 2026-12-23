@@ -10,7 +10,7 @@ its funnel to `FUNNELS`; the provisioning census, which needs the attach fixture
 case in `tests/unit/test_cell_scim_precondition.py`, and the repository registry's reads
 have their cases below: those of whether a namespace is a repository's, which the unit
 fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sent at.
-One function sends every statement of the erasure's held steps
+One function sends every ClickHouse statement of the erasure's held steps
 (`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
 The legal hold store's reads that a deleting path asks have one funnel, which calls the
 functions this file imported before the unit suite's stand-ins replace them, and the check
@@ -1688,6 +1688,8 @@ _SENDS = frozenset(
         "query_one",
         "query_all",
         "query_all_sliced",
+        "query_columns",
+        "raw_bytes",
         "raw_stream",
         "execute",
         "insert",
@@ -1718,10 +1720,10 @@ def _sent_outside_read(source: str) -> list[tuple[str, int]]:
 
 def test_every_statement_of_the_held_steps_is_sent_by_their_one_read() -> None:
     """`steps_held._read` enters the decision block, and no other call of the module hands
-    a statement to a ClickHouse client or fetches one, so every statement of the module is
-    a decision statement, one no funnel above reaches included. The scan reads the
-    module's own source: it does not see a statement another module's function sends with
-    a client the module hands on."""
+    a statement to a ClickHouse client or fetches one, so every ClickHouse statement of the
+    module is a decision statement, one no funnel above reaches included. The scan reads
+    the module's own source: it does not see a statement another module's function sends
+    with a client the module hands on."""
     assert _sent_outside_read(Path(steps_held.__file__).read_text()) == []
 
 
@@ -1734,3 +1736,16 @@ def test_the_scan_of_the_held_steps_names_a_statement_sent_past_the_read() -> No
         "    return await ch.query_all(sql)\n"
     )
     assert _sent_outside_read(source) == [("query_all", 5)]
+
+
+def test_the_scan_of_the_held_steps_names_a_columnar_and_a_raw_read_past_the_read() -> None:
+    """The client's columnar read and its raw read hand a statement to ClickHouse too."""
+    source = (
+        "async def _read(ch, sql):\n"
+        "    return await ch.query_all(sql)\n"
+        "\n"
+        "async def held(ch, sql):\n"
+        "    await ch.query_columns(sql)\n"
+        "    return await ch.raw_bytes(sql)\n"
+    )
+    assert sorted(_sent_outside_read(source)) == [("query_columns", 5), ("raw_bytes", 6)]
