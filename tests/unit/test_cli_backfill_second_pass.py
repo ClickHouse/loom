@@ -14,7 +14,7 @@ import pytest
 
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
-from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, _not_ran
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, not_ran
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import free_leases, repo_config
 
@@ -154,7 +154,7 @@ async def test_a_parse_the_edges_only_ingest_declined_is_not_an_error(
     [
         pytest.param(lambda: ParseTimeout("no answer", ran=False), 1, id="timeout-not-ran"),
         pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), 1, id="lock"),
-        pytest.param(lambda: _not_ran(RuntimeError("the parse process failed")), 1, id="not-ran"),
+        pytest.param(lambda: not_ran(RuntimeError("the parse process failed")), 1, id="not-ran"),
         pytest.param(lambda: ValueError("grammar failed"), 0, id="ran"),
         pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), 0, id="timeout"),
     ],
@@ -574,6 +574,7 @@ def test_a_run_indexes_the_tip_beside_a_full_run_stopped_after_its_watermark(
         _backfill()
     assert store.state["git_head"] == pinned
     assert store.state["backfill_cursor:index"] == str(len(_PATHS))
+    assert store.state["backfill_head:index"] == pinned  # cleared only after the cursor
     run.update(head=tip, paths=grown)
     indexed.clear()
     assert _backfill() == 0

@@ -629,7 +629,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
     if publish:
-        # after the cursor, as in `_finish`: a cursor left with no pin resumes on any tree
+        # Last, as in `_finish`: a cursor beside the watermark with no pin would resume on any tree.
         await repo.set_state(org, ns, HEAD_KEY, "")
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")

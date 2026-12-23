@@ -18,7 +18,7 @@ import pytest
 
 from server.code.app.index import bootstrap as bs
 from server.code.app.index import edge_pass
-from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, _not_ran
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, not_ran
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -496,7 +496,7 @@ def _parse_fails(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
 _PARSES_THAT_MAY_PASS = [
     pytest.param(lambda: ParseTimeout("no answer", ran=False), id="timeout-not-ran"),
     pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), id="lock"),
-    pytest.param(lambda: _not_ran(RuntimeError("the parse process failed")), id="not-ran"),
+    pytest.param(lambda: not_ran(RuntimeError("the parse process failed")), id="not-ran"),
 ]
 
 
