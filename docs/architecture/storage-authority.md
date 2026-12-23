@@ -3324,8 +3324,9 @@ crawl approvals, and a record schema. The op behind one answers a lost commit wi
 `POSTGRES_UNAVAILABLE` and `outcome_unknown: true`. Read what the op writes and send the call
 again: most of them write the same row in place, or find it and write nothing. These do not:
 
-- `loom signing-key rotate` makes a new key at each run, so a rotation whose first run landed
-  leaves two. `loom signing-key list` shows both, and `loom signing-key retire` retires one.
+- `loom signing-key rotate` and `POST /v1/admin/cell.signing_keys_rotate` make a new key at
+  each run, so a rotation whose first run landed leaves two. `loom signing-key list` shows
+  both, and `loom signing-key retire` retires one.
 - `grants.invite` makes a new invitation at each call. The first one stays open, with a link
   nobody was sent, until `grants.cancel_invite` closes it; `grants.list_invites` shows it.
 - A token name whose row landed is taken: `/v1/me/service_accounts.create` answers 409
@@ -3347,6 +3348,9 @@ These answer in a form of their own, which carries no `outcome_unknown: true`:
 - The OAuth token endpoint answers `temporarily_unavailable` for any failure and puts the
   spent code, device grant or refresh token back. The client's retry mints another token; a
   grant that landed names a token nobody was shown, and expires.
+- The OAuth revocation endpoint answers `temporarily_unavailable` when the revocation, and
+  for a refresh token its owed revocation, is not confirmed written. The revocation may be in
+  place, and the client's retry writes it again in place.
 - The SCIM routes answer SCIM's 503. A create sent again answers 409 once the user landed,
   an update finds the row as sent and writes nothing, and a delete answers 404.
 - The tenancy check answers 503 `BACKEND_UNAVAILABLE` (operation `tenancy`) with
