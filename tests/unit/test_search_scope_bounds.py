@@ -702,7 +702,7 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
     store = past_time.store
     monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
     monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
-    monkeypatch.setattr(store, "words_leg", lambda *args: ("SELECT 2", {}))
+    monkeypatch.setattr(store, "words_leg", lambda *args, **kwargs: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
     monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")

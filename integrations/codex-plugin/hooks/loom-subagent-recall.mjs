@@ -10,15 +10,19 @@
 // shown is not in the subagent's context, so the subagent has its own list of
 // shown records (lib/shown-records.mjs). Under `first` a subagent's task is
 // its own first prompt, so every start asks; `off` asks at none, nor does a type
-// that `no_recall_agents` names, nor a start while the session's recall is paused
-// (lib/recall-gate.mjs). A record given whole is held for the subagent, so its read
-// of the record's file does not print it again (loom-file-context).
+// that `no_recall_agents` names, nor a session of the holdout, nor a start while the
+// session's recall is paused (lib/recall-gate.mjs). A record given whole is held for
+// the subagent, so its read of the record's file does not print it again
+// (loom-file-context).
 //
 // Where the session holds a team vocabulary match file (lib/vocabulary.mjs),
 // the task's terms come first, from the server alone: the recall's pack
 // decides them, or `namespace.try_ontology` with recall off. With no answer
 // the subagent gets none, and a refusal of the token by either removes the
 // session's files; the terms it was told are its own seen set.
+//
+// Before any of these switches the start is counted: the run's close says how many
+// subagents the session had (recallRecord in lib/recall-gate.mjs).
 
 import { checkoutRepoIds, holdPromptRecords } from "../lib/file-context.mjs";
 import {
@@ -47,7 +51,9 @@ import {
   renderRecall,
   subagentQuery,
 } from "../lib/prompt-recall.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
+import { answeredCall, mayRecall, noteAdded, noteCall, noteSubagent, recallHeaders } from "../lib/recall-gate.mjs";
+import { runLedgerEnabled } from "../lib/run-hook.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import {
@@ -65,7 +71,7 @@ import {
  *  came), whether the server refused its token for good (refusedToken), the citations of
  *  the records it gives whole, as a Set, and the text to print. */
 async function packRecall(scope, payload, query, token, bound, vocabulary) {
-  const { minConf, topK, budget, maxChars } = recallSettings();
+  const { minConf, topK, budget, maxChars, format } = recallSettings();
   const cwd = payload.cwd || process.cwd();
   const { session_id: session, agent_id: agentId } = payload;
   const labels = recallHeaders(payload, { trigger: "subagent", repoIds: checkoutRepoIds(scope, cwd) });
@@ -96,6 +102,7 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
     maxChars,
     holds: (commit) => held.has(commit),
     accepted,
+    format,
   });
   const added = seen.filter((cite) => !before.includes(cite));
   noteAdded(session, { kind: "subagent", notes: added.length });
@@ -108,12 +115,14 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
 }
 
 async function recall() {
+  const payload = await readStdinJson();
+  const view = offView(payload);
+  if (!view.off && planeEnabled("ledger") && runLedgerEnabled()) noteSubagent(payload.session_id);
   const recallOn = promptRecallMode() !== "off";
   if (!planeEnabled("memory") || (!recallOn && vocabularyMode() === "off")) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
-  const payload = await readStdinJson();
-  if (!mayRecall({ payload, kind: "subagent" }).ok) return undefined;
+  if (!mayRecall({ payload, kind: "subagent", view }).ok) return undefined;
   // Only that the session holds terms: the server matches the task.
   const vocabulary = vocabularyMode() !== "off" && hasVocabularyMatch(payload.session_id);
   if (!recallOn && !vocabulary) return undefined;

@@ -6,7 +6,7 @@ import asyncio
 import itertools
 import json
 import time
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Coroutine, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Any, Final, Literal, NamedTuple
@@ -211,7 +211,7 @@ class Tools:
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by.
         self.pages: dict[str, str] = {}
-        # The signature of each call a reply's `cut.next` named.
+        # The signature of each call a reply's `cut.next` named (`_next_calls`).
         self.handed: set[str] = set()
         # Each widenable search without its width, mapped to the widest call of it.
         self.widths: dict[str, Widest] = {}
@@ -234,6 +234,8 @@ class Tools:
             schema["required"] = [
                 k for k in schema.get("required", []) if k in schema["properties"]
             ]
+            if "$defs" in schema:
+                schema["$defs"] = _unmarked(schema["$defs"])
             tools.append(
                 {
                     "type": "function",
@@ -275,12 +277,12 @@ class Tools:
                 "this answer cannot call that tool", reason="tool_outside_plan"
             )
         code = op.name.startswith("code.")
-        # A call a reply's `cut.next` named is sent with every argument it carries, which the
-        # server built from a call this answer made (what the input's validators set
-        # included), and a code read without what the host and the connection set on the
-        # call it continues, which they set again. Any other call is checked as sent: an
-        # argument outside the tool's schema is refused, and another namespace changes the
-        # scope.
+        # A call a reply's `cut.next` named (`_next_calls`) is sent with every argument it
+        # carries, which the server built from a call this answer made (what the input's
+        # validators set included), and a code read without what the host and the
+        # connection set on the call it continues, which they set again. Any other call is
+        # checked as sent: an argument outside the tool's schema is refused, and another
+        # namespace changes the scope.
         handed = _signature(name, raw) in self.handed
         reset = _CODE_SET if code and handed else frozenset()
         dropped = ASSISTANT_DROPPED_ARGS | reset
@@ -399,8 +401,7 @@ class Tools:
             p.ended = True
             return _refused(record, "recoverable", refusal)
         result = reply
-        if handed := _next_call(result):
-            self.handed.add(handed)
+        self.handed.update(_next_calls(result))
         if parked := _next_page(result):
             self.pages[parked] = p.search
         record.outcome, record.result = "ok", result
@@ -575,13 +576,17 @@ def _cut_next(result: dict[str, Any]) -> dict[str, Any]:
     return then if isinstance(then, dict) else {}
 
 
-def _next_call(result: dict[str, Any]) -> str:
-    """The signature of the call `result`'s `cut.next` names, '' for none."""
-    then = _cut_next(result)
-    tool, arguments = then.get("tool"), then.get("arguments")
-    if not isinstance(tool, str) or not isinstance(arguments, dict):
-        return ""
-    return _signature(tool, arguments)
+def _next_calls(result: dict[str, Any]) -> Iterator[str]:
+    """The signature of each call `result` names to read on: its `cut.next`, and a links
+    read's `cut.next` of its graph and of each node of it, which may ask for the graph
+    alone (`fields`)."""
+    graph = result.get("graph")
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    for part in (result, graph, *(nodes if isinstance(nodes, list) else ())):
+        then = _cut_next(part) if isinstance(part, dict) else {}
+        tool, arguments = then.get("tool"), then.get("arguments")
+        if isinstance(tool, str) and isinstance(arguments, dict):
+            yield _signature(tool, arguments)
 
 
 def _default_width(op: Operation) -> Any:
@@ -627,6 +632,23 @@ def _offered(op: Operation, schema: dict[str, Any]) -> dict[str, Any]:
             if k not in hidden and k in inputs and (listed is not None or not v.get("x-mcp-hidden"))
         },
     )
+
+
+def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
+    """The nested models of an input schema without the fields the MCP listing hides
+    (`MCP_HIDDEN`), such as `links`' `authority` and `as_of`, which a call may still
+    name."""
+    return {
+        name: {
+            **body,
+            "properties": {
+                k: v for k, v in body["properties"].items() if not v.get("x-mcp-hidden")
+            },
+        }
+        if "properties" in body
+        else body
+        for name, body in defs.items()
+    }
 
 
 def _text_of(result: Mapping[str, Any]) -> str:

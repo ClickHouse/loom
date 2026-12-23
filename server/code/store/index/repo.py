@@ -26,6 +26,7 @@ from server.code.store.index.graph_stats import GraphStatsMixin
 from server.code.store.index.grep import GrepMixin
 from server.code.store.index.paths_staging import PathsStagingMixin
 from server.code.store.index.pr_history import PrHistoryMixin
+from server.code.store.index.registrations import RegistrationsMixin
 from server.code.store.index.reviews import ReviewsMixin
 from server.code.store.index.scip_staging import ScipStagingMixin
 from server.code.store.index.search import SearchMixin
@@ -49,6 +50,7 @@ class CodeRepo(
     CardsMixin,
     FacetsMixin,
     ContractsMixin,
+    RegistrationsMixin,
     GraphStatsMixin,
     ScipStagingMixin,
     PathsStagingMixin,

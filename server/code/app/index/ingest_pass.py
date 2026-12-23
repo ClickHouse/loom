@@ -40,6 +40,7 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
@@ -110,6 +111,8 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "dependents": result.dependents_reingested,
         "closure_resolved": result.closure_resolved,
         "unit_risk_rows": result.unit_risk_rows,
+        "registration_files": result.registration_files,
+        "registration_rows": result.registration_rows,
         "namespaces_walked": result.namespaces_walked,
         "read_hits": result.read_hits,
         "read_misses": result.read_misses,
@@ -664,15 +667,17 @@ async def _steady_state(
 ) -> None:
     """The walk every pass owes an entry whose first index exists: retiring the
     paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, then the extractor re-chunk,
-    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
-    runs after the cursors, in `_post_steps`."""
+    (`_drain_pending_unscheduled`), the reconcile heal, the extractor re-chunk, then the
+    registration facts of the files whose facts were not read
+    (`registration_fill.fill_registrations`), each in rounds that stop starting at the pass
+    budget. The `embedding` → `ready` flip runs after the cursors, in `_post_steps`."""
     for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
             return
     await _maybe_rechunk(repo, cfg, head, result, budget=budget)
+    await fill_registrations(repo, cfg, result, budget=budget)
 
 
 # (path, blob) pairs a backfill found unindexable, kept in the reconcile state so the

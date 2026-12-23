@@ -37,14 +37,7 @@ from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
-from server.knowledge.domain.legal_holds import (
-    MAX_ACTIVE_HOLDS,
-    HoldsUnreadable,
-    held_set_in,
-    hold_from_row,
-    source_names_of,
-    unreadable_message,
-)
+from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.source_fields import CREATED_KEY
@@ -1591,17 +1584,36 @@ def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     return where
 
 
-def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
-    """' AND (startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of
-    the sort key each; '' when none."""
+def prefix_term(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """'(startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of the
+    sort key each, bound as `pfx<i>`; '' when none."""
     live = [p for p in prefixes if p]
-    if not live:
+    params |= {f"pfx{i}": p for i, p in enumerate(live)}
+    arms = " OR ".join(f"startsWith(source_uri, {{pfx{i}:String}})" for i in range(len(live)))
+    return f"({arms})" if live else ""
+
+
+def source_homes_term(params: dict[str, Any], homes: Sequence[tuple[str, str]]) -> str:
+    """The term that keeps the documents of a source filter's `homes`, each `(namespace,
+    tag)` where a selected source's documents live; '' when none. It names the tags alone
+    first, which the tags bloom index skips granules by, then binds each to its
+    namespace: a source name is unique only there. Each list binds in as many parameters
+    as one form field each carries (`ch_params.has_one_of`)."""
+    if not homes:
         return ""
-    clauses = []
-    for i, p in enumerate(live):
-        clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
-        params[f"pfx{i}"] = p
-    return " AND (" + " OR ".join(clauses) + ")"
+    tags = sorted({tag for _, tag in homes})
+    any_tag, by_tag = ch_params.has_one_of("tags", tags, "src_tags")
+    any_home, by_home = ch_params.has_one_of(
+        "arrayMap(t -> (namespace, t), tags)", list(homes), "src_homes", of="Tuple(String, String)"
+    )
+    params |= by_tag | by_home
+    return f"{any_tag} AND {any_home}"
+
+
+def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """`prefix_term` as ' AND …'; '' when none."""
+    term = prefix_term(params, prefixes)
+    return f" AND {term}" if term else ""
 
 
 def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
@@ -2418,10 +2430,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
-            active = await holds_store.active_rows(org, ns)
-            if len(active) > MAX_ACTIVE_HOLDS:
-                raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_in(ns, (hold_from_row(r) for r in active))
+            held = await holds_store.active_held_set(org, ns)
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e

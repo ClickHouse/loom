@@ -35,10 +35,15 @@ from server.memory.api.models_common import ChecksHeld, set_next_hint
 from server.memory.app import pin_guard
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
 from server.memory.app.projections import entity_list
-from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
+from server.memory.app.provenance import (
+    capture_origin,
+    revision_capture_origin,
+    vouched,
+    writer_actor,
+)
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.decision_schema import PROPOSED_TAG
@@ -49,6 +54,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
+from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import MemoryRow, next_version, version_over
@@ -193,9 +199,14 @@ class _BulkWriteState:
     existing_carried: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The live rows themselves, from the same read: a revision carries them forward.
     existing_rows: dict[str, MemoryRow] = field(default_factory=dict)
-    # The pinned row that holds each key and scope id under any identity, from the same
-    # step: an entry that does not pin is skipped beside it.
+    # The pinned row that holds each key and scope id under another identity, from the same
+    # step (the writer's own is in `existing_pinned`): an entry that does not pin is skipped
+    # beside it, and with `people_only` (an agent's batch where only people change protected
+    # memories) a new pin or a new pinned text too, beside a row a person stands behind.
     pinned_holders: dict[tuple[str, str], PinnedHolder] = field(default_factory=dict)
+    people_only: bool = False
+    # Who a new pin of the batch records as its maker (`provenance.hold_mark`).
+    hold_mark: str = ""
     # Under Postgres, each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.
@@ -272,6 +283,8 @@ class _BulkWriteState:
     strict_append: bool = False
     # Each entry's tags say in full where it applies (`MemoryBulkSetInput._states_scope`).
     states_scope: bool = False
+    # A model wrote the entries' text (`MemoryBulkSetInput._extracted`).
+    extracted: bool = False
     # The namespace's review rule decides this batch (a writer who is not a person, the
     # namespace-wide scope, the rule on): each entry lands as a proposal, but for one
     # over a key of `fact_keys`, the batch's keys that hold an accepted fact under any
@@ -358,15 +371,18 @@ def _full_version_row(
     state: _BulkWriteState, memory_row: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Every row carries every column (one insert, one column list): a revision
-    carries the live row forward (`build_revision_row`), a first write takes the
-    DDL defaults (`build_first_version_row`)."""
+    carries the live row forward (`build_revision_row`), verified by the person whose own
+    call changes a text a person verified (`vouched`; an extracted text, which nobody
+    read, is vouched for by nobody), a first write takes the DDL defaults
+    (`build_first_version_row`)."""
     import server.memory.store as memory_repo
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
+        sha = str(memory_row["content_sha256"])
         return memory_repo.build_revision_row(
             live,
-            memory_row,
+            memory_row | ({} if state.extracted else vouched(live, sha, at=now)),
             capture_origin=revision_capture_origin(
                 str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),
@@ -400,12 +416,35 @@ def _refuse_pinned(state: _BulkWriteState, memory_key: str, blocker_id: str) -> 
     )
 
 
-def _pin_blocker(own_id: str, sha: str, held: _Held, holder: PinnedHolder | None) -> str | None:
-    """The id of the pinned row that refuses the text `sha` of an entry that does not pin,
-    over what its key holds, as memory.set's 409 names it: the key's own row (`own_id`), else
-    the `holder` of the key and scope. None when neither refuses: the text of the writer's
-    own pinned row passes whatever other row is pinned."""
+def _pin_mark(state: _BulkWriteState, entry: Any, held: _Held) -> str:
+    """The `pinned_by` of a pinned row an entry writes over what its key holds."""
+    persons = bool(getattr(entry, "pinned", False)) and protection_gate.own_call()
+    return protection.pin_mark(held, persons=persons, mark=state.hold_mark)
+
+
+def _pin_blocker(
+    state: _BulkWriteState,
+    own_id: str,
+    sha: str,
+    held: _Held,
+    holder: PinnedHolder | None,
+    *,
+    pins: bool,
+) -> str | None:
+    """The id of the pinned row that refuses an entry of the text `sha` over what its key
+    holds, as memory.set's refusal names it. For one that does not pin: the key's own row
+    (`own_id`), else the `holder` of the key and scope; the text of the writer's own pinned
+    row passes whatever other row is pinned. For one that pins (`pins`): a `holder` its new
+    pin or new pinned text would outrank. None when neither refuses."""
     restated = held.sha == sha
+    if pins:
+        if (
+            holder is None
+            or not (state.people_only and pin_guard.outranked(holder))
+            or pin_guard.pin_stands(held.row, holder.scope_id, restated=restated)
+        ):
+            return None
+        return pin_guard.blocker_id(holder)
     if held.pinned:
         return None if restated else own_id
     if holder is None or not pin_guard.refuses(holder, sha, held.row if restated else None):
@@ -542,9 +581,10 @@ def _bulk_skip_gate(
         _refuse_locked(state, entry.memory_key)
         return True
     # A pinning write may replace a pinned value, as on memory.set.
-    if latest is None and not getattr(entry, "pinned", False):
+    if latest is None:
         stored = _stored_held(state, entry.memory_key)
-        blocker = _pin_blocker(own_id, entry_sha, stored, holder)
+        pins = bool(getattr(entry, "pinned", False))
+        blocker = _pin_blocker(state, own_id, entry_sha, stored, holder, pins=pins)
         if blocker is not None:
             _refuse_pinned(state, entry.memory_key, blocker)
             return True
@@ -566,8 +606,10 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
-    adds_pin = bool(getattr(entry, "pinned", False)) and not state.existing_pinned.get(
-        entry.memory_key
+    # A pin with another maker is one more: a person's over an agent's, or an agent's over
+    # the pin a person gave a row that expired.
+    adds_pin = bool(getattr(entry, "pinned", False)) and (
+        not held.pinned or _pin_mark(state, entry, held) != held.pinned_by
     )
     return (
         named_level in ("", stored_level)
@@ -814,28 +856,31 @@ async def _settle_step(
         if step.entry.stage == "undecided":
             step.result.pinned_blocker_id = str(row["memory_id"])
             return StepOutcome.PINNED  # a pin decides (memory.set: 422)
-        # the same bytes keep the pin and its mark, as on memory.set
-        row.update(pinned=1, pinned_by=held.pinned_by)
+        row["pinned"] = 1  # the same bytes keep the pin, as on memory.set
+    if row["pinned"]:
+        row["pinned_by"] = _pin_mark(state, step.entry, held)
     # built over the stored row: the key may hold another text by now
     row["confirmed_at"] = held.confirmed_at if same_bytes else None
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
+    pin = bool(row["pinned"]), str(row.get("pinned_by") or "")
     if (
         same_bytes
         and not sets_ttl
         and level == held.level
-        and bool(row["pinned"]) == held.pinned
+        and pin == (held.pinned, held.pinned_by)
         and not _says_otherwise(state, step.entry, held, session)
     ):
         return StepOutcome.UNCHANGED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
-    if not row["pinned"]:
-        scope_id = fact_scope.scope_id(row.get("tags") or (), str(row.get("session_id") or ""))
-        holder = state.pinned_holders.get((str(row["memory_key"]), scope_id))
-        blocker = _pin_blocker(str(row["memory_id"]), sha, held, holder)
-        if blocker is not None:
-            step.result.pinned_blocker_id = blocker
-            return StepOutcome.PINNED
+    scope_id = fact_scope.scope_id(row.get("tags") or (), str(row.get("session_id") or ""))
+    holder = state.pinned_holders.get((str(row["memory_key"]), scope_id))
+    blocker = _pin_blocker(
+        state, str(row["memory_id"]), sha, held, holder, pins=bool(row["pinned"])
+    )
+    if blocker is not None:
+        step.result.pinned_blocker_id = blocker
+        return StepOutcome.PINNED
     if _changes_locked_expiry(state, step.entry, sha, expires_at):
         return StepOutcome.LOCKED
     if step.verdict is not None and fact_scope.scope_key(row["tags"], session) != judged_scope:

@@ -416,7 +416,8 @@ whose name holds neither character joins the two names as they are
 ([rolling upgrades](rolling-upgrades.md), rule 655).
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
-checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
+checked head under `memory_links_checked`, and beside them the cursor and the checked head
+of [the code they call](memory-architecture.md#called-code-that-changed); documents' anchors under `code_doc_anchors`
 and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `ontology_refs_checked`.
 

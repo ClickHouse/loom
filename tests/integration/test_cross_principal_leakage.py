@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import itertools
 import json
 import os
 import re
@@ -49,6 +50,7 @@ from tests.integration._eventually import (
     registry_change_adopted,
     wait_until,
 )
+from tests.integration._links import HUB_DEGREE, LinkOrg, hops
 from tests.integration._payloads import _post, _Seed, _synth_payload
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
@@ -11734,6 +11736,95 @@ def test_a_clustered_namespace_answers_no_other_principal(
     assert nonce not in crossed.text.replace(text, "") and "ivf" not in crossed.text
 
 
+def test_a_namespace_read_through_its_copy_answers_no_other_principal(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a namespace whose coded copy is complete, so a search scores its
+    vectors in the copy, tells another principal anything: its reader sees the copy ready
+    and finds the canary alone by a search that read the copy (its statements in
+    `system.query_log` name `loom.chunk_ivf`, once the server's cached state shows the
+    copy ready), while another org's namespace of the same name holds a row in the copy
+    too; a caller with no role on it gets the answer a namespace that does not exist
+    gives, from the search and the status alike, with no word of the copy; and the caller
+    of the other org gets its own row alone, by a search that read its own copy."""
+    from server.core.vectors.index.domain import STATE_CACHE_SECONDS
+    from tests.integration import _op_timing, _vector_index
+
+    org, other_org = unique_org("leak-copy"), unique_org("leak-copy-other")
+    ns = f"copied-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} {nonce} {nonce} ledger of the south vault"
+    own = "minutes of the allotment society"
+    at, there = {"org": org, "namespace": ns}, {"org": other_org, "namespace": ns}
+    search = {"query": text, "search_mode": "semantic", "namespace_scope": "this", "top_k": 5}
+    status = "knowledge.vector_search_status"
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["writer"], subject="mallory")
+
+    def added(token: str, where: dict[str, str], content: str) -> None:
+        put = _post(
+            control_plane_url,
+            token,
+            "knowledge.add",
+            {**where, "source_uri": "doc://c", "content": content},
+        )
+        assert put.status_code == 200, put.text[:300]
+        model = put.json()["embedding_model"]
+        _in_process.run(lambda: _vector_index.copy_until_ready(where["org"], ns, model=model))
+
+    # Both orgs' rows are in `loom.chunk_ivf` before either search reads it.
+    added(owner, at, text)
+    added(stranger, there, own)
+
+    # Positive control: the namespace's reader sees its copy ready and finds the canary
+    # alone by a read of the copy.
+    mine = _post(control_plane_url, owner, status, at)
+    assert mine.status_code == 200, mine.text[:300]
+    assert mine.json()["vector_copy"]["state"] == "ready", mine.text[:300]
+
+    def from_the_copy(token: str, where: dict[str, str]) -> httpx.Response | None:
+        def read() -> httpx.Response | None:
+            found = past_rate_limit_sync(
+                lambda: _post(control_plane_url, token, "knowledge.search", {**where, **search})
+            )
+            assert found.status_code == 200, found.text[:300]
+            rid = found.headers["X-Request-Id"]
+            ran = _op_timing.statements_by_call(ch_client, "knowledge.search", [rid])[rid]
+            return found if _op_timing.count(ran, "Select", "loom.chunk_ivf") else None
+
+        return wait_until(
+            read,
+            max_wait=STATE_CACHE_SECONDS + 15.0,
+            interval=2.0,
+            description="a search that reads the copy",
+        )
+
+    found = from_the_copy(owner, at)
+    assert found is not None
+    assert [hit["content"] for hit in found.json()["results"]] == [text]
+
+    # No role on the namespace: the answer of a namespace that does not exist.
+    outsider = mint_test_token(
+        org=org, namespaces=[f"{ns}-b"], roles=["admin", "writer"], subject="bob"
+    )
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for op, body in (("knowledge.search", {**at, **search}), (status, at)):
+        refused = _post(control_plane_url, outsider, op, body)
+        absent = _post(control_plane_url, outsider, op, {**body, **missing})
+        assert refused.status_code == absent.status_code == 403, (op, refused.text[:300])
+        assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"], op
+        assert "vector_copy" not in refused.text, op
+        assert nonce not in refused.text.replace(text, ""), op
+
+    # The other org: its own row from its own copy, and no way across.
+    theirs = from_the_copy(stranger, there)
+    assert theirs is not None
+    assert [hit["content"] for hit in theirs.json()["results"]] == [own]
+    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
+    assert crossed.status_code == 403, crossed.text[:300]
+    assert nonce not in crossed.text.replace(text, "")
+
+
 def test_the_postings_leg_returns_no_row_of_another_scope(
     control_plane_url, mint_test_token
 ) -> None:
@@ -18813,6 +18904,171 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
     assert label(granted, {"org": org}) is True
 
 
+# --- Links reads ------------------------------------------------------------------------
+# A links read of `pub` by a viewer of `pub` alone, beside items and links in `restricted`.
+# A reader of both namespaces reads them in each case, so no check is vacuous.
+
+_LINK_ISSUE, _LINK_FIX, _LINK_BACKPORT = (
+    "kb://issues/1.md",
+    "kb://changes/1.md",
+    "kb://changes/2.md",
+)
+
+
+def _link_chain(control_plane_url: str, mint_test_token: Any, ch_client: Any) -> LinkOrg:
+    """An issue, its fix and a backport of the fix in `pub`, each link stated there."""
+    o = LinkOrg(control_plane_url, mint_test_token, ch_client, "leak-links")
+    o.docs(o.pub, [_LINK_ISSUE, _LINK_FIX, _LINK_BACKPORT])
+    o.links(o.pub, [(_LINK_FIX, _LINK_ISSUE), (_LINK_BACKPORT, _LINK_FIX)])
+    return o
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_a_links_read_names_and_counts_no_item_of_an_unreadable_namespace(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Items in `restricted` linked to the issue (hop 1) and to its fix (hop 2) leave a
+    viewer of `pub` the graph it read before they were linked: no node, edge or count of
+    them, at depth 1 or 2."""
+    o = _link_chain(control_plane_url, mint_test_token, ch_client)
+    near, far = (f"kb://changes/{_canary()}.md" for _ in range(2))
+    o.docs(o.restricted, [near, far])
+    viewer = o.reader(o.pub)
+    before = {d: o.get(viewer, _LINK_ISSUE, depth=d)["graph"] for d in (1, 2)}
+
+    o.links(o.restricted, [(near, _LINK_ISSUE), (far, _LINK_FIX)])
+
+    for depth, graph in before.items():
+        r = o.post(
+            viewer, "knowledge.get", namespace=o.pub, source_uri=_LINK_ISSUE, links={"depth": depth}
+        )
+        assert r.status_code == 200, r.text[:300]
+        assert r.json()["graph"] == graph, depth
+        assert near not in r.text and far not in r.text and o.restricted not in r.text
+    both = o.get(o.reader(o.pub, o.restricted), _LINK_ISSUE, depth=2)["graph"]
+    assert hops(both)[near] == 1 and hops(both)[far] == 2
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_links_in_an_unreadable_namespace_make_no_hub(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """More links to the fix than a hub has, all stated in `restricted`: a viewer of `pub`
+    walks through the fix as a node of two links, and reads none of them."""
+    o = _link_chain(control_plane_url, mint_test_token, ch_client)
+    tag = _canary()
+    leaves = [f"kb://tasks/{tag}-{i}.md" for i in range(HUB_DEGREE + 10)]
+    o.docs(o.restricted, leaves)
+    o.links(o.restricted, [(leaf, _LINK_FIX) for leaf in leaves])
+
+    r = o.post(
+        o.reader(o.pub),
+        "knowledge.get",
+        namespace=o.pub,
+        source_uri=_LINK_ISSUE,
+        links={"depth": 2},
+    )
+    assert r.status_code == 200, r.text[:300]
+    graph = r.json()["graph"]
+    fix = next(n for n in graph["nodes"] if n["address"] == _LINK_FIX)
+    assert "hub" not in fix and fix["degree"] == 2, fix
+    assert hops(graph) == {_LINK_ISSUE: 0, _LINK_FIX: 1, _LINK_BACKPORT: 2}
+    assert tag not in r.text
+    both = o.get(o.reader(o.pub, o.restricted), _LINK_ISSUE, depth=2)["graph"]
+    assert next(n for n in both["nodes"] if n["address"] == _LINK_FIX)["hub"] is True
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_a_links_read_of_many_items_answers_an_unreadable_one_as_missing(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Items of `pub` and of `restricted` in one read with `links`, sent to `pub` by its
+    viewer: each item of `restricted` answers as an address that holds nothing, and the
+    graph walks from the items of `pub` alone."""
+    o = _link_chain(control_plane_url, mint_test_token, ch_client)
+    hidden = [f"kb://changes/{_canary()}.md" for _ in range(4)]
+    o.docs(o.restricted, hidden)
+    o.links(o.restricted, [(h, _LINK_FIX) for h in hidden])
+    absent = f"kb://changes/absent-{uuid.uuid4().hex[:6]}.md"
+    pub = [(o.pub, u) for u in (_LINK_ISSUE, _LINK_FIX, _LINK_BACKPORT)]
+    restricted = [(o.restricted, u) for u in [*hidden, absent]]
+    items = [x for pair in itertools.zip_longest(pub, restricted) for x in pair if x]
+
+    answer = o.get_many(o.reader(o.pub), items, depth=2)
+
+    served = {(i["namespace"], i["source_uri"]): i for i in answer["items"]}
+    assert all(served[x]["found"] for x in pub)
+    for ns, uri in restricted:
+        assert served[(ns, uri)] == {**served[(o.restricted, absent)], "source_uri": uri}
+    assert hops(answer["graph"]) == dict.fromkeys((_LINK_ISSUE, _LINK_FIX, _LINK_BACKPORT), 0)
+    assert not any(h in json.dumps(answer["graph"]) for h in hidden)
+    both = o.get_many(o.reader(o.pub, o.restricted), items, depth=2)
+    assert [i["found"] for i in both["items"]] == [
+        (ns, u) != (o.restricted, absent) for ns, u in items
+    ]
+    assert set(hidden) <= set(hops(both["graph"]))
+
+
+# The least `knowledge_links_traverse_max_nodes` takes.
+_LINK_NODE_CAP = 100
+
+
+@pytest.fixture
+def link_node_cap(control_plane_url: str, mint_test_token: Any) -> typing.Iterator[int]:
+    """`knowledge_links_traverse_max_nodes` at its least for the length of the test: the
+    setting is deployment-wide, so a platform admin sets it and clears it afterwards, and
+    every server process holds each change one override refresh after it."""
+    operator = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+
+    def change(body: dict[str, Any]) -> None:
+        r = httpx.post(
+            f"{control_plane_url}/v1/admin/settings.set",
+            json={"name": "knowledge_links_traverse_max_nodes", **body},
+            headers={"Authorization": f"Bearer {operator}"},
+            timeout=30.0,
+        )
+        assert r.status_code == 200, r.text
+        overrides_adopted_sync()
+
+    change({"value": _LINK_NODE_CAP})
+    try:
+        yield _LINK_NODE_CAP
+    finally:
+        change({"clear": True})
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_a_node_cap_reached_by_unreadable_items_alone_cuts_no_links_read(
+    control_plane_url, mint_test_token, ch_client, link_node_cap
+) -> None:
+    """More items in `restricted` linked to the issue than the node cap admits leave a
+    viewer of `pub` the chain whole: no cut, no remaining count and no node of them,
+    since an unreadable item is dropped before the cap counts nodes."""
+    o = _link_chain(control_plane_url, mint_test_token, ch_client)
+    tag = _canary()
+    hidden = [f"kb://tasks/{tag}-{i}.md" for i in range(link_node_cap + 20)]
+    o.docs(o.restricted, hidden)
+    o.links(o.restricted, [(h, _LINK_ISSUE) for h in hidden])
+
+    r = o.post(
+        o.reader(o.pub),
+        "knowledge.get",
+        namespace=o.pub,
+        source_uri=_LINK_ISSUE,
+        links={"depth": 2},
+    )
+
+    assert r.status_code == 200, r.text[:300]
+    graph = r.json()["graph"]
+    assert hops(graph) == {_LINK_ISSUE: 0, _LINK_FIX: 1, _LINK_BACKPORT: 2}
+    assert "cut" not in graph and graph["truncated"] is False
+    issue = next(n for n in graph["nodes"] if n["address"] == _LINK_ISSUE)
+    assert issue["degree"] == 1 and "cut" not in issue
+    assert tag not in r.text and o.restricted not in r.text
+    both = o.get(o.reader(o.pub, o.restricted), _LINK_ISSUE, depth=2)["graph"]
+    assert both["cut"]["reason"] == "nodes" and len(both["nodes"]) <= link_node_cap
+
+
 def test_expanded_links_show_nothing_of_a_namespace_the_reader_cannot_read(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
@@ -19067,3 +19323,143 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
     text, silent = answers(memory_only)
     assert silent == {name: {"linked": {}, "beside": {}} for name in told}
     assert code_ns not in text and commit not in text and "vault" not in text
+
+
+_NO_FIX = {"relations": ["fixes"], "direction": "in"}
+
+
+def _link_search(
+    base: str, token: str, org: str, ns: str, word: str, **body: Any
+) -> dict[str, Any]:
+    """`knowledge.search` for `word` addressed to `ns` as `token`, without the instant its
+    coverage names."""
+    payload = {"org": org, "namespace": ns, "query": word, "top_k": 10, **body}
+    r = _past_own_pace(base, token, "knowledge.search", payload)
+    assert r.status_code == 200, r.text[:300]
+    return _no_instant(dict(r.json()))
+
+
+def _hits(answer: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(hit["namespace"], hit["source_uri"]) for hit in answer["results"]}
+
+
+async def test_a_link_filter_counts_no_link_the_caller_cannot_read(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a link the caller may not read changes what `linked_to` or `not_linked`
+    answers it. A fix stated in a namespace it cannot read, then a fix between two of its
+    own documents that a third party's item there states, each leave every answer byte for
+    byte as it was before; `linked_to` an item there answers as an address never written.
+    The controls: a fix its own namespace states leaves its issue out of the first answer,
+    so its filters read links, and a caller who reads both namespaces sees each fix."""
+    from tests.integration._item_links import Link, write_links
+
+    org, tag = unique_org("leak-links"), uuid.uuid4().hex[:6]
+    pub, restricted = f"pub-{tag}", f"restricted-{tag}"
+    word = _canary()
+    writer = mint_test_token(org=org, namespaces=["*"], subject="leak-links-writer")
+    for ns, uri, tags in (
+        (pub, "issues/1.md", ["state:closed"]),
+        (pub, "issues/2.md", ["state:closed"]),
+        (pub, "issues/3.md", ["state:closed"]),
+        (pub, "changes/7.md", []),
+        (restricted, "changes/9.md", []),
+        (restricted, "notes/triage.md", []),
+    ):
+        body = {"org": org, "namespace": ns, "source_uri": uri, "title": uri, "tags": tags}
+        added = _past_own_pace(
+            control_plane_url, writer, "knowledge.add", {**body, "content": f"The {word} record."}
+        )
+        assert added.status_code == 200, added.text[:300]
+    write_links(ch_client, org, Link(pub, "changes/7.md", "changes/7.md", "issues/3.md"))
+    reader = mint_test_token(org=org, namespaces=[pub], roles=["viewer"], subject="leak-links-r")
+    insider = mint_test_token(
+        org=org, namespaces=[pub, restricted], roles=["viewer"], subject="leak-links-in"
+    )
+    no_fix = {"tags": ["state:closed"], "not_linked": _NO_FIX}
+
+    def search(token: str, **body: Any) -> dict[str, Any]:
+        return _link_search(control_plane_url, token, org, pub, word, **body)
+
+    def fixes_of(uri: str) -> dict[str, Any]:
+        return {"linked_to": {"address": uri, **_NO_FIX}}
+
+    def probes() -> dict[str, dict[str, Any]]:
+        return {
+            "no_fix": search(reader, **no_fix),
+            "fixes_of_1": search(reader, **fixes_of("issues/1.md")),
+            "fixes_of_2": search(reader, **fixes_of("issues/2.md")),
+            "item_out_of_reach": search(
+                reader, linked_to={"address": "changes/9.md", "namespace": restricted}
+            ),
+        }
+
+    before = probes()
+    assert _hits(before["no_fix"]) == {(pub, "issues/1.md"), (pub, "issues/2.md")}
+    never = search(reader, linked_to={"address": "changes/never.md", "namespace": restricted})
+    assert before["item_out_of_reach"] == never and never["results"] == []
+    assert before["fixes_of_1"]["results"] == before["fixes_of_2"]["results"] == []
+
+    write_links(ch_client, org, Link(restricted, "changes/9.md", "changes/9.md", "issues/1.md"))
+    assert probes() == before
+    assert _hits(search(insider, **no_fix)) == {(pub, "issues/2.md")}
+    assert _hits(search(insider, **fixes_of("issues/1.md"))) == {(restricted, "changes/9.md")}
+
+    third_party = Link(restricted, "notes/triage.md", "changes/7.md", "issues/2.md")
+    write_links(ch_client, org, third_party)
+    assert probes() == before
+    assert _hits(search(insider, **no_fix)) == set()
+    assert _hits(search(insider, **fixes_of("issues/2.md"))) == {(pub, "changes/7.md")}
+
+
+async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller_out_of(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a link a mirrored copy states counts for a caller the copy's access list
+    leaves out: such a viewer gets the `not_linked` answer it got before the copy's fix was
+    stored, byte for byte. The control: the person the list admits sees the issue left
+    out, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+    from tests.integration._item_links import Link, write_links
+
+    org, ns = unique_org("leak-link-copy"), f"team-{uuid.uuid4().hex[:6]}"
+    word = _canary()
+    writer = mint_test_token(org=org, namespaces=["*"], subject="leak-link-copy-writer")
+    issue = {"source_uri": "issues/1.md", "title": "issues/1.md", "tags": ["state:closed"]}
+    added = _past_own_pace(
+        control_plane_url,
+        writer,
+        "knowledge.add",
+        {"org": org, "namespace": ns, "content": f"The {word} record.", **issue},
+    )
+    assert added.status_code == 200, added.text[:300]
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org,
+            ns,
+            f"The {word} change.",
+            AccessList(owner="source-owner"),
+            public_uri=f"drive/change-{uuid.uuid4().hex[:6]}.md",
+        )
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+    no_fix = {"tags": ["state:closed"], "not_linked": _NO_FIX}
+
+    def search(token: str) -> dict[str, Any]:
+        return _link_search(control_plane_url, token, org, ns, word, **no_fix)
+
+    before = search(outsider)
+    assert _hits(before) == _hits(search(owner)) == {(ns, "issues/1.md")}
+
+    write_links(ch_client, org, Link(copy.mirror, copy.uri, copy.public_uri, "issues/1.md"))
+    assert search(outsider) == before
+    assert _hits(search(owner)) == set()

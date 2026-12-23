@@ -69,6 +69,57 @@ First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/he
 that pod. Restarting it moves it off the broken path; if the next one fails the same way,
 look at the node.
 
+## LoomNamespacesDegraded
+
+At least one namespace has crossed the threshold on each reading for ten minutes.
+The affected namespaces can change between readings. Every five minutes the storage
+probe groups the last 15 minutes of `loom.agent_events` by org and namespace. It counts
+requests with an SLO class, excluding unassigned scopes, marked or reserved rows,
+benchmarks and background work. Each reason has its own floor.
+
+- `server` counts namespaces with at least 20 requests and more than 10% server faults.
+- `latency` counts namespaces with at least 20 successful requests and more than 10% of
+  them slower than their individual budgets.
+
+A single namespace can cross both thresholds. Lower traffic stays in the ledger.
+Only the counts and check time leave ClickHouse. The rule reads the latest check
+across replicas and ignores a reading after 15 minutes.
+
+For a platform operator with access to the full ledger, the
+[namespace health dashboard](../../deploy/dashboards/namespace_health.json)
+lists up to 100 affected scopes. Bind `checked_at` to the Unix seconds from
+`max(loom_sli_namespace_check_time_seconds{job="<job>"})` at the alert time.
+Bind both `org` and `namespace` from one row on the detail panels. Check the slow
+operations and their p95 and p99, then open the latest failing request by its id in
+[the logs and traces](monitoring.md#logs-traces-and-query-attribution).
+Keep tenant names and request ids out of alert labels and shared dashboards.
+A repeated query can see late inserts or erasures.
+
+## LoomNamespaceCheckStale
+
+Process metrics are arriving but the namespace check time is missing or at least
+15 minutes old. A cached reading can outlive a failed storage probe. Check the
+workers lease, then `system.query_log` for `log_comment = 'otel.probe.namespace_health'`.
+The probe needs SELECT on the ledger and runs with two threads, a five-second
+execution limit and 128 MiB of memory. A timeout or exception leaves the affected
+count unknown. A successful check of an empty window reports zeros.
+
+## LoomLedgerDropped
+
+The number of lost ledger rows rose in 15 minutes. Group the increase in
+`loom_ledger_dropped_total` by instance and reason. For `queue_full` compare arrival
+rate with insert latency. For `flush_failed` find the failed insert in the process
+log. For `batch_repeat` check repeated server refusals in one MCP batch.
+Until the loss stops, use request metrics and traces beside the incomplete ledger.
+
+## LoomSliRollupStalled
+
+For ten minutes the worker with the latest namespace check has reported no SLI
+mark or a mark over ten minutes behind. Check `system.view_refreshes` for
+`sli_minute_refresh`, its last success and exception. If the refresh succeeds,
+check that the probe can read `loom_telemetry.sli_minute`. Use the request ledger
+for the missing interval while the refresh catches up.
+
 ## LoomSliRollupMissedRows
 
 `loom.sli.rollup_missed_rows` reads above its low of the last 30 minutes: more request rows

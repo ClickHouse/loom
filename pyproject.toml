@@ -166,7 +166,7 @@ aws = [
 # lazy, the server boots without these while the workers stay disabled. The
 # weekly PageRank runs on the base numpy.
 code = [
-  "tree-sitter>=0.23",
+  "tree-sitter>=0.25",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-bash>=0.23",

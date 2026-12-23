@@ -2119,10 +2119,12 @@ def _compaction_candidates(
     A saved turn is the user's explicit choice to keep that message findable: it stays
     verbatim, never folded into a summary and tombstoned. A turn that reads as high
     is never sent to the summarizer: it stays live, out of the window, and out of search
-    (it has no embedding row). The sensitivity check stops once the window is
-    full and `min_to_compact` new turns are kept: later turns never reach the
-    summarizer. Summaries before the first new turn are not counted toward the window;
-    every turn from the first new one on is."""
+    (it has no embedding row). Nor is a turn the request's label scope hides
+    (`admitted`): the summary row carries no label, so that turn stays live and
+    verbatim. The sensitivity check stops once the window is full and
+    `min_to_compact` new turns are kept: later turns never reach the summarizer.
+    Summaries before the first new turn are not counted toward the window; every turn
+    from the first new one on is."""
     candidates = []
     is_summary = []
     kept_chars = 0
@@ -2132,7 +2134,7 @@ def _compaction_candidates(
         window_full = kept_chars > _COMPACT_TRANSCRIPT_CHARS
         if window_full and new_turns >= min_to_compact:
             break
-        if r.get("is_saved") or reads_high(str(r["content"])):
+        if r.get("is_saved") or not r["admitted"] or reads_high(str(r["content"])):
             continue
         summary = bool(_compacted_from(r))
         candidates.append(r)

@@ -233,6 +233,9 @@ class MemoryGetOutput(
         # A row whose writer stated no evidence class pays no tokens for it.
         if not self.evidence_class:
             data.pop("evidence_class", None)
+        # Nor does a row that is about no file.
+        if not self.files:
+            data.pop("files", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -412,6 +415,8 @@ class MemoryGetOutput(
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Entity names stored on the row (lowercased), internal sentinels left out.
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # The repo files this memory is about; left out when it names none.
+    files: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # for a no-clobber update against the value THIS read saw.
     content_sha256: str = ""
@@ -697,6 +702,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
+    # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
+    # caller asks for the pin.
+    _carried_pin: str | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -1985,8 +1994,9 @@ class MemoryVerifyOutput(BaseModel):
     namespace: str = ""
     # The attester now on the row; '' after a revoke. With `attestation_kept`, the person
     # who attested before this call. For a decision, the earliest person other than its
-    # writer whose confirmation stands at this content (else the writer); `verified_at` is
-    # the newest such confirmation, or your repeat of one.
+    # writer whose confirmation stands at this content (else the writer), from those people
+    # made themselves before those agents made for them; `verified_at` is the newest such
+    # confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None
@@ -2001,6 +2011,6 @@ class MemoryVerifyOutput(BaseModel):
     # mark, when its code links could not be read, and for a revoke.
     marks_cleared: bool = False
     # This was not a person's own call and a person's attestation binds this content: the
-    # attestation stays as it was, its time included, and the marks are cleared. False for a
-    # decision, whose review records decide its attestation.
+    # attestation stays as it was, its time included, and the marks are cleared. For a
+    # decision, True when a person's own confirmation stands at this content.
     attestation_kept: bool = False

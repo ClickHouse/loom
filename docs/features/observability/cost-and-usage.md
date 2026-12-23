@@ -286,8 +286,8 @@ and compute section reads the last seven days by namespace when you choose **Mea
 or session: its calls, the reads among them that found nothing, the time to its first
 read that returned items, and where its time and money went.
 
-- **Turn**: the prompt id a caller declares on each call, the `X-Loom-Prompt-Id` header
-  over HTTP or `prompt_id` in an MCP call's `_meta.loom`
+- **Turn**: the prompt id a caller declares, the `X-Loom-Prompt-Id` header on an HTTP call
+  or the MCP connection, or `prompt_id` in an MCP call's `_meta.loom`, which wins
   ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
   nothing.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
@@ -475,7 +475,9 @@ share of `output_tokens` the provider reported as reasoning
 A call may also say what its client ran under, for every turn it carries: `plugin_version`,
 `recall_mode` (`first`, `topic`, `on` or `off`: when the client recalls memories) and
 `recall_arm` (`on` or `holdout`: whether the session recalls or is held back for
-comparison). A value outside these, or a version that is not 1 to 32 letters, digits or
+comparison). The Claude Code plugin sends all three
+([compare the arms](../integrations/claude-code.md#compare-sessions-with-and-without-recalled-memory)).
+A value outside these, or a version that is not 1 to 32 letters, digits or
 `.+-`, is stored as `''`, and the turns are still recorded.
 
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
@@ -519,8 +521,9 @@ so use smaller date windows when you need the full set of sessions.
 
 ### Join a turn with Loom's calls
 
-A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, or
-`prompt_id` in an MCP call's `_meta.loom`) can post the same id as each turn's `prompt_id`.
+A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, on an
+HTTP call or the MCP connection, or `prompt_id` in an MCP call's `_meta.loom`, which wins)
+can post the same id as each turn's `prompt_id`.
 `cost.agent_summary` grouped by `prompt_id` then gives the client's own turns and tokens per
 prompt, and [`cost.summary` grouped by `prompt_id`](#spend-by-turn-run-and-session) gives
 Loom's calls of the same prompt: the two rows share the key. The Claude Code plugin's `Stop`
@@ -572,8 +575,8 @@ A coding-agent hook's request can name what started it. Each value is a label th
 declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
 ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` with
 each hook's request, `recall_trigger` with each automatic recall (a session's start, a
-prompt, a subagent's start, a file read or edit), and `recall_cause` with a file's, its
-path in the checkout:
+prompt, a subagent's start, a failed command, a file read or edit), and `recall_cause` with
+a file's, its path in the checkout, and with a failed command's, its program and subcommand:
 
 | `args` key       | Header                  | Value                                                                                                                                                     |
 | ---------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -649,14 +652,18 @@ same count orders `memory.list` with `sort_by: "score"`, the most used rows of
 `memory.stack` and the rules of `memory.instructions_plan`; a pinned memory is ordered by its
 write-time count. See [retrieval and ranking](../../concepts/retrieval-and-ranking.md).
 
-An agent's label (`used`, `evidence` or `harm` from `run.complete`, `memory.outcome` or
-`memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that posted
-it; the server's own events carry neither. `run.retract_credit` cancels a run's labels with
-compensating events of negated `event_count`, so the totals sum them away and the next fold
-writes the reinforcement back from what is left, keeping as its last activity the later of
-the newest credit that still counts and the memory's own last write. A retracted evidence
-label lowers the evidence count a read serves back towards the row's own, as it lowers the
-search boost. See [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
+An agent's label (`used`, `evidence`, `harm`, `misled` or `likely_used` from
+`run.complete`, `memory.outcome` or `memory.outcome_run`) carries the `run_id` it was
+posted under and the `actor` that posted it; the server's own events carry neither.
+`misled` and `likely_used` are in no total and rank no memory: what misled a run is
+charged by the `harm` beside it ([recalled is not relied
+on](../runs.md#recalled-is-not-relied-on)). `run.retract_credit` cancels a run's labels
+with compensating events of negated `event_count`, so the totals sum them away and the
+next fold writes the reinforcement back from what is left, keeping as its last activity
+the later of the newest credit that still counts and the memory's own last write. A
+retracted evidence label lowers the evidence count a read serves back towards the row's
+own, as it lowers the search boost. See [taking back a run's
+credit](../runs.md#taking-back-a-runs-credit).
 
 The fold also records `acted` events, which no ranking reads: a key a run was shown and then
 rewrote, tombstoned, superseded or named as a duplicate's canonical. Each pass looks up each

@@ -1908,6 +1908,7 @@ jobs:
           tests/integration/test_legal_holds.py
           tests/integration/test_legal_hold_deferral.py
           tests/integration/test_legal_hold_mirror_and_repository.py
+          tests/integration/test_legal_hold_heads_pg.py
           tests/integration/test_vector_reuse_live_ch.py::test_mirror_copies_share_vectors
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
@@ -1952,6 +1953,7 @@ jobs:
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
+          tests/integration/test_memory_protection.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py

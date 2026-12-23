@@ -149,8 +149,11 @@ async def test_turn_numbers_read_the_page_sessions_once() -> None:
     sql, params, _ = ch.calls[0]
     assert params["pairs"] == [("ns", "t")]
     assert params["keys"] == [("ns", "t", "m1"), ("ns", "t", "m2")]
-    # deleted turns are numbered, only live ones served
-    assert "countIf(tombstoned_at IS NULL) > 0 AS live" in sql and sql.endswith("AND live")
+    # deleted turns, and turns the label scope leaves out, are numbered; only live ones
+    # it admits are served
+    live = "countIf(tombstoned_at IS NULL AND (namespace = {ls_t0:String})) > 0 AS live"
+    assert live in sql and sql.endswith("AND live")
+    assert "namespace IN {lk_n:Array(String)}" in sql and params["lk_n"] == ["ns"]
     assert "ORDER BY first_ts, msg_id, h" in sql
 
 

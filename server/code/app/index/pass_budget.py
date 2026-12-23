@@ -40,6 +40,9 @@ class CodeIngestResult:
     rechunked: int = 0  # files re-ingested this pass because the extractor stamp moved
     # Of those, files whose scoped stages found nothing to write
     rechunk_identical: int = 0
+    # Files the fill step read for their registration facts, and the rows it wrote
+    registration_files: int = 0
+    registration_rows: int = 0
     # Repository documents whose retirement a legal hold kept back this pass, each
     # recorded once as a deferral
     repo_documents_deferred: int = 0
@@ -133,6 +136,7 @@ class CodeIngestResult:
             + self.packs_built
             + self.briefs_built
             + self.unit_risk_rows
+            + self.registration_rows
         )
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.core import label_scope
 from server.core.vectors.index.ivf import Assigned
@@ -24,6 +24,17 @@ from server.core.vectors.index.ivf import Assigned
 # takes copy rows only once every live replica runs it: an older replica's erasure has
 # no step for the table. Tied to the file by tests/unit/test_vector_copy_rows.py.
 COPY_MIGRATION: Final = 361
+# The migration past the first build whose erasure waits out the copy back-fill's batches
+# and trainings and forgets the clusters it trains, and whose embedding rebuild empties
+# the copies only once no search reads them as complete
+# (schemas/migrations/370_copy_backfill_gate.sql): the back-fill begins
+# (`vector_copy_backfill.gate_open`), and a search reads a copy (`vector_index_read`),
+# only once every live replica of every deployment runs it.
+COPY_BACKFILL_MIGRATION: Final = 370
+# The states of a namespace's copy, as the status, the gauge and the doctor line count
+# them: 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
+# (a build slot is to come), 'backfilling' or 'ready'.
+CopyState = Literal["waiting", "queued", "backfilling", "ready"]
 
 # The columns a write sets; `ch.insert` adds the retention stamps (`STAMPED_TABLES`) and
 # the table's default places the row's partition.
