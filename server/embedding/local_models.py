@@ -327,10 +327,10 @@ FAMILIES = (EMBEDDERS, RERANKERS)
 
 
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
-# not a setting: the requests for one file answered a status in `_RETRIED_STATUSES` (image
-# builds share addresses)
+# not a setting: the requests for one file answered a status in `_RETRIED_STATUSES`
 _FETCH_ATTEMPTS = 3
-# A busy host answers 429 or 503; its gateway answers 502 or 504 when the host is busy or slow.
+# A busy host answers 429 or 503 (image builds share addresses); its gateway answers 502 or
+# 504 when the host is busy or slow.
 _RETRIED_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_PAUSE_MAX_S = 10.0  # not a setting: the longest pause between those requests
 
