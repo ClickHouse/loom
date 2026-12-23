@@ -1787,13 +1787,21 @@ class _Index:
         self.reads.append("live_call_misses_for_paths")
         return {p: [m for m in self.misses if m["path"] == p] for p in paths}
 
-    async def call_misses_by_path(self, org: str, ns: str, names: list[str]) -> Any:
-        self.reads.append("call_misses_by_path")
+    async def call_misses_for_names(self, org: str, ns: str, names: list[str]) -> Any:
+        self.reads.append("call_misses_for_names")
         out: dict[str, Counter[str]] = {}
         for m in self.misses:
             if m["callee_name"] in names:
-                out.setdefault(m["path"], Counter())[m["disposition"]] += 1
+                out.setdefault(m["callee_name"], Counter())[m["disposition"]] += 1
         return out
+
+    async def call_misses_in_paths(self, org: str, ns: str, names: list[str], paths: Any) -> Any:
+        self.reads.append("call_misses_in_paths")
+        return Counter(
+            m["disposition"]
+            for m in self.misses
+            if m["callee_name"] in names and m["path"] in paths
+        )
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> Any:
         self.reads.append("scip_covered_paths")

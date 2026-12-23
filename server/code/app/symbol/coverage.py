@@ -233,15 +233,13 @@ async def _declined_calls_for(
     if not bare:
         return 0, 0
     n: Counter[str] = Counter()
+    for counts in (await repo.call_misses_for_names(org, ns, bare)).values():
+        n.update(counts)
     if overlay is not None and overlay.replaced:
-        for path, counts in (await repo.call_misses_by_path(org, ns, bare)).items():
-            if path not in overlay.replaced:
-                n.update(counts)
+        # `-=` keeps no count below zero, which an ingest between the two reads could give
+        n -= await repo.call_misses_in_paths(org, ns, bare, overlay.replaced)
         named = set(bare)
         n.update(m.disposition for ms in overlay.misses.values() for m in ms if m.name in named)
-    else:
-        for counts in (await repo.call_misses_for_names(org, ns, bare)).values():
-            n.update(counts)
     return n["unresolved"], n["ambiguous"]
 
 

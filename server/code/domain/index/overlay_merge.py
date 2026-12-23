@@ -554,9 +554,11 @@ class _Merge:
                 self._not_lost(group.calls),  # its target is known better than a guess
                 [e for e in group.parsed if e.confidence < SURE],
             )
-            self._look_for(group, [group.name, *self.text.aliases.get(group.name, ())])
-            if group.calls and (names := self._default_names(group)):
-                self._look_for(group, names)
+            # once each: two functions can import it under one name, or under its own
+            names = dict.fromkeys((group.name, *self.text.aliases.get(group.name, ())))
+            self._look_for(group, list(names))
+            if group.calls and (defaults := self._default_names(group)):
+                self._look_for(group, defaults)
         self._place_unnamed()
         for group in self.groups.values():
             for call in group.calls:

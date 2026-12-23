@@ -474,6 +474,15 @@ def run():
             id="default import under another name",
         ),
         pytest.param(
+            "web/server.js",
+            'function boot() {\n  const server = require("http").createServer(handle);\n}\n',
+            1,
+            "  // a note",
+            [],
+            [("web.server::boot()", "web.api::handle()", 2)],
+            id="function passed to a call on a required module",
+        ),
+        pytest.param(
             "web/View.svelte",
             SVELTE,
             3,
@@ -526,6 +535,29 @@ def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
     assert _edges(m) == [(caller, callee, line + 1)]
     assert _changes(m) == [("moved", callee, line, line + 1)]
     assert m.edges[0].to_symbol_id == f"id:{norm(callee)}"  # the index's target
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        '{ load: fetch } = require("./api")',
+        '{ "load": fetch = other } = require("./api")',
+        'fetch = require("./api").load',
+        '{ load: fetch } = await import("./api")',
+        'fetch = (await import("./api")).load',
+    ],
+)
+def test_the_calls_of_a_name_that_an_expression_imports_move_and_leave(binding: str) -> None:
+    """Two functions import it, which makes no two sites of one call."""
+    imports = f"  const {binding};\n"
+    was = "async function run() {\n" + imports + "  fetch();\n  fetch();\n}\n"
+    was += "async function stop() {\n" + imports + "}\n"
+    load = "web.api::load()"
+    rows = [("web.app::run()", load, 3), ("web.app::run()", load, 4)]
+    moved = _merge("web/app.js", was, f"// a note\n{was}", compiler=rows)
+    assert _changes(moved) == [("moved", load, 3, 4), ("moved", load, 4, 5)]
+    left = _merge("web/app.js", was, was.replace("  fetch();\n", "", 1), compiler=rows)
+    assert _changes(left) == [("removed", load, 4, 4)]
 
 
 @pytest.mark.parametrize(

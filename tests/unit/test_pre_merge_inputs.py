@@ -9,6 +9,7 @@ byte for byte what it was."""
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any
 from unittest.mock import patch
@@ -434,9 +435,13 @@ async def test_impact_counts_the_declined_calls_of_a_replaced_file_in_its_sent_t
     from server.code.api.models_symbol import CodeImpactInput
 
     class Declines(_Repo):
-        async def call_misses_by_path(self, org, ns, names):
+        async def call_misses_for_names(self, org, ns, names):
             assert "old" in names
-            return {"src/A.cpp": {"ambiguous": 3}, "src/X.cpp": {"unresolved": 1}}
+            return {"old": {"ambiguous": 3, "unresolved": 1}}
+
+        async def call_misses_in_paths(self, org, ns, names, paths):
+            assert "old" in names and paths == {"src/A.cpp"}
+            return Counter(ambiguous=3)
 
     path = "src/A.cpp"
     sites = tuple(po.CallSite("DB::A::fresh", n, 55, n, "ambiguous", 2) for n in ("old", "other"))

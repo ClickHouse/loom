@@ -55,6 +55,11 @@ _IMPORT = re.compile(
 _PROSE = re.compile(r"comment|^regex|^(?:jsx_)?text$|^jsx_closing_element$|^preproc_arg$")
 _STRING = re.compile(r"string|heredoc|escape|char|rune_|str_text")
 _ALIAS = re.compile(r"([\w$]+)\s+(?:as|=>)\s+([\w$]+)")
+_PAIR = re.compile(r"""([\w$]+)["']?\s*:\s*([\w$]+)""")  # `{ x: y }` of a script's pattern
+# What a script can write around the module it imports: `(await import("./x")).y as Z`
+_AROUND_MODULE = frozenset(
+    {"member_expression", "parenthesized_expression", "await_expression", "as_expression"}
+)
 # The parts of a text: each byte of it is of one
 _IN_CODE, _IN_STRING, _IN_PROSE, _IN_IMPORT = range(4)
 _PARTS = re.compile(rb"\x00+|\x01+|[\x02\x03]+")
@@ -177,7 +182,7 @@ def sent_text(pf: ParsedFile) -> SentText:
             size = node.end_byte - node.start_byte
             parts[node.start_byte : node.end_byte] = bytes([part]) * size
         if part == _IN_IMPORT:
-            for name, alias in _ALIAS.findall(node_text(node, source)):
+            for name, alias in _import_aliases(node, source):
                 aliases[name] = (*aliases.get(name, ()), alias)
         elif part != _IN_PROSE:
             stack.extend((child, part == _IN_STRING) for child in node.named_children)
@@ -225,10 +230,24 @@ def _names_module(node: Any, source: bytes) -> bool:
     """Whether a script's node imports without an import statement."""
     if node.type == "export_statement":  # `export { x } from "./x"`
         return node.child_by_field_name("source") is not None
-    if node.type == "variable_declarator":  # `const { x } = require("./x")`
-        value = node.child_by_field_name("value")
-        return value is not None and source.startswith(b"require(", value.start_byte)
-    return False
+    if node.type != "variable_declarator":
+        return False
+    value = node.child_by_field_name("value")  # `const { x } = require("./x")`
+    while value is not None and value.type in _AROUND_MODULE:
+        value = value.named_child(0)
+    called = value.child_by_field_name("function") if value is not None else None
+    return called is not None and node_text(called, source) in ("require", "import")
+
+
+def _import_aliases(node: Any, source: bytes) -> list[tuple[str, str]]:
+    """What an import renames: (the name in its module, the name in this file)."""
+    if node.type != "variable_declarator":
+        return _ALIAS.findall(node_text(node, source))
+    name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+    if name.type == "object_pattern":  # `const { x: y } = require("./x")`
+        return _PAIR.findall(node_text(name, source))
+    member = value.child_by_field_name("property")  # `const y = require("./x").x`
+    return [(node_text(member, source), node_text(name, source))] if member is not None else []
 
 
 def lane_names(pf: ParsedFile, lane_sites: Iterable[Any]) -> set[str]:

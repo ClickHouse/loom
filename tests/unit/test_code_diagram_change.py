@@ -191,7 +191,7 @@ def env(monkeypatch):
         repo_, org, ns, input, *, direction, seed_ids, via_for, overlay, via_member
     ):
         e["walked"].append((direction, list(seed_ids), input, overlay))
-        return list(e["walks"][direction]), False, 1, {}, []
+        return list(e["walks"][direction]), False, 1, {}, [], ()
 
     async def declined(repo_, org, ns, seeds, overlay=None):
         return 0, 0

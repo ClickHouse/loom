@@ -6,13 +6,14 @@ definitions and include edges.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _batched
+from server.code.store.index.sql import _batched, _gather_batched
 
 # The shape of a registration function's bare name, as the statement in
 # `caller_counts` applies it; one source of truth with the
@@ -388,27 +389,32 @@ class EdgesMixin(CodeRepoBase):
             out.setdefault(str(r["callee_name"]), {})[str(r["disposition"])] = int(r["n"])
         return out
 
-    async def call_misses_by_path(
-        self, org: str, ns: str, names: list[str]
-    ) -> dict[str, dict[str, int]]:
-        """path -> {'unresolved': n, 'ambiguous': n}: the sites `call_misses_for_names`
-        counts, by their file, for an answer that leaves some files out. Those can be
-        thousands of deleted files, so the caller compares them and none is bound."""
+    async def call_misses_in_paths(
+        self, org: str, ns: str, names: list[str], paths: Collection[str]
+    ) -> Counter[str]:
+        """disposition -> how many of the sites `call_misses_for_names` counts are in
+        `paths`, for an answer that leaves those files out. They can be thousands of deleted
+        files, so they are read in batches, each by the table's sort key."""
+        out: Counter[str] = Counter()
         if not names:
-            return {}
-        rows = await self._ch.query_all(
-            """
-            SELECT path, disposition, count() AS n
-            FROM loom.code_call_sites_unresolved FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND callee_name IN {names:Array(String)} AND tombstoned_at IS NULL
-            GROUP BY path, disposition
-            """,
-            {"org": org, "ns": ns, "names": names[:50]},
-        )
-        out: dict[str, dict[str, int]] = {}
-        for r in rows:
-            out.setdefault(str(r["path"]), {})[str(r["disposition"])] = int(r["n"])
+            return out
+
+        async def read(batch: list[str]) -> list[dict[str, Any]]:
+            return await self._ch.query_all(
+                """
+                SELECT disposition, count() AS n
+                FROM loom.code_call_sites_unresolved FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND callee_name IN {names:Array(String)} AND path IN {paths:Array(String)}
+                  AND tombstoned_at IS NULL
+                GROUP BY disposition
+                LIMIT 2
+                """,
+                {"org": org, "ns": ns, "names": names[:50], "paths": batch},
+            )
+
+        for rows in await _gather_batched(sorted(paths), 500, read):
+            out.update({str(r["disposition"]): int(r["n"]) for r in rows})
         return out
 
     async def live_call_misses_for_names(
