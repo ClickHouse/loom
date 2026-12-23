@@ -574,19 +574,22 @@ def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
 
 
 def _bare_fields(cls: ast.ClassDef | None) -> list[str]:
-    """Each name dataclass `cls` annotates with nothing assigned, by its last annotation,
-    which is the one the dataclass reads (a `field(..)` counts as assigned, default or not);
-    none without a class. A base or pin with nothing assigned is the instance's own however
-    it is annotated: as a `ClassVar` the maker's keyword is refused, and as an `InitVar` the
+    """Each name dataclass `cls` annotates where none of its annotations assigns anything (a
+    `field(..)` counts as assigned, default or not): the dataclass takes a field's type from
+    its last annotation, but its default from the class attribute any of them may set. None
+    without a class. A base or pin with nothing assigned is the instance's own however it is
+    annotated: as a `ClassVar` the maker's keyword is refused, and as an `InitVar` the
     instance holds none, so its first read raises, where a default would be read instead."""
     if cls is None:
         return []
-    last = {
-        s.target.id: s.value
-        for s in cls.body
-        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
-    }
-    return [name for name, value in last.items() if value is None]
+    names: dict[str, None] = {}
+    assigned = set()
+    for s in cls.body:
+        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+            names[s.target.id] = None
+            if s.value is not None:
+                assigned.add(s.target.id)
+    return [n for n in names if n not in assigned]
 
 
 def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
@@ -652,7 +655,7 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     if len(_binding_sites(tree, target_class)) > 1:
         faults.append(f"{target_class} is bound other than by its one class")
     elif not shaped:
-        faults.append(f"no class {target_class} holds a base and a pin without a default")
+        faults.append(f"no class {target_class} holds a base and a pin with nothing assigned")
     if node is not None:
         if not _frozen_with_slots(tree, node):
             faults.append(
@@ -1232,7 +1235,8 @@ def _row_target(row, opts, pin: Pinned, address):
 # A target class whose pin and base have defaults: a pin the class supplies when a maker
 # passes none, and a base under an aliased `InitVar`, whose default the class keeps while
 # no instance holds one. With its first line made `base: str`, the base is annotated twice,
-# and the dataclass reads the second.
+# and the dataclass reads the second; with the default on a first `base: str` and the
+# `InitVar` after it, the class keeps that default all the same.
 _PLANTED_DEFAULTS = """
 from dataclasses import dataclass, InitVar as Init
 @dataclass(frozen=True, slots=True)
@@ -1308,13 +1312,13 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "line 21 makes a pin or address no live vetter returned"
     ]
     assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), rule) == [
-        "no class _Target holds a base and a pin without a default",
+        "no class _Target holds a base and a pin with nothing assigned",
         "_target binds its pin again",
         "_target makes no _Target",
         "_row_target does not take exactly one Pinned parameter",
     ]
     assert _live_builder_faults(ast.parse(""), rule) == [
-        "no class _Target holds a base and a pin without a default",
+        "no class _Target holds a base and a pin with nothing assigned",
         "no function _row_target",
         "no function _target",
     ]
@@ -1335,8 +1339,13 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
     assert _bare_fields(_class_named(defaults, "_Target")) == ["headers"]
     reannotated = ast.parse(_PLANTED_DEFAULTS.replace("    headers: dict\n", "    base: str\n"))
     assert _bare_fields(_class_named(reannotated, "_Target")) == []
+    default_first = _PLANTED_DEFAULTS.replace(
+        '    base: Init[str] = "https://elsewhere.example"\n',
+        '    base: str = "https://elsewhere.example"\n    base: Init[str]\n',
+    )
+    assert _bare_fields(_class_named(ast.parse(default_first), "_Target")) == ["headers"]
     assert _live_builder_faults(defaults, rule) == [
-        "no class _Target holds a base and a pin without a default",
+        "no class _Target holds a base and a pin with nothing assigned",
         "no function _row_target",
         "no function _target",
     ]
