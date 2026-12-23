@@ -743,6 +743,11 @@ export interface BotFlags {
   grants_only_max_role: string;
   acting_for: string;
   require_audience: boolean;
+  /** The bot that writes what this one reads ('' for none), which makes its reads recorded.
+   *  Absent from a server a release behind, as is `declares_derivation`. */
+  companion_writer?: string;
+  /** Whether the bot declares what each of its writes was derived from. */
+  declares_derivation?: boolean;
   /** Flags this build does not know, kept as saved. */
   unknown: string[];
   delegation?: string;

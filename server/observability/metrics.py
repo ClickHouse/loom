@@ -131,6 +131,9 @@ _run_intent_overlaps: Any = None
 _run_links_resolved: Any = None
 _code_why_verdicts: Any = None
 _question_events: Any = None
+_run_label_refusals: Any = None
+_run_reads_incomplete: Any = None
+_run_reads_recorded: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -914,6 +917,7 @@ def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
+    global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -959,6 +963,30 @@ def _init_run_instruments(meter: Any) -> None:
     _question_events = meter.create_counter(
         name="loom.question.events",
         description="Question events, by event and how an answer reached Loom",
+        unit="1",
+    )
+    # Content calls and run.begin calls refused because the run's record of what they read
+    # could not be stored, by cause (`reason`: store_unavailable, label_state,
+    # served_unknown, fleet_unread, store for a person's read whose marker failed too, or
+    # answer_too_large for a bot's read whose answer holds too many items to record, which
+    # its client must narrow): a bot's before its handler or once it read, a person's whose
+    # run could not be read or marked. No org or namespace attribute.
+    _run_label_refusals = meter.create_counter(
+        name="loom.run.label_refusals",
+        description="Content and run.begin calls refused: the run's record was not stored",
+        unit="1",
+    )
+    # Content calls served while their record could not be stored, a person's call or one
+    # that wrote: each marks its runs incomplete.
+    _run_reads_incomplete = meter.create_counter(
+        name="loom.run.reads_incomplete",
+        description="Content calls served with their runs marked incomplete",
+        unit="1",
+    )
+    # Rows of runs' records written, read rows and begin rows alike.
+    _run_reads_recorded = meter.create_counter(
+        name="loom.run.reads_recorded",
+        description="Rows written to runs' records of the namespaces they read",
         unit="1",
     )
 
@@ -3305,6 +3333,39 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
         _run_progress_parts.add(
             1, attributes={"part": part, "accepted": "true" if accepted else "false"}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_label_refusal(*, reason: str) -> None:
+    """Count one call refused because its run's record was not stored, by cause."""
+    if _run_label_refusals is None:
+        return
+    try:
+        _run_label_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_incomplete() -> None:
+    """Count one content call served with its runs marked incomplete."""
+    if _run_reads_incomplete is None:
+        return
+    try:
+        _run_reads_incomplete.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_recorded(rows: int) -> None:
+    """Count the rows one reply wrote to its runs' records."""
+    if _run_reads_recorded is None or rows <= 0:
+        return
+    try:
+        _run_reads_recorded.add(rows)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

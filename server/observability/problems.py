@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
@@ -111,6 +111,9 @@ class HealthState:
     # skip index the erasure leg needs; `None` = not probed (doctor shell,
     # ClickHouse down, leg off).
     otel_metrics_unindexed: tuple[str, ...] | None = None
+    # How loom.run_reads is stored (`run_reads.Shape`: postgres, shared, single, quorum,
+    # two_replicas); None = not probed (doctor shell, ClickHouse down).
+    run_reads_shape: str | None = None
     # Seconds since this process read loom.revoked_tokens (inf = never);
     # None = not a server process.
     revocation_age_s: float | None = None
@@ -1107,6 +1110,31 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+# A run's record of the namespaces it read, on two ClickHouse replicas: its waited insert
+# needs both, so one replica down refuses the reads of every bot that can write, and every
+# run.begin whose run is recorded, a person's too, since its begin row is that insert.
+RUN_READS_TWO_REPLICAS: Final = (
+    "two ClickHouse replicas: while one is down, reads of bots that can write are refused, "
+    "and so is run.begin for persons and those bots (run_label_unavailable). Configure the "
+    "Postgres authority, or add a third replica in a third zone."
+)
+
+
+def _run_reads_problems(state: HealthState) -> list[Problem]:
+    """loom.run_reads on two replicas, where a majority quorum is both."""
+    if state.run_reads_shape != "two_replicas":
+        return []
+    return [
+        Problem(
+            "run_reads_durability",
+            "warn",
+            RUN_READS_TWO_REPLICAS,
+            "LOOM_PG_DSN (the Postgres authority) or a third ClickHouse replica",
+            source="runtime",
+        )
+    ]
+
+
 def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     """A process whose token keys or MUST_MATCH settings differ from the
     deployment's: it is not ready, so the load balancer sends it nothing."""
@@ -2071,6 +2099,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _keyring_problems(st)
         + _deployment_problems(settings, st)
         + _otel_problems(settings, st)
+        + _run_reads_problems(st)
         + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)

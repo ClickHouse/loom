@@ -3395,6 +3395,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("run.begin", &[("parent_run", "parent_run")]),
     (
         "search.query",
         &[
@@ -126489,6 +126490,8 @@ pub struct RunBeginOutput {
     pub started_at: String,
     #[serde(default = "default_run_begin_output_next")]
     pub next: String,
+    #[serde(default = "default_run_begin_output_parent_run")]
+    pub parent_run: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126660,6 +126663,12 @@ pub struct RunBeginInput {
         deserialize_with = "present_nullable"
     )]
     pub presence: Option<Option<RunBeginInputPresence>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub parent_run: Option<String>,
 }
 impl RunBeginInput {
     pub fn new(goal: impl Into<String>) -> Self {
@@ -126687,6 +126696,7 @@ impl RunBeginInput {
             base_commit: None,
             task_id: None,
             presence: None,
+            parent_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -126779,6 +126789,10 @@ impl RunBeginInput {
     }
     pub fn presence_null(mut self) -> Self {
         self.presence = Some(None);
+        self
+    }
+    pub fn parent_run(mut self, parent_run: impl Into<String>) -> Self {
+        self.parent_run = Some(parent_run.into());
         self
     }
     pub async fn send(
@@ -163121,6 +163135,9 @@ fn default_run_begin_output_status() -> RunBeginOutputStatus {
     serde_json::from_str("\"active\"").expect("schema default")
 }
 fn default_run_begin_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_begin_output_parent_run() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_compare_revisions_side_pass_share() -> Option<f64> {

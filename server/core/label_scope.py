@@ -32,6 +32,11 @@ from server.core import ch_params, naming, readiness
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
 # build reads it: this build's gate refuses a namespace that has one to every caller.
 LABEL_READER_MIGRATION: Final = 350
+# The migration that records which namespaces each run read (schemas/migrations/373_run_reads.sql),
+# and the label-write gate: reads are recorded, and a write is labelled from them, only once
+# every live build runs it. Every build at or above it reads every labelled table through
+# this module.
+LABEL_MIGRATION: Final = 373
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -718,6 +723,10 @@ _LABEL_STATE = (
     "the label entries of the label sets and the removal records: namespace names, "
     "subjects and rules, read only to decide a label"
 )
+_RUN_READS = (
+    "the namespaces each run read and the people it read as or for: names and subjects, "
+    "no content, read only to label the run's writes"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -984,5 +993,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.entity_records": _ENTITY_RECORD,
         "loom.label_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
+        "loom.run_reads": _RUN_READS,
     }
 )
