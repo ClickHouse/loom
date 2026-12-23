@@ -8,13 +8,13 @@ Health or a ledger that counts more or less than that one call, and on a process
 is root, kept another group, holds a capability or may gain a privilege. It starts no
 server from source whose rows its read of the ledger would not follow, and asks none
 but the one it started. It sends a call again only where the server calls the answer
-retryable, takes a path add refused as a second add for the add of an earlier send, and
-its stop reaches a server that leads a session of its own, waits for it within a bound
-and names one that survives."""
+retryable, and its stop reaches a server that leads a session of its own, waits for it
+within a bound and names one that survives."""
 
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import subprocess
@@ -28,7 +28,7 @@ import pytest
 
 from scripts.gates import no_network_smoke as smoke
 from server.cli import lite
-from server.observability import egress
+from server.observability import egress, instance
 from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import ENDPOINT_SETTINGS, Settings
 from tests.unit.clock_fake import ManualClock
@@ -230,13 +230,10 @@ def test_a_server_from_source_is_not_started_where_the_ledger_read_would_not_fol
         ("code.repo.add", {**ENTRY, "repo": "acme/fixture"}, "acme/fixture"),
         ("code.repo.add", {**ENTRY, "branch": "trunk"}, "trunk"),
         ("code.repo.add", (422, '{"detail":{"code":"SANDBOX_UNAVAILABLE"}}'), "answered 422"),
-        # An entry this run did not add: the first send is refused as a second add.
+        # An entry this run did not add, whichever send is refused: the server calls a
+        # 5xx of the add retryable only where the add wrote nothing.
         ("code.repo.add", EXISTS, "code.repo.add answered 422"),
-        (
-            "code.repo.add",
-            [(503, json.dumps(BUSY)), (422, '{"detail":{"code":"BAD_REPO"}}')],
-            "code.repo.add answered 422",
-        ),
+        ("code.repo.add", [(503, json.dumps(BUSY)), EXISTS], "code.repo.add answered 422"),
         (
             "code.search",
             {"results": [{"symbol": "greeting::welcome"}, {"symbol": "greeting::greet"}]},
@@ -455,41 +452,19 @@ def test_the_refused_call_is_sent_again_while_the_server_calls_its_answer_retrya
     assert clock.sleeps == [smoke.HEALTH_READ_S, 5, smoke.HEALTH_READ_S]
 
 
-def test_an_add_refused_as_a_second_add_is_the_add_of_an_earlier_send(
+def test_a_path_add_the_server_calls_retryable_is_sent_again_and_is_the_first_add(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     server: dict[str, Any],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The add is the one write a second send does not repeat: the registry refuses a
-    checkout it holds. A send answered 5xx may have landed, so the refusal of the send
-    after it is no failure, and the entry is read from the listing."""
-    server["code.repo.add"] = [(503, json.dumps(BUSY)), EXISTS]
-    # The listing also holds an entry that is no path's.
-    other = {"repo": "acme/fixture", "branch": "main", "namespace": "code-acme"}
-    server["code.repos"] = {"repos": [other, {**ENTRY, "stage": "ready"}]}
+    """The add is not idempotent, and the server calls its 5xx retryable only where it
+    was raised before any write (`handler_failure_detail`): the send after it adds the
+    entry and answers it."""
+    server["code.repo.add"] = [(503, json.dumps(BUSY)), (200, json.dumps(ENTRY))]
     check(monkeypatch, tmp_path)
-    first = server["asked"].index("code.repo.add")
-    assert server["asked"][first : first + 3] == ["code.repo.add", "code.repo.add", "code.repos"]
+    assert server["asked"].count("code.repo.add") == 2
     assert f"added {ENTRY['repo']} on main as code-fixture" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    "listed",
-    [[{**ENTRY, "repo": "acme/fixture"}], [ENTRY, {**ENTRY, "repo": "local/abcdef0123/other"}]],
-    ids=["no path entry", "two path entries"],
-)
-def test_an_add_refused_as_a_second_add_fails_unless_the_listing_holds_one_path_entry(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    server: dict[str, Any],
-    listed: list[dict[str, str]],
-) -> None:
-    server["code.repo.add"] = [(503, json.dumps(BUSY)), EXISTS]
-    server["code.repos"] = {"repos": listed}
-    with pytest.raises(AssertionError, match="code.repo.add was refused as a second add, of"):
-        check(monkeypatch, tmp_path)
-    assert server["asked"][-1] == "code.repos"
 
 
 @pytest.mark.parametrize(
@@ -680,35 +655,34 @@ def test_a_server_that_never_serves_fails_at_its_bound_and_is_stopped(
     started.stopped({started.pid})
 
 
-@pytest.mark.parametrize(
-    ("answered", "serves"),
-    [
-        ((200, {"instance": "runner:4242"}), True),
-        ((200, {"instance": "runner:777"}), False),
-        ((200, {"instance": "runner:14242"}), False),
-        ((200, {"status": "ok"}), False),
-        ((503, {"instance": "runner:4242"}), False),
-        ((200, "<html>another service</html>"), False),
-        ((200, [1]), False),
-        (ConnectionRefusedError(), False),
-    ],
-    ids=[
-        "the started process",
-        "another process",
-        "a longer process id",
-        "no instance",
-        "not ready",
-        "not JSON",
-        "a list",
-        "nothing listens",
-    ],
-)
+def _health(pid: int) -> dict[str, tuple[Any, bool]]:
+    """What answers on the launcher's port, and whether that is the server it started as
+    process `pid`: this process, so that Health's `instance` is what a server writes."""
+    own = instance.instance_id()
+    host = own.rpartition(":")[0]
+    return {
+        "the started process": ((200, {"instance": own}), True),
+        "another process": ((200, {"instance": f"{host}:{pid + 1}"}), False),
+        "a longer process id": ((200, {"instance": f"{host}:1{pid}"}), False),
+        "no instance": ((200, {"status": "ok"}), False),
+        "not ready": ((503, {"instance": own}), False),
+        "not JSON": ((200, "<html>another service</html>"), False),
+        "a list": ((200, [1]), False),
+        "nothing listens": (ConnectionRefusedError(), False),
+        "no HTTP": (http.client.BadStatusLine("SSH-2.0-OpenSSH"), False),
+    }
+
+
+@pytest.mark.parametrize("case", list(_health(os.getpid())))
 def test_a_server_from_source_serves_once_health_answers_from_the_started_process(
-    monkeypatch: pytest.MonkeyPatch, answered: Any, serves: bool
+    monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """The port is picked while it is free and bound when the start ends, so another
-    server can take it in between. Its Health names another process (`_is_process` in
-    server/cli/lite.py reads the same field): the check must not take it for its own."""
+    server can take it in between. Its Health names another process: the check must not
+    take it for its own. The launcher holds the rule Loom Lite's does (`_is_process`)."""
+    started = _Started()
+    started.pid = os.getpid()
+    answered, serves = _health(started.pid)[case]
     asked: list[str] = []
 
     def answer(url: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
@@ -721,10 +695,22 @@ def test_a_server_from_source_serves_once_health_answers_from_the_started_proces
     monkeypatch.setattr(smoke, "answer", answer)
     launch = smoke.source()
     url = f"http://127.0.0.1:{launch.command[-1]}"
-    found = launch.serving(_Started())
+    found = launch.serving(started)
     assert asked == [f"{url}/v1/health"]
-    assert found == ((url, _Started.pid) if serves else None)
-    assert lite._is_process({"instance": "runner:4242"}, _Started.pid)
+    assert found == ((url, started.pid) if serves else None)
+    # Where Health answers 200 with a body, the two launchers agree on whose it is.
+    if not isinstance(answered, BaseException) and answered[0] == 200:
+        if isinstance(answered[1], dict):
+            assert serves is lite._is_process(answered[1], started.pid)
+
+
+def test_a_server_from_source_is_one_process_on_the_port_the_launcher_asks() -> None:
+    """uvicorn reads `WEB_CONCURRENCY` where `--workers` is not given, and the check
+    keeps the caller's environment but its `LOOM_*`: with more than one worker Health
+    answers from a worker, never from the started process."""
+    command = smoke.source().command
+    assert command[-6:-1] == ["--workers", "1", "--host", "127.0.0.1", "--port"]
+    assert command[-1].isdigit()
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["a check that passed", "one that failed"])
