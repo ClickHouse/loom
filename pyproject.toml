@@ -206,10 +206,13 @@ scip = [
 # Lazy-imported by server/embedding/local.py with an actionable error
 # message when missing.
 local-embedder = [
-  "fastembed>=0.9.1",   # the first to allow pillow 13, which fixes critical CVEs in 12.x
-  "onnxruntime>=1.23",  # the first to run local:qwen3-0.6b's 8-bit weights (MatMulNBits)
+  # 0.9.1 is the first to allow pillow 13, which fixes critical CVEs in 12.x. 0.10 reads
+  # passages several batches ahead of the scores the local reranker reads, which leaves the
+  # reranker no point between batches to stop at its deadline (server/embedding/local_rerank.py).
+  "fastembed>=0.9.1,<0.10",
+  "onnxruntime>=1.23",      # the first to run local:qwen3-0.6b's 8-bit weights (MatMulNBits)
   "pillow>13.0.0",
-  "tokenizers>=0.23.2", # counts an input in the model's own tokens before inference
+  "tokenizers>=0.23.2",     # counts an input in the model's own tokens before inference
 ]
 
 [project.scripts]
