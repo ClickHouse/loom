@@ -7,14 +7,17 @@ commands under server/cli/ run on an operator's machine, not in a server process
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - Outside a live engine, a pinned send (the `sni_hostname` extension), which the hook does
   not check again, is made only where the same function vetted its host (`pinned_target` or
-  `vet_host`). A live engine's pinned send goes to the base URL of a target it was passed,
-  under that target's pin host. Only the engine's target maker makes a target, from the pin
-  it was passed and a base URL built on that pin's address, and no class extends the target
-  class; the other target builders pass their own pin on; each function that builds a
-  target took the pin, once, from `registrations.pin` or `checklist.reach`, which vet its
-  host (`vet_host_addresses`), and returns on a refused pin before building it; and the
-  builders, the target class, `Pinned` and `replace` are only called, never passed as a
-  value or imported under another name. No other module reaches the engine's private names.
+  `vet_host`). A live engine's pinned send is a client call whose URL argument reads the
+  base URL of a target it was passed, under that target's pin host. Only the engine's target
+  maker makes a target, from the pin it was passed and a base URL built on that pin's
+  address, and no class extends the target class; the other target builders pass their own
+  pin on; each function that builds a target took the pin, once, from `registrations.pin`
+  or `checklist.reach`, which vet its host (`vet_host_addresses`), and returns on a refused
+  pin before building it. No pin is made, no `replace` changes a pin's host or address or a
+  target's pin or base, and no builder call sits outside a function. The builders and the
+  target class are only called and `Pinned` only annotates; none of them, nor `replace`, is
+  passed as a value or imported under another name. No other module reaches the engine's
+  private names, or names the engine other than to read a name from it.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -60,6 +63,9 @@ _LIVE_PINNED = {
 # Each live vetter, (module, function), and the test that refuses its pin: the pin's
 # `refusal`, or the pin compared with None.
 _LIVE_VETTERS = {("registrations", "pin"): "refusal", ("checklist", "reach"): None}
+# A client's sending methods, and those that take the method before the URL.
+_CLIENT_SENDS = _HELPERS | {"build_request"}
+_METHOD_FIRST = {"stream", "request", "build_request"}
 _BOTO_GUARDED = {"server/core/object_store.py", "server/insights/app/analytics_export.py"}
 _BOTO_CREDENTIALS_ONLY = {"server/clients/bedrock.py"}
 _OTHER_SENDERS = {
@@ -208,9 +214,10 @@ def _params(fn: _Fn, cls: str) -> list[str]:
 
 def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """Each place in a live engine that sets `sni_hostname` other than as
-    `extensions={"sni_hostname": X.pin.host}` on a call whose URL reads `X.base`, in a
-    function that takes `X` as a parameter annotated with the target class and binds it
-    nowhere else: a pinned send goes to the pinned address of a target it was passed."""
+    `extensions={"sni_hostname": X.pin.host}` on a client call (`client.stream(..)` and the
+    other httpx senders, or `build_request`) whose URL argument reads `X.base`, in a function
+    that takes `X` as a parameter annotated with the target class and binds it nowhere else:
+    a pinned send goes to the pinned address of a target it was passed."""
     target_class = rule.target_class
     sound = set()
     for fn in ast.walk(tree):
@@ -220,14 +227,18 @@ def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         if not targets:
             continue
         for call in ast.walk(fn):
-            if not isinstance(call, ast.Call):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
                 continue
+            sender = call.func.attr
+            if sender not in _CLIENT_SENDS:
+                continue
+            url = _arg(call, 1 if sender in _METHOD_FIRST else 0, "url")
             for kw in call.keywords:
                 if kw.arg != "extensions" or not isinstance(kw.value, ast.Dict):
                     continue
                 for k, v in zip(kw.value.keys, kw.value.values, strict=True):
                     target = _pin_host_of(v) if _is_sni(k) else None
-                    if target in targets and any(_reads_attr(a, target, "base") for a in call.args):
+                    if target in targets and url is not None and _reads_attr(url, target, "base"):
                         sound.add(id(v))
     return [
         f"line {v.lineno} pins a send other than to the pinned address of a {target_class} "
@@ -519,6 +530,10 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
             for c in ast.walk(fn)
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
+
+
+def test_no_other_module_reaches_a_live_engine_s_private_names() -> None:
+    for name in _LIVE_PINNED:
         dotted = name.removesuffix(".py").replace("/", ".")
         reach = [
             f for other, t in _modules() if other != name for f in _private_reach(other, t, dotted)
@@ -538,15 +553,25 @@ def _is_private(attr: str) -> bool:
     return attr.startswith("_") and not (attr.startswith("__") and attr.endswith("__"))
 
 
+def _path_names(bound: str, rest: str) -> set[str]:
+    """`bound`, and `bound` followed by each leading part of the dotted `rest` (`.a.b`)."""
+    parts = rest.split(".")[1:]
+    return {".".join([bound, *parts[:i]]) for i in range(len(parts) + 1)}
+
+
 def _private_reach(name: str, tree: ast.Module, module: str) -> list[str]:
     """Each line of the module file `name` that reaches a private name of `module`: imports
-    it from `module`, or reads it through `module` or a package above it imported whole."""
-    # How a read names `module`: by its dotted path (`import server...` binds `server`), or
-    # through the name an import binds to it or to a package above it, with the rest of the
-    # path after that name.
-    whole = {module}
+    it from `module`, reads it through `module` or a package above it imported whole, or
+    holds one of those other than to read a name from it (an assignment, an argument, a dict
+    value), which the reads would not follow."""
+    # How code names `module` and the packages above it (`chain`), and `module` itself
+    # (`whole`): through the name an import binds to one of them, with the rest of the path
+    # after that name, or by the dotted path once a bare `import server...` binds `server`.
+    chain: set[str] = set()
+    whole: set[str] = set()
     found = []
     for node in ast.walk(tree):
+        bound: list[tuple[str, str]] = []
         if isinstance(node, ast.ImportFrom):
             source = _imported_from(name, node)
             for alias in node.names:
@@ -554,14 +579,30 @@ def _private_reach(name: str, tree: ast.Module, module: str) -> list[str]:
                 if source == module and _is_private(alias.name):
                     found.append((node.lineno, f"{name}:{node.lineno} imports {alias.name}"))
                 elif f"{module}.".startswith(f"{full}."):
-                    whole.add((alias.asname or alias.name) + module.removeprefix(full))
+                    bound.append((alias.asname or alias.name, module.removeprefix(full)))
         elif isinstance(node, ast.Import):
-            whole |= {
-                alias.asname + module.removeprefix(alias.name)
-                for alias in node.names
-                if alias.asname and f"{module}.".startswith(f"{alias.name}.")
-            }
+            for alias in node.names:
+                if alias.asname and f"{module}.".startswith(f"{alias.name}."):
+                    bound.append((alias.asname, module.removeprefix(alias.name)))
+                elif not alias.asname and alias.name.split(".")[0] == module.split(".")[0]:
+                    top = module.split(".")[0]
+                    bound.append((top, module.removeprefix(top)))
+        for text, rest in bound:
+            chain |= _path_names(text, rest)
+            whole.add(text + rest)
+    parents = {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
     for node in ast.walk(tree):
+        if not isinstance(node, ast.Name | ast.Attribute):
+            continue
+        parent = parents.get(id(node))
+        if (
+            isinstance(node.ctx, ast.Load)
+            and ast.unparse(node) in chain
+            and not (isinstance(parent, ast.Attribute) and parent.value is node)
+        ):
+            found.append(
+                (node.lineno, f"{name}:{node.lineno} holds {ast.unparse(node)} as a value")
+            )
         if (
             isinstance(node, ast.Attribute)
             and _is_private(node.attr)
@@ -571,9 +612,9 @@ def _private_reach(name: str, tree: ast.Module, module: str) -> list[str]:
     return [f for _line, f in sorted(found)]
 
 
-# Each way another module could reach a live engine's private names: imported by name, or
-# read through the module or a package above it, imported by name, by dotted path, with an
-# alias or relatively.
+# Each way another module could reach a live engine's private names: imported by name; read
+# through the module or a package above it, imported by name, by dotted path, with an alias
+# or relatively; or the module held in a local or a dict, whose reads are not followed.
 _PLANTED_IMPORTER = """
 from server.live.app.engines.promql import _Target, check
 from server.live.app.engines import promql as p
@@ -589,6 +630,9 @@ def send(row, ctx, pin):
     engines.promql._send
     e.promql._client
     p.__name__
+    engine = engines.promql
+    engine._send
+    {"promql": promql}["promql"]._row_target
 """
 
 
@@ -601,12 +645,16 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
         f"{name}:12 reads _row_target",
         f"{name}:13 reads _send",
         f"{name}:14 reads _client",
+        f"{name}:16 holds engines.promql as a value",
+        f"{name}:18 holds promql as a value",
     ]
 
 
 # Each fault the live rule must find: a send pinned to another host, sent to the name
 # instead of the pinned address, through a class other than the target's, or through a
-# target parameter bound again; a target built from an unvetted pin, behind a test that
+# target parameter bound again, or through a call whose URL argument is not the target's base
+# (a wrapper that also takes the base, or the base in a header); a target built from an
+# unvetted pin, behind a test that
 # refuses nothing, before its refusal, behind a refusal that goes on, from a pin taken again
 # or shadowed, made outside its maker, or at module level; a pin made, or a target's pin and
 # base swapped, named or forwarded; a class extending the target's; and a builder, the
@@ -703,6 +751,10 @@ async def logged(row, opts):
 async def rebinds(client, target: _Target, other):
     target = other
     await client.get(target.base, extensions={"sni_hostname": target.pin.host})
+
+async def wrapped(client, target: _Target, row):
+    await _post(client, target.base, f"https://{row.host}", extensions={"sni_hostname": target.pin.host})
+    await client.stream("POST", f"https://{row.host}", headers={"X": target.base}, extensions={"sni_hostname": target.pin.host})
 """
 
 
@@ -711,7 +763,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
     assert _live_sni_faults(planted, rule) == [
         f"line {n} pins a send other than to the pinned address of a _Target parameter"
-        for n in (3, 6, 56, 91)
+        for n in (3, 6, 56, 91, 94, 95)
     ]
     assert _live_target_faults(planted, rule) == [
         "unvetted builds a pinned target from a pin it did not vet",
