@@ -147,6 +147,9 @@ class _TsContext:
         self.pkg_dirs = pkg_dirs
         self.src = src
         self.def_kinds: dict[str, str] = {}
+        # the packages the index defines files of and the checkout's workspace map
+        # does not hold, read index-wide before any window is cut (`_ts_prepass`)
+        self.missing: set[str] = set()
 
 
 _TS: _TsContext | None = None
@@ -343,20 +346,32 @@ def _ts_symbol_file(symbol: str) -> str | None:
     return f"{pkg_dir}/{found[1]}" if pkg_dir else found[1]
 
 
-def _ts_own_package_missing(doc: Any) -> bool:
-    """`doc` defines a symbol of its own file in a package the checkout's workspace
-    map does not hold: converted, each of its definitions would read as an external."""
-    ctx = _TS
-    if ctx is None:
-        return False
+def _ts_unmapped_packages(doc: Any, pkg_dirs: dict[str, str]) -> set[str]:
+    """The packages `doc` defines symbols of its own file in that the checkout's
+    workspace map does not hold."""
     rel = doc.relative_path
+    out: set[str] = set()
     for occ in doc.occurrences:
         if not occ.symbol_roles & 0x1:
             continue
         found = _ts_symbol_package_file(occ.symbol)
-        if found is None or found[0] in ctx.pkg_dirs:
+        if found is None or found[0] in pkg_dirs:
             continue
         if rel == found[1] or rel.endswith("/" + found[1]):
+            out.add(found[0])
+    return out
+
+
+def _ts_touches_missing_package(doc: Any) -> bool:
+    """`doc` defines or refers to a symbol of a package the index holds files of and
+    the checkout does not (`_TsContext.missing`): converted, each such symbol would
+    read as an external, and the file would lose those definitions and edges."""
+    ctx = _TS
+    if ctx is None or not ctx.missing:
+        return False
+    for occ in doc.occurrences:
+        found = _ts_symbol_package_file(occ.symbol)
+        if found is not None and found[0] in ctx.missing:
             return True
     return False
 
@@ -529,6 +544,7 @@ def _ts_prepass(data: bytes, scip_pb2: Any, ctx: _TsContext, skips: _Skips) -> N
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         if doc.relative_path.startswith("node_modules/") or "/node_modules/" in doc.relative_path:
             continue
+        ctx.missing |= _ts_unmapped_packages(doc, ctx.pkg_dirs)
         lines = ctx.src.lines(doc.relative_path)
         for occ in doc.occurrences:
             if not occ.symbol_roles & 0x1 or occ.symbol.startswith("local "):
@@ -2077,9 +2093,12 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
     rel = doc.relative_path
     if run.is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
         return None  # a dependency's declaration file is not the repository
-    if run.is_ts and _ts_own_package_missing(doc):
-        # converted, the entry would replace the file's rows with none: skipped, they stay
-        raise ValueError("its package is not in the checkout's workspace map (--source-root)")
+    if run.is_ts and _ts_touches_missing_package(doc):
+        # converted, the entry would replace the file's rows without those definitions
+        # or edges: skipped, they stay
+        raise ValueError(
+            "it defines or uses a package the checkout's workspace map lacks (--source-root)"
+        )
     lines = run.src.lines(rel)
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index

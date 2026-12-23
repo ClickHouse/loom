@@ -288,6 +288,35 @@ def test_an_empty_checkout_sends_no_empty_replacements(
     assert sent["files"] == [] and sent["skipped_files"] == delta["skipped_files"]
 
 
+@pytest.mark.parametrize("window", [["a/src/index.ts"], None])
+def test_a_checkout_without_one_package_skips_its_callers_too(
+    tmp_path: Path, window: list[str] | None
+) -> None:
+    """The index unchanged and only b's directory gone from the checkout: a's call into
+    b would read as an external and the file would be sent with one call instead of two.
+    a is skipped with b (its rows stay, marked stale), in a window and in a full run."""
+    root, index = _ts_index(tmp_path)
+    whole = tmp_path / "intact.json"
+    write_delta_file(index, whole, commit=SHA, producer="scip-typescript", changed_files=window)
+    intact = json.loads(whole.read_text())
+    calls = [e for e in intact["files"][0]["edges"] if e["edge_kind"] == "calls"]
+    assert len(calls) == 2
+    shutil.rmtree(root / "b")
+    out = tmp_path / "d.json"
+    counts = write_delta_file(
+        index,
+        out,
+        commit=SHA,
+        producer="scip-typescript",
+        changed_files=window,
+        source_root=root,
+    )
+    delta = json.loads(out.read_text())
+    expected = ["a/src/index.ts"] if window else ["a/src/index.ts", "b/src/index.ts"]
+    assert delta["files"] == [] and delta["skipped_files"] == expected
+    assert counts["skipped_failed"] == len(expected)
+
+
 @pytest.mark.parametrize("flag", ["--changed-files", "--deleted-files"])
 def test_a_path_list_that_cannot_be_read_exits_2(
     monkeypatch: pytest.MonkeyPatch,
