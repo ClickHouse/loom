@@ -38,7 +38,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from math import ceil
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.domain.kinds.base import (
@@ -63,7 +63,7 @@ synced_at = last_complete
 
 # The bounds of the unshare bound, in seconds: 15 minutes to 7 days.
 UNSHARE_BOUND_MIN_S: Final = 900  # not a setting: the option's wire bounds
-UNSHARE_BOUND_MAX_S: Final = 604_800
+UNSHARE_BOUND_MAX_S: Final = 604_800  # not a setting: the option's wire bounds
 
 
 def _bound(value: Any) -> int:
@@ -393,6 +393,12 @@ def unshare_min_bound(pages: int, listed: int, rate_rps: float) -> int:
     return max(unshare_turn_floor_s(), _whole_minutes(budget))
 
 
+def unshare_binds(smallest_s: int) -> Literal["turns", "rate"]:
+    """What sets a smallest bound of `smallest_s` (`unshare_min_bound`): the sync turns'
+    floor, or the rate budget once it needs more."""
+    return "rate" if smallest_s > unshare_turn_floor_s() else "turns"
+
+
 def lookup_cap(pages: int) -> int:
     """The stored pages one id pass looks up at most, of `pages`."""
     return ceil(pages * LOOKUP_ALLOWANCE * LOOKUP_HEADROOM)
@@ -493,9 +499,9 @@ def unshare_overdue_s(p: UnsharePass, bound_s: int, now: datetime) -> int:
 
 def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict[str, Any] | None:
     """What a reader sees of a source's id pass: the bound, when the last pass ended and how
-    long ago (None before one did), the page ids its listing returned, the stored pages and
-    the smallest bound the source holds for them, the pages left to a later pass and the
-    retirements counted past the bound; None for a source with none."""
+    long ago (None before one did), the page ids its listing returned, the stored pages, the
+    smallest bound the source holds for them and what sets it, the pages left to a later
+    pass and the retirements counted past the bound; None for a source with none."""
     raw = state.get(UNSHARE)
     if not isinstance(raw, Mapping):
         return None
@@ -508,6 +514,7 @@ def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict
         "listed": p.listed,
         "pages": p.pages,
         "smallest_bound_s": p.smallest_bound_s,
+        "binds": unshare_binds(p.smallest_bound_s),
         "deferred": p.deferred,
         "missed": p.missed,
     }
@@ -559,6 +566,7 @@ __all__ = [
     "state_in",
     "synced_at",
     "traversal_shown",
+    "unshare_binds",
     "unshare_due",
     "unshare_min_bound",
     "unshare_overdue_s",

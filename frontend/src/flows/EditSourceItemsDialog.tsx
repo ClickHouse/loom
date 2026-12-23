@@ -24,8 +24,8 @@ import {
   authorTagsChoice,
   BACKFILL_PROBLEM,
   backfillDaysValid,
+  cadenceRefusal,
   cadenceRefusalLine,
-  cadenceSmallest,
   CHANNEL_SHORT,
   commentsChoice,
   databaseNotDataSource,
@@ -454,9 +454,9 @@ function EditSourceItems({
         setDatabase(pasted);
       } else if (save && refused(e)) {
         // A refusal wrote nothing: the review stands and the error says what to change.
-        const smallest = cadenceSmallest(e);
+        const cadence = cadenceRefusal(e);
         if (lines) setRefusal(lines);
-        else setError(smallest === null ? humanizeError(e) : cadenceRefusalLine(smallest));
+        else setError(cadence === null ? humanizeError(e) : cadenceRefusalLine(cadence));
       } else if (!save && lines) {
         setReview(null);
         setRefusal(lines);

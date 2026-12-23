@@ -13806,6 +13806,7 @@ type KnowledgeSourceUnshare struct {
 	Listed         *int64          `json:"listed,omitempty"`
 	Pages          *int64          `json:"pages,omitempty"`
 	SmallestBoundS *int64          `json:"smallest_bound_s,omitempty"`
+	Binds          *string         `json:"binds,omitempty"`
 	Deferred       *int64          `json:"deferred,omitempty"`
 	Missed         *int64          `json:"missed,omitempty"`
 }

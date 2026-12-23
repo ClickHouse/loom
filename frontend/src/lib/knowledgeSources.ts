@@ -982,6 +982,9 @@ export function rollingDaysValid(text: string): boolean {
   return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
 }
 
+/** What sets the smallest unshare bound a source holds: its sync turns, or its rate budget. */
+export type UnshareBinds = "turns" | "rate";
+
 /** A page store source's id pass against its unshare bound, as its sync turns left it. */
 export interface KnowledgeSourceUnshare {
   bound_s: number;
@@ -996,6 +999,9 @@ export interface KnowledgeSourceUnshare {
    *  its sync turns' and its rate budget's. */
   pages: number;
   smallest_bound_s: number;
+  /** What sets that smallest bound: the sync turns, or the rate budget for the pages an id
+   *  pass lists. */
+  binds: UnshareBinds;
   /** Stored pages the search missed past the last pass's lookups, left to a later pass;
    *  absent from an older server. */
   deferred?: number;
@@ -1043,22 +1049,34 @@ export function unshareSeconds(hours: string, minutes: string): number | null {
   return seconds >= UNSHARE_BOUND_MIN_S && seconds <= UNSHARE_BOUND_MAX_S ? seconds : null;
 }
 
-/** An update's refusal of an unshare bound the source's rate budget cannot meet: the
- *  smallest bound it meets, in seconds; null for any other error. */
-export function cadenceSmallest(error: unknown): number | null {
-  if (!error || typeof error !== "object" || !("detail" in error)) return null;
-  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
-  return detail.reason === "cadence_unmeetable" && typeof detail.smallest_s === "number" ? detail.smallest_s : null;
+/** An update's refusal of an unshare bound below the smallest the source holds. */
+export interface CadenceRefusal {
+  /** The smallest bound it holds, in seconds. */
+  smallest_s: number;
+  binds: UnshareBinds;
 }
 
-/** What the form says of that refusal. */
-export function cadenceRefusalLine(smallest: number): string {
-  return `This source holds an unshare bound of ${hoursMinutes(smallest)} at the least for the pages it stores, between its sync turns and its rate budget. Set at least ${hoursMinutes(smallest)}.`;
+/** That refusal from an update's error; null for any other error. */
+export function cadenceRefusal(error: unknown): CadenceRefusal | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  if (detail.reason !== "cadence_unmeetable" || typeof detail.smallest_s !== "number") return null;
+  return { smallest_s: detail.smallest_s, binds: detail.binds === "turns" ? "turns" : "rate" };
+}
+
+/** What the form says of that refusal, naming what sets the smallest bound. */
+export function cadenceRefusalLine({ smallest_s, binds }: CadenceRefusal): string {
+  const smallest = hoursMinutes(smallest_s);
+  const held =
+    binds === "turns"
+      ? `The server's sync turns hold an unshare bound of ${smallest} at the least`
+      : `This source's rate budget holds an unshare bound of ${smallest} at the least for the pages an id pass lists`;
+  return `${held}. Set at least ${smallest}.`;
 }
 
 /** A page store source's unshare bound, for its details: the bound, the last id pass's age
- *  and the pages left to a later pass, and a warning once the smallest bound the source
- *  holds passes the bound; null for any other source. */
+ *  and the pages left to a later pass, and a warning naming what sets the smallest bound
+ *  the source holds once it passes the bound; null for any other source. */
 export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | null } | null }): {
   text: string;
   warn: string;
@@ -1072,12 +1090,14 @@ export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | nul
     age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`,
     ...(deferred > 0 ? [`${fmtInt(deferred)} ${deferred === 1 ? "page" : "pages"} left to a later pass`] : []),
   ].join(" · ");
+  if (held.smallest_bound_s <= held.bound_s) return { text, warn: "" };
   // A pass lists every page the integration shares, which can be more than the source stores.
   const listing = Math.max(held.pages, held.listed ?? 0);
-  const warn =
-    held.smallest_bound_s > held.bound_s
-      ? `The unshare bound ${hoursMinutes(held.bound_s)} is below the smallest this source holds for the ${fmtInt(listing)} pages an id pass lists (${hoursMinutes(held.smallest_bound_s)}).`
-      : "";
+  const smallest =
+    held.binds === "turns"
+      ? "the server's sync turns hold"
+      : `this source's rate budget holds for the ${fmtInt(listing)} pages an id pass lists`;
+  const warn = `The unshare bound ${hoursMinutes(held.bound_s)} is below the smallest ${smallest} (${hoursMinutes(held.smallest_bound_s)}).`;
   return { text, warn };
 }
 

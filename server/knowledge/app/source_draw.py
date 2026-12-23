@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import partial
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.auth.single_user import acting_subject
 from server.clients import github_issues, recording, slack, upstream_draw
@@ -94,15 +94,17 @@ def check_rate_budget(kind: str, budget: Mapping[str, Any]) -> None:
         )
 
 
-def cadence_refusal(smallest_s: int, what: str) -> ValidationError:
-    """The refusal of a cadence or bound a source's rate budget cannot meet: 422
-    `cadence_unmeetable`, naming the smallest one it meets, `smallest_s` seconds, in
-    `detail.smallest_s`. `what` names the field refused and what keeps it from a smaller
-    one, and the text ends with the value to set."""
+def cadence_refusal(smallest_s: int, what: str, binds: Literal["turns", "rate"]) -> ValidationError:
+    """The refusal of a cadence or bound a source cannot meet: 422 `cadence_unmeetable`,
+    naming the smallest one it meets, `smallest_s` seconds, in `detail.smallest_s`, and
+    what sets that one in `detail.binds`: the source's rate budget (`rate`) or the sync
+    turns it runs in (`turns`). `what` names the field refused and what keeps it from a
+    smaller one, and the text ends with the value to set."""
     return ValidationError(
         f"{what}; set at least {smallest_s:,} s",
         reason="cadence_unmeetable",
         smallest_s=smallest_s,
+        binds=binds,
     )
 
 

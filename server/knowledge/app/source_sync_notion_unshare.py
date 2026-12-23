@@ -228,8 +228,8 @@ def _to_look_up(t: _Go, stored: set[str]) -> None:
 
 
 def _reaches(mark: str, after: str, left: str) -> bool:
-    """Whether a pass that looked up each waiting page after `after` and before `left`, the
-    first it left, in id order and on from the last id to the first, went past `mark`."""
+    """Whether `mark` lies strictly inside the circular id range from `after` to `left`:
+    the span a pass's lookups covered, wrapping past the last id to the first."""
     return after < mark < left if after < left else mark > after or mark < left
 
 

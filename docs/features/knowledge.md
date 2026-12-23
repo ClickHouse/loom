@@ -3609,15 +3609,15 @@ stored page the search did not return. A page the store answers not found, in th
 or archived is retired, its removal record decided by `lookup`; any other is kept, since
 the store documents its search as incomplete and a page's absence from it retires
 nothing. A lookup that fails decides nothing and is asked again by the next turn, and the
-pass is not done until each one is decided. A page unshared after a pass listed it is left to the next pass, so the
-bound counts from the start of the last pass to end. A pass looks up at most 4% of the
-source's pages; the rest wait for a later pass. The passes look up the waiting pages in
-rounds, in id order, each starting after the page the last one reached: a round ends in
-the pass whose lookups reach the page it started after, and that pass starts the next.
-While pages wait, the bound counts from the start of the first pass of the last round to
-end, or before one has, from the start of the pass before the first that left pages. A
-rate limit, a refused token or the end of the pass's time stops the pass; the next turn
-resumes it from the search's cursor.
+pass is not done until each one is decided. A page unshared after a pass listed it is
+left to the next pass, so the bound counts from the start of the last pass to end. A pass
+looks up at most 4% of the source's pages; the rest wait for a later pass. The passes
+look up the waiting pages in rounds, in id order, each starting after the page the last
+one reached: a round ends in the pass whose lookups reach the page it started after, and
+that pass starts the next. While pages wait, the bound counts from the start of the first
+pass of the last round to end, or before one has, from the start of the pass before the
+first that left pages. A rate limit, a refused token or the end of the pass's time stops
+the pass; the next turn resumes it from the search's cursor.
 
 A pass spends one search request for each 100 pages the search returns and one lookup for
 each 100 pages the source stores, and two passes a bound must fit in a quarter of the
@@ -3631,20 +3631,21 @@ turn may start its sync pass and the next end its own. So no bound below twice t
 4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
 smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
 `cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
-minute: 5,340 seconds for 100,000 pages at 3 requests a second; its message says whether
-the sync turns or the rate budget set it. A source that grows past its bound after it is set
+minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
+says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
 keeps its bound, and its passes run as often as the turns and the budget let them. An add
-or update that sends the option answers 503 `OVERLOADED`
-(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
-build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
+or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+`retry_after_s` 30) until every Loom process runs the build that holds the bound
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
 when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
-search returned (`listed`), the `pages` the source stores, the `smallest_bound_s` it holds
-for them, the pages left to a later pass (`deferred`) and the pages retired past the bound
-(`missed`). `loom knowledge source inspect` prints it in hours and minutes, and the dashboard's source details show it as
-**Unshare bound**, with a warning once the smallest bound passes the source's own. A source
-past its bound logs a WARNING naming it, never a page, and raises
+search returned (`listed`), the `pages` the source stores, the `smallest_bound_s` it
+holds for them and what sets it (`binds`), the pages left to a later pass (`deferred`)
+and the pages retired past the bound (`missed`). `loom knowledge source inspect` prints
+it in hours and minutes, and the dashboard's source details show it as **Unshare bound**,
+with a warning that names what sets the smallest bound once it passes the source's own. A
+source past its bound logs a WARNING naming it, never a page, and raises
 [`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed).
 
 #### How a retirement is recorded

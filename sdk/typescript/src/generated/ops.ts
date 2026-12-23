@@ -12225,7 +12225,7 @@ export interface KnowledgeSourceKindOptions {
   audience_attested?: boolean | null;
   /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
-  /** notion only: the longest, in seconds, a page unshared from the integration is still served. An id pass runs every half of it, in the source's sync turns, listin */
+  /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
   unshare_bound_s?: number | null;
 }
 
@@ -13059,6 +13059,7 @@ export interface KnowledgeSourceUnshare {
   listed?: number;
   pages?: number;
   smallest_bound_s?: number;
+  binds?: "turns" | "rate";
   deferred?: number;
   missed?: number;
 }

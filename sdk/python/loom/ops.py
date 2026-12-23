@@ -27235,6 +27235,7 @@ class KnowledgeSourceUnshare(TypedDict, total=False):
     listed: NotRequired[int]
     pages: NotRequired[int]
     smallest_bound_s: NotRequired[int]
+    binds: NotRequired[Literal["turns", "rate"]]
     deferred: NotRequired[int]
     missed: NotRequired[int]
 

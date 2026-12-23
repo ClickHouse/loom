@@ -365,6 +365,67 @@ def test_a_rate_limit_on_a_lookup_ends_the_turn_and_keeps_the_rest_to_look_up(
     assert [d.mechanism for _, d in world.removals] == ["lookup", "lookup"]
 
 
+def test_an_expired_search_cursor_restarts_the_listing_with_the_ids_kept(
+    world: Workspace,
+) -> None:
+    _add_pages(world, range(10, 160))
+    first = oid(159)  # the newest id: on the search's first page
+    asked: list[str] = []
+    expired: list[str] = []
+
+    def expiring(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["filter"]["value"] == "page":
+            asked.append(str(body.get("start_cursor") or ""))
+        if body.get("start_cursor") == "100" and not expired:
+            # The cursor expired, and the listing that starts over leaves out a page the
+            # first one returned.
+            expired.append("100")
+            world.unlisted.add(first)
+            return httpx.Response(400, json={"object": "error", "code": "validation_error"})
+        return world._search(body)
+
+    world.answers["/search"] = expiring
+    world.now += timedelta(seconds=BOUND)
+    world.ledger.clear()
+    _run()
+    # The turn's own reading of the changes, then the pass's listing, which starts over.
+    assert asked == ["", "", "100", "", "100"]
+    held = _pass(world)
+    assert held["step"] == "done" and world.detail()["status"] == "ok"
+    # The ids the first listing returned are kept: the page it listed is not looked up.
+    assert _lookups(world) == [] and first in world.written()
+    # The listing that started over counts its own pages alone.
+    assert (held["listed"], held["listing"]) == (153, 0)
+
+
+def test_a_turn_that_stops_before_its_id_pass_still_measures_the_source(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def closed(*args: Any, **kw: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(app, "credential_for", closed)
+    caplog.set_level(logging.WARNING, logger="loom.knowledge.source_sync")
+    held = UnsharePass.of(_pass(world))
+    since = held.since()
+    assert since is not None
+    # The bound as the turn reads it: doubled since the last turn stored it.
+    world.sources[0] = dataclasses.replace(
+        world.sources[0], kind_options={"unshare_bound_s": 2 * BOUND}
+    )
+    world.now = since + timedelta(seconds=2 * BOUND + 300)
+    world.ledger.clear()
+    _run()
+    assert world.detail()["status"] == "credential_invalid" and world.ledger == []
+    stored = _pass(world)
+    assert (stored["step"], stored["covered_from"]) == ("done", held.covered_from)
+    assert stored["due_by"] == (since + timedelta(seconds=2 * BOUND)).isoformat()
+    assert [r.getMessage() for r in caplog.records if "overdue" in r.getMessage()] == [
+        "unshare pass of acme/eng-acme/wiki overdue: 300 s past the bound"
+    ]
+
+
 def test_an_overdue_pass_and_a_late_retirement_each_log_the_source_never_a_page(
     world: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -501,10 +562,11 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     )
     fake.documents["wiki"] = 100_000
     detail = _refusal(_update(kind_options={"unshare_bound_s": 4800}))
-    assert (detail["code"], detail["reason"], detail["smallest_s"]) == (
+    assert (detail["code"], detail["reason"], detail["smallest_s"], detail["binds"]) == (
         "VALIDATION_FAILED",
         "cadence_unmeetable",
         5340,
+        "rate",
     )
     assert detail["message"] == (
         "unshare_bound_s: two id passes a bound list the 100,000 pages its integration "
@@ -516,7 +578,7 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     # A small source holds no bound below what its sync turns hold, and is told so.
     fake.documents["wiki"] = 40
     small = _refusal(_update(kind_options={"unshare_bound_s": 4140}))
-    assert (small["smallest_s"], small["message"]) == (4200, TURNS_REFUSAL)
+    assert (small["smallest_s"], small["binds"], small["message"]) == (4200, "turns", TURNS_REFUSAL)
     # Unless its last id pass listed many more pages than it stores: each pass lists them.
     held = {"unshare": {"listed": 500_000}}
     fake.states["wiki"] = {"state_value": "", "detail": json.dumps(held)}
@@ -538,9 +600,10 @@ def test_an_add_below_what_the_sync_turns_hold_is_refused(
 ) -> None:
     page = [{"type": "page", "id": PAGE}]
     detail = _refusal(_added(page, kind_options={"unshare_bound_s": 900}))
-    assert (detail["reason"], detail["smallest_s"], detail["message"]) == (
+    assert (detail["reason"], detail["smallest_s"], detail["binds"], detail["message"]) == (
         "cadence_unmeetable",
         4200,
+        "turns",
         TURNS_REFUSAL,
     )
     assert not fake.rows
@@ -569,7 +632,11 @@ def test_an_entry_shows_the_pass_against_the_bound(world: Workspace) -> None:
         4,
     )
     assert shown.unshare.smallest_bound_s == kind.unshare_turn_floor_s()
-    assert shown.unshare.listed == 4
+    assert (shown.unshare.listed, shown.unshare.binds) == (4, "turns")
+    # A source whose rate budget needs more than the turns' floor says so.
+    held = {**detail, "unshare": {**detail["unshare"], "smallest_bound_s": 9600}}
+    rate = app._shown_sync(src, state, held, later, details=True, excluded=())
+    assert rate.unshare is not None and rate.unshare.binds == "rate"
     other = dataclasses.replace(src, kind="gdrive", items=[])
     assert app._shown_sync(other, state, detail, later, details=True, excluded=()).unshare is None
     # A source this build does not serve shows no count of its copies.

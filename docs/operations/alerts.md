@@ -583,17 +583,20 @@ the integration in that time may have been served past the bound
 ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 
 First step: the workers' WARNING line names the source, as `unshare pass of
-<org>/<namespace>/<source>`; it never names a page.
+<org>/<namespace>/<source>`; it never names a page. Only a turn of the source logs it:
+when no line names one, the source's turns are not running (cause 5).
 
 Causes and remedies:
 
 1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
    line: the bound, the last id pass's age, the smallest bound the source holds for the
-   pages it stores and the page ids its search lists, and the pages left to a later pass;
-   `--json` also answers the `listed` count.
+   pages it stores and the page ids its search lists and what sets it (`sync turns` or
+   `rate budget`), and the pages left to a later pass; `--json` also answers the `listed`
+   count.
 2. A source that grew past what its budget meets for the bound, an integration shared
    with more pages, or a sync interval or sync pass raised past it: set the bound to at
-   least that smallest one, or raise the source's rate budget. Set the bound with
+   least that smallest one, or, when the rate budget sets it, raise the source's rate
+   budget. Set the bound with
    `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
 3. Pages left to a later pass: the search missed more of the source's pages than one pass
    looks up (4% of its pages), unshared at once or left out of the search. The passes look
@@ -610,6 +613,18 @@ Causes and remedies:
    `knowledge_source_sync_documents_per_turn`. `time`: the pass ran out of time; raise
    `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the
    sync turns hold.
+5. The source's turns are not running: a sync pass held by an embedder or store outage,
+   an upstream hold, or an upstream turned off. Nothing measures the source then, so no
+   line names it, and the gauge goes on from the time its last turn stored. Health →
+   Sources, or `loom knowledge source list` within one namespace, shows its `status`,
+   `last_synced_at` and any `dependency_hold`; the remedies are those of
+   [LoomSourceSyncBehind](#loomsourcesyncbehind).
+6. A lookup that fails on every turn: a pass is not done until each of its lookups is
+   decided, so while the store keeps failing one page the pass stays on its lookups,
+   lists nothing new, and the source falls past its bound. The workers' INFO line of the
+   pass's lookups (`id pass lookups: failed=<n>`, with the source's id) counts the
+   failures each turn. The pass goes on once the store answers that page: not found, in
+   the trash or archived retires it, and found or refused keeps it.
 
 ## LoomRecordingDiscoveryStalled
 

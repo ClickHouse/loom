@@ -3366,7 +3366,8 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
     a bound over `listing` page ids fit in."""
     if bound_s >= smallest:
         return
-    if smallest > notion_kind.unshare_turn_floor_s():
+    binds = notion_kind.unshare_binds(smallest)
+    if binds == "rate":
         why = (
             f"two id passes a bound list the {listing:,} pages its integration shares within "
             "a quarter of its rate budget"
@@ -3378,7 +3379,7 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
             "(knowledge_source_sync_interval_seconds plus twice "
             "knowledge_source_sync_max_pass_seconds)"
         )
-    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}")
+    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds)
 
 
 async def _update(

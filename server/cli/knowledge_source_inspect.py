@@ -156,6 +156,8 @@ DIGEST_SHOWN = 8
 # page store source's unshare bound and id pass.
 REVOCATION = "revocation"
 UNSHARE = "unshare"
+# What sets the smallest unshare bound a source holds, in words (`binds`).
+_UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
@@ -240,16 +242,17 @@ def _revocation(held: dict[str, Any]) -> str:
 
 def _unshare(held: dict[str, Any]) -> str:
     """A page store source's unshare bound in words: the bound, the last id pass's age and
-    the smallest bound the source holds, in hours and minutes, then the pages left to a
-    later pass and those retired past the bound when there are any; a value an older
-    server leaves out is not said."""
+    the smallest bound the source holds, in hours and minutes, with what sets it, then the
+    pages left to a later pass and those retired past the bound when there are any; a value
+    an older server leaves out is not said."""
     words = []
     if type(bound := held.get("bound_s")) is int:
         words.append(f"bound {_span(bound)}")
     age = held.get("pass_age_s")
     words.append(f"last id pass {_span(age)} ago" if type(age) is int else "no id pass yet")
     if type(smallest := held.get("smallest_bound_s")) is int and smallest > 0:
-        words.append(f"smallest it holds: {_span(smallest)}")
+        by = _UNSHARE_BINDS.get(held.get("binds", ""))
+        words.append(f"smallest it holds: {_span(smallest)}" + (f" ({by})" if by else ""))
     if type(deferred := held.get("deferred")) is int and deferred > 0:
         words.append(f"{deferred} left to a later pass")
     if type(missed := held.get("missed")) is int and missed > 0:

@@ -1074,6 +1074,9 @@ class KnowledgeSourceUnshare(BaseModel):
     # let them, and the source falls behind its bound.
     pages: int = 0
     smallest_bound_s: int = 0
+    # What sets `smallest_bound_s`: the sync turns (`turns`), whatever the source stores, or
+    # its rate budget (`rate`), for the pages its id passes list.
+    binds: Literal["turns", "rate"] = "turns"
     # Stored pages the search missed past the lookups of the pass that listed last, left to
     # a later pass. The passes look them up in rounds, and while any wait the bound counts
     # from the start of the first pass of the last round to end, so the source may be past
@@ -1721,9 +1724,9 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="notion holding its own token only: its id pass against its unshare "
         "bound, when the last one ended, the page ids it listed, the pages the source "
-        "stores, the smallest bound it holds for them and the pages left to a later pass. "
-        "Null for other sources, for one this build does not serve and before the source's "
-        "first turn.",
+        "stores, the smallest bound it holds for them and what sets it, and the pages left "
+        "to a later pass. Null for other sources, for one this build does not serve and "
+        "before the source's first turn.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2069,13 +2072,9 @@ class KnowledgeSourceKindOptions(ClosedModel):
         ge=UNSHARE_BOUND_MIN_S,
         le=UNSHARE_BOUND_MAX_S,
         description="notion only: the longest, in seconds, a page unshared from the "
-        "integration is still served. An id pass runs every half of it, in the source's sync "
-        "turns, listing the integration's page ids through the search and looking up each "
-        "stored page the search no longer returns. A bound below the smallest the source "
-        "holds is refused (VALIDATION_FAILED, reason cadence_unmeetable, naming it in "
-        "smallest_s): twice knowledge_source_sync_interval_seconds plus four times "
-        "knowledge_source_sync_max_pass_seconds, or more when the source's rate budget needs "
-        "it for the pages it stores and the page ids its integration's search lists. "
+        f"integration is still served, {UNSHARE_BOUND_MIN_S:,} to {UNSHARE_BOUND_MAX_S:,}; "
+        "one below the smallest its sync turns and rate budget hold is refused (reason "
+        "cadence_unmeetable, naming it in smallest_s). "
         f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
         "keeps the stored value on update.",
     )
