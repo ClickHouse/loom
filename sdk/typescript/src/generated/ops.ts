@@ -13652,6 +13652,7 @@ export interface KnowledgeSourceUpdateOutput {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  hint?: string;
   /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */

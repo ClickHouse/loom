@@ -539,7 +539,7 @@ _SOURCE_STATE = (
 )
 _CONFIG = (
     "the registry and configuration of namespaces, sources, grants, rules and live "
-    "registrations, which an admin or the sync writes"
+    "registrations, which an admin, the operator's configuration or the sync writes"
 )
 _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
@@ -770,6 +770,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         **dict.fromkeys(
             (
                 "loom.chunk_vector_state",
+                "loom.code_repo_audience",
                 "loom.collections",
                 "loom.document_rules",
                 "loom.knowledge_source_cards",
