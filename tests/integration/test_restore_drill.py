@@ -58,6 +58,10 @@ _BOOT_S = 900.0
 # How long the leases a copy of the deployment's Postgres carries may stay live.
 _QUIET_S = 300.0
 _CHUNKED_S = 180.0
+# The drill's rebuild waits the build worker's interval after each pass, as the workers
+# do: two migrates, the restore, the reconcile and several build passes, inside the job's
+# hour.
+_DRILL_S = 1800.0
 TEAM, LIBRARY = "team", "library"
 # The library's forty documents: each subject's five are nearest to each other by far.
 SUBJECTS = ("otters", "herons", "badgers", "lynxes", "marmots", "ibises", "tapirs", "gannets")
@@ -280,6 +284,7 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
         "--capacity-class=10m",
         *(f"--from={group}={path}" for group, path in paths.items()),
         f"--report={report_path}",
+        timeout=_DRILL_S,
     )
     assert run.returncode == 0, journal.output(run)
     report: dict[str, Any] = json.loads(report_path.read_text())

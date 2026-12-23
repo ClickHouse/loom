@@ -36,11 +36,12 @@ before the restore writes there. Steps, each timed:
    scope, counting the same Postgres rows.
 
 The drill passes when the whole run, the rebuild included, fits the recovery time, the
-reconcile exits 0, the census finds nothing, every reset index is built again, every ready
-index kept its graphs and no step failed. The report (owner-only) holds ids and timings
-only, and names each index that is not ready with why; `record` writes it, without the
-per-scope maps, as a `drill` row of production's `loom.backup_points`, which `loom doctor`
-and `LoomRestoreDrillFailed` read.
+reconcile exits 0, the census finds nothing, every reset index a worker would build is built
+again, every ready index kept its graphs and no step failed. Backups that do not restore
+fail it too, and a restore that refuses stops it with no report. The report (owner-only)
+holds ids and timings only, and names each index that is not ready with why; `record`
+writes it, without the per-scope maps, as a `drill` row of production's
+`loom.backup_points`, which `loom doctor` and `LoomRestoreDrillFailed` read.
 """
 
 from __future__ import annotations
@@ -56,10 +57,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, Field
 
 from server import __version__
 from server.cli._ch import ClickHouseUnreachable, OrgNotHeld, run_connected, writes
+from server.cli._model_files import StrictModel, read_model
 from server.core.backup_groups import (
     GROUPS,
     RECOVERY_TIME,
@@ -89,11 +91,7 @@ LIVE_LEASES: Final = (
 )
 
 
-class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class DrillTimings(_Model):
+class DrillTimings(StrictModel):
     migrate_s: float
     restore_s: float
     journal_replay_s: float
@@ -103,10 +101,12 @@ class DrillTimings(_Model):
     total_s: float  # every step above, the rebuild included
 
 
-class IndexRebuild(_Model):
+class IndexRebuild(StrictModel):
     """One vector class's rebuild."""
 
-    reset: int  # scopes left to build after the reconcile: reset, or restored mid-build
+    # scopes left to build after the reconcile, reset or restored mid-build, `not_taken`
+    # included
+    reset: int
     rebuilt: int  # of those, ready again
     failed: int
     # of those, the scopes no build pass takes, left as found: every index is switched
@@ -115,7 +115,7 @@ class IndexRebuild(_Model):
     seconds: float  # from the first build pass until the class's rebuild ended
 
 
-class DrillReport(_Model):
+class DrillReport(StrictModel):
     format: Literal["loom-restore-drill"] = "loom-restore-drill"
     version: Literal[1] = 1
     capacity_class: CapacityClass
@@ -228,6 +228,16 @@ def reached(state: IndexState) -> str:
     return state.build if state.build in (vi.READY, vi.FAILED, vi.HELD) else ""
 
 
+def built_with_indexes_on(state: IndexState) -> bool:
+    """Whether a scope's restored build shows that the deployment it was backed up from had
+    indexes on: a build begun for some reset, or one queued for a slot. With every index
+    off a pass writes only `off`, and before it its drop's `building` row, which names no
+    reset."""
+    from server.core.vectors.index import domain as vi
+
+    return state.build == vi.QUEUED or "reset" in state.detail
+
+
 def noted(ctx: PassContext, outcome: Mapping[str, int]) -> str:
     """The failures a build pass noted, '' for none: each one's step and error type, never
     its text. A namespace whose build raised is noted in the pass's context and counted in
@@ -254,7 +264,9 @@ async def rebuild(
     reconcile did not reset it, and a failed build stays failed until its method is set
     again. So is a scope no pass takes, as no worker would build it: every index is
     switched off (`budget.switched_off`), or its org takes no work
-    (`org_registry.takes_work`); it counts in its class's `not_taken`. A held build of a
+    (`org_registry.takes_work`); it counts in its class's `not_taken`. A switched-off scope
+    whose restored build shows production builds it goes to `errors` too: such a drill
+    times no rebuild a recovery of production would wait for. A held build of a
     scope being built is not an end: it waits for room in the memory budget, then for a
     recall-check slot. A pass that raises or notes a failure ends its class's rebuild, its
     cause in `errors`: polling on would wait out the deadline, since such a pass leaves its
@@ -286,6 +298,7 @@ async def rebuild(
 
     pending: dict[str, set[str]] = {}
     not_taken: Counter[str] = Counter()
+    production_built = 0  # the switched-off scopes whose restored build shows production builds
     for cls, plane in by_class.items():
         scopes: set[str] = set()
         for s in await index_state.build_states(plane.spec):
@@ -298,10 +311,19 @@ async def rebuild(
             elif why := untaken(s):
                 not_taken[cls] += 1
                 name({scope}, why)
+                if off and built_with_indexes_on(s):
+                    production_built += 1
             else:
                 scopes.add(scope)
         if scopes or not_taken[cls]:
             pending[cls] = scopes
+    if production_built:
+        _failure(
+            errors,
+            f"every index is switched off on the drill deployment, and production built "
+            f"{production_built} of the reset indexes: set vector_index_memory_budget_bytes to "
+            "production's",
+        )
     start = time.monotonic()
 
     async def build_class(cls: str, scopes: set[str]) -> IndexRebuild:
@@ -495,29 +517,43 @@ def _step_seconds(steps: Sequence[StepTime], name: str) -> float:
     return round(sum(s.seconds for s in steps if s.step == name), 3)
 
 
+def _connected(journal: JournalRun, out: Measured, *, deadline: float) -> None:
+    """`measure` on one connection, inside the bulk statements' deadline. A connection that
+    fails is a finding of the drill, and `out` keeps what was measured before it."""
+    from server.cli import restore
+
+    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
+        try:
+            run_connected(
+                lambda ch: measure(ch, journal, out, deadline=deadline, by_class=planes()),
+                org_free=writes("reconciles and rebuilds the drill deployment's restored copy"),
+            )
+        # The connect and its acceptance check refuse with SystemExits, which `except
+        # Exception` misses.
+        except (ClickHouseUnreachable, OrgNotHeld) as e:
+            print(f"loom restore-drill: {str(e).strip().removeprefix('✗ ')}", file=sys.stderr)
+            _failure(out.errors, f"the connection failed: {error_with_code(e)}")
+        except Exception as e:  # noqa: BLE001 — a connection that fails after the restore is the drill's finding, in its report
+            _failure(out.errors, f"the connection failed: {error_with_code(e)}")
+
+
 def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_path: Path) -> int:
-    """The drill; its exit code: 0 passed, 1 failed, else the restore's own refusal.
-    Synchronous, as `restore_groups` is: the restore runs with no event loop, and every
-    step after it in one connection."""
+    """The drill; its exit code: 0 passed, 1 failed, 2 when the restore refused, with no
+    report written. Synchronous, as `restore_groups` is, which refuses a running event
+    loop: the restore runs with no event loop, and every step after it in one connection.
+    Backups that do not restore fail the drill, both reports written."""
     from server.cli import backup, journal_replay, restore
     from server.cli._paths import create_private
     from server.core import governance_journal_store as journal_store
 
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        raise RuntimeError("loom restore-drill run runs with no event loop running")
     bound = RECOVERY_TIME[capacity_class]
     started_at = datetime.now(UTC)
     start = time.monotonic()
-    deadline = start + bound.total_seconds()
     steps: list[StepTime] = []
     code = backup.restore_groups(pairs, apply=True, timings=steps)
-    if code:
+    if code == 2:
         print(
-            f"loom restore-drill: the restore exited {code}: the drill stopped, no report written",
+            "loom restore-drill: the restore refused: the drill stopped, no report written",
             file=sys.stderr,
         )
         return code
@@ -526,29 +562,23 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
     report = journal_replay.new_report(
         "clickhouse", group_points, apply=True, store=journal_store.configured()
     )
-    journal = journal_replay.JournalRun(
-        group_points, report, journal_store.open_store(read_only=True), read_only=True
-    )
     measured = Measured()
-    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
-        try:
-            run_connected(
-                lambda ch: measure(ch, journal, measured, deadline=deadline, by_class=planes()),
-                org_free=writes("reconciles and rebuilds the drill deployment's restored copy"),
+    try:
+        if code:
+            # The restore failed and printed why: no step after it runs.
+            _failure(measured.errors, f"the restore exited {code}")
+        else:
+            journal = journal_replay.JournalRun(
+                group_points, report, journal_store.open_store(read_only=True), read_only=True
             )
-        # The connect and its acceptance check refuse with SystemExits, which `except
-        # Exception` misses.
-        except (ClickHouseUnreachable, OrgNotHeld, Exception) as e:  # noqa: BLE001 — a connection that fails after the restore is the drill's finding, in its report
-            if isinstance(e, SystemExit):
-                print(f"loom restore-drill: {str(e).strip().removeprefix('✗ ')}", file=sys.stderr)
-            _failure(measured.errors, f"the connection failed: {error_with_code(e)}")
-        finally:
-            restore.end_report(
-                report,
-                reconcile_report_path(report_path),
-                measured.reconcile_steps,
-                measured.reconcile_exit,
-            )
+            _connected(journal, measured, deadline=start + bound.total_seconds())
+    finally:
+        restore.end_report(
+            report,
+            reconcile_report_path(report_path),
+            measured.reconcile_steps,
+            measured.reconcile_exit,
+        )
     total = time.monotonic() - start
     drill = DrillReport(
         capacity_class=capacity_class,
@@ -595,20 +625,6 @@ def reconcile_report_path(report_path: Path) -> Path:
 
 
 # -- record ---------------------------------------------------------------------------------
-
-
-def read_report(path: Path) -> DrillReport:
-    """The drill report at `path`; ValueError naming why it is not one."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as e:
-        raise ValueError(f"cannot read it: {e.strerror or e}") from None
-    try:
-        return DrillReport.model_validate_json(text)
-    except ValidationError as e:
-        first = e.errors()[0]
-        where = ".".join(map(str, first["loc"]))
-        raise ValueError(f"not a restore drill report: {where}: {first['msg']}") from None
 
 
 def drill_row(report: DrillReport, *, actor: str) -> PointRow:
@@ -727,7 +743,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
 
     path = Path(args.report)
     try:
-        report = read_report(path)
+        report = read_model(path, DrillReport, "restore drill report")
     except ValueError as e:
         print(f"loom restore-drill record: {path}: {e}", file=sys.stderr)
         return 2

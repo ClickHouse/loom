@@ -24,9 +24,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, Field
 
 from server.cli._ch import reads, run_connected
+from server.cli._model_files import StrictModel, read_model
 from server.core.backup_groups import GROUPS, RestorableSet, duration_text
 from server.core.schema.preflight import floor_refusal, replica_rows, version_key
 
@@ -45,22 +46,18 @@ ROLLBACK_DOCS: Final = "docs/operations/upgrades.md#rollback"
 RELEASE_NUMBERS: Final = 4
 
 
-class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class ReplicaSeen(_Model):
+class ReplicaSeen(StrictModel):
     replica: str = Field(max_length=16)  # the first 12 hex of sha256(host name)
     version: str = Field(max_length=40)
     uptime_s: int = Field(ge=0)
 
 
-class SoakObservation(_Model):
+class SoakObservation(StrictModel):
     observed_at: AwareDatetime
     replicas: list[ReplicaSeen] = Field(min_length=1, max_length=64)
 
 
-class SoakRecord(_Model):
+class SoakRecord(StrictModel):
     format: Literal["loom-soak-record"] = "loom-soak-record"
     version: Literal[1] = 1
     deployment: str = Field(min_length=1, max_length=64)  # the id of the deployment that wrote it
@@ -299,18 +296,6 @@ async def deployment_id(ch: Any) -> str:
     return str((recorded or {}).get("deployment_id") or "")
 
 
-def read_record(path: Path) -> SoakRecord:
-    """The soak record at `path`; ValueError naming why it is not one."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as e:
-        raise ValueError(f"cannot read it: {e.strerror or e}") from None
-    try:
-        return SoakRecord.model_validate_json(text)
-    except ValidationError as e:
-        raise ValueError(f"not a soak record: {e.errors()[0]['msg']}") from None
-
-
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -388,7 +373,7 @@ def _cmd_soak_record(args: argparse.Namespace) -> int:
     record: SoakRecord | None = None
     if path.exists():
         try:
-            record = read_record(path)
+            record = read_model(path, SoakRecord, "soak record")
         except ValueError as e:
             print(f"loom upgrade soak-record: {path}: {e}", file=sys.stderr)
             return 2
@@ -455,7 +440,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if _not_a_release("check", "--target", target):
         return 2
     try:
-        record = read_record(Path(args.soak_record))
+        record = read_model(Path(args.soak_record), SoakRecord, "soak record")
     except ValueError as e:
         print(f"loom upgrade check: {args.soak_record}: {e}", file=sys.stderr)
         return 2

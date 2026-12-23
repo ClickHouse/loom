@@ -392,7 +392,7 @@ def test_soak_record_appends_owner_only_with_hashed_replicas_and_prints_the_span
     assert args.func(args) == 0
     assert args.func(args) == 0
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    record = uc.read_record(path)
+    record = uc.SoakRecord.model_validate_json(path.read_text())
     assert record.deployment == "production-1" and len(record.observations) == 2
     assert "example.com" not in path.read_text()
     assert {r.replica for r in record.observations[0].replicas} == {

@@ -66,15 +66,18 @@ def bucket_copy(env: Mapping[str, str]) -> dict[str, str]:
     return {"LOOM_DOCUMENT_S3_BUCKET": bucket}
 
 
-def cli(env: Mapping[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    """`loom <args>` configured by `env` over this process's environment."""
+def cli(
+    env: Mapping[str, str], *args: str, timeout: float = _CLI_S
+) -> subprocess.CompletedProcess[str]:
+    """`loom <args>` configured by `env` over this process's environment, given `timeout`
+    seconds."""
     return subprocess.run(
         [sys.executable, "-m", "server.cli", *args],
         cwd=ROOT,
         env={**os.environ, **env},
         capture_output=True,
         text=True,
-        timeout=_CLI_S,
+        timeout=timeout,
     )
 
 

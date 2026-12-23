@@ -161,10 +161,11 @@ def _state(
     build_value: str,
     *,
     reset: int,
-    built_for: int,
+    built_for: int | None,
     method: str = vi.HNSW,
     org: str = "acme",
 ) -> IndexState:
+    """A scope's state, its build begun for the reset `built_for`, or for none (`off`)."""
     return IndexState(
         org=org,
         namespace=ns,
@@ -174,7 +175,7 @@ def _state(
         reset_pending=False,
         build=build_value,
         build_age_ms=0,
-        detail={"reset": built_for},
+        detail={} if built_for is None else {"reset": built_for},
         ages_ms={},
     )
 
@@ -309,23 +310,19 @@ def test_a_build_held_while_it_is_built_again_is_waited_for(
 def test_with_every_index_switched_off_no_scope_is_built_or_fails_the_drill(
     monkeypatch: pytest.MonkeyPatch, no_wait: None
 ) -> None:
-    """With the memory budget at 0 each build pass turns every `hnsw` index off: the drill
-    builds none, as no worker would, and still counts the scopes the reconcile reset."""
-    fake = _Planes(
-        {
-            "documents": [
-                [
-                    _state("a", vi.READY, reset=7, built_for=5),
-                    _state("b", vi.OFF, reset=7, built_for=7),
-                ]
-            ]
-        }
+    """With the memory budget at 0 each build pass turns every `hnsw` index off, through a
+    `building` row of its drop that names no reset: the drill builds none, as no worker
+    would, and still counts the scopes the reconcile reset."""
+    dropping = _state("b", vi.BUILDING, reset=7, built_for=None)._replace(
+        detail={"phase": vi.PHASE_DROP}
     )
+    fake = _Planes({"documents": [[_state("a", vi.OFF, reset=7, built_for=None), dropping]]})
     monkeypatch.setattr(budget, "switched_off", lambda: True)
     monkeypatch.setattr(index_state, "build_states", fake.build_states)
     monkeypatch.setattr(build, "run_once", fake.run_once)
-    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
-    assert fake.passes == {"documents": 0}
+    errors: list[str] = []
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), errors))
+    assert fake.passes == {"documents": 0} and errors == []
     assert out["documents"].model_dump(exclude={"seconds"}) == {
         "reset": 2,
         "rebuilt": 0,
@@ -335,6 +332,38 @@ def test_with_every_index_switched_off_no_scope_is_built_or_fails_the_drill(
     assert not_ready == {"documents:acme/a": "switched off", "documents:acme/b": "switched off"}
     report = _report(index_rebuild=out, index_resets=2, scopes_not_ready=not_ready)
     assert restore_drill.verdict(report) == []
+
+
+@pytest.mark.parametrize("found", [vi.READY, vi.BUILDING, vi.HELD, vi.FAILED, vi.QUEUED])
+def test_indexes_switched_off_on_the_drill_only_fail_it(
+    found: str, monkeypatch: pytest.MonkeyPatch, no_wait: None
+) -> None:
+    """A restored build begun for an earlier reset, or queued for a slot, shows that
+    production builds indexes: a drill with every index switched off would time no rebuild
+    of them, so it fails and names the setting."""
+    built_for = None if found == vi.QUEUED else 5
+    fake = _Planes(
+        {
+            "documents": [
+                [
+                    _state("a", found, reset=7, built_for=built_for),
+                    _state("b", vi.OFF, reset=7, built_for=None),
+                ]
+            ]
+        }
+    )
+    monkeypatch.setattr(budget, "switched_off", lambda: True)
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", fake.run_once)
+    errors: list[str] = []
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), errors))
+    assert fake.passes == {"documents": 0} and out["documents"].not_taken == 2
+    assert errors == [
+        "every index is switched off on the drill deployment, and production built 1 of the "
+        "reset indexes: set vector_index_memory_budget_bytes to production's"
+    ]
+    report = _report(index_rebuild=out, index_resets=2, scopes_not_ready=not_ready, errors=errors)
+    assert restore_drill.verdict(report) == errors
 
 
 def test_a_scope_of_an_org_that_takes_no_work_is_left_and_named(
@@ -403,7 +432,9 @@ def test_each_class_builds_on_its_own_task_and_waits_the_workers_interval_after_
     """A recovering deployment's two workers build at the same time, each waiting its
     interval after each pass: a drill that built the classes in turn, or ran its passes
     back to back, would time a shorter rebuild than theirs. The memory pass here ends only
-    once the documents class ran its second pass, after its pause."""
+    once the documents class ran its second pass, after its pause, and that pass only once
+    the memory pass began: either class built to its end before the other starts waits out
+    the timeout, and its pass fails."""
     fake = _Planes(
         {
             "documents": [
@@ -417,13 +448,15 @@ def test_each_class_builds_on_its_own_task_and_waits_the_workers_interval_after_
             ],
         }
     )
-    second_documents_pass = asyncio.Event()
+    memory_began, second_documents_pass = asyncio.Event(), asyncio.Event()
 
     async def run_once(plane: Any) -> dict[str, int]:
         await fake.run_once(plane)
         if plane.spec.name == "memory":
+            memory_began.set()
             await asyncio.wait_for(second_documents_pass.wait(), timeout=10)
         elif fake.passes["documents"] == 2:
+            await asyncio.wait_for(memory_began.wait(), timeout=10)
             second_documents_pass.set()
         return {}
 
@@ -975,6 +1008,44 @@ def test_a_refused_restore_stops_the_drill_with_no_report(
     path = tmp_path / "drill.json"
     assert restore_drill.run("10m", PATHS, path) == 2
     assert drill_env["connections"] == 0 and not path.exists()
+    assert not (tmp_path / "drill.json.reconcile.json").exists()
+
+
+def test_backups_that_do_not_restore_fail_the_drill_with_both_reports(
+    drill_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A RESTORE that did not end restored, or a migrate that failed, exits 1: the drill
+    connects no further and writes a failed report that `record` takes, so the alert
+    fires."""
+    drill_env["restore_code"] = 1
+    path = tmp_path / "drill.json"
+    assert restore_drill.run("10m", PATHS, path) == 1
+    assert drill_env["connections"] == 0 and "reconcile" not in drill_env
+    report = DrillReport.model_validate_json(path.read_text())
+    assert (report.verdict, report.reconcile_exit) == ("failed", 2)
+    assert report.errors == ["the restore exited 1"]
+    assert report.reasons == ["the reconcile exited 2: its report names why", *report.errors]
+    assert report.timings.migrate_s == 15.0 and report.timings.restore_s == 100.0
+    assert report.points == {g: POINT.replace(tzinfo=UTC) for g in GROUPS}
+    assert report.index_rebuild == {}
+    reconciled = json.loads((tmp_path / "drill.json.reconcile.json").read_text())
+    assert restore._UNMET[2] in reconciled["recovery_target_reasons"]
+    assert "the restore exited 1" in capsys.readouterr().err
+    written: list[Any] = []
+
+    class _CH:
+        async def insert(
+            self, table: str, rows: list[dict[str, Any]], settings: Any = None
+        ) -> None:
+            written.extend(rows)
+
+    monkeypatch.setattr(restore_drill, "run_connected", lambda go, **_: asyncio.run(go(_CH())))
+    assert restore_drill._cmd_record(argparse.Namespace(report=str(path))) == 0
+    (row,) = written
+    assert (row["table_group"], row["status"]) == ("drill", "failed")
 
 
 def test_run_refuses_inside_an_event_loop(tmp_path: Path) -> None:

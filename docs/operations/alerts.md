@@ -1957,8 +1957,10 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
 
 - `total … is past the … recovery time`: the restore, the reconcile, the index rebuild or
   the warm-up took too long. The report's `timings` names the step: a slow restore wants
-  a faster path to the backup destination, a slow rebuild a larger
-  `vector_index_builds_in_flight` on the drill deployment.
+  a faster path to the backup destination. A rebuild too slow at production's
+  `vector_index_memory_budget_bytes` and `vector_index_builds_in_flight` means production's
+  own recovery is that slow: raise `vector_index_builds_in_flight`, or the budget, on
+  production, set the drill deployment's to match, and run the drill again.
 - `the reconcile exited …`: read the `.reconcile.json` report's reasons, then fix and run
   the drill again.
 - `the erasure residue census found … rows in scope`: an erasure run again left rows; a
@@ -1970,6 +1972,20 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
   and `vector_index_builds_in_flight` at production's. An index named `failed before the
   drill` or `held before the drill` was so before the restore, and one named `switched off`
   or `org takes no work` is one no worker would build; none of them fails a drill.
+- `every index is switched off on the drill deployment, and production built … of the reset
+  indexes`: the drill ran with `vector_index_memory_budget_bytes` at 0 while the restored
+  builds show production builds indexes, so it timed no rebuild. Set the drill
+  deployment's budget to production's and run the drill again.
+- A step's error: `the restore exited …`, `the connection failed: …`, `the reconcile
+  failed: …`, `the index rebuild failed: …`, `the <class> build pass failed: …` or
+  `… noted failures: …`, or `the warm-up failed: …`. The step raised or noted a failure,
+  and the reason names its error type and code, never a value; the drill's error output
+  holds the message. A restore that exits 1 left backups that do not restore: its output
+  names the group and the `RESTORE` error, or the migrate or the view that stopped it, and
+  a real restore would stop there too. Otherwise, once the store the error names is
+  reachable, run the drill again on a new drill deployment.
+- `the warm-up stopped at the recovery time with ready indexes not loaded: …`: the steps
+  before the warm-up spent the recovery time; the `total` reason names the slow step.
 - `a ready vector index did not load its graphs or reads past the rescoring bound`: the
   drill's error output names the index whose load failed; otherwise a graph index's files
   did not restore with its parts. Check that the backup destination keeps every file of a

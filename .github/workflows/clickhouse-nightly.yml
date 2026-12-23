@@ -6,19 +6,36 @@ name: ClickHouse nightly
 # two replicas, one lost with its disk, under each storage authority. A restore drill of
 # every group into a second ClickHouse, under each storage authority. Each job's file is
 # the only evidence for what it covers, so a skipped case fails the job (tests/_no_skips.py).
-# It runs each night, and on a pull request that changes what it tests.
+# It runs each night, and on a pull request that changes these tests, the backup, restore,
+# reconcile, upgrade and vector index build code they run, or the scripts that start their
+# stacks.
 on:
   schedule:
     - cron: "17 3 * * *"
   pull_request:
     paths:
       - .github/workflows/clickhouse-nightly.yml
+      - dev/ci_start_clickhouse.sh
+      - dev/ci_start_postgres.sh
+      - dev/clickhouse-ci/**
+      - dev/clickhouse-replicas/**
       - dev/clickhouse_mixed_pair.sh
-      - dev/clickhouse-ci/mixed-pair/**
+      - dev/clickhouse_release.sh
+      - dev/docker-compose.ch-replicas-2.yml
+      - server/cli/backup.py
+      - server/cli/journal_replay.py
+      - server/cli/restore.py
       - server/cli/restore_drill.py
       - server/cli/upgrade_check.py
+      - server/core/backup_groups.py
+      - server/core/backup_points.py
+      - server/core/governance_journal*.py
+      - server/core/schema/preflight.py
+      - server/core/vectors/index/**
+      - server/knowledge/app/connected_restore.py
       - tests/_no_skips.py
       - tests/integration/_journal.py
+      - tests/integration/_pg_database.py
       - tests/integration/_replica_shapes.py
       - tests/integration/test_clickhouse_mixed_versions.py
       - tests/integration/test_restore_drill.py

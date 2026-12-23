@@ -368,13 +368,19 @@ It runs and times each step:
 
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
 census finds no row, every index it built is ready again, every ready index kept its graphs
-and no step failed. The report (`drill.json`, owner-only) holds each step's seconds, the
-rebuild per vector class with the count of indexes the reconcile reset and of those no
-worker would build, each index that is not ready with why (`scopes_not_ready`: `failed`,
-`not rebuilt`, `failed before the drill`, `held before the drill`, `switched off` or
-`org takes no work`), ids and the verdict with a reason for each failed condition; it
-never holds a value. The command exits 0 when the drill passed and 1 when it failed.
-Tear the drill deployment down afterwards.
+and no step failed. Backups that do not restore fail it, with both reports written. Run it
+with production's `vector_index_memory_budget_bytes` and `vector_index_builds_in_flight`,
+so that it times the rebuild production would wait for: with the budget at 0 it builds no
+index, and fails when the restored builds show that production builds them. The report
+(`drill.json`, owner-only) holds each step's seconds, the rebuild per vector class with the
+count of indexes the reconcile reset and of those no worker would build, each index that is
+not ready with why (`scopes_not_ready`: `failed`, `not rebuilt`, `failed before the drill`,
+`held before the drill`, `switched off` or `org takes no work`), ids and the verdict with a
+reason for each failed condition; it never holds a value. The command exits 0 when the
+drill passed, 1 when it failed, and 2 when it refused to start, with no report: a path or a
+report path it refuses, no journal store or bucket client, a Postgres that a running
+deployment may hold, or a refusal of the restore (a database that holds a table, KeeperMap
+paths that a running deployment heartbeats on). Tear the drill deployment down afterwards.
 
 On production, record the report:
 
