@@ -579,6 +579,8 @@ async def test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then(
     key = str(uuid4())
     first = _previewed(control_plane_url, mint_test_token, org, key)
     assert first.json()["preview"]["sampled"] == 1, first.text[:500]
+    # ClickHouse authority; under Postgres the row is in Postgres and the header below is
+    # the evidence.
     assert _org_rows(ch_client, "loom.idempotency", org) == 0
     async with process_stores(control_plane_url):
         await _mirrored_copy.set_access(copy, AccessList(owner="bo"))

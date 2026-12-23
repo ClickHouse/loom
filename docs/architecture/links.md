@@ -867,21 +867,22 @@ takes the defaults at its next write.
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
 stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
 and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
-nothing. It reads the heads of the sample as a links read does (`head_rows`) and keeps
-an item where that read's visibility check admits its head; the answer retains the proof
-of each mirrored copy among the drawn items the caller may read, so access to one that
-ends before the answer is sent refuses it. It answers the rule changes by key, the sums
-over the sample, and up to 50 items with up to 20 links of each side: `added` (a key the
-item does not hold), `changed` (a key it holds whose authority, trust entry or
-attributes the change rewrites, shown as it would be stored) and `removed`. With
-extractors, each listed item also holds its first 10 matches, each extractor's in the
-title, then in the body, in text order, each with its span, its text and up to 60
-characters either side, the end it asserted and its outcome, and the sums gain
-`matched`, `read_in_part` (the items an extractor read in part) and `match_<reason>` for
-each drop reason. A range check reads the highest number among the drawn items the
-caller may read, never the stored highest, which would count the items hidden from the
-caller. The answer carries the titles and match context of the items it lists, so the
-dry run is receipted as a read of each listed item at the revision it read
+nothing. It reads the heads of the sample as a links read does (`head_rows`), keeps an
+item where that read's visibility check admits its head, and reads its text only at the
+version that check read, so an item written again in between is left out; the answer
+retains the proof of each mirrored copy among the drawn items the caller may read, so a
+copy written again, or access to one that ends, before the answer is sent refuses it. It
+answers the rule changes by key, the sums over the sample, and up to 50 items with up to
+20 links of each side: `added` (a key the item does not hold), `changed` (a key it holds
+whose authority, trust entry or attributes the change rewrites, shown as it would be
+stored) and `removed`. With extractors, each listed item also holds its first 10
+matches, each extractor's in the title, then in the body, in text order, each with its
+span, its text and up to 60 characters either side, the end it asserted and its outcome,
+and the sums gain `matched`, `read_in_part` (the items an extractor read in part) and
+`match_<reason>` for each drop reason. A range check reads the highest number among the
+drawn items the caller may read, never the stored highest, which would count the items
+hidden from the caller. The answer carries the titles and match context of the items it
+lists, so the dry run is receipted as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the

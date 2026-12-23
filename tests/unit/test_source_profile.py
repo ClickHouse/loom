@@ -708,16 +708,24 @@ async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
 
 
 def _mirror(
-    monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow], admitted: set[str]
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[DocumentRow],
+    admitted: set[str],
+    ahead: frozenset[str] = frozenset(),
 ) -> SimpleNamespace:
     """The sampled `rows` are copies in a mirror, which `eng` stands for: the plan admits
     a copy for as long as its address is in `admitted`, so a proof checked again after an
-    address leaves it fails."""
+    address leaves it fails. For a copy in `ahead` the plan checks the access list of a
+    row one version past the head the preview read."""
     by_uri = {r.source_uri: r for r in rows}
+
+    def document(uri: str) -> dict[str, Any]:
+        row = by_uri[uri]
+        return row.model_dump() | {"version": row.version + (uri in ahead)}
 
     async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
         return [
-            Admitted(c["namespace"], c, by_uri[c["source_uri"]].model_dump())
+            Admitted(c["namespace"], c, document(c["source_uri"]))
             for c in candidates
             if c["source_uri"] in admitted
         ]
@@ -756,6 +764,21 @@ async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
     assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
     ((held, items),) = retained
     assert held is plan and [a.candidate["source_uri"] for a in items] == copies
+
+
+async def test_preview_leaves_out_a_copy_whose_checked_row_is_not_the_one_it_reads(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan admits a copy on the access list of a newer row than the text read
+    answers: the copy is neither listed nor counted, since the list that admitted the
+    caller is not the list of the text."""
+    kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, moved)]
+    _sampling(monkeypatch, rows)
+    _mirror(monkeypatch, rows, {kept, moved}, ahead=frozenset({moved}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert moved not in got.model_dump_json()
 
 
 @pytest.mark.parametrize("ended", [False, True])

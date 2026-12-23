@@ -851,16 +851,18 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         keying = any(e.emits_keys for e in extractors)
         sample = _Sample(extracting=linking, keying=keying)
         namespace = await item_links_write.home_of(src)
-        uris = await _readable(src, namespace) if namespace else {}
+        checked = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items the caller may read, never
         # the store's, which counts the items hidden from them.
         known = (
-            extraction.highest_numbers(loaded.container, map(item_links_write.owner_address, uris))
+            extraction.highest_numbers(
+                loaded.container, map(item_links_write.owner_address, checked)
+            )
             if extractors
             else {}
         )
         ext = item_links_write.Extracting(extractors, known, loaded.unloaded_ids, loaded.container)
-        async with contextlib.aclosing(_texts(src, namespace, uris)) as chunks:
+        async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
             async for rows in chunks:
                 p, keys = await item_links_write.preview_plan(
                     src.namespace,
@@ -884,7 +886,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
 
 async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     """The sampled stored items of the source the caller may read, in the sample's
-    order, each with the version of the head that was checked: those a read of the
+    order, each with the version of the row that was checked: those a read of the
     namespace serves (`copy_freshness.served`), by the one visibility check of a links
     read (`item_links_read.visible`) over the heads it selects
     (`item_links_read.head_rows`), an ordinary item by the caller's reach and labels, a
@@ -912,7 +914,14 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     readable = [u for u in uris if (namespace, u) in seen]
     admitted = tuple(a for u in readable if (a := seen[namespace, u]) is not None)
     source_publication.retain(Proofs(scope.plan, admitted))
-    return {u: int(heads[namespace, u]["version"]) for u in readable}
+    checked = {}
+    for u in readable:
+        admission = seen[namespace, u]
+        # A copy's list was checked on the row the plan read, an ordinary item's labels
+        # on its head row.
+        row = admission.document if admission is not None else heads[namespace, u]
+        checked[u] = int(row["version"])
+    return checked
 
 
 async def _texts(
@@ -920,7 +929,8 @@ async def _texts(
 ) -> AsyncGenerator[list[DocumentRow]]:
     """The first PREVIEW_ITEMS of `checked` still stored at the version its visibility
     check read, a chunk at a time, so a preview plans each chunk before it reads the next
-    text. An item written again since is left out: its new row was not checked."""
+    text. An item written again since is left out: its new row was not checked. A mirrored
+    copy written again also fails its proof, which refuses the whole answer."""
     kept = 0
     for chunk in batched(checked, _PREVIEW_CHUNK):
         wanted = list(chunk[: PREVIEW_ITEMS - kept])
