@@ -17215,8 +17215,9 @@ in ClickHouse as before.
      stored version of its documents names, but one that a document under an active hold
      names, one a held head not yet published names, one a version stored or not yet
      settled at such a head's address names, and one another document the user wrote
-     names; the bytes and the catalog row go where no other writer's document needs
-     them. A release runner of N, a user's or a namespace's, leaves a document with a
+     names; the bytes and the catalog row go where no live document, unexpired upload
+     or open job of another writer names them. A release runner of N, a user's or a
+     namespace's, leaves a document with a
      delivery not yet settled at its address that names an original or an artifact to
      the pass after the delivery lands. A parked delivery keeps the row `waiting` until
      it is retried and lands or is deleted: the entry shows under `waiting_on_holds`

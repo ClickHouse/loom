@@ -690,7 +690,8 @@ A record the release keeps, since a document that came under a hold after the er
 names its original or no stored version of the released documents names it (the version
 merged away while the hold was active, or the released document was removed before the
 leg ran), stays until the originals sweep deletes the original with its upload records
-or the user's erasure is requested again. The census counts a user's upload records in
+or the user's erasure is requested again, which waits at a document still held and
+deletes the record with none. The census counts a user's upload records in
 a held namespace but those of
 the kept originals, so a record the step left fails the erasure. Its counts of the
 document tables leave out the documents ClickHouse lists as held: while a document is

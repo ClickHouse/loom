@@ -791,7 +791,8 @@ flowchart TD
   them. A record the release keeps, since a document that came under a hold after the
   erasure names its original or no stored version of the released documents names it,
   stays until the originals sweep deletes the original with its upload records or the
-  user's erasure is requested again. Under the Postgres authority the upload records are
+  user's erasure is requested again, which waits at a document still held and deletes
+  the record with none. Under the Postgres authority the upload records are
   rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.

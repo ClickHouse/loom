@@ -1477,7 +1477,8 @@ def _records_taken(ch: Any, f: Any, user: str = "ana") -> list[str]:
 
 # In team, bo's documents under H-1: docs://theirs (t), docs://plain (p) and docs://old,
 # whose replaced version names o and whose head names n. ana's docs://free (f) is under
-# no hold. ana has an upload record of t, f and o, bo of t and p.
+# no hold, and neither is bo's docs://loose, which names t too. ana has an upload record
+# of t, f and o, bo of t and p.
 _RECORDED_DOCUMENTS = f"""
 INSERT INTO loom.documents
   (org, namespace, source_uri, title, version, superseded_at, ingested_at, user_id, blob_path)
@@ -1487,7 +1488,8 @@ SETTINGS optimize_on_insert = 0 VALUES
   ('acme', 'team', 'docs://old', 'Old', 1, '2026-12-02 10:00:00', '2026-12-01 10:00:00',
    'bo', '{_o("o")}'),
   ('acme', 'team', 'docs://old', 'New', 2, NULL, '2026-12-02 10:00:00', 'bo', '{_o("n")}'),
-  ('acme', 'team', 'docs://free', 'Free', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("f")}')
+  ('acme', 'team', 'docs://free', 'Free', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("f")}'),
+  ('acme', 'team', 'docs://loose', 'Loose', 1, NULL, '2026-12-01 10:00:00', 'bo', '{_o("t")}')
 """
 _RECORDED_HOLD = """
 INSERT INTO loom.legal_holds
