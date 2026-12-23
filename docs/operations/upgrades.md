@@ -1152,11 +1152,11 @@ Upgrading to the first release after 1.4 does not roll: it is
    the deploy (step 4) an incremental of what the migration rewrote. Until that backup
    completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
    for governance and memory once they pass an hour; a migration that rewrites content
-   tables makes that window as long as the content backup. A deployment of the Postgres authority moving to a build that keeps
-   knowledge document heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by
-   hand: the newer build refuses to boot with it set, and under that authority no
-   retention TTL reaches `loom.documents`, and a namespace's `retention_days` does not
-   reach `loom.chunks` either
+   tables makes that window as long as the content backup. A deployment of the Postgres
+   authority moving to a build that keeps knowledge document heads in Postgres unsets
+   `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build refuses to boot with it
+   set, and under that authority no retention TTL reaches `loom.documents`, and a
+   namespace's `retention_days` does not reach `loom.chunks` either
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
    [cell](../architecture/cells.md) moving to a build that marks its sessions and
    carries the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at
@@ -1234,10 +1234,11 @@ Upgrading to the first release after 1.4 does not roll: it is
 4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before routing
    traffic to it. A deployment that takes native backups then runs
    `loom backup run --group content` (on Kubernetes, starts its content CronJob once:
-   [schedules](./backup-and-recovery.md#schedules-on-kubernetes)). The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
-   to 4 for you except the by-hand actions in steps 2 and 3 that apply to your deployment,
-   which you do before `./redeploy.sh`. Its preflight runs only the strict dry run, and it
-   swaps only after the new colour is ready.
+   [schedules](./backup-and-recovery.md#schedules-on-kubernetes)). The
+   [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2 to 4 for you
+   except the by-hand actions in steps 2 and 3 that apply to your deployment, which you do
+   before `./redeploy.sh`. Its preflight runs only the strict dry run, and it swaps only
+   after the new colour is ready.
 
    Across a [memory writer fence cutover](#memory-writer-fence-cutover) the old colour may
    not serve while the new one starts, so nothing serves until the new colour is ready.

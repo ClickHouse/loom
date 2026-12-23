@@ -40,6 +40,7 @@ from server.core.ch_names import database
 from server.core.datetimes import iso_utc_ms
 from server.core.governance_journal_keys import retirable, retire_data_keys
 from server.core.governance_journal_store import DataKeyDestroyed, Pending
+from server.core.past_time import CLOCK_MARGIN_S
 from server.core.patch_parts import Mutation, Unfolded
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
@@ -48,6 +49,7 @@ from server.core.schema.journal import live_tables, migration_number, through_ta
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
 from server.settings import settings
+from server.storage import retention_state
 from tests.fixtures.governance import (
     Clock,
     MemoryJournalStore,
@@ -87,6 +89,7 @@ class _CH:
         self.views: list[str] = []
         self.codec: list[dict[str, Any]] = []  # the codec settings system.settings lists
         self.settings: dict[str, Any] = {}  # statement -> the settings it went with
+        self.params: dict[str, Any] = {}  # statement -> the parameters it went with
         self.replicated = False  # a Replicated database, whose cluster the reads ask
         self.destination = True  # the server defines backup_destination's disk
         self.replica_down = False  # a replica of the cluster does not answer
@@ -101,6 +104,7 @@ class _CH:
         self._in_session()
         self.sent.append(sql)
         self.settings[sql] = settings
+        self.params[sql] = params
         if sql.startswith("SYSTEM FLUSH LOGS ON CLUSTER") and self.replica_down:
             # As ClickHouse answers: a replica that is down is not waited for in an
             # `_only_active` mode, and fails the statement after the timeout in `throw`.
@@ -183,6 +187,7 @@ class _World:
         self.unlisted = 0  # reads of the finished folds that find none yet; then each sent one
         self.updating: list[list[str]] = []  # tables updating per read, then none
         self.written: list[list[tuple[str, str]]] = []  # patch parts per read, then none
+        self.part_log_reads: list[tuple[datetime, datetime]] = []  # (since, until) per read
         self.clusters: list[str] = []  # the cluster each replica read asked
         self.clock = NOW
         self.no_database = _NoDatabase(self.ch)
@@ -265,9 +270,10 @@ class _World:
         self.ch.sent.append("flush part_log")
 
     async def patches_written_since(
-        self, tables: Any, since: datetime, *, cluster: str, ch: Any = None
+        self, tables: Any, since: datetime, *, until: datetime, cluster: str, ch: Any = None
     ) -> list[tuple[str, str]]:
         self.clusters.append(cluster)
+        self.part_log_reads.append((since, until))
         return self.written.pop(0) if self.written else []
 
     def run(self, group: str = "memory", *, full: bool = False) -> backup.Outcome:
@@ -551,8 +557,32 @@ def test_a_server_that_takes_one_backup_at_a_time_waits_for_the_other(
     out = world.run()
     assert out.status == status
     if status == "failed":
-        assert _errors(world) == ["another backup or restore is running"]
+        assert _errors(world) == [
+            "another backup or restore is running, and this server takes one backup or "
+            "restore at a time (allow_concurrent_backups off)"
+        ]
         assert world.backups() == []
+
+
+@pytest.mark.parametrize(("concurrent", "warned"), [("0", True), ("1", False), (None, False)])
+def test_prepare_warns_where_the_server_takes_one_backup_at_a_time(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    concurrent: str | None,
+    warned: bool,
+) -> None:
+    async def present(ch: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(backup, "_destination_missing", present)
+    monkeypatch.setattr(backup, "run_connected", lambda go, **_: asyncio.run(go(world.ch)))
+    world.ch.concurrent = concurrent
+    assert backup._cmd_prepare(argparse.Namespace(groups=["memory"])) == 0
+    out, err = capsys.readouterr()
+    assert backup.SCHEDULE in out
+    assert (backup.SERIAL_SCHEDULE in err) is warned
+    assert ("governance and memory backups fail while a content backup runs" in err) is warned
 
 
 def test_a_patch_part_written_during_the_backup_takes_it_once_more(world: _World) -> None:
@@ -565,17 +595,32 @@ def test_a_patch_part_written_during_the_backup_takes_it_once_more(world: _World
     assert world.rows[0].point < world.rows[2].point == out.point
     reason = f"patch part {PATCH[1]} on loom.memory written during the backup"
     assert _errors(world) == [f"{reason}; taking it again"]
-    # The part log is read only after each backup ended.
+    # The part log is read only after each backup ended, from each attempt's point to the
+    # server time once its BACKUP ended.
     first, second = world.backups()
     sent = world.ch.sent
     assert sent.index(first) < sent.index("flush part_log") < sent.index(second)
+    assert [since for since, _ in world.part_log_reads] == [world.rows[0].point, out.point]
+    assert all(since < until for since, until in world.part_log_reads)
 
-    # A second one fails the run.
+    # Another part fails the run.
     world.rows.clear()
-    world.written = [[PATCH], [PATCH]]
+    other = ("loom.memory", "patch-1f2e-202606_2_2_0")
+    world.written = [[PATCH], [PATCH, other]]
     out = world.run()
     assert (out.status, out.code) == ("failed", 1)
-    assert _errors(world)[-1] == reason
+    assert _errors(world)[-1] == f"patch part {other[1]} on loom.memory written during the backup"
+
+
+def test_the_retake_leaves_out_the_part_that_sent_it_back(world: _World) -> None:
+    """The part was written just before the retake's point, inside the clock margin its
+    read of the part log starts at, so that read finds it again; the retake's fold took it
+    in."""
+    world.written = [[PATCH], [PATCH]]
+    out = world.run()
+    assert (out.status, out.code) == ("completed", 0)
+    assert parse_path(out.path).retake
+    assert [r.status for r in world.rows] == ["running", "failed", "running", "completed"]
 
 
 def test_a_run_resolves_the_replicas_once_and_every_read_asks_them(
@@ -866,6 +911,7 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "TRUNCATE TABLE loom.memory",
         "TRUNCATE TABLE loom.memory_versions",
         f"RESTORE TABLE loom.memory, TABLE loom.memory_versions FROM Disk('backups', '{memory}/')",
+        *(sql.split(" SETTINGS")[0] for sql in retention_state.RESTORE_RESETS),
         "SYSTEM START VIEW loom.usage_rollup",
         "migrate None",
     ]
@@ -888,6 +934,27 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "after 2026-06-01T11:40:00.000Z"
     ) in out
     assert "memory: mutations were in flight from 2026-06-01T11:40:00.000Z" in out
+
+
+def test_a_restore_resets_the_retention_ledger_entries_after_its_oldest_point(
+    offline: _World,
+) -> None:
+    """The ledgers come back with the content group. A content point newer than the memory
+    one brings back entries that record restamps the restored memory rows lack: each entry
+    written after the memory point, less the clock margin, is reset before a worker runs."""
+    paths = [
+        ("governance", _path("governance", 10)),
+        ("memory", _path("memory", 35)),
+        ("content", _path("content", 5)),
+    ]
+    assert backup.restore_groups(paths, apply=True) == 0
+    sent = offline.ch.sent
+    resets = [sql for sql in sent if sql in retention_state.RESTORE_RESETS]
+    assert resets == list(retention_state.RESTORE_RESETS)
+    cut = NOW - timedelta(minutes=35, seconds=CLOCK_MARGIN_S)
+    assert [offline.ch.params[sql] for sql in resets] == [{"since": cut}] * 3
+    last_restore = max(i for i, sql in enumerate(sent) if sql.startswith("RESTORE"))
+    assert last_restore < sent.index(resets[0]) < sent.index("migrate None")
 
 
 @pytest.mark.parametrize(
@@ -1078,6 +1145,8 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "would record each restored running row of loom.backup_points as failed",
         *(f"would send: TRUNCATE TABLE {t}" for t in memory_tables),
         restores[1],
+        "would reset each retention ledger entry written after 2026-06-01T11:54:00.000Z, so "
+        "the workers apply it again",
         "would send, for each refreshable view: SYSTEM START VIEW loom.<view> (SYSTEM START "
         "REPLICATED VIEW on a Replicated or Shared database)",
         "next: loom reconcile --restored clickhouse --point 2026-06-01T11:50:00.000Z",

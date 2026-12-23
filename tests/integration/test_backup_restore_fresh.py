@@ -148,7 +148,7 @@ async def test_every_group_restores_from_an_incremental_chain_into_a_fresh_datab
     assert await _memory_keys(ch) == ["k1", "k2"]
     # The governance backup brought back its own `running` row, which the restore ended.
     assert await backup_points.open_running() == []
-    assert not await backup_points.backup_running()
+    assert [g for g in GROUPS if await backup_points.backup_running(g)] == []
     rows = await ch.query_all(
         "SELECT view, status FROM system.view_refreshes WHERE database = {db:String}",
         params={"db": database()},

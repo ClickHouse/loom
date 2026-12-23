@@ -15,6 +15,7 @@ import pytest
 
 from server.core import backup_points
 from server.core import governance_journal_store as journal_store
+from server.core.backup_groups import GROUPS
 from server.core.backup_points import PointRow, PointStatus
 from server.core.datetimes import iso_utc_ms, naive_utc_now_seconds
 from server.core.governance_journal_keys import retire_data_keys
@@ -115,8 +116,6 @@ async def test_a_backup_runs_while_its_newest_row_is_a_recent_running_one(
     await _attempt(ch, "drill", now - timedelta(minutes=5), "running")
     await _attempt(ch, "memory", now - timedelta(minutes=20), "running", "failed")
     await _attempt(ch, "content", now - timedelta(hours=13), "running")
-    assert not await backup_points.backup_running(ch)
+    assert [g for g in GROUPS if await backup_points.backup_running(g, ch=ch)] == []
     await _attempt(ch, "content", now - timedelta(hours=2), "running")
-    assert await backup_points.backup_running(ch)
-    assert await backup_points.backup_running(ch, group="content")
-    assert not await backup_points.backup_running(ch, group="memory")
+    assert [g for g in GROUPS if await backup_points.backup_running(g, ch=ch)] == ["content"]

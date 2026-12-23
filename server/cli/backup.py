@@ -55,6 +55,7 @@ from server.core.backup_points import Attempt, PointRow, PointStatus
 from server.core.ch import query_tag, set_query_tag
 from server.core.ch_names import database
 from server.core.datetimes import iso_utc_ms
+from server.core.past_time import CLOCK_MARGIN_S
 from server.core.patch_parts import Mutation
 from server.core.replicas import FIRST_SEEN_S, REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, read_time
@@ -77,6 +78,14 @@ SCHEDULE: Final = (
     "schedule: governance and memory every 30 minutes "
     "(loom backup run --group governance --group memory); content daily "
     "(loom backup run --group content); a full every 7 days or with --full"
+)
+ONE_AT_A_TIME: Final = (
+    "this server takes one backup or restore at a time (allow_concurrent_backups off)"
+)
+# On such a server each 30-minute run fails once a content backup has held it WAIT_S.
+SERIAL_SCHEDULE: Final = (
+    f"{ONE_AT_A_TIME}: governance and memory backups fail while a content backup runs, and a "
+    "long one puts them past their 1-hour recovery point. Turn allow_concurrent_backups on"
 )
 _NOT_IN_BACKUP = re.compile(r"Table (\S+) not found in backup")
 
@@ -324,6 +333,8 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
             names = ", ".join(f"{t} {p}" for t, p in folded) or "none"
             print(f"  folded partitions: {names}; parts that differ: 0")
         print(SCHEDULE)
+        if await _one_at_a_time(ch):
+            print(f"loom backup: {SERIAL_SCHEDULE}", file=sys.stderr)
         return 0
 
     return run_connected(_go, org_free=writes("folds the patch parts of the deployment's tables"))
@@ -362,6 +373,10 @@ class _Run:
     engines: dict[str, str]
     cluster: str  # the replicas the run's reads ask (`replicas.cluster`)
     retake: bool
+    # The patch parts the attempt before found in the part log: written before this one's
+    # point, so its fold took them in and its own read leaves them out.
+    covered: frozenset[tuple[str, str]] = frozenset()
+    found: frozenset[tuple[str, str]] = frozenset()  # the other parts its own read found
     point: datetime = EPOCH
     started: float = 0.0  # time.monotonic() at the point
     detail: dict[str, Any] = field(default_factory=dict)
@@ -424,12 +439,14 @@ async def run_group(group: Group, *, full: bool, quiet: bool, ch: Any) -> Outcom
     engines = await _existing_tables(ch)
     tables = tables_of(group, engines)
     cluster = await replicas.cluster(ch)
+    covered: frozenset[tuple[str, str]] = frozenset()
     for retake in (False, True):
-        run = _Run(group, tables, engines, cluster, retake)
+        run = _Run(group, tables, engines, cluster, retake, covered)
         outcome = await _attempt(run, full=full, quiet=quiet, ch=ch)
         if outcome is not None:
             outcome.seconds = round(time.monotonic() - started, 3)
             return outcome
+        covered = run.found
     raise AssertionError("the retake ends with an outcome")  # pragma: no cover
 
 
@@ -503,7 +520,7 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
     ]
     run.detail["in_flight_since"] = iso_utc_ms(since) if since else None
     if await _wait(lambda: _other_backups(cluster, ch)):
-        raise _Failed("another backup or restore is running")
+        raise _Failed(f"another backup or restore is running, and {ONE_AT_A_TIME}")
     # The sync waits only for the parts this replica has still to fetch, so a replica down
     # holds it back only when it alone has a part, which the backup would then lack: the
     # sync fails after `receive_timeout`, and the run with it.
@@ -524,12 +541,17 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
     status, error, size = await _poll(backup_id, BACKUP_ENDS, cluster, ch, limit_s=limit)
     if status != "BACKUP_CREATED":
         raise _Failed(error or status)
+    # A patch part written once the backup ended is no part of it.
+    ended = await _server_now(ch)
     log.info("backup %s: BACKUP took %.1f s", group, time.monotonic() - step)
     run.detail["bytes"] = size
     await patch_parts.flush_part_log(cluster=cluster, ch=ch)
-    written = await patch_parts.patches_written_since(tables, run.point, cluster=cluster, ch=ch)
-    if written:
-        table, part = written[0]
+    found = await patch_parts.patches_written_since(
+        tables, run.point, until=ended, cluster=cluster, ch=ch
+    )
+    run.found = frozenset(found) - run.covered
+    if run.found:
+        table, part = min(run.found)
         reason = f"patch part {part} on {table} written during the backup"
         if run.retake:
             raise _Failed(reason)
@@ -564,14 +586,20 @@ async def _wait[T](busy: Callable[[], Awaitable[T]]) -> T:
         await asyncio.sleep(POLL_S)
 
 
-async def _other_backups(cluster: str, ch: Any) -> bool:
-    """Whether a backup or restore runs on any replica of `cluster`, on a server that takes
-    one at a time: each lists only its own, and the statement may reach any of them."""
+async def _one_at_a_time(ch: Any) -> bool:
+    """Whether the server takes one backup or restore at a time (`allow_concurrent_backups`
+    off; ClickHouse's default is on)."""
     row = await ch.query_one(
         "SELECT count() AS n, any(value) AS v FROM system.server_settings"
         " WHERE name = 'allow_concurrent_backups'"
     )
-    if not int((row or {}).get("n") or 0) or str(row["v"]).lower() not in ("0", "false"):
+    return bool(int((row or {}).get("n") or 0)) and str(row["v"]).lower() in ("0", "false")
+
+
+async def _other_backups(cluster: str, ch: Any) -> bool:
+    """Whether a backup or restore runs on any replica of `cluster`, on a server that takes
+    one at a time: each lists only its own, and the statement may reach any of them."""
+    if not await _one_at_a_time(ch):
         return False
     row = await ch.query_one(
         *replicas.read(
@@ -749,6 +777,13 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     return lines
 
 
+def _ledger_cut(parsed: dict[Group, BackupPath]) -> datetime:
+    """The time after which an entry of the retention ledgers, backed up with the content
+    group, may record a write that the restored rows of a group lack: the oldest point of
+    the paths, less the margin between a Loom process's clock and the server's."""
+    return min(p.point for p in parsed.values()) - timedelta(seconds=CLOCK_MARGIN_S)
+
+
 def restore_groups(
     pairs: Sequence[tuple[str, str]], *, apply: bool, timings: list[StepTime] | None = None
 ) -> int:
@@ -836,6 +871,10 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
         if group == "governance":
             print("would record each restored running row of loom.backup_points as failed")
     print(
+        "would reset each retention ledger entry written after "
+        f"{iso_utc_ms(_ledger_cut(parsed))}, so the workers apply it again"
+    )
+    print(
         f"would send, for each refreshable view: {start} loom.<view> ({coordinated_start} "
         f"{on_shared})"
     )
@@ -921,6 +960,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
         CodecSettings,
     )
     from server.knowledge.app.connected_restore import offline_refusal
+    from server.storage import retention_state
 
     if refused := await offline_refusal(ch):
         print(f"loom backup restore: {refused}", file=sys.stderr)
@@ -987,6 +1027,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
                 now = await _server_now(ch)
                 for running in await backup_points.open_running(ch=ch):
                     await _record_end(running, "restored copy", now, ch)
+        await retention_state.reset_after_restore(ch, _ledger_cut(parsed))
     for view in views:
         await ch.execute(f"{start} loom.{view}")
     return 0

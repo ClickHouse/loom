@@ -1767,6 +1767,9 @@ each group's age and any group whose backup at a newer head is missing.
   `SELECT point, detail FROM loom.backup_points WHERE table_group = '<group>' ORDER BY point DESC LIMIT 5`,
   fix it (the destination, a grant, a probe that kept differing), then run
   `loom backup run --group <group>`.
+- Governance and memory runs that fail while the content backup runs, with the error
+  `another backup or restore is running, and this server takes one backup or restore at a time (allow_concurrent_backups off)`:
+  turn `allow_concurrent_backups` on in the server configuration.
 - No run at all since a restore: run a backup of every group.
 - Every run of a group refuses with `a backup of <group> started at <t> is running` while
   none runs: a run killed mid-backup, such as an evicted CronJob pod, left its `running`

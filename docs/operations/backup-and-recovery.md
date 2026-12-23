@@ -109,8 +109,11 @@ the order given. For each group it:
    tables. Any other mutation in flight does not hold the backup back: the run records
    it, the path names the creation of the oldest one, and the reconcile after a restore
    starts its replay there;
-5. on a server that runs one backup at a time, waits up to 10 minutes for another backup or
-   restore;
+5. on a server that runs one backup at a time (`allow_concurrent_backups` off), waits up to
+   10 minutes for another backup or restore. Such a server fails every governance and
+   memory run while a content backup runs, and a long content backup puts both groups
+   past their 1-hour recovery point (`LoomBackupOld`). Keep `allow_concurrent_backups` on,
+   ClickHouse's default; `loom backup prepare` warns when it is off;
 6. syncs each replicated table from its replicas (`SYSTEM SYNC REPLICA … LIGHTWEIGHT`) and
    backs up from the connected replica, so a backup runs with one replica down. The sync
    waits only for the parts the connected replica has still to fetch: when a replica that
@@ -120,8 +123,9 @@ the order given. For each group it:
    12 hours after the point fails the run, so no later run reads its `running` row as
    stale while it goes on; the server goes on with the backup;
 8. flushes the part log on every replica that answers within 30 seconds, skipping one
-   that is down, and looks for a patch part written since the point. One found records
-   the backup as failed and takes it once more with `-r1`; a second fails the run;
+   that is down, and looks for a patch part written from the point until the backup
+   ended. One found records the backup as failed and takes it once more with `-r1`, whose
+   fold takes that part in; another part fails the run;
 9. records the `completed` row and prints the path and the `loom backup restore` command.
 
 It exits 0 only when every named group completed; `--json` prints one object per group
@@ -241,7 +245,11 @@ With `--apply` it:
 5. empties each group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under), then records every `running` backup row the governance group brought
-   back as failed;
+   back as failed. The retention ledgers (`loom.retention_restamps`,
+   `loom.retention_backfills`, `loom.retention_tables`) come back with the content group
+   but describe the rows of every group, whose points may be older: each ledger entry
+   written after the oldest point of the paths is reset, so the restamp, backfill and
+   recalculation workers apply it again over the restored rows;
 6. starts the views again and prints the next step from the earliest replay start of the
    paths: the `loom reconcile` command under the Postgres authority, else the time after
    which removals are issued again;

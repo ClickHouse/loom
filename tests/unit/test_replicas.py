@@ -117,7 +117,11 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
             ["loom.memory"], datetime(2026, 6, 1, 12, 0, 0, 500_000), cluster=on, ch=ch
         )
         await patch_parts.patches_written_since(
-            ["loom.memory"], datetime(2026, 6, 1), cluster=on, ch=ch
+            ["loom.memory"],
+            datetime(2026, 6, 1),
+            until=datetime(2026, 6, 1, 0, 30, 0, 500_000),
+            cluster=on,
+            ch=ch,
         )
         await patch_parts.updates_running(["loom.memory"], cluster=on, ch=ch)
         await patch_parts.flush_part_log(cluster=on, ch=ch)
@@ -134,6 +138,11 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
     unfolded, _, done, written, _ = (params for _, params in statements)
     assert unfolded["margin"] == written["margin"] == replicas.REPLICA_SKEW_S
     assert done["since"] == datetime(2026, 6, 1, 12, 0, 0)
+    assert (written["since"], written["until"]) == (
+        datetime(2026, 6, 1),
+        datetime(2026, 6, 1, 0, 30, 0),
+    )
+    assert "event_time <= {until:DateTime} + toIntervalSecond({margin:UInt32})" in statements[3][0]
     assert "GROUP BY table, mutation_id HAVING min(is_done) = 1" in statements[2][0]
     assert ch.executed == [
         (

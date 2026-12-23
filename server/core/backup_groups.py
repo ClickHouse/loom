@@ -8,6 +8,12 @@ so a new one is backed up the day it lands) once a day. A restore takes one path
 all of one migration head (`restorable_set`). KeeperMap tables and the migration runner's
 `_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`).
 
+The retention ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
+`loom.retention_tables`) are content tables that record writes to the tables of every
+group, each backed up at its own point. A restore therefore resets each ledger entry
+written after the oldest point it took, so none records a write the restored rows lack,
+and the workers apply it again (`retention_state.reset_after_restore`).
+
 A table joins a group in the change that creates it and never leaves it, even once a
 migration drops it. A restore takes each group's tables from the lists of the build that
 runs it, so a table that moved would be named in the `RESTORE` of a group whose older

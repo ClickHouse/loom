@@ -14,7 +14,6 @@ Skips without LOOM_CH_HOST, without the `backups` disk, and where the restamp of
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -135,7 +134,7 @@ async def test_a_restamp_while_a_run_is_open_writes_no_patch_part(
     assert (out.status, parse_path(out.path).retake) == ("completed", False)
     assert await _stamps(ch) == [("doc://0", 30), ("doc://1", 30)]
     # The run recorded its end, so the next pass restamps.
-    assert not await backup_points.backup_running(ch)
+    assert not await backup_points.backup_running("content", ch=ch)
     outcome = await retention_restamp._run_lightweight(
         ch, TABLE, [_statement(120)], frozenset({retention_state.RETENTION}), naive_utc_now()
     )
@@ -151,15 +150,14 @@ async def test_a_patch_part_written_during_the_backup_takes_it_once_more(
     await _lightweight(ch)
     await _write(ch, ["doc://0", "doc://1"])
     poll = backup._poll
-    forced: list[datetime] = []
+    patched: list[bool] = []
 
     async def a_patch_part_during_the_first(*args: Any, **kwargs: Any) -> tuple[str, str, int]:
-        if not forced:
-            forced.append(naive_utc_now())
+        # Once, while the first BACKUP runs. The retake's read of the part log, from 5 s
+        # before its point, finds the part again and leaves it out: its fold took it in.
+        if not patched:
+            patched.append(True)
             await _restamp(ch, 60)
-            # The part log counts whole seconds and reads 5 s before a point: the retake's
-            # point comes after that, so only the first attempt sees the part.
-            await asyncio.sleep(6)
         return await poll(*args, **kwargs)
 
     monkeypatch.setattr(backup, "_poll", a_patch_part_during_the_first)

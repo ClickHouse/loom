@@ -346,7 +346,7 @@ async def _run_lightweight(
         if time.monotonic() - started > _SEND_BUDGET_S:
             stopped = {"left_for_next_pass": len(statements) - sent}
             break
-        if await backup_points.backup_running(ch, group=group):
+        if await backup_points.backup_running(group, ch=ch):
             stopped = {"paused_for_backup": 1}
             break
         if time.monotonic() - held_read >= _HELD_READ_S:

@@ -53,13 +53,13 @@ FROM (
 GROUP BY table_group, head
 """
 
-# A backup still running: the restamp pauses on one of its table's group. A row older than
-# RUNNING_STALE is a run that ended without recording its end.
+# A backup still running: a table's restamp pauses while one of its group runs. A row
+# older than RUNNING_STALE is a run that ended without recording its end.
 RUNNING_SQL: Final = f"""
 SELECT count() AS n FROM ({_LAST})
 WHERE s = 'running' AND point >= now64(3) - INTERVAL {int(RUNNING_STALE.total_seconds())} SECOND
+  AND table_group = {{g:String}}
 """
-_OF_GROUP: Final = " AND table_group = {g:String}"
 
 # The oldest replay start of a completed backup a restore could still take: the point, or
 # the creation of the oldest mutation in flight while it was taken.
@@ -147,14 +147,10 @@ async def restorable(ch: _CHClient | None = None) -> RestorableSet:
     return restorable_set(head_rows(await ch.query_all(RESTORABLE_SQL)))
 
 
-async def backup_running(ch: _CHClient | None = None, *, group: Group | None = None) -> bool:
-    """Whether a backup of `group`, or of any group, started within RUNNING_STALE and
-    recorded no end."""
+async def backup_running(group: Group, *, ch: _CHClient | None = None) -> bool:
+    """Whether a backup of `group` started within RUNNING_STALE and recorded no end."""
     ch = ch or _default_client()
-    if group is None:
-        row = await ch.query_one(RUNNING_SQL)
-    else:
-        row = await ch.query_one(RUNNING_SQL + _OF_GROUP, params={"g": group})
+    row = await ch.query_one(RUNNING_SQL, params={"g": group})
     return bool(int((row or {}).get("n") or 0))
 
 

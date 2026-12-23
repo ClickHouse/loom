@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core import backup_points, patch_parts, replicas
+from server.core import backup_points, datetimes, patch_parts, replicas
 from server.core.errors import BackendTimeoutError
 from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, STATEMENT_BYTES
@@ -261,6 +261,56 @@ async def test_a_backfill_range_sets_every_rows_stamps_to_the_directorys(tmp_pat
     ]
 
 
+def _written_at(monkeypatch: pytest.MonkeyPatch, when: datetime) -> None:
+    """The time each ledger writer stamps as the row's version."""
+    for module in (ledger, backfill_store, datetimes):
+        monkeypatch.setattr(module, "naive_utc_now", lambda: when)
+
+
+def _ledger_state(table: str, done: datetime) -> TableState:
+    """A table whose default was lowered and recalculated, and whose runs started."""
+    return TableState(
+        table, 30, default_lowered_at=done, recalc_lowered_at=done, daily_at=done, hold_at=done
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_restore_resets_each_ledger_entry_written_after_its_oldest_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry written after the oldest point a restore took may record a write that the
+    restored rows lack: it reads as never run, and its table keeps the default its TTL
+    carries, so a lowered one is due again. An entry written before stays."""
+    ledgers = ("retention_restamps", "retention_backfills", "retention_tables")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in ledgers))
+    done = NOW - timedelta(days=1)
+    for table, minutes in (("loom.kept", -1), ("loom.reset", 1)):
+        _written_at(monkeypatch, NOW + timedelta(minutes=minutes))
+        entry = _entry("o", "a", 1_440, done_changed_at=done, recalc_lowered_at=done)
+        await ledger.record(table, [entry], ch=ch)
+        marker = backfill_store.Marker(table, RETENTION, done, done, next_org="o")
+        await backfill_store.write_marker(marker, ch=ch)
+        await retention_state.write_table_state(ch, _ledger_state(table, done))
+    await retention_state.reset_after_restore(ch, NOW)
+
+    rows = await ch.query_all(
+        "SELECT table_name, done_changed_at, recalc_lowered_at"
+        " FROM loom.retention_restamps FINAL ORDER BY table_name"
+    )
+    assert [tuple(r.values()) for r in rows] == [
+        ("loom.kept", done, done),
+        ("loom.reset", EPOCH, EPOCH),
+    ]
+    markers = await backfill_store.markers(ch=ch)
+    assert markers[("loom.kept", RETENTION)].finished
+    assert markers[("loom.reset", RETENTION)] == backfill_store.Marker("loom.reset", RETENTION)
+    states = await retention_state.table_states(ch)
+    assert states["loom.kept"] == _ledger_state("loom.kept", done)
+    assert states["loom.reset"] == TableState("loom.reset", 30, default_lowered_at=done)
+    assert states["loom.reset"].default_due
+
+
 class _Inserts:
     def __init__(self) -> None:
         self.rows: dict[str, list[dict[str, Any]]] = {}
@@ -379,7 +429,8 @@ class _World:
             monkeypatch.setattr(worker, name, getattr(self, name))
 
     async def matched_rows(self, table: str, where: str, params: Any, **_: Any) -> dict[str, int]:
-        ((_, namespace), *_) = params.get("pairs") or [("", "")]
+        # The namespace of the statement's first (org, namespace) pair; '' for an org default.
+        namespace = params["pairs"][0][1] if params.get("pairs") else ""
         return dict(self.counts_of.get(namespace, self.counts))
 
     async def lightweight_update(
@@ -401,7 +452,7 @@ class _World:
     async def patch_limit(self, table: str, **_: Any) -> int:
         return self.limit
 
-    async def backup_running(self, ch: Any = None, *, group: str | None = None) -> bool:
+    async def backup_running(self, group: str, *, ch: Any = None) -> bool:
         assert group == "content"  # the group of TABLE
         return group in self.backups
 

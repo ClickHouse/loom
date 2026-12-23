@@ -6,7 +6,8 @@ holds a finished row per (table, stamp). A namespace or org whose retention was
 lengthened is held in that clause at its new value until the restamp of its rows on the
 table has finished (`loom.retention_restamps.done_changed_at`). `loom.retention_tables`
 holds, per table, the default its installed TTL carries and when its restamp runs started.
-Only the supervisor-lease holder writes the run times.
+Only the supervisor-lease holder writes the run times. A restore of the native backups
+resets each entry written after the oldest point it took (`reset_after_restore`).
 """
 
 from __future__ import annotations
@@ -328,6 +329,38 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
         )
 
 
+def _reset_sql(table: str, kept: str) -> str:
+    """The statement that writes each entry of `table` written after `since` again with
+    only the `kept` columns: every other one reads its default, as in an entry never run.
+    Its version is later than the one it replaces whatever clock stamped that one."""
+    return (
+        f"INSERT INTO {table} ({kept}, updated_at)"
+        f" SELECT {kept}, greatest(now64(3), updated_at + toIntervalMillisecond(1))"
+        f" FROM {table} FINAL WHERE updated_at > {{since:DateTime64(3)}}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+
+
+# A native backup takes these ledgers with the content group and the rows they describe
+# with every group, each at its own point (`server/core/backup_groups.py`), so an entry
+# written after the oldest point a restore took may record a restamp, a backfill walk or a
+# TTL recalculation that the restored rows lack. A table keeps the default its TTL carries,
+# so a lowered one is recalculated again.
+RESTORE_RESETS = (
+    _reset_sql("loom.retention_restamps", "org, namespace, table_name"),
+    _reset_sql("loom.retention_backfills", "table_name, stamp"),
+    _reset_sql("loom.retention_tables", "table_name, default_days, default_lowered_at"),
+)
+
+
+async def reset_after_restore(ch: Any, since: datetime) -> None:
+    """After `loom backup restore`, before any worker runs: every ledger entry written
+    after `since` reads as never run, so the workers write its stamps, markers and TTL
+    recalculations again over the restored rows. Each of those writes is idempotent."""
+    for sql in RESTORE_RESETS:
+        await ch.execute(sql, params={"since": since})
+
+
 async def lightweight_tables(ch: Any) -> frozenset[str]:
     """The tables a lightweight UPDATE can patch: none where the server runs none
     (`enable_lightweight_update`), else those that carry the block-number columns a
@@ -390,6 +423,7 @@ __all__ = [
     "HOLD_ORGS_CAP",
     "HOLD_PAIRS_CAP",
     "RESTAMP_MIGRATION",
+    "RESTORE_RESETS",
     "RETENTION",
     "WARM",
     "Hold",
@@ -405,6 +439,7 @@ __all__ = [
     "publish",
     "readings",
     "reads_stamps",
+    "reset_after_restore",
     "rewrite_path",
     "stamped_clauses",
     "table_states",

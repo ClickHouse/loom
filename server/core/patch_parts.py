@@ -251,20 +251,27 @@ SELECT table, part_name FROM {part_log}
 WHERE database = {{db:String}} AND table IN {{tables:Array(String)}}
   AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
   AND event_time >= {{since:DateTime}} - toIntervalSecond({{margin:UInt32}})
+  AND event_time <= {{until:DateTime}} + toIntervalSecond({{margin:UInt32}})
 """
 
 
 async def patches_written_since(
-    tables: Iterable[str], since: datetime, *, cluster: str, ch: _CHClient | None = None
+    tables: Iterable[str],
+    since: datetime,
+    *,
+    until: datetime,
+    cluster: str,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
-    """(table, part) of each patch part of `tables` created at or after `since` less the
-    clock margin between replicas, on any replica of `cluster` that answers: each replica
-    logs only the parts it wrote, by its own clock."""
+    """(table, part) of each patch part of `tables` created from `since` to `until`, each
+    widened by the clock margin between replicas, on any replica of `cluster` that answers:
+    each replica logs only the parts it wrote, by its own clock."""
     ch = ch or _default_client()
     params = {
         "db": database(),
         "tables": _names(tables),
         "since": since.replace(microsecond=0),
+        "until": until.replace(microsecond=0),
         "margin": REPLICA_SKEW_S,
     }
     sql, params = read(cluster, PATCHES_WRITTEN_SQL, params, skip_unavailable=True)
