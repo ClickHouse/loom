@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.knowledge.app import live_search
 from server.live.app import broker, registrations, search_ops
 from server.live.domain import cards, jsonrows
@@ -345,7 +346,9 @@ async def test_an_error_the_words_cause_never_opens_the_breaker(
 
     def failure(code: int | None) -> Callable[[], LegFailure]:
         detail = {"class": "other", "identifier": ""}
-        return lambda: LegFailure("unavailable", "upstream_error", detail=detail, code=code)
+        return lambda: LegFailure(
+            "unavailable", "upstream_error", detail=detail, code=code, answered=code is not None
+        )
 
     async def outcome() -> tuple[str, str | None]:
         _, [leg] = await search_ops.search("acme", ["team"], "disk full", top_k=5)
@@ -475,11 +478,34 @@ async def test_the_section_serves_search_rows_beside_connected_sources(
     upstream.rows = {"logs": [_row(0), _row(1, "file:///etc/passwd")]}
     result = await _LiveSection().run(_plan())
     assert isinstance(result.value, LiveSearchResults)
-    assert result.value.results == [] and [r.id for r in result.value.rows] == ["e0"]
+    assert result.value.results == [] and [r.id for r in result.value.op_results] == ["e0"]
     assert (result.leg.state, result.leg.reason) == ("searched", None)
     assert [(c.leg, c.state, c.hits) for c in result.legs] == [("live:logs", "searched", 1)]
     assert result.withheld == {"unplaceable": 1}
     assert [r.source_name for r in result.live_legs] == ["logs"]
+
+
+async def test_under_an_audience_the_section_searches_no_connected_source(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connected sources read as one person, so an audience that narrows the request
+    leaves them out whether or not the caller has one: the section is skipped for the
+    audience, and once a search operation searched it is partly searched for it."""
+    _connected(live_search.LiveResult((), 0.0, reason="not_served"), monkeypatch)
+    group = auth_reach.Reach(
+        org="acme", audience=auth_reach.Audience("group", name="g", sent="group:g")
+    )
+    with auth_reach.bound(group):
+        empty = await _LiveSection().run(_plan())
+        assert empty.value is None
+        assert (empty.leg.state, empty.leg.reason) == ("skipped", "audience")
+
+        sources.add("logs", _op())
+        upstream.rows = {"logs": [_row(0)]}
+        result = await _LiveSection().run(_plan())
+    assert result.value is not None and [r.id for r in result.value.op_results] == ["e0"]
+    assert (result.leg.state, result.leg.reason) == ("partial", "audience")
+    assert [(c.leg, c.state, c.hits) for c in result.legs] == [("live:logs", "searched", 1)]
 
 
 async def test_the_section_lists_connected_legs_before_search_legs(
@@ -508,7 +534,7 @@ async def test_the_section_lists_connected_legs_before_search_legs(
         ("live:logs", "searched"),
     ]
     assert result.leg.state == "partial"
-    assert result.value is not None and result.value.rows[0].content == ""
+    assert result.value is not None and result.value.op_results[0].content == ""
 
 
 async def test_a_source_filter_runs_no_search_operation(
@@ -537,7 +563,7 @@ async def test_a_source_filter_runs_no_search_operation(
 
 def _payload(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return SearchOutput.model_validate(
-        {"live": {"rows": list(rows)}, "coverage": SEARCHED}
+        {"live": {"op_results": list(rows)}, "coverage": SEARCHED}
     ).model_dump(mode="json")
 
 
@@ -595,10 +621,10 @@ def test_mcp_renders_rows_under_the_live_hits_fenced() -> None:
     assert fenced is not None, line
     assert fenced[2] == "Gateway timeout https://events.example.com/0 upstream timed out"
     resp = lean_results.fence_structured({"jsonrpc": "2.0", "id": 1, "result": answer}, "codex")
-    (hit,) = resp["result"]["structuredContent"]["live"]["rows"]
+    (hit,) = resp["result"]["structuredContent"]["live"]["op_results"]
     assert hit["source_class"] == "external" and hit["url"] == row["url"]
     assert hit["title"].startswith("<<data title ") and hit["content"].startswith("<<data content ")
     lean = search_answer(payload, {"query": "timeout", "bodies": "none"}, "team")
     assert "timed out" not in lean["content"][0]["text"]
-    assert "content" not in lean["structuredContent"]["live"]["rows"][0]
-    assert payload["live"]["rows"][0]["content"] == "upstream  timed out"
+    assert "content" not in lean["structuredContent"]["live"]["op_results"][0]
+    assert payload["live"]["op_results"][0]["content"] == "upstream  timed out"

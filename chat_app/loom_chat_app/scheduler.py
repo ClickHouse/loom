@@ -1,10 +1,14 @@
-"""The replica's loops: two pickers, lease renewal, the reaper, the retention sweep and
-the store gauges, until a drain.
+"""The replica's loops: two pickers, lease renewal, the reaper, the expiry of turns that
+waited too long for a slot, the retention sweep and the gauges, until a drain.
 
-The admission picker leases stored turns and the answer picker admitted ones, each up to
-`inflight_per_replica` at once. A drain stops both pickers, waits up to
-`shutdown_grace_s` for the turns in flight, then cancels the rest, each of which goes
-back to the pass it was picked for without counting the attempt.
+The admission picker leases stored turns, up to `inflight_per_replica` at once, and
+takes no slot: a turn's checks and first signals reach the asker while every slot is
+held. The answer picker takes one of the runner's `Slots` before it leases an admitted
+turn and holds it until the turn's pass ends, so a replica whose slots are all held
+leases nothing and the turn waits in the store for any replica with a free one. A drain
+stops both pickers, waits up to `shutdown_grace_s` for the turns in flight, then cancels
+the rest, each of which goes back to the pass it was picked for without counting the
+attempt.
 """
 
 from __future__ import annotations
@@ -27,7 +31,11 @@ _IDLE_S = 0.5
 # How long a failed pick waits before the next.
 _PICK_RETRY_S = 1.0
 _SWEEP_EVERY_S = 3600.0
+# The turns by state need a count of the whole table; the due turns, read over the open
+# turns only, follow the queue closely.
 _GAUGES_EVERY_S = 15.0
+_QUEUE_GAUGES_EVERY_S = 5.0
+_EXPIRE_EVERY_S = 5.0
 _OPEN_STATES: tuple[State, ...] = ("stored", "admitted", "running")
 
 
@@ -38,6 +46,7 @@ class Scheduler:
         self._cfg = cfg
         self._holder = holder
         self._ttl = cfg.store.lease_ttl_s
+        self._slots = runner.slots
         self._admitting: dict[asyncio.Task[None], str] = {}  # task -> turn id
         self._running: dict[asyncio.Task[None], str] = {}
         self._wakes = (asyncio.Event(), asyncio.Event())
@@ -54,13 +63,15 @@ class Scheduler:
     async def run(self) -> None:
         """Run the loops until `drain()` completes."""
         admit = self._picker(self._admitting, self._store.pick_stored, self._wakes[0])
-        answer = self._picker(self._running, self._store.pick, self._wakes[1])
+        answer = self._picker(self._running, self._store.pick, self._wakes[1], slotted=True)
         self._pickers = [asyncio.create_task(admit), asyncio.create_task(answer)]
         loops: list[Coroutine[Any, Any, None]] = [
             self._every(lambda: self._ttl / 3, self._renew),
             self._every(lambda: self._ttl / 3 * random.uniform(1.0, 1.2), self._runner.maintain),
+            self._every(lambda: _EXPIRE_EVERY_S, self._expire),
             self._every(lambda: _SWEEP_EVERY_S, self._sweep, first=True),
             self._every(lambda: _GAUGES_EVERY_S, self._gauges, first=True),
+            self._every(lambda: _QUEUE_GAUGES_EVERY_S, self._queue_gauges, first=True),
         ]
         self._background = [asyncio.create_task(loop) for loop in loops]
         await asyncio.gather(*self._pickers, *self._background, return_exceptions=True)
@@ -80,24 +91,37 @@ class Scheduler:
         await asyncio.gather(*self._background, return_exceptions=True)
 
     async def _picker(
-        self, tasks: dict[asyncio.Task[None], str], pick: Pick, woken: asyncio.Event
+        self,
+        tasks: dict[asyncio.Task[None], str],
+        pick: Pick,
+        woken: asyncio.Event,
+        *,
+        slotted: bool = False,
     ) -> None:
+        """Lease turns with `pick` and run each in a task. With `slotted`, a slot is taken
+        before the pick and released when the turn's task ends, or at once when nothing
+        was due."""
         limit = self._cfg.limits.inflight_per_replica
         drained = asyncio.ensure_future(self._draining.wait())
         try:
             while not self._draining.is_set():
-                if len(tasks) >= limit:
+                busy = self._slots.full if slotted else len(tasks) >= limit
+                if busy:
                     await asyncio.wait({*tasks, drained}, return_when=asyncio.FIRST_COMPLETED)
                     continue
+                if slotted:
+                    self._slots.take()
                 woken.clear()
                 turn = await self._pick(pick)
                 if turn is None:
+                    if slotted:
+                        self._slots.release()
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(woken.wait(), _IDLE_S)
                     continue
                 task = asyncio.create_task(self._runner.run_turn(turn))
                 tasks[task] = turn.turn_id
-                task.add_done_callback(lambda done: self._ended(tasks, done))
+                task.add_done_callback(lambda done: self._ended(tasks, done, slotted))
         finally:
             drained.cancel()
 
@@ -111,7 +135,11 @@ class Scheduler:
         await asyncio.sleep(_PICK_RETRY_S)
         return None
 
-    def _ended(self, tasks: dict[asyncio.Task[None], str], task: asyncio.Task[None]) -> None:
+    def _ended(
+        self, tasks: dict[asyncio.Task[None], str], task: asyncio.Task[None], slotted: bool
+    ) -> None:
+        if slotted:
+            self._slots.release()
         self._lost.discard(tasks.pop(task, ""))
         if not task.cancelled() and (error := task.exception()) is not None:
             logs.error("turn_error", error=type(error).__name__)
@@ -148,6 +176,19 @@ class Scheduler:
                 self._lost.add(turn_id)
                 metrics.TURNS.add(1, {"event": "lease_lost"})
 
+    async def _expire(self) -> None:
+        """Refuse the turns whose wait for a slot passed `limits.queue_wait_s`, leasing
+        each only when it is next. A turn leased and left unrefused would lapse to the
+        reaper and start a fresh wait, so a failed note or a drain strands at most the
+        turn it was posting for. Needs no slot: the refusal is one platform call."""
+        wait = self._cfg.limits.queue_wait_s
+        expire = self._store.expire_queued
+        while (turn := await expire(self._holder, queue_wait_s=wait, ttl_s=self._ttl)) is not None:
+            try:
+                await self._runner.expire(turn)
+            except Exception as e:  # noqa: BLE001 — one turn's failed note must not stop the rest
+                logs.error("expire_failed", turn_id=turn.turn_id, error=type(e).__name__)
+
     async def _sweep(self) -> None:
         if await self._store.claim_daily("retention_sweep", self._holder):
             turns, feedback = await self._store.sweep(self._cfg.store.retention_days)
@@ -158,5 +199,11 @@ class Scheduler:
         for state in _OPEN_STATES:
             metrics.OPEN_TURNS.set(counts.by_state.get(state, 0), {"state": state})
         metrics.DEAD_TURNS.set(counts.by_state.get("dead", 0))
-        metrics.IN_FLIGHT.set(len(self._admitting) + len(self._running))
-        metrics.STORE_LAG.set(counts.oldest_due_s)
+
+    async def _queue_gauges(self) -> None:
+        # The slots are this process's own: set before the store read, so a store outage
+        # stops only the store's gauges.
+        metrics.IN_FLIGHT.set(self._slots.in_use)
+        due = await self._store.due()
+        metrics.QUEUED.set(due.turns)
+        metrics.STORE_LAG.set(due.oldest_s)

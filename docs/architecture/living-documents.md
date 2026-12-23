@@ -395,6 +395,12 @@ of its checked head, so two subjects never share a cursor:
 - `seen/{org}/{code namespace}`: where the catch-up resumes;
 - the checked head, in the code namespace's own state row under the subject's mark.
 
+A cursor's key writes the org with `%` as `%25` and `/` as `%2F` and the code namespace
+as it is (`server/core/state_keys.py`). The first `/` after the prefix ends the org, so a
+key names one repository whichever characters either name holds, and the key of an org
+whose name holds neither character joins the two names as they are
+([rolling upgrades](rolling-upgrades.md), rule 655).
+
 Memories' links keep their cursors under the namespace `memory_code_links` and their
 checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
 and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
@@ -515,7 +521,10 @@ reconcile backlog never delays the follow:
   see [resting on decisions](#resting-on-decisions)). A setter asks for its namespace's or
   repository's documents, a page per turn read with sequential consistency, since a
   replica that has the item may not yet have the rules stored before it. An item of a
-  kind the build does not know is left for the build that wrote it.
+  kind the build does not know is left for the build that wrote it. An item's key is
+  `focus/{org}/{kind}/{id}`; a kind and an id hold no `/`, so the org of a key is all
+  that stands between `focus/` and its last two parts, and an org's turn takes only the
+  items whose key is its own.
 
 One worker process runs both legs for the whole deployment: raise
 `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` when `loom workers status` shows repositories
@@ -528,8 +537,9 @@ Every write of either leg goes through `mark_writes.for_each_claimed_wave` or
 100 and 32 MiB of text for the reconcile) and writes inside the claim, in the order a
 write uses. A document busy under another writer's claim goes to the repository's
 `retry/` cursor and waits for the next pass, which takes it off only once its recheck has
-finished. A re-parse of unchanged text is quiet: it writes only rows whose content
-differs and raises no mark.
+finished. That cursor's key and the gate's (`gate/`) hold the org and the code namespace
+as the follow's cursors do ([passes and cursors](#passes-and-cursors)). A re-parse of
+unchanged text is quiet: it writes only rows whose content differs and raises no mark.
 
 Each repository's last pass is its `doc_anchors_pass` state row (`at`, `outcome`, `gate`,
 `error`, `head`, `checked`, `behind_since`, the counts of what it rechecked, raised,
@@ -717,8 +727,9 @@ The dashboard guards every write of one document on the Documents page through o
   [the guard](#the-guard) asks.
 - **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
   no revision and can be older than the revision read. `changedSinceListed` compares the
-  row's `ingested_at`, title and tags with the read's: a write of the text renews
-  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  row's `ingested_at`, title and tags with the read's: a write of new text or of a new
+  original and a draft's publish renew `ingested_at`, and an edit of details or any other
+  write of the same text keeps it but can change the title or tags, so a
   difference means the document changed since the list was read, and the dialog or the
   delete sends nothing. The check does not compare the description, so it does not see
   an edit of the description alone, and the guard sees no edit of details, which keeps
@@ -1162,7 +1173,12 @@ writes a second audit row; rejecting it leaves the links.
 **Expiry and erasure.** The `knowledge_retired_purge` pass deletes, org by org, every
 version of the drafts decided or outdated more than 30 days ago and of the stored-open
 ones a revision or a delete overtook that long ago (`drafts.expire`), going on from the
-org after the last one a pass finished (its cursor). The overtaking is read from
+org after the last one a pass finished (its cursor). A stored-open draft counts its 30
+days from when the document's newest row was stored or deleted, whatever the time of the
+text that row keeps. A row stored after the overtaking revision without a new revision
+(an edit of details, a protection, a retag, a source worker's put of the same text) is
+the newest row, so the draft counts from it and is kept until 30 days after the
+document's row was last stored. The overtaking is read from
 ClickHouse's `loom.documents`, as are the counts behind the limits and `has_open_draft`:
 under the Postgres memory authority they trail a commit by its publication, which the
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a

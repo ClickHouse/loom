@@ -335,3 +335,23 @@ def test_the_bearer_mode_loads_and_requires_the_gateway(monkeypatch: pytest.Monk
         monkeypatch.setenv(name, value)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
     assert s.inference_workload_token_mode == "bearer" and s.gateway_required()
+
+
+def test_a_suppressed_file_warning_retries_once_on_the_next_public_read(
+    token_file, monkeypatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    process_clock = ManualClock(t=0.0)
+    monkeypatch.setattr("time.monotonic", process_clock.monotonic)
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    token_file.unlink()
+    process_clock.advance(gateway._REREAD_S)
+    with private_work():
+        assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert gateway._file_warn_hidden
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert not gateway._file_warn_hidden
+    gateway._file_read_at = process_clock.monotonic()
+    token_file.write_text("sa-token-2")
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"

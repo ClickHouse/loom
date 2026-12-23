@@ -6,6 +6,12 @@ on purpose, with the changed contract named in the commit:
 
     LOOM_UPDATE_ASSISTANT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_assistant_contract.py
 
+The chat app's fake Loom replays the streams from its own copies, which
+`tests/unit/test_chat_app_stream_fixtures.py` holds to the snapshot; write them again after
+the snapshot:
+
+    LOOM_UPDATE_CHAT_FIXTURES=1 .venv/bin/python -m pytest tests/unit/test_chat_app_stream_fixtures.py
+
 The streams are played offline (`run_answer`), with run ids, times and request ids
 masked. An SDK reader skips a `loom.*` event it does not know, so a server may add an
 event without breaking an older client."""
@@ -48,7 +54,14 @@ UPDATE = os.environ.get("LOOM_UPDATE_ASSISTANT_SNAPSHOT") == "1"
 # its text. An error event may end the stream in any phase.
 EVENT_ORDER = [
     ["mirrored"],
-    ["loom.step", "loom.context", "loom.tool", "loom.model", "chat.completion.chunk"],
+    [
+        "loom.step",
+        "loom.context",
+        "loom.tool",
+        "loom.wrap_up",
+        "loom.model",
+        "chat.completion.chunk",
+    ],
     ["loom.text_done"],
     ["loom.citations"],
     ["loom.done"],
@@ -109,7 +122,7 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
-OUTCOMES = ("ok", "no_answer", "too_broad", "timeout", "error")
+OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
 
 
 def _outcome(name: str) -> dict[str, Any]:
@@ -125,6 +138,22 @@ def _outcome(name: str) -> dict[str, Any]:
                 f"Deploys freeze from Friday noon {CITED}.",
             ],
             "tools_answer": _answering(FOUND),
+        },
+        # A supported answer that wrapped up: the host's two searches and the model's
+        # first call take three of four tool calls, so its second call is refused and the
+        # model is asked to answer from what it holds.
+        "ok_partial": {
+            "turns": [
+                Turn(
+                    calls=[
+                        ("loom_knowledge_search", {"query": "freeze", "sources": ["team-wiki"]}),
+                        ("loom_memory_search", {"query": "freeze"}),
+                    ]
+                ),
+                f"Deploys freeze from Friday noon {CITED}.",
+            ],
+            "tools_answer": _answering(FOUND),
+            "assistant_max_tool_calls": 4,
         },
         # An abstention: what it searched, and a documents leg cut by the fan-out's limit.
         "no_answer": {
@@ -298,7 +327,9 @@ def test_the_wire_matches_the_snapshot() -> None:
     assert contract == _snapshot(), (
         "the assistant's wire shape changed: if that was intended, run "
         "LOOM_UPDATE_ASSISTANT_SNAPSHOT=1 .venv/bin/python -m pytest "
-        "tests/unit/test_assistant_contract.py and name the change in the commit"
+        "tests/unit/test_assistant_contract.py, then LOOM_UPDATE_CHAT_FIXTURES=1 "
+        ".venv/bin/python -m pytest tests/unit/test_chat_app_stream_fixtures.py, and name "
+        "the change in the commit"
     )
 
 
@@ -342,9 +373,8 @@ def test_the_route_reads_each_request_name(client: Any, monkeypatch: pytest.Monk
         "X-Loom-On-Behalf-Of": (row["subject"], row["impersonated_by"]) == ("bob", "alice"),
         "X-Request-Id": streamed.headers["X-Request-Id"] == row["request_id"] == "req-contract-1",
         "messages": QUESTION in json.dumps(asked[0].requests[0]),
-        "loom": [m for m in asked[0].requests[0] if m["role"] == "user"][-1]["content"].endswith(
-            "Write about 400 characters."
-        ),
+        "loom": "\n\nWrite about 400 characters.\n\nCurrent time: "
+        in [m for m in asked[0].requests[0] if m["role"] == "user"][-1]["content"],
         "stream": streamed.headers["content-type"].startswith("text/event-stream")
         and whole.json()["object"] == "chat.completion",
     }

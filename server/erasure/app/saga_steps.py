@@ -15,7 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.auth import alias_rows, namespace_rows
+from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -25,7 +25,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.core.listed_names import quoted_scope
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, is_reserved_name, shadow_of
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
@@ -38,7 +38,7 @@ from server.core.vectors.index.domain import (
     IndexSpec,
 )
 from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
-from server.erasure.domain.held_scope import DocFilter
+from server.erasure.domain.held_scope import DocFilter, HeldScope
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
@@ -51,6 +51,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_item_links as item_link_steps
+from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
@@ -432,12 +433,14 @@ async def _step_delete_archive_imports_by_ns(org: str, namespace: _NS) -> int:
     return await archive_steps.delete_by_namespace(org, namespace)
 
 
-async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
+async def _step_delete_documents_by_ns(org: str, namespace: _NS, *, rows_only: bool = False) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
     the rows their erasure is stamped on still exist. One step owns both, so
-    the census rows for loom.documents and loom.document_blobs re-open it."""
-    await _step_erase_blobs_by_ns(org, namespace)
+    the census rows for loom.documents and loom.document_blobs re-open it.
+    `rows_only`, which a replay after a ClickHouse restore sets (`replay.replay`): the
+    originals step deletes no object of the bucket (`_step_erase_blobs_by_ns`)."""
+    await _step_erase_blobs_by_ns(org, namespace, rows_only=rows_only)
     await memory_steps.delete_ingestions_by_namespace(org, namespace)
     return await memory_steps.delete_documents_by_namespace(org, namespace)
 
@@ -451,9 +454,12 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
-    """The user's ledger rows and spend rollup rows, then this process's cached spend of
-    the org, which may hold the user's figure (`budget.forget_org`)."""
-    scrubbed = await memory_steps.scrub_events_by_user(org, user_id)
+    """The user's ledger rows, those answered to them under any of their spellings
+    included, and spend rollup rows, then this process's cached spend of the org, which
+    may hold the user's figure (`budget.forget_org`)."""
+    scrubbed = await memory_steps.scrub_events_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
     budget.forget_org(org)
     return scrubbed
 
@@ -564,8 +570,9 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
     """The consents naming the user under any of their spellings, as the person who gave
-    one or as the operator who revoked it: each unended one revoked, then every version
-    deleted. Returns the rows deleted."""
+    one or opted out of a group consent, the org admin who set a group consent, or the
+    operator who revoked one: each unended one revoked, then every version deleted.
+    Returns the rows deleted."""
     return await _delete_consents(
         org, CONSENT_PERSON, {"spellings": await folded_spellings(org, user_id)}
     )
@@ -757,15 +764,44 @@ async def mirrors_of(
 async def erased_scope(
     org: str, scope_type: str, scope_value: _NS, *, ch: _CHClient | None = None
 ) -> AsyncIterator[_NS]:
-    """The scope a namespace step erases and a census counts: when it holds a mirror,
-    every named namespace and every mirror they have had."""
+    """The scope a namespace step erases and a census counts: every named namespace, the
+    derived shadow of each that is not a reserved name (`naming.shadow_of`), and every
+    mirror they have had."""
     names = namespaces_of(scope_value) if scope_type == "namespace" else []
     mirrors = list(await mirrors_of(org, names, ch=ch))
-    if not mirrors and not any(is_mirror_name(ns) for ns in names):
+    shadows = [shadow_of(ns) for ns in names if ns and not is_reserved_name(ns)]
+    if not mirrors and not shadows and not any(is_mirror_name(ns) for ns in names):
         yield scope_value
         return
-    # A scope that names one of its own mirrors lists it once.
-    yield list(dict.fromkeys([*names, *mirrors]))
+    # A scope that names one of its own mirrors or shadows lists it once.
+    yield list(dict.fromkeys([*names, *shadows, *mirrors]))
+
+
+async def _step_delete_label_state_by_ns(org: str, namespace: _NS) -> int:
+    """The namespaces' label state and the label settings of each named one, so a later
+    owner of the name inherits none (`steps_labels`); then every process drops the org's
+    cached label state. The rows deleted."""
+    n = await label_steps.delete_label_state_by_namespace(org, namespace)
+    named = [ns for ns in namespaces_of(namespace) if ns and not is_reserved_name(ns)]
+    settings_rows = await label_steps.delete_label_settings_by_namespace(org, named)
+    if named:
+        # On every run, whatever the delete counted: a rerun after a delete that landed
+        # before a crash finds no row, and must still move the watermark.
+        await grant_cache.changed(org, kind=namespace_labels.KIND)
+    return n + settings_rows
+
+
+async def _step_bump_incarnations_by_ns(org: str, namespace: _NS) -> int:
+    """Each named namespace's new incarnation (`namespace_labels.bump_incarnation`): the
+    second the erasure was recorded times 10^9, so a resumed or replayed run writes the
+    same one. A label entry of an earlier incarnation is then held by no reader. The ledger
+    records whole seconds, so two erasures of a name recorded in one second share an
+    incarnation. A mirror or a shadow has none of its own. The namespaces written."""
+    named = [ns for ns in namespaces_of(namespace) if ns and not is_reserved_name(ns)]
+    if named:
+        incarnation = int(recorded().timestamp()) * 1_000_000_000
+        await namespace_labels.bump_incarnation(org, named, incarnation)
+    return len(named)
 
 
 async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
@@ -901,6 +937,9 @@ async def _forget_owner(
 
 
 _Sleep = Callable[[float], Awaitable[None]]
+# The user and namespace sagas' step that erases the scope's originals and deletes its
+# documents: the one a replay after a ClickHouse restore keeps to the restored rows.
+DOCUMENTS_TOMBSTONE_STEP = "documents.tombstone"
 # The user saga's step that rewrites the user's name on other writers' documents. The
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
@@ -991,11 +1030,13 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     )
 
 
-async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
+async def _step_delete_documents_by_user(org: str, user_id: str, *, rows_only: bool = False) -> int:
     """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
     they wrote. Their name on the documents of other writers is
-    `_step_scrub_document_people_by_user`'s."""
-    await memory_steps.erase_blobs_by_user(org, user_id)
+    `_step_scrub_document_people_by_user`'s. `rows_only`, which a replay after a
+    ClickHouse restore sets (`replay.replay`): the originals step runs on the restored
+    ClickHouse rows alone (`steps_memory.erase_blobs_by_user`)."""
+    await memory_steps.erase_blobs_by_user(org, user_id, rows_only=rows_only)
     await memory_steps.delete_ingestions_by_user(org, user_id)
     return await memory_steps.delete_documents_by_user(org, user_id)
 
@@ -1026,6 +1067,7 @@ async def held_by_address(
     erasure_id: str,
     spellings: Sequence[str] | None = None,
     names_before: datetime | None = None,
+    held: HeldScope | None = None,
     ch: _CHClient | None = None,
 ) -> DocFilter | None:
     """The filter that leaves a scope's held documents out of a Postgres statement, by
@@ -1047,26 +1089,38 @@ async def held_by_address(
     carries, of the originals the held documents of the scope's held namespaces name,
     those the user's own upload records name, read with the held scope, whose upload
     records a user's catalog step keeps.
+    A caller whose step also runs a ClickHouse statement through `beside_holds` reads
+    the held scope once (`held_steps.held_scope`) and hands it to both as `held`, so
+    both stores run beside one read of the holds: the filter is built from that scope,
+    and no held namespace and no scope is read here. A scope comes with the spellings
+    it was read under, empty for a namespace's: TypeError with none.
     HoldsUnreadable when the holds, the wait rows or the named versions cannot be read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
+    if held is not None and spellings is None:
+        # Read here, the named versions would be read under other spellings than the scope.
+        raise TypeError("a held scope comes with the spellings it was read under")
     if not pg.enabled():
         return None
-    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
-    if not holders[0]:
+    if held is None:
+        holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
+        if not holders[0]:
+            return None
+    elif held.empty():
         return None
     user_id = str(scope) if scope_type == "user_id" else ""
     if user_id and spellings is None:
         spellings = await folded_spellings(org, user_id)
-    held = await held_steps.held_scope(
-        org,
-        scope_type,
-        scope,
-        user_id=user_id,
-        spellings=spellings or (),
-        holders=holders,
-        ch=ch,
-    )
+    if held is None:
+        held = await held_steps.held_scope(
+            org,
+            scope_type,
+            scope,
+            user_id=user_id,
+            spellings=spellings or (),
+            holders=holders,
+            ch=ch,
+        )
     addresses = [(ns, uri) for ns, uri, _ in held.docs]
     try:
         kept = await wait_store.waiting_addresses(org, erasure_id, addresses, ch=ch)
@@ -1149,11 +1203,13 @@ async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
     return deleted + await lineage_steps.scrub_cross_edges(org, namespace)
 
 
-async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
+async def _step_erase_blobs_by_ns(org: str, namespace: _NS, *, rows_only: bool = False) -> int:
     """Delete the uploaded originals of the namespace(s), stamp
     `blob_erased_at` on their documents, then delete the record of who
-    uploaded them. Returns the originals deleted."""
-    n = await memory_steps.delete_document_blobs_by_namespace(org, namespace)
+    uploaded them. Returns the originals deleted. With `rows_only` the originals'
+    ClickHouse rows go and no object of the bucket
+    (`steps_memory.delete_document_blobs_by_namespace`)."""
+    n = await memory_steps.delete_document_blobs_by_namespace(org, namespace, rows_only=rows_only)
     await memory_steps.stamp_blobs_erased(org, namespace)
     await memory_steps.delete_blob_uploads_by_namespace(org, namespace)
     return n
@@ -1347,7 +1403,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunks.supersede",
         "chunk_terms.erase",
         "chunk_vectors.drop",
-        "documents.tombstone",
+        DOCUMENTS_TOMBSTONE_STEP,
         DOCUMENT_PEOPLE_STEP,
         "pg_document_catalog.delete",
         "living_documents.delete",
@@ -1367,20 +1423,34 @@ async def beside_holds(
     run: Callable[[], Awaitable[int]],
     *,
     user_id: str = "",
+    held: HeldScope | None = None,
+    spellings: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Run a document step so that it skips the documents a legal hold covers: with no
     held document as it always ran; with the held ones' keys fitting one filter, once
     under it; else once outside the held namespaces and once per page of their erasable
     documents. HoldsUnreadable when the holds cannot be read: the step fails, and the
-    saga runs it again. `ch`: the client the step itself writes through."""
-    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
-    if not holders[0]:
-        return await run()
-    spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
-    held = await held_steps.held_scope(
-        org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
-    )
+    saga runs it again. `held` and `spellings`: the held scope and the spellings it was
+    read under, when the caller already read them (`held_by_address` takes the same
+    scope): no held namespace, scope or directory is read then, and the pages take
+    those spellings. The two come together, the spellings empty for a namespace's
+    scope: TypeError with one alone.
+    `ch`: the client the step itself writes through."""
+    if held is None:
+        if spellings is not None:
+            raise TypeError("spellings come with the held scope they were read under")
+        holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
+        if not holders[0]:
+            return await run()
+        spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
+        held = await held_steps.held_scope(
+            org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
+        )
+    elif spellings is None:
+        # Read lazily, the pages of a large held set would run under other spellings
+        # than the scope they are cut from.
+        raise TypeError("a held scope comes with the spellings it was read under")
     if held.empty():
         return await run()
     if (f := held_steps.exclusion(held)) is not None:
@@ -1416,7 +1486,10 @@ async def record_held_waits(
     version, and a `done` row stays done. `before`: a replay's bound, the second after
     the one its erasure completed in; a held head a delivery still owes is recorded only
     when the erasure covered it, by its last commit or by its writer and the times of
-    its text, its names and its first commit (`held_scope`). The rows written."""
+    its text, its names and its first commit, or, for a user's scope, when another
+    writer wrote it, it does not name the user and a row of the user's is stored at its
+    address, in ClickHouse or as a delivery not yet settled in Postgres (`held_scope`).
+    The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 
@@ -1683,6 +1756,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_person_aliases.delete",
         "content_keys.rewrite",
         "pg_verified_by.scrub",
+        "pg_label_state.delete",
     }
 )
 
@@ -1705,7 +1779,7 @@ CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
 # delete the jobs it counts. Run after one of those, the count reads none: a saga resumed
 # past one (started by a build without the count) records no count, not a false 0.
 MEDIA_JOBS_CUT = "media_jobs.cut"
-JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", "documents.tombstone"})
+JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", DOCUMENTS_TOMBSTONE_STEP})
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
@@ -1811,7 +1885,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     # The proposals quoting the user's documents, found as the edges are.
     ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
-    ("documents.tombstone", _step_delete_documents_by_user),
+    (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
@@ -1890,6 +1964,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    ("label_state.delete", label_steps.delete_label_sets_by_user),
+    ("pg_label_state.delete", pg_steps.delete_pg_label_sets_by_user),
     # After every step that deletes content keys: the copy of the key partition it
     # starts holds none of them.
     ("content_keys.rewrite", pg_steps.rewrite_keys_by_user),
@@ -1908,6 +1984,9 @@ USER_STEPS: tuple[UserStep, ...] = (
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
 # saga order. Names as for USER_STEPS.
 NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
+    # First: a label entry written under the namespace's earlier incarnation is held by no
+    # reader from here on, whatever the steps below leave.
+    ("namespace_incarnations.bump", _step_bump_incarnations_by_ns),
     ("memory.refusals", refusal_steps.capture_namespace),
     # The Postgres registry's sources retired, then the rows the first boot left in
     # ClickHouse; the push setup likewise.
@@ -1987,7 +2066,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
-    ("documents.tombstone", _step_delete_documents_by_ns),
+    (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
@@ -1996,6 +2075,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("item_links.delete", item_link_steps.delete_links_by_namespace),
     ("document_facets.delete", item_link_steps.delete_facets_by_namespace),
     ("link_audits.delete", item_link_steps.delete_audits_by_namespace),
+    ("label_state.delete", _step_delete_label_state_by_ns),
+    ("pg_label_state.delete", pg_steps.delete_pg_label_state_by_namespace),
     *_LATE_STEPS_NS,
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first

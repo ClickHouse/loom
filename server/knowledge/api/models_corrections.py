@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.naming import named
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_citations import MAX_CITATIONS, Citation, Verdict
 from server.knowledge.domain.correction_plan import (
     ITEM_NAME_PATTERN,
@@ -64,7 +65,7 @@ class CorrectionLimits(BaseModel):
     )
 
 
-class KnowledgeCorrectionsOpenInput(PerItemInput):
+class KnowledgeCorrectionsOpenInput(PerItemInput, AudienceInput):
     """Open a correction: the record of one investigation of doubtful shared knowledge,
     with the revision of each input as you read it now. You must be able to read every
     input: a report, as its filer or an admin of the namespace; a gap, as an admin; any
@@ -554,14 +555,14 @@ class Correction(BaseModel):
     updated_at: datetime
 
 
-class KnowledgeCorrectionsOpenOutput(BaseModel):
+class KnowledgeCorrectionsOpenOutput(AudienceEcho):
     correction: Correction
     resumed: bool = Field(
         description="True when this answer is the correction an earlier open stored."
     )
 
 
-class KnowledgeCorrectionsGetInput(PerItemInput):
+class KnowledgeCorrectionsGetInput(PerItemInput, AudienceInput):
     """One correction, for its opener or an admin of the namespace; anyone else is answered
     as for an id that does not exist. An input you cannot read now is served with its kind
     alone."""
@@ -571,12 +572,12 @@ class KnowledgeCorrectionsGetInput(PerItemInput):
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
 
 
-class KnowledgeCorrectionsGetOutput(BaseModel):
+class KnowledgeCorrectionsGetOutput(AudienceEcho):
     found: bool
     correction: Correction | None = None
 
 
-class KnowledgeCorrectionsListInput(PerItemInput):
+class KnowledgeCorrectionsListInput(PerItemInput, AudienceInput):
     """The namespace's corrections, newest change first: all of them for an admin of the
     namespace, your own for anyone else. Each filter narrows the list, and a page holds
     `limit` rows while more match, or fewer, with a `next_cursor`, when the read stopped at
@@ -638,14 +639,14 @@ class CorrectionListItem(BaseModel):
     updated_at: datetime
 
 
-class KnowledgeCorrectionsListOutput(BaseModel):
+class KnowledgeCorrectionsListOutput(AudienceEcho):
     items: list[CorrectionListItem] = Field(default_factory=list)
     next_cursor: str = Field(
         default="", description="Pass as `cursor` for the next page; empty on the last page."
     )
 
 
-class KnowledgeCorrectionsCancelInput(PerItemInput):
+class KnowledgeCorrectionsCancelInput(PerItemInput, AudienceInput):
     """End an open correction, or reject the change plan of a closed one, with a reason.
     Its opener or an admin of the namespace may; anyone else is answered as for an id
     that does not exist. A plan is rejected while it awaits review or is applied in part.
@@ -662,7 +663,7 @@ class KnowledgeCorrectionsCancelInput(PerItemInput):
     )
 
 
-class KnowledgeCorrectionsCancelOutput(BaseModel):
+class KnowledgeCorrectionsCancelOutput(AudienceEcho):
     correction: Correction
 
 
@@ -681,7 +682,7 @@ class CorrectionExternalSource(BaseModel):
     state: CorrectionExternalStateWire
 
 
-class KnowledgeCorrectionsCheckpointInput(PerItemInput):
+class KnowledgeCorrectionsCheckpointInput(PerItemInput, AudienceInput):
     """Record one stage of an open correction you opened: what it inspected, what it read
     outside Loom, how it ended and what it cost. Each inspected reference is read under
     your token and kept with its revision; one you cannot read is kept as a gap. Sending
@@ -725,11 +726,11 @@ class KnowledgeCorrectionsCheckpointInput(PerItemInput):
     cost: CorrectionStageCost = Field(default_factory=CorrectionStageCost)
 
 
-class KnowledgeCorrectionsCheckpointOutput(BaseModel):
+class KnowledgeCorrectionsCheckpointOutput(AudienceEcho):
     correction: Correction
 
 
-class KnowledgeCorrectionsCloseInput(PerItemInput):
+class KnowledgeCorrectionsCloseInput(PerItemInput, AudienceInput):
     """End an open correction you opened with a result. `awaiting_review` takes `plan`,
     the changes you propose: each is checked under your token (its target at the named
     version, its quotes in the cited revisions, its supports, a dry run of the write)
@@ -756,11 +757,11 @@ class KnowledgeCorrectionsCloseInput(PerItemInput):
     )
 
 
-class KnowledgeCorrectionsCloseOutput(BaseModel):
+class KnowledgeCorrectionsCloseOutput(AudienceEcho):
     correction: Correction
 
 
-class KnowledgeCorrectionsApplyInput(PerItemInput):
+class KnowledgeCorrectionsApplyInput(PerItemInput, AudienceInput):
     """Accept a change plan by its hash: each item is published as your own write, under
     the target row's identity, with the correction as its trace: a memory row through
     `memory.set`, a definition then through its promotion to the namespace's shared
@@ -783,7 +784,7 @@ class KnowledgeCorrectionsApplyInput(PerItemInput):
     )
 
 
-class KnowledgeCorrectionsApplyOutput(BaseModel):
+class KnowledgeCorrectionsApplyOutput(AudienceEcho):
     correction: Correction
     outcomes: list[CorrectionOutcome] = Field(
         default_factory=list, description="Each item's outcome, as the correction holds it."

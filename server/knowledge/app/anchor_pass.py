@@ -40,8 +40,9 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
+from server.core.state_keys import scope_key
 from server.knowledge.app import anchor_baselines, mark_writes
-from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit
+from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit, retry_cursor
 from server.knowledge.domain import anchor_check, anchor_grammar, hidden_text
 from server.knowledge.domain.anchor_check import (
     CHECKED_MARK,
@@ -139,7 +140,7 @@ def lease_name(org: str, cns: str) -> str:
 
 def _gate_cursor(org: str, cns: str) -> Cursor[dict[str, str]]:
     """When the documents clause first held the repository's gate."""
-    return Cursor(f"gate/{org}/{cns}", {}, namespace=CURSOR_NS)
+    return Cursor(scope_key("gate/", org, cns), {}, namespace=CURSOR_NS)
 
 
 @dataclass(frozen=True)
@@ -226,7 +227,7 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         for k in trunks
         if work.dirty(k)
         or work.detail(k).backlog
-        or f"retry/{k[0]}/{k[1]}" in retries
+        or retry_cursor(*k).name in retries
         or _sweep_due(work.detail(k), now)
         or work.body_marks_due(k) is not None
     }

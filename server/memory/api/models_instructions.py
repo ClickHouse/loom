@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.instruction_lines import parse_marker
 from server.operations.reply_shape import ReplyChars
@@ -44,7 +45,7 @@ class InstructionFile(BaseModel):
     text: str = Field(max_length=MAX_FILE_BYTES)
 
 
-class InstructionsPlanInput(ReplyChars):
+class InstructionsPlanInput(ReplyChars, AudienceInput):
     """Plan the rules from Loom for one instruction file of a repository."""
 
     org: str
@@ -211,7 +212,7 @@ PlanReason = Literal[
 PlanNote = Literal["over_200_lines", "over_32_kib", "cut_at_32_kib", "out_of_date_unread"]
 
 
-class InstructionsPlanOutput(BaseModel):
+class InstructionsPlanOutput(AudienceEcho):
     # The repository as "repo:<10 hex>".
     repo: str
     # The file the edit is for.

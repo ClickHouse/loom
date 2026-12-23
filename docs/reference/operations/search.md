@@ -16,6 +16,7 @@ Search every plane of the caller's Loom content in one call.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -43,9 +44,10 @@ Search every plane of the caller's Loom content in one call.
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance: best first. recent: newest first by last change; the knowledge section reads by words in date order with no reranker and pages past `top_k` by its `cut.next`, conversations list newest first, and memory, profile and tracker are… |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
-| `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
+| `bodies` | `Literal['full', 'excerpt', 'none', 'unit'] \| None` | `None` | What each hit carries; unset serves each section's stored unit, a memory hit's write-time clip (a `kind:summary` row its head, `next` reads the rest) and a document's matched passage, whatever the namespace's retrieval defaults set. |
+| `body_budget_tokens` | `int \| None` | `None` | Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends memory.search's 4,000. |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
-| `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, without storing their results; off by default. |
+| `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, storing only the connected-source hits a reply budget cuts, as a short-lived live handle that `cut.next_live` pages; off by default. |
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
@@ -53,6 +55,10 @@ Search every plane of the caller's Loom content in one call.
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker', 'catalog']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
+| `snippet_chars` | `int \| None` | `None` | Cut each knowledge hit's text to at most this many characters (40 to 4,000) around the `contains` match, else the part holding the most query words, else its head; a cut hit carries `snippet_truncated` and a `next` that reads the whole… |
+| `recheck_permissions` | `int` | `0` | How many top per-item knowledge hits to recheck live at the source (0 to 50, capped by knowledge_search_recheck_max_items); default 0. |
+| `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, in every section; each hit also keeps what addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`, `ref`, `next` and `source_class`. |
+| `format` | `Literal['objects', 'table']` | `'objects'` | table: each section's `results` as `columns`, `rows` (one array per hit, null where a hit lacks the field) and `constants` (the columns equal on every hit). |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
 | `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as those of an earlier answer: a document hit's, a catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue hit's `next` reads. |
 | `dedupe` | `bool` | `True` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one knowledge hit that lists the others in `alternates`; default true. |
@@ -78,6 +84,7 @@ Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) doe
 | `agent` | The reading agent of the memory section. |
 | `as_of` | A memory validity time, which documents have none of. |
 | `bodies` | What each memory hit carries. |
+| `body_budget_tokens` | Tokens of whole memory values under bodies unit. |
 | `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
 | `include_scoped` | A memory option: rows kept for one session, branch or person. |
 | `kinds_first` | A memory option: rows of these kinds first. |
@@ -93,6 +100,9 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | Option | How |
 | --- | --- |
 | `dedupe` | Copies of one passage fold by default; knowledge.search folds none by default. |
+| `fields` | Takes the hit fields of every section, such as memory_key, where knowledge.search refuses a name its document and live hits lack. |
+| `format` | A table renders the hits of every section; knowledge.search renders its document and live hits. |
+| `literal` | Defaults to auto, which also runs whole-identifier passes over the documents; knowledge.search defaults to off. |
 | `namespace_scope` | Unset reads all_mine, or this with a time field; knowledge.search defaults to all_mine. |
 | `namespaces` | A name the caller cannot read, or that does not exist, is left out and counted in namespaces_unread_count, where knowledge.search refuses the call. |
 | `order` | Unset follows the query, relevance with a word and recent without; knowledge.search defaults to relevance. |
@@ -100,6 +110,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
 | `namespaces_unread_count` | `int \| None` | How many names of the request's `namespaces` were not searched because the caller cannot read them or they do not exist, counted alike and never named. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |

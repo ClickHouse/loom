@@ -30,7 +30,7 @@ from server.core.errors import (
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
-from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.resting_documents import (
     NONE_RESTING,
     RestingDocuments,
@@ -757,55 +757,126 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
     """The decisions of `namespace` and of each readable namespace `namespaces` names most
     like the query, searched side by side and merged by similarity; a tie keeps the
     namespace order, then each search's rank. AuthInsufficientError for the first named
-    namespace the caller may not read."""
+    namespace the caller may not read. A `page` serves the precedents a reply budget cut
+    from an earlier answer, with no search (`_precedents_page`)."""
+    if input.page:
+        return await _precedents_page(input)
     names = await readable_namespaces(input.org, input.namespace, input.namespaces)
     if len(names) > 1:
         note_budget_shape("namespaces")
     # Under the Postgres authority every namespace's search counts on one scan slot claim.
     with scan_slots.counting(input.org):
         found = await asyncio.gather(*(_precedents_in(input, ns) for ns in names))
-    rows = sorted((r for rs, _ in found for r in rs), key=lambda r: -r.similarity)
-    return DecisionPrecedentsOutput(precedents=rows[: input.top_k], embedding_model=found[0][1])
+    ranked = sorted((r for rs, _ in found for r in rs), key=lambda r: -r[0].similarity)
+    out = DecisionPrecedentsOutput(
+        precedents=[row for row, _ in ranked[: input.top_k]], embedding_model=found[0][1]
+    )
+    out._hits = [hit for _, hit in ranked[: input.top_k]]
+    return out
+
+
+def _precedent_search(
+    input: DecisionPrecedentsInput, namespace: str, top_k: int
+) -> MemorySearchInput:
+    """The memory search for the precedents of one namespace: its decisions, of the
+    input's category when it names one."""
+    tags = [_category_tag(input.category)] if input.category.strip() else []
+    return MemorySearchInput(
+        org=input.org,
+        namespace=namespace,
+        agent=input.agent or "*",
+        query=input.query,
+        top_k=top_k,
+        memory_type="decision",
+        tags=tags,
+        namespace_scope="this",
+        auto_touch=False,
+    )
 
 
 async def _precedents_in(
     input: DecisionPrecedentsInput, namespace: str
-) -> tuple[list[DecisionRow], str]:
-    """The `top_k` precedents of one namespace, most similar first, and the embedder its
-    search used."""
+) -> tuple[list[tuple[DecisionRow, Any]], str]:
+    """The `top_k` precedents of one namespace, most similar first, each with the search
+    hit it was read from, and the embedder its search used."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
-    ch = get_client()
-    tags = [_category_tag(input.category)] if input.category.strip() else []
     want = max(input.top_k * 2, 10)  # room for records without an outcome
-    res = await handle_memory_search(
-        MemorySearchInput(
-            org=input.org,
-            namespace=namespace,
-            agent=input.agent or "*",
-            query=input.query,
-            top_k=per_key_fetch(want),
-            memory_type="decision",
-            tags=tags,
-            namespace_scope="this",
-            auto_touch=False,
-        )
-    )
+    res = await handle_memory_search(_precedent_search(input, namespace, per_key_fetch(want)))
     best = one_per_key(res.results, namespace, want)
-    sims = {h.memory_key: float(getattr(h, "similarity", 0.0) or 0.0) for h in best}
-    records = await _decision_records(ch, input.org, namespace, list(sims))
+    for hit in best:
+        # A page reads each parked hit again in the namespace it names.
+        hit.namespace = getattr(hit, "namespace", "") or namespace
+    return await _precedent_rows(input, namespace, best, input.top_k), res.embedding_model
+
+
+async def _precedent_rows(
+    input: DecisionPrecedentsInput, namespace: str, hits: Sequence[Any], limit: int
+) -> list[tuple[DecisionRow, Any]]:
+    """The precedents of `namespace` the search `hits` name, in their order, at most
+    `limit`, each with its hit: an active record (with a known outcome under
+    `with_outcome_only`) whose writer's row is live. The trust read, with its links, is
+    made for those served alone."""
+    by_key = {h.memory_key: h for h in hits}
+    sims = {key: float(getattr(h, "similarity", 0.0) or 0.0) for key, h in by_key.items()}
+    records = await _decision_records(get_client(), input.org, namespace, list(sims))
     kept = {
         key: records[key]
         for key in sims
         if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
     }
     heads = await writer_heads(input.org, namespace, kept)
-    # A record whose writer's row is gone is no precedent to act on. The trust read, with
-    # its links, is made for the served `top_k` alone.
-    served = [key for key in kept if key in heads][: input.top_k]
+    # A record whose writer's row is gone is no precedent to act on.
+    served = [key for key in kept if key in heads][:limit]
     rows = await _decision_rows(input.org, namespace, {k: kept[k] for k in served}, sims, heads)
-    return list(rows.values()), res.embedding_model
+    return [(rows[key], by_key[key]) for key in served if key in rows]
+
+
+async def _precedents_page(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
+    """The precedents of the page `input.page` names, which a reply budget's cut parked:
+    each parked hit the caller reads now (`search_pages.read_op_page`) read again as a
+    precedent of the namespace it names, in parked order, with no search. A hit of a named
+    namespace is read while the caller still reads that namespace, as the first call read
+    it (`readable_subset`), not only one of the memory fan-out. An unknown or expired page
+    answers none, and says so in `degraded`."""
+    from server.auth.fanout import named_scope
+    from server.memory.app import search_pages
+
+    names = None
+    if input.namespaces:
+        names = await readable_subset(input.org, input.namespace, input.namespaces)
+    with named_scope(input.org, names):
+        page = await search_pages.read_op_page(
+            "decision.precedents",
+            input.org,
+            input.namespace,
+            input.page,
+            _precedent_search(input, input.namespace, input.top_k),
+        )
+    if page is None:
+        search_pages.note_page_expired("decision.precedents")
+        return DecisionPrecedentsOutput(precedents=[])
+    by_namespace: dict[str, list[Any]] = {}
+    for hit in page.hits:
+        by_namespace.setdefault(hit.namespace or input.namespace, []).append(hit)
+    read = await asyncio.gather(
+        *(_precedent_rows(input, ns, hits, len(hits)) for ns, hits in by_namespace.items())
+    )
+    found = {
+        (ns, hit.memory_key): (row, hit)
+        for ns, rows in zip(by_namespace, read, strict=True)
+        for row, hit in rows
+    }
+    served = [
+        found[place]
+        for hit in page.hits
+        if (place := (hit.namespace or input.namespace, hit.memory_key)) in found
+    ]
+    out = DecisionPrecedentsOutput(precedents=[row for row, _ in served])
+    out._hits = [hit for _, hit in served]
+    out._page_notes = page.notes
+    return out
 
 
 async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | None:

@@ -134,6 +134,7 @@ server ahead of all of these. The [CLI reference](./cli.md#where-it-runs) and th
 | `LOOM_LOG_LEVEL`    | Python and TypeScript SDKs | unset                                                                                         | The SDK logger's level (`debug`, `info`, `warning`/`warn`, `error`, `off`).                      |
 | `LOOM_MENTOR_BRIEF` | Python and TypeScript SDKs | off                                                                                           | `on` fetches `mentor.brief` in the background on the first call.                                 |
 | `LOOM_AUTO_RUN`     | Python SDK                 | off                                                                                           | Bind an ambient run to each `Agent`'s lifetime.                                                  |
+| `LOOM_AUDIENCE`     | Python and TypeScript SDKs | unset                                                                                         | Who will read every answer, sent as `X-Loom-Audience`, when the constructor names none.          |
 
 See [Python SDK](./python-sdk.md) and [TypeScript SDK](./typescript-sdk.md).
 

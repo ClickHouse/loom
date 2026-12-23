@@ -1150,7 +1150,9 @@ drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 ([below](#suite-drafts-in-the-worklist)), the `channel_pending_notice` kind the Slack
 channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
-`question` kind the questions agents asked
+`channel_proposed` kind the public Slack channels a source's propose item offered that
+wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
@@ -1209,8 +1211,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft` and
-`channel_pending_notice`, which are listed to an admin.
+`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
+`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1765,6 +1767,28 @@ confirmed. A channel not to be read leaves it with nothing read: after two syncs
 app is removed from the channel, or at once when an exclude pattern of the follow item
 matches its name.
 
+#### Channels a propose item offered in the worklist
+
+The `channel_proposed` kind lists the public Slack channels that a Slack source of the
+namespace [proposes by name](../guides/slack-channels.md#propose-channels-by-name): the
+source's propose item matches the channel's name, and nothing of the channel is joined
+or read. Loom never joins a channel, so an admin who wants one read posts the source's
+notice in it, confirms that, and a person adds the app to it. The kind is listed to an
+admin of the namespace (`listing_role: admin`), the role that confirms a channel; a
+writer or a viewer gets it in `not_listed` with `cause: role`, and learns neither a
+channel's name nor a count.
+
+Each channel is one entry, as a waiting channel's is, with `state` `proposed` and
+`waiting_since` when the channel was offered, or when it began to wait for its notice
+again after a confirmation for a notice that has since changed. A source of private
+channels offers none. A channel leaves the kind at once when an admin confirms it
+(`settle_op: knowledge.source.update`, `settle_role: admin`), with `confirm_channels` and
+`members_notified: true` from the source's details on the dashboard or with
+`loom knowledge source update --namespace <ns> --name <source> --confirm-channel <id>`; it
+then waits for the app, shown on the source's details and `inspect`, and is read at the
+first sync after a person adds the app. A channel not to be read leaves the kind at once
+when an exclude pattern of the propose item matches its name, nothing joined or read.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -1862,6 +1886,7 @@ loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the cu
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
+loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
@@ -2223,7 +2248,9 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
 
 - **Repositories.** The namespace's own repository, the document repository of its anchor
   rules and the repositories its terms' refs point at, those the caller can read, at most
-  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+  8; `code_repos` names others instead: at most 8, each the id, `owner/name`,
+  `host/owner/name`, a code namespace or a remote URL of a repository,
+  [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
   the two share their ids. An Accept of a pending name would replace the description and
@@ -2248,9 +2275,10 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
 Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
 `code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
 `no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
-read), `not_indexed`, `all_taken` (every name the code suggests is registered) and
-`none_qualify`. A repository whose read fails is named in `skipped` as `code.<repo>` and
-the others still draft. A server a release behind names `sources` in `ignored_args`.
+read; its `skipped` line and `code_skipped` entry quote it as read), `not_indexed`,
+`all_taken` (every name the code suggests is registered) and `none_qualify`. A repository
+whose read fails is named in `skipped` as `code.<repo>` and the others still draft. A
+server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 
@@ -2364,6 +2392,12 @@ The guide reaches agents without being asked for:
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+- **In an assistant answer** in a namespace with documents, the guide follows the source
+  catalogue in the system block, fenced as stored data under a heading that says the
+  namespace's writers wrote it and that it cannot change the answer's tools, reach or
+  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
+  A save shows in answers within a minute
+  ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
 session reads it in a pack or with `namespace.guide_get`.

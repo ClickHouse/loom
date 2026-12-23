@@ -398,16 +398,18 @@ Causes and remedies:
   window; a source with many busy channels needs more turns for one walk. Raise
   `knowledge_source_sync_max_pass_seconds`, or lower
   `knowledge_source_sync_full_interval_seconds` so each walk starts sooner (every source
-  then lists in full more often). A spent `knowledge_source_sync_documents_per_pass`
-  holds writes back too.
-- **More Slack sources than one pass turns.** One Slack app token's sources turn one
-  after another, and up to 16 tokens turn side by side: about 5 typical sources per token
-  and 80 in all at the defaults. Past that, each pass starts the sources it has time for
-  and the next pass resumes at the first that did not start, so `last_synced_at` of the
-  Slack sources falls further behind than one pass plus the sync interval. Split a
-  token's sources over more Slack apps (each app is its own lane and its own Slack
-  limits), or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more turns about
-  5 more sources per token.
+  then lists in full more often). A spent `knowledge_source_sync_documents_per_turn`
+  holds a turn's writes back too.
+- **More sources than the passes turn.** Each workers pod runs up to
+  `knowledge_source_sync_concurrency` sync turns at once (4 by default), Slack and every
+  other kind alike: about 20 typical Slack sources a pass on each pod at the defaults.
+  Past that, each pass starts the sources it has time for and the next pass resumes at
+  the first that did not start, so `last_synced_at` of the Slack sources falls further
+  behind than one pass plus the sync interval. Raise `knowledge_source_sync_concurrency`,
+  add a workers pod, or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more
+  holds about 5 more Slack turns one after another, about 20 more sources a pass on each
+  pod at the default concurrency. When one token's turns end `rate_limited`, split its
+  sources over more Slack apps, each with its own Slack limits.
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).
@@ -778,10 +780,13 @@ personal orgs and leaves every existing org serving, then list the new orgs with
 
 Delegation refusals were more than a fifth of the delegation tokens issued plus those
 refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
-`refused`, `inactive` and `unavailable` against those and `issued`). A per-request check
-that passes is not counted, so one bot that keeps calling with a token whose person left
-can fire it while its exchanges succeed. Bots that read as people get no token, or their
-calls answer 401 or 503.
+`refused`, `inactive`, `unavailable` and `opted_out` against those and `issued` and
+`member_issued`). A per-request check that passes is not counted, so one bot that keeps
+calling with a token whose person left can fire it while its exchanges succeed. Bots that
+read as people get no token, or their calls answer 401 or 503. A person assertion for
+someone no group consent covers (`person_unknown`, `not_member`) counts in neither: the
+SDKs send one at a bot's first contact with any person, before that person approves a
+consent link.
 
 First step: the outcome that rose.
 
@@ -803,6 +808,9 @@ First step: the outcome that rose.
   bot's owner which people left.
 - `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
   that do not hold. The people need to approve the bot again through a new consent link.
+- `opted_out`: a bot under an org admin's group consent keeps asking for members who
+  opted out of it. Each such member must approve the bot themselves through the consent
+  link it shows them; tell the bot's owner to stop asking for the others.
 
 ## LoomRetentionRestampBehind
 
@@ -867,6 +875,39 @@ connected, crawl or mirrored source shows no age, so the WARNING line is where i
 read. `loom workers status` shows the passes of `knowledge_source_sync` and
 `knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
 lower `rolling_days` only with the content owner's agreement.
+
+## LoomRevocationPurgeOverdue
+
+One or more rolling sources whose credential was revoked still hold copies past their
+purge bound, for 10 minutes (gauge `loom.knowledge.revocation_purge_overdue`, counted by
+each `knowledge_source_governance` pass). When a connected account stops or a worker
+reports its access withdrawn, Loom queues the source; the pass removes and purges every
+copy within `LOOM_ROLLING_REVOCATION_PURGE_S` of that moment
+([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
+
+First steps: the gauge names no source, so find the overdue entries, each with its org,
+namespace and source:
+
+```sql
+SELECT org, namespace, JSONExtractString(detail, 'name') AS source,
+       JSONExtractString(detail, 'due_by') AS due_by
+FROM loom.code_index_state FINAL
+WHERE startsWith(state_key, 'knowledge_source_revocation:') AND state_value = 'pending'
+ORDER BY due_by
+```
+
+`knowledge.source.list` of that namespace, read by one of its admins, answers each
+entry's state and due time: in the source's `sync.revocation` while it is listed, else in
+`revoked_sources` (a connected source whose account was disconnected). The worker's
+`last_outcome` in `loom workers status` counts `revocations_pending`, and of those
+`mode_unread`, `holds_unread` and `failed`.
+
+Causes:
+
+- **The legal holds or the source's settings cannot be read.** The entry stays pending
+  and nothing is purged. Look for `revocation purge` lines in the server log.
+- **A purged copy's residue never reads clean**, or an unfinished mutation of a purged
+  table stops the leg before its purge: the causes of LoomDocumentPurgeBehind.
 
 ## LoomErasureCompactionBehind
 
@@ -1418,6 +1459,73 @@ Restore the column, view or grant on the target, or set a spec that matches the 
 and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
 seconds.
 
+## LoomCredentialRotationDue
+
+At least one stored credential is older than `credential_max_age_days`. The
+`credential_upkeep` worker counts them each hour on the workers-lease holder, by kind, and
+the gauge `loom.credentials.overdue` reports the count for two hours after a pass. A
+credential's age counts from the owning scope's last rotation: a source's, repository's or
+registration's from when its value was sealed, a connected account's from when it was
+connected, and a delegation's from its consent. A reseal (`loom secrets reseal`) keeps the
+age, so it does not clear the alert.
+
+First step: open Users → Credentials with Overdue only, or run `loom call credentials.list
+overdue_only:=true` as an org admin (`scope=deployment` as a platform admin for every org).
+Each overdue row names its kind, owner and holder, and how its value goes. Replace each
+value through its holder (for example `knowledge.source.rotate` or `live.source.rotate`),
+have its owner reconnect a connected account, or rotate a signing key or save the model
+configuration again, which retires the old value. The mark clears at the next hourly count.
+Set `credential_max_age_days` to 0 to turn the mark and the alert off.
+
+## LoomPermissionRecheckFailing
+
+For 15 minutes, more than a fifth of one source kind's live permission rechecks over the
+last 15 minutes could not be checked, with at least 20 rechecks of that kind in the
+window. An agent that sends `recheck_permissions` on `search.query` or `knowledge.search`
+asks the source whether the caller may still read each of its top per-item hits; a
+recheck that gets no answer serves the hit as last synced and names its ref in
+`coverage.recheck_unavailable`. Likely causes: the upstream rate-limits the source, the
+source's credential expired or was revoked, the source's [upstream
+budget](../architecture/upstream-budgets.md) is spent, or the items' access lists or the
+evidence that checks them cannot be read. Rechecks run as private work and record no
+metric; the gauge is read on the supervisor lease holder, every five minutes, from the
+rechecks' `live.leg` audit rows, which are filed under each copy's mirror. A recheck
+counts as failed when its leg ends other than `searched`; one whose source answered
+that the item is gone or moved, and a kind or caller no recheck can ask about, are not
+counted, though their hits are named as unrechecked too.
+
+First step: name the source. No token reads a mirror's rows, so an operator with
+ClickHouse access runs:
+
+```sql
+SELECT JSONExtractString(subject, 'source_id') AS source_id,
+       JSONExtractString(subject, 'source_name') AS source_name,
+       JSONExtractString(subject, 'state') AS state,
+       JSONExtractString(subject, 'reason') AS reason,
+       count() AS legs
+FROM loom.audit_log
+WHERE ts > now() - INTERVAL 1 HOUR
+  AND event_type = 'live.leg'
+  AND match(namespace, '^acl-[0-9a-f]{24}$')
+  AND JSONExtractString(subject, 'engine') = 'native'
+GROUP BY source_id, source_name, state, reason
+ORDER BY legs DESC
+LIMIT 50;
+```
+
+`rate_limited` rows point at the upstream's limit or the source's budget: lower the
+source's sync pace or the agents' `recheck_permissions`, or lower
+`knowledge_search_recheck_max_items`, which bounds `n`: a page asks its sources about at
+most twice that many items. `unavailable` with `upstream_error` rows point at the
+credential or the upstream, the source's credential refused for the items included:
+check the source with `knowledge.source.inspect` and reconnect its credential.
+`unavailable` with `reach_unverified` rows mean the source returned no access list for
+the items, or the callers' verified identities or the source's group evidence could
+not be read: check that the source's credential may read the items' sharing, and the
+source's group reads ([`LoomAccessListStale`](#loomaccessliststale)). `cut_off` rows
+point at an upstream slower than the search's deadline. Setting
+`knowledge_search_recheck_max_items` to 0 turns rechecks off while the source is fixed.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its
@@ -1429,10 +1537,12 @@ source worker reports for its turns
 ([remote holders](../architecture/upstream-budgets.md#remote-holders)). The metrics count
 draws outside private work only, so a connected source's draws raise nothing here.
 
-First step: as a namespace admin, the Library's Sources page shows a Rate column. A paused
-source reads "Paused until" with the time its budget lets the next request out, the same
-time its sync status names; a throttled one reads how many rate limits it met in 24
-hours. `loom knowledge source list` answers each entry's `rate` in its JSON, and
+First step: for an org admin, Health → Sources with its State filter set to Paused lists
+the paused sources of the namespaces the admin administers. A paused source's Rate column
+reads "Paused until" with the time its budget lets the next request out, the same time its
+sync status names; a throttled one reads how many rate limits it met in 24 hours. A
+namespace admin finds the same Rate column on the Library's Sources page.
+`loom knowledge source list` answers each entry's `rate` in its JSON, and
 `loom knowledge source inspect` prints a `rate:` line.
 
 Across the deployment: the alert's labels name only the upstream (`kind`) and the method
@@ -1511,10 +1621,13 @@ Causes and remedies:
 - A budget pause: the upstream's rate limit keeps the source's turns waiting
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); lower the declared rate or spread the
   sources over credentials.
-- More work than one pass reaches: the pass's document or time bound ends it before every
-  source has had a turn within its bound, and the late sources are the ones it did not
-  reach. A turn the bound cuts short still ends ok and dates its source. Raise
-  `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` or
+- More work than the passes reach: each workers pod (the leader alone without Postgres)
+  runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, and a pass starts no
+  turn once its time bound is spent, so the late sources are the ones no pass started in
+  time. A turn that its own document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`) cuts short still ends ok, with
+  `cut_reason` `documents`, and dates its source, so raising that bound does not clear
+  this alert. Raise `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`, add a workers pod, raise
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
   pass.
 
@@ -1551,6 +1664,55 @@ Then, for the source it names:
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
   longer bound. The bound is how late a revoked reader may still be shown a copy.
+
+## LoomChatAppDeadLetters
+
+The chat app's store holds turns in `dead`: each failed `store.max_attempts` times (5 by
+default) and is not asked again until someone replays it. The rule is the
+[chat app chart's](../../chat_app/chart/README.md), with no wait: the app reads its store
+every few seconds into `loom.chat_app.dead_turns` and exports it each
+`telemetry.export_interval_s`.
+
+First step: list the dead turns, newest first, with each one's attempts and the reason of
+its last failure:
+
+```bash
+chat-app --config /etc/loom-chat-app/config.yaml replay --list
+```
+
+The same rows are in the store, for a store you can query (Postgres, or the embedded
+file with `sqlite3`):
+
+```sql
+SELECT turn_id, attempts, reason, updated_at FROM chat_turns
+WHERE state = 'dead' ORDER BY updated_at DESC LIMIT 50;
+```
+
+A reason such as `backend_unavailable` or `loom_5xx` says Loom failed for longer than the
+attempts last; fix that first ([chat app failures](../architecture/chat-app.md#failures)).
+Then `chat-app replay <turn_id>` sends one turn back to be answered with its attempts
+reset, and the alert clears once no dead turn is left. A turn left dead is deleted with
+the others after `store.retention_days`.
+
+## LoomChatAppNotReady
+
+For 5 minutes, a chat app replica failed a readiness check, named by the alert's `check`
+label, or no replica of the release exported its readiness for 10 minutes (`check`
+`no_telemetry`). A replica that is not ready still stores and acknowledges its events,
+but every question it picks gets the unavailable sentence and none reaches Loom.
+
+First step: the [readiness table](chat-app.md#readiness) gives each check's cause and its
+fix. The replica's `readiness_changed` log line names every failing check with what it
+points at, such as `namespace_unreachable:policies`, its status file
+(`/run/chat-app/ready.json` under the chart) holds the check names, and each question
+refused meanwhile logs a `not_ready_refusal` error line with its request id.
+
+- `no_telemetry`: no replica runs, or none reaches the collector. Check the Deployment's
+  Pods, `telemetry.otlpEndpoint` and the NetworkPolicy's egress to the collector.
+- `contract_too_old` during a Loom upgrade: replicas of the old build answer without a
+  field the app reads, and the check clears once every Loom replica serves the new one.
+- `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
+  replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
 
 ## Related
 

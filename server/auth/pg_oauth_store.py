@@ -5,7 +5,7 @@ its session's org, keyed by its token's hash and read by that hash alone. A clie
 never used expires a day after its registration (`oauth_unused_client_seconds`); the first
 code issued for it marks it used (expires_at 0), kept 90 days after its registration. The
 retention sweeps, the copy of ClickHouse's rows at the upgrade's boot, the sessions
-`loom cell scim` reads and the grants `loom secrets reseal` waits for are here too. Expiries are
+`loom cell scim` reads and the grants `loom secrets reseal` reads are here too. Expiries are
 epoch seconds on the Postgres clock."""
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def _refuse_unstorable(values: Any, what: str) -> None:
 async def save_client(client_id: str, redirect_uris: list[str], name: str, unused_s: int) -> None:
     """A newly registered client, kept `unused_s` unless a sign-in uses it."""
     _refuse_unstorable([client_id, redirect_uris, name], "client registration")
-    await pg.execute(
+    await pg.execute_in_transaction(
         "INSERT INTO loom.oauth_state (org, record_type, id, redirect_uris, client_name, "
         f"expires_at) VALUES ('', 'client', $1, $2::text[], $3, {NOW_S} + $4)",
         client_id,
@@ -111,7 +111,7 @@ async def save_refresh_grant(rid: str, row: dict[str, Any]) -> None:
     values = [row[c] for c in _GRANT_COLUMNS]
     _refuse_unstorable([row["org"], rid, values], "sign-in session")
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in _GRANT_COLUMNS)
-    await pg.execute(
+    await pg.execute_in_transaction(
         "INSERT INTO loom.oauth_state (org, record_type, id, "
         f"{', '.join(_GRANT_COLUMNS)}) VALUES ($1, 'session_refresh', $2, "
         f"{', '.join(f'${i}' for i in range(3, len(_GRANT_COLUMNS) + 3))}) "
@@ -141,7 +141,7 @@ async def owe_revocation(family: str, reason: str, until: int) -> None:
     from server.auth.pg_revocation import NEXT_SEQ  # which imports this module's NOW_S
 
     _refuse_unstorable([family, reason], "owed revocation")
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"{NEXT_SEQ}INSERT INTO loom.oauth_state "
         "(org, record_type, id, client_name, expires_at, seq) "
         "VALUES ('', 'revocation_owed', $1, $2, $3, (SELECT seq FROM s)) "
@@ -237,18 +237,20 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 # -- `loom secrets reseal` -----------------------------------------------------------------
 
 
-async def last_grant_lapse(before: int | None) -> int:
-    """When the last unexpired refresh grant holding an identity provider token that lapses
-    before `before` (epoch seconds; None: any) lapses, 0 for none: the top of that range of
-    `oauth_state_sealed_grants`, about one entry whatever the table holds."""
-    last = await pg.fetchval(
-        "SELECT max(expires_at) FROM loom.oauth_state "
-        f"WHERE expires_at > {NOW_S} "
-        "AND expires_at < coalesce($1::bigint, 9223372036854775807) "
-        "AND record_type = 'session_refresh' AND upstream_refresh <> ''",
-        before,
+async def sealed_grants(after: tuple[int, str], limit: int) -> list[dict[str, Any]]:
+    """Up to `limit` unexpired refresh grants holding an identity provider token, past the
+    (`expires_at`, `id`) `after`, in that order: a range of `oauth_state_sealed_grants`,
+    which holds only those grants. Each row's `id`, `expires_at` and `upstream_refresh`."""
+    rows = await pg.fetch(
+        "SELECT id, expires_at, upstream_refresh FROM loom.oauth_state "
+        f"WHERE expires_at > {NOW_S} AND expires_at >= $1 AND (expires_at, id) > ($1, $2) "
+        "AND record_type = 'session_refresh' AND upstream_refresh <> '' "
+        "ORDER BY expires_at, id LIMIT $3",
+        int(after[0]),
+        after[1],
+        int(limit),
     )
-    return int(last or 0)
+    return [dict(r) for r in rows]
 
 
 # -- the retention sweeps (`server.auth.pg_retention_sweep`) -------------------------------

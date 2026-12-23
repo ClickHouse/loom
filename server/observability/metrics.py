@@ -105,6 +105,7 @@ _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
+_mode_advice: Any = None
 _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
@@ -134,15 +135,23 @@ _tracker_edges_dropped: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
+_audit_windows_unsigned: Any = None
+_audit_notes_unchecked: Any = None
+_audit_receipts_sealed: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
 _assistant_turn_key_unchecked: Any = None
 _assistant_duplicate_turns: Any = None
+_assistant_wrap_ups: Any = None
+_assistant_recoverable: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
+_read_audience: Any = None
+_members_in: Any = None
+_code_audience_config: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -163,6 +172,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_fetch_fresh: Any = None
 _live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
@@ -259,7 +269,9 @@ def init_domain_metrics(meter: Any) -> None:
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
+        _init_audit_chain_instruments(meter)
         _init_auth_instruments(meter)
+        _init_code_audience_instruments(meter)
         _init_egress_instruments(meter)
         _init_assistant_instruments(meter)
         _init_usage_meter_instruments(meter)
@@ -599,8 +611,10 @@ def _init_access_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    """The instruments of the source card lint, the catalogue's reads, its clocks and its
+    mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
+    global _mode_advice
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -624,6 +638,11 @@ def _init_catalog_instruments(meter: Any) -> None:
         "by clock (content, deletion)",
         unit="s",
         explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
+    )
+    _mode_advice = meter.create_counter(
+        name="loom.mode_advice",
+        description="Moves of the catalogue's mode advice, by event (issued, applied or dismissed)",
+        unit="1",
     )
 
 
@@ -1013,10 +1032,34 @@ def _init_worker_instruments(meter: Any) -> None:
     )
 
 
+def _init_audit_chain_instruments(meter: Any) -> None:
+    """The audit checkpoint chain's instruments, counted by the audit verifier's passes."""
+    global _audit_windows_unsigned, _audit_notes_unchecked, _audit_receipts_sealed
+    _audit_windows_unsigned = meter.create_gauge(
+        name="loom.audit.windows_unsigned",
+        description="Of the audit checkpoint windows the verifier last recounted, those with "
+        "no signed note: sealed while a process ran an older build or with no audit key loaded",
+        unit="1",
+    )
+    _audit_notes_unchecked = meter.create_gauge(
+        name="loom.audit.notes_unchecked",
+        description="Of the audit checkpoint windows the verifier last recounted, the signed "
+        "ones whose note it could not check, the audit key's history being unreadable",
+        unit="1",
+    )
+    _audit_receipts_sealed = meter.create_counter(
+        name="loom.audit.receipts_sealed",
+        description="Read receipts the audit checkpoint chain sealed, erased and revoked ones "
+        "included",
+        unit="1",
+    )
+
+
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
-    global _jit_orgs_created, _identity_index_skips, _security_events
+    global _jit_orgs_created, _identity_index_skips, _security_events, _read_audience
+    global _members_in
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1028,7 +1071,8 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Requests refused for their bearer token (none, one that failed"
             " verification, or one that could not be checked yet), by reason, transport"
-            " (http, mcp, or scim for the SCIM provider's token) and loom.surface (op|other)"
+            " (http, mcp, or scim for a refusal on a SCIM route) and"
+            " loom.surface (op|other)"
         ),
         unit="1",
     )
@@ -1064,7 +1108,9 @@ def _init_auth_instruments(meter: Any) -> None:
         unit="1",
     )
     # Bots that read as people: a burst of hint_mismatch is a link forwarded to, or opened
-    # by, someone else; refused, inactive and unavailable feed LoomDelegationRefusals.
+    # by, someone else; refused, opted_out, inactive and unavailable feed
+    # LoomDelegationRefusals, and person_unknown and not_member, a bot's first contact with
+    # a person no group consent covers, feed nothing.
     _delegation = meter.create_counter(
         name="loom.auth.delegation",
         description=(
@@ -1072,9 +1118,12 @@ def _init_auth_instruments(meter: Any) -> None:
             " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
             " (the link was opened by another account than the one it was made for),"
             " issued (a code redemption or an exchange minted a"
-            " token), refused (the consent, code or grant does not hold), inactive"
-            " (delegation off, or the bot or the person not active) or unavailable (what"
-            " decides it could not be read)"
+            " token), member_issued (an exchange for a group consent's member did),"
+            " refused (the consent, code or grant does not hold), person_unknown,"
+            " not_member and opted_out (a person assertion named no person, one no group"
+            " consent of the bot holds, or one who opted out), inactive"
+            " (delegation off, the bot or the person not active, or the person left the"
+            " group) or unavailable (what decides it could not be read)"
         ),
         unit="1",
     )
@@ -1093,6 +1142,33 @@ def _init_auth_instruments(meter: Any) -> None:
     )
     for outcome in SECURITY_EVENT_OUTCOMES:
         _security_events.add(0, attributes={"outcome": outcome})
+    # Content reads under an audience. A burst of unreadable is a membership store that
+    # cannot be read, which refuses every such read rather than admit one.
+    _read_audience = meter.create_counter(
+        name="loom.read.audience",
+        description=(
+            "Content reads that named an audience, by outcome: served (a reply was built or"
+            " replayed and nothing was cut), withheld (a namespace the caller reads was"
+            " cut), refused (the audience was refused), unreadable (its membership could"
+            " not be read, and the read was refused) or groups_capped (a person past the"
+            " group limit was read without their groups)"
+        ),
+        unit="1",
+    )
+    for outcome in READ_AUDIENCE_OUTCOMES:
+        _read_audience.add(0, attributes={"outcome": outcome})
+    # Bots checking a conversation's members. A burst of not_registered or rate_limited is
+    # a caller probing for groups; unavailable answers no check.
+    _members_in = meter.create_counter(
+        name="loom.identity.members_in",
+        description=(
+            "Membership checks (identity.members_in), by outcome: all (every person is in"
+            " the group), not_all, not_registered (the caller may not check that group),"
+            " rate_limited or unavailable (the limiter, the bot's row or a membership could"
+            " not be read)"
+        ),
+        unit="1",
+    )
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1111,6 +1187,24 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Posts to the router's email-to-org index that failed and were left to the"
             " daily reconcile"
+        ),
+        unit="1",
+    )
+
+
+def _init_code_audience_instruments(meter: Any) -> None:
+    """The instrument of the operator entries' repository audience grants, applied once
+    per configuration change. A `drift` is a configuration changed without a new
+    generation."""
+    global _code_audience_config
+    _code_audience_config = meter.create_counter(
+        name="loom.code.audience_config",
+        description=(
+            "Passes and entries of the operator configuration's repository audience grants,"
+            " by outcome: applied (an entry written), nothing (a pass wrote none), drift (an"
+            " entry differs from the stored value at the same generation), leasebusy,"
+            " leaseunavailable or leaselost (the pass waits for the next registry read) or"
+            " error"
         ),
         unit="1",
     )
@@ -1194,7 +1288,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies, _live_cancels, _live_handle_refusals
+    global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1256,6 +1350,17 @@ def _init_live_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Each document a knowledge.get with `fresh` served, by what its source said now.
+    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
+    # stored copy had changed, and counts the documents no read was made for.
+    _fetch_fresh = meter.create_counter(
+        name="loom.fetch.fresh_total",
+        description=(
+            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
+            " the state of one no longer present upstream, or why the source was not read"
+        ),
+        unit="1",
+    )
     # A rising share of `confirmed="false"` says statements stopped at their deadline
     # are not proven stopped on the source: the kill found nothing (the statement had
     # ended), or the source refused it.
@@ -1284,6 +1389,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
+    global _assistant_wrap_ups, _assistant_recoverable
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1332,15 +1438,36 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Answers asked to finish from what they held before a hard budget ended them, by the
+    # budget that asked: a rise of one names the bound questions keep running into.
+    _assistant_wrap_ups = meter.create_counter(
+        name="loom.assistant.wrap_ups",
+        description=(
+            "Native assistant answers asked to finish from the evidence they held, by the"
+            " budget that asked (steps, tool_calls, tokens, cost or time)"
+        ),
+        unit="1",
+    )
+    # Tool calls refused as the model can correct and shown to it, by Loom's code: a rise
+    # of one names the argument the model keeps getting wrong.
+    _assistant_recoverable = meter.create_counter(
+        name="loom.assistant.recoverable",
+        description=(
+            "Native assistant tool calls refused as the model can correct, by the refusal's code"
+        ),
+        unit="1",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
 # `dpop_proof_required`: a token bound to a proof key sent without `Authorization: DPoP` and
 # a proof; `dpop_proof_invalid`: its proof refused, or a bearer token sent under DPoP.
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
-# grants-only bot's op or route; `grants_only_read`: its content read, answered as a
-# missing namespace (server/auth/bot_flags.py). `delegation_inactive`: a delegation token
-# while delegation is off or its bot or person is no longer active (server/auth/consent.py);
+# grants-only bot's op or route, the person erasure's preview and export included;
+# `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
+# included, answered as a missing namespace (server/auth/bot_flags.py).
+# `delegation_inactive`: a delegation token while delegation is off or its bot or person is
+# no longer active (server/auth/consent.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
@@ -1357,6 +1484,9 @@ AUTH_REFUSAL_REASONS = (
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
+    "audience_bound",
+    "audience_unsupported",
+    "audience_required",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -1377,14 +1507,14 @@ PROCESS_REFUSAL_CODES = (
 
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
-    none, else the `reason` its TokenError was raised with. A wait under a
-    reason of its own (a provisioning check that cannot run yet) is
-    `unavailable`, the server's state as every other wait is."""
+    none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
+    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
+    run yet) is `unavailable`, the server's state as every other wait is."""
     if error is None:
         return "missing"
-    reason = getattr(error, "reason", "invalid")
+    reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
     if reason in AUTH_REFUSAL_REASONS:
-        return reason
+        return str(reason)
     from server.auth.jwt import AuthUnavailable
 
     return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
@@ -1467,6 +1597,30 @@ def record_assistant_cost_status(status: str) -> None:
 
 
 @public_only
+def record_assistant_wrap_up(trigger: str) -> None:
+    """One tick of `loom.assistant.wrap_ups`; `trigger` is a `budgets.WrapTrigger`. Never
+    raises."""
+    if _assistant_wrap_ups is None:
+        return
+    try:
+        _assistant_wrap_ups.add(1, attributes={"trigger": trigger})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_recoverable(code: str) -> None:
+    """One tick of `loom.assistant.recoverable`; `code` is a Loom error code, which bounds
+    the label. Never raises."""
+    if _assistant_recoverable is None:
+        return
+    try:
+        _assistant_recoverable.add(1, attributes={"code": code})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_assistant_first_step(ms: int) -> None:
     """One reading of `loom.assistant.first_step_ms`. Never raises."""
     if _assistant_first_step is None:
@@ -1521,11 +1675,67 @@ def record_agent_provisioned(*, outcome: str) -> None:
 @public_only
 def record_delegation(*, outcome: str) -> None:
     """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
-    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    denied, hint_mismatch, issued, member_issued, refused, not_member, opted_out,
+    person_unknown, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:
         _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The outcomes `loom.identity.members_in` counts.
+MEMBERS_IN_OUTCOMES = ("all", "not_all", "not_registered", "rate_limited", "unavailable")
+
+
+@public_only
+def record_members_in(outcome: str) -> None:
+    """One tick of `loom.identity.members_in`; `outcome` is one of `MEMBERS_IN_OUTCOMES`.
+    Never raises."""
+    if _members_in is None:
+        return
+    try:
+        _members_in.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The outcomes `loom.read.audience` counts.
+READ_AUDIENCE_OUTCOMES = ("served", "withheld", "refused", "unreadable", "groups_capped")
+
+
+@public_only
+def record_read_audience(outcome: str) -> None:
+    """One tick of `loom.read.audience`; `outcome` is one of `READ_AUDIENCE_OUTCOMES`.
+    Never raises."""
+    if _read_audience is None:
+        return
+    try:
+        _read_audience.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+CODE_AUDIENCE_CONFIG_OUTCOMES = (
+    "applied",
+    "nothing",
+    "drift",
+    "leasebusy",
+    "leaseunavailable",
+    "leaselost",
+    "error",
+)
+
+
+@public_only
+def record_code_audience_config(outcome: str) -> None:
+    """One tick of `loom.code.audience_config`; `outcome` is one of
+    `CODE_AUDIENCE_CONFIG_OUTCOMES`. Never raises."""
+    if _code_audience_config is None:
+        return
+    try:
+        _code_audience_config.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2136,6 +2346,30 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
 
 
 @public_only
+def record_audit_recount(*, windows_unsigned: int, notes_unchecked: int) -> None:
+    """The audit verifier's recount of the checkpoint chain: `loom.audit.windows_unsigned`
+    and `loom.audit.notes_unchecked`, which stand until its next recount. Never raises."""
+    try:
+        if _audit_windows_unsigned is not None:
+            _audit_windows_unsigned.set(windows_unsigned)
+        if _audit_notes_unchecked is not None:
+            _audit_notes_unchecked.set(notes_unchecked)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_receipts_sealed(count: int) -> None:
+    """`loom.audit.receipts_sealed`: the read receipts one new checkpoint sealed. Never
+    raises."""
+    try:
+        if _audit_receipts_sealed is not None and count:
+            _audit_receipts_sealed.add(count)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_live_leg(*, kind: str, state: str, reason: str, seconds: float) -> None:
     """One live leg's end: `loom.live.legs` and `loom.live.leg_duration`. `reason` is
     already bounded. Never raises."""
@@ -2252,6 +2486,20 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         return
     try:
         _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_fetch_fresh(*, outcome: str) -> None:
+    """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
+    served: `changed` or `unchanged` against its copy while present upstream, else its
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
+    mirrored copy is private work, and is not counted. Never raises."""
+    if _fetch_fresh is None:
+        return
+    try:
+        _fetch_fresh.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2520,6 +2768,19 @@ def record_source_qualification(stage: str, word: str, outcome: str) -> None:
             _source_qualification.add(
                 1, attributes={"stage": stage, "kind": word, "outcome": outcome}
             )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mode_advice(event: str, n: int = 1) -> None:
+    """Add `n` moves of the catalogue's mode advice. `event`: issued (a daily run gave a
+    move the last one did not), applied (an admin set the move's rung) or dismissed (a
+    move left the advice otherwise). No org, source or rung; a move whose advice was
+    written inside a private scope is not counted. Never raises."""
+    try:
+        if _mode_advice is not None and n > 0:
+            _mode_advice.add(n, attributes={"event": event})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

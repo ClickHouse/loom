@@ -30,7 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.secrets_at_rest import open_sealed, seal_handle, unseal
 from server.knowledge.api.models_held import (
     HELD_CURSOR_CHARS,
     HELD_LIST_MAX,
@@ -213,7 +213,7 @@ def _digest(src: KnowledgeSource) -> str:
 
 def _cursor(position: tuple[str, str], digest: str) -> str:
     """The cursor that reads on after `position`, an (address, key) pair, sealed."""
-    return pack({"at": seal(_POSITION, json.dumps(position, ensure_ascii=False))}, digest)
+    return pack({"at": seal_handle(_POSITION, json.dumps(position, ensure_ascii=False))}, digest)
 
 
 def _after(cursor: str, digest: str) -> tuple[str, str]:

@@ -47,7 +47,7 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from functools import cache, partial
+from functools import partial
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -55,18 +55,18 @@ from cryptography.exceptions import InvalidTag
 from server.core import election_fence, governance_journal, leases, pg, request_work
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, get_client, own_write_reads
+from server.core.credential_fields import carries_credential
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, NotFoundError
+from server.core.read_envelope import AudienceInput
 from server.core.seal import SEALED, SealedTable, ciphertext, seal_content, unseal_content
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 TTL = timedelta(hours=24)
-# The mark of an input field that carries a credential (`server.operations.base.CREDENTIAL`),
-# and the label of the key a body holding one is hashed under (`request_hash`).
-_CREDENTIAL_MARK = "x-loom-credential"
+# The label of the key a body that holds a credential is hashed under (`request_hash`).
 _CREDENTIAL_LABEL = b"loom-idempotency-credential-body"
 # The message of IDEMPOTENT_CONFLICT, whichever transport or step answers it: the key was
 # sent before with another body or other tool arguments.
@@ -193,15 +193,20 @@ def _encoded(body: Any) -> bytes:
     return json.dumps(body if body is not None else {}, sort_keys=True, default=str).encode()
 
 
-def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
+def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "") -> str:
     """The hash an idempotency row keys a request's body on: the op's
     validated input, every field as the handler receives it. Both transports
     hash it, so a key sent over HTTP replays over MCP and back. `unset` names
     fields a transport filled on the caller's behalf (MCP's session run) that
     reset to the model default first — they say which connection carried
-    the call, not what was asked. A body with a credential field is hashed under a key
-    only the deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has
-    nothing to test a guessed password or token against."""
+    the call, not what was asked. `audience` is the audience a content read was
+    resolved for (`server.auth.reach`), which a header or a token's claim names outside
+    the input: it stands in the input's `AudienceInput.audience` field, so a retry for
+    another audience is another request and never replays an answer narrowed for the
+    first; a call for none hashes as the same body on a model without the field.
+    A body with a credential field, at any depth, is hashed under a key only the
+    deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing
+    to test a guessed password or token against."""
     body = payload.model_dump(mode="json") if hasattr(payload, "model_dump") else payload
     model = payload.__class__
     if unset and isinstance(body, dict):
@@ -209,21 +214,14 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
         for name in unset:
             if name in fields:
                 body[name] = fields[name].get_default(call_default_factory=True)
-    if not _carries_credential(model):
+    if isinstance(payload, AudienceInput) and isinstance(body, dict):
+        body.pop("audience", None)
+        if audience:
+            body["audience"] = audience
+    if not carries_credential(model):
         return hash_body(body)
     key = hmac.new(settings.jwt_secret.encode(), _CREDENTIAL_LABEL, hashlib.sha256).digest()
     return hmac.new(key, _encoded(body), hashlib.sha256).hexdigest()
-
-
-@cache  # by the model class: its fields are fixed once it is defined
-def _carries_credential(model: type) -> bool:
-    """Whether input model `model` has a field marked as carrying a credential
-    (`server.operations.base.CREDENTIAL`)."""
-    fields = getattr(model, "model_fields", None) or {}
-    return any(
-        isinstance(extra := info.json_schema_extra, dict) and extra.get(_CREDENTIAL_MARK) is True
-        for info in fields.values()
-    )
 
 
 def scoped_key(

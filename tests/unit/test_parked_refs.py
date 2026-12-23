@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.evidence import card_ref
@@ -28,11 +30,18 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import knowledge_search
-from server.memory.api.models_loom_search import CatalogSearchHit, SearchInput, SearchOutput
+from server.memory.api.models_loom_search import (
+    CatalogSearchHit,
+    LiveSearchHit,
+    LiveSearchResults,
+    SearchInput,
+    SearchOutput,
+)
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import search_pages
 from server.memory.app.loom_search import parked, sections, tracker_leg
 from server.memory.app.search.output import serve_parked_rows
+from server.memory.domain.search_types import SHARED_AGENT
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.app import parked_reads as tracker_reads
@@ -411,6 +420,65 @@ async def test_a_page_names_its_list_and_what_validates_the_call(
     assert args["tags"] == ["plan"] and args["top_k"] == 7 and args["query"] == "launch plan"
 
 
+def _cut_search(op: str, **sent: Any) -> tuple[Any, Any]:
+    """A call of `op` sent with `sent` and its answer, all of whose hits but the first a
+    cut drops."""
+    from server.knowledge.api.models_conversations import (
+        ConversationSearchInput,
+        ConversationSearchOutput,
+    )
+
+    if op == "search.query":
+        input: Any = SearchInput(org=ORG, namespace=NS, query="launch", **sent)
+        return input, _search_answer([_memory_hit("a"), _memory_hit("b")])
+    if op == "conversation.search":
+        input = ConversationSearchInput(org=ORG, namespace=NS, agent="*", query="launch", **sent)
+        return input, ConversationSearchOutput(hits=[_turn_hit(n) for n in (1, 2, 3)])
+    hits = [
+        _SearchHit(
+            ref=f"doc-ref-{i}",
+            source_uri=f"doc://{i}",
+            chunk_idx=0,
+            content="the launch plan",
+            tags=[],
+            distance=0.2,
+            similarity=0.8,
+            namespace=NS,
+        )
+        for i in (1, 2)
+    ]
+    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="launch", **sent)
+    return input, KnowledgeSearchOutput(results=hits, embedding_model="m")
+
+
+@pytest.mark.parametrize("op", ["search.query", "knowledge.search", "conversation.search"])
+async def test_a_page_cut_under_an_audience_reads_on_under_the_same_audience(
+    parked_blobs: list[dict[str, Any]], op: str
+) -> None:
+    """Fails when the call that reads a page drops the audience the cut request named,
+    here by its header or token claim rather than its argument: the page is stored under
+    who asked for whom (`principal_of`), so a call without it would find the page
+    expired. A call that named none names none."""
+
+    dropped = {"search.query": 5, "knowledge.search": 1, "conversation.search": 2}[op]
+
+    async def cut(**sent: Any) -> NextCall | None:
+        input, answer = _cut_search(op, reply_chars=900, **sent)
+        with parked.ref_book():
+            _note_documents()
+            return await parked.park(
+                op=op, auth=_auth(), input=input, result=answer, kept=1, dropped=dropped
+            )
+
+    with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))):
+        call = await cut()
+        owner = principal_of(_auth())
+    assert call is not None and call.arguments["audience"] == "group:g"
+    assert parked_blobs[0]["blob"]["principal"] == owner != principal_of(_auth())
+    plain = await cut()
+    assert plain is not None and "audience" not in plain.arguments
+
+
 async def test_a_named_set_parks_its_readable_names_alone(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
@@ -528,6 +596,192 @@ async def test_an_answer_that_is_not_the_one_cut_parks_nothing(
             )
             assert call is None
     assert parked_blobs == []
+
+
+def _live_hit(i: int, namespace: str = NS) -> dict[str, Any]:
+    return {
+        "id": f"file-{i}",
+        "title": f"Roadmap draft {i}",
+        "url": f"https://drive.example.com/file-{i}",
+        "provider": "gdrive",
+        "content": f"the private excerpt {i}",
+        "source": {"namespace": namespace, "name": "team-drive"},
+    }
+
+
+async def test_a_cut_that_leaves_out_live_hits_parks_none_of_them(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """Live hits come after every parked section: the list of a cut that left them out
+    holds none of their text or locators."""
+    answer = _search_answer([_memory_hit("kept"), _memory_hit("chunk", chunk=True)])
+    answer.live = LiveSearchResults.model_validate({"results": [_live_hit(0), _live_hit(1)]})
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=900)
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
+        _note_documents()
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=5
+        )
+    assert call is not None
+    [row] = parked_blobs
+    assert {ref["section"] for ref in row["blob"]["refs"]} <= set(parked.PARKABLE)
+    for hit in answer.live.results:
+        for text in (hit.id, hit.url, hit.title, hit.content):
+            assert text not in row["content"]
+
+
+@pytest.fixture
+def stored_handles(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """What `park_live` hands the live handle store, in place of the insert."""
+    from server.live.app import handles
+
+    stored: list[dict[str, Any]] = []
+
+    async def store(org: str, results: Any, *, owner: Any, ttl_s: float) -> list[Any]:
+        stored.append({"org": org, "results": list(results), "owner": owner, "ttl_s": ttl_s})
+        rows = sum(len(r) for r in results[0].rows_by_namespace.values())
+        return [
+            handles.HandleRef(
+                handle_id="lh_acme_" + "0" * 32,
+                expires_at=T0,
+                rows_total=rows,
+                total_exact=True,
+                bytes=1,
+            )
+        ]
+
+    monkeypatch.setattr(handles, "store", store)
+    return stored
+
+
+async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Each left-out live hit is a row filed under its source's namespace, ranked by its
+    place in the answer's live list and of the `external` class its page is fenced by, in
+    a handle only the caller's principal set pages; the call that pages it is `live.query`
+    over that handle, within the search's budget and as objects though the search asked
+    for a table, since every build of a rolling upgrade fences a page of objects."""
+    from server.settings import settings
+
+    hits = [
+        LiveSearchHit.model_validate(_live_hit(i, ns))
+        for i, ns in ((2, NS), (3, "research"), (4, NS))
+    ]
+    input = SearchInput(
+        org=ORG, namespace=NS, query="q", agent="planner", format="table", reply_chars=2_000
+    )
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=input)
+    assert call == NextCall(
+        op="live.query",
+        arguments={
+            "org": ORG,
+            "handle": "lh_acme_" + "0" * 32,
+            "offset": 0,
+            "limit": 3,
+            "reply_chars": 2_000,
+        },
+    )
+    [stored] = stored_handles
+    assert stored["org"] == ORG and stored["ttl_s"] == settings.live_handle_ttl_s
+    owner = stored["owner"]
+    assert owner.principal == principal_of(_auth())
+    assert (owner.agent, owner.user_id, owner.session_id) == ("planner", "-", "-")
+    [held] = stored["results"]
+    assert held.columns == parked.LIVE_HIT_COLUMNS
+    by_ns = {
+        ns: [(r["rank"], r["id"], r["source_class"], r["source_name"]) for r in rows]
+        for ns, rows in held.rows_by_namespace.items()
+    }
+    assert by_ns == {
+        NS: [(2, "file-2", "external", "team-drive"), (4, "file-4", "external", "team-drive")],
+        "research": [(3, "file-3", "external", "team-drive")],
+    }
+    # A search that sent no budget names none.
+    unbounded = SearchInput(org=ORG, namespace=NS, query="q")
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=unbounded)
+    assert call is not None and set(call.arguments) == {"org", "handle", "offset", "limit"}
+
+
+async def test_live_hits_cut_under_an_audience_read_on_under_the_same_audience(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Fails when the call that reads a live handle drops the audience the cut search
+    named: the handle is stored under who asked for whom (`principal_of`), so a read
+    without it would find no handle. A search that named none names none."""
+    hits = [LiveSearchHit.model_validate(_live_hit(2))]
+    input = SearchInput(org=ORG, namespace=NS, query="q", audience="user:alice")
+    with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("user:alice"))):
+        call = await parked.park_live(hits, start=2, auth=_auth(), input=input)
+    assert call is not None and call.arguments["audience"] == "user:alice"
+    # The read the call makes is bound to the audience it names.
+    named = reach.parse_audience(call.arguments["audience"])
+    with reach.bound(reach.Reach(org=ORG, audience=named)):
+        reader = principal_of(_auth())
+    assert stored_handles[0]["owner"].principal == reader != principal_of(_auth())
+    plain = SearchInput(org=ORG, namespace=NS, query="q")
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=plain)
+    assert call is not None and "audience" not in call.arguments
+
+
+async def test_live_hits_with_no_handle_name_no_live_call(
+    stored_handles: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No caller, a personal source of a caller who is no end user, a hit that names no
+    source, or a store that refuses or fails names no live call. The parker notes none of
+    them in the request: the search's reply is built before its fit, which names the
+    missing handle in that reply's `degraded`. The failure is logged."""
+    from server.live.app import handles
+    from server.observability import degradations
+
+    noted: list[str] = []
+    monkeypatch.setattr(degradations, "note", lambda op, effect, *_a, **_k: noted.append(effect))
+    input = SearchInput(org=ORG, namespace=NS, query="q")
+    hit = LiveSearchHit.model_validate(_live_hit(0))
+    personal = LiveSearchHit.model_validate(_live_hit(1, "@me"))
+    unsourced = LiveSearchHit.model_validate({**_live_hit(2), "source": None})
+    park = parked.park_live
+    assert await park([hit], start=0, auth=None, input=input) is None
+    assert await park([personal], start=0, auth=_auth(), input=input) is None
+    assert await park([unsourced], start=0, auth=_auth(), input=input) is None
+    assert stored_handles == []
+
+    async def refuse(*_a: Any, **_k: Any) -> list[Any]:
+        return [None]
+
+    async def fail(*_a: Any, **_k: Any) -> list[Any]:
+        raise RuntimeError("insert failed")
+
+    for store in (refuse, fail):
+        monkeypatch.setattr(handles, "store", store)
+        with caplog.at_level(logging.WARNING, logger=parked.__name__):
+            assert await park([hit], start=0, auth=_auth(), input=input) is None
+    assert noted == []
+    assert [r.getMessage() for r in caplog.records if r.name == parked.__name__] == [
+        "search cut: live handle not stored: RuntimeError"
+    ]
+
+
+async def test_the_live_parker_stores_only_the_answer_that_was_cut(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Counts that do not match the answer's live hits, or nothing left out, store
+    nothing; the parker hands on the live hits after the ones kept."""
+    answer = _search_answer([])
+    answer.live = LiveSearchResults.model_validate(
+        {"results": [_live_hit(0), _live_hit(1), _live_hit(2)]}
+    )
+    input = SearchInput(org=ORG, namespace=NS, query="q")
+    park_dropped = parked.live_parker("search.query")(answer, _auth(), input)
+    assert await park_dropped([], 3) is None
+    assert await park_dropped([object()], 1) is None
+    assert stored_handles == []
+    call = await park_dropped(list(answer.live.results[1:]), 1)
+    assert call is not None and call.arguments["limit"] == 2
+    [held] = stored_handles[0]["results"]
+    assert [r["rank"] for r in held.rows_by_namespace[NS]] == [1, 2]
 
 
 async def test_a_page_cut_again_continues_in_its_own_list(
@@ -1170,6 +1424,85 @@ async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
     assert failed == 1
 
 
+def _parked_clip(key: str, text: str, *, governed: bool = False) -> dict[str, Any]:
+    """A memory hit holding `text` with its ranking terms, parked with its tags as a page
+    parks it; a governed one is a shared definition's."""
+    hit = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=text,
+        distance=0.2,
+        similarity=0.8,
+        namespace=NS,
+        version=7,
+        explanation="dense leg, rank 1",
+        score_components={"rank_score": 0.8},
+        governed=governed,
+    )
+    hit._row_identity = (SHARED_AGENT, "-", "-") if governed else ("writer", "u-1", "-")
+    hit._row_tags = []
+    hit._row_version = 7
+    return search_pages.parked_row(hit)
+
+
+@pytest.mark.parametrize(
+    ("sent", "body", "terms"),
+    [
+        ({}, "w" * 1_000, False),
+        ({"explain": False}, "w" * 1_000, False),
+        ({"bodies": "none", "explain": True}, "", True),
+    ],
+)
+async def test_a_memory_page_shapes_its_rows_as_the_search_asked(
+    heads: dict[str, int], sent: dict[str, Any], body: str, terms: bool
+) -> None:
+    """A `search.query` page serves its parked memory rows with the `bodies` and true
+    `explain` the call sent: an unset `bodies` the stored clip, and the ranking terms only
+    under `explain: true`. Fails when the page drops what the call sent, or serves an unset
+    `bodies` as another tier."""
+    heads.update(kept=7)
+    refs: list[Any] = [(0, {"section": "memory", "row": _parked_clip("kept", "w" * 1_000)})]
+    asked = SearchInput(org=ORG, namespace=NS, query="launch plan", **sent)
+    ((at, hit),), failed = await parked._serve_memory(asked, {}, refs)
+    served = hit.model_dump(mode="json")
+    assert (at, failed, served["content_excerpt"]) == (0, 0, body)
+    named = {"explanation", "score_components"} & served.keys()
+    assert named == ({"explanation", "score_components"} if terms else set())
+
+
+@pytest.mark.parametrize(("budget", "whole"), [(None, False), (8_000, True)])
+async def test_a_memory_page_spends_the_body_budget_the_search_sent(
+    monkeypatch: pytest.MonkeyPatch, heads: dict[str, int], budget: int | None, whole: bool
+) -> None:
+    """A parked definition of about 5,500 tokens under `bodies: "unit"`: past the default
+    body budget it keeps its clip, naming search.query with a larger budget, and the
+    call's own `body_budget_tokens` of 8,000 serves it whole. Fails when the page drops the
+    budget the call sent, or names memory.search."""
+    from server.memory.app.search import term_leg
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+    async def still_governed(org: str, ns: str, query: str, hits: list[Any], **_: Any) -> Any:
+        return hits
+
+    monkeypatch.setattr(term_leg, "refresh_parked", still_governed)
+    text = "TTL: " + "the time a row lives. " * 1_000
+    heads.update({"glossary/ttl": 7})
+    row = _parked_clip("glossary/ttl", text, governed=True)
+    asked = SearchInput(
+        org=ORG,
+        namespace=NS,
+        query="launch plan",
+        bodies="unit",
+        **({} if budget is None else {"body_budget_tokens": budget}),
+    )
+    ((_, hit),), _ = await parked._serve_memory(asked, {}, [(0, {"section": "memory", "row": row})])
+    if whole:
+        assert (hit.content_excerpt, hit.body_truncated, hit.next) == (text, False, "")
+    else:
+        assert hit.body_truncated is True and len(hit.content_excerpt) < len(text)
+        assert hit.next == SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+
 async def test_a_unified_page_notes_its_documents_as_the_search_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1216,7 +1549,9 @@ async def test_the_mirror_reads_of_a_page_leave_its_tag_to_the_reads_after(
     class _Plan:
         marked = False
 
-        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+        async def check(
+            self, candidates: list[Any], *, chunks: bool, live: bool = True
+        ) -> list[Any]:
             set_query_tag("knowledge.mirror.check")
             return []
 
@@ -1708,7 +2043,9 @@ async def test_a_page_leaves_out_a_mirrored_alternate_whose_access_was_revoked(
     class _Plan:
         marked = False
 
-        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+        async def check(
+            self, candidates: list[Any], *, chunks: bool, live: bool = True
+        ) -> list[Any]:
             checked.extend(c["namespace"] for c in candidates)
             return [
                 SimpleNamespace(namespace=NS, candidate=c)
@@ -1881,7 +2218,7 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
     call = (
         invocation.http_call({}, "knowledge.search")
         if transport == "http"
-        else invocation.mcp_call({}, {}, "knowledge.search")
+        else invocation.mcp_call({}, {}, "knowledge.search", toolset="core")
     )
     with call, degradations.scoped() as noted:
         answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))

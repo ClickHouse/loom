@@ -55,6 +55,9 @@ for _name in [
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""
+# Stored credentials are sealed under the sealing root alone: every test holds one, apart
+# from the signing root, and a test of none sets it empty.
+os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
@@ -64,6 +67,7 @@ from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 —
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
+    from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
     from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -123,14 +127,14 @@ def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
     legs in flight, a result cache and a bound on the result bytes it holds, both of
     which follow the process's memory share, and the upstream calls identical legs share
-    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
-    test starts with none, and the rows go nowhere unless the test captures
-    `broker._emit` itself. A shared call runs on after the legs that waited for it end,
-    and the tests share one event loop: one left running is cancelled, so a later test
-    neither joins it nor finds its result in the cache. Set by hand, not through
-    `monkeypatch`, which would then undo the test's settings after their check."""
+    per process, and writes audit rows; the ClickHouse runner keeps its clients and the
+    Postgres one its pools. Each test starts with none, and the rows go nowhere unless the
+    test captures `broker._emit` itself. A shared call runs on after the legs that waited
+    for it end, and the tests share one event loop: one left running is cancelled, so a
+    later test neither joins it nor finds its result in the cache. Set by hand, not
+    through `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
-    from server.live.app.engines import clickhouse
+    from server.live.app.engines import clickhouse, postgres
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -144,6 +148,7 @@ def _no_live_broker_state() -> Iterator[None]:
         broker.result_bytes_per_process.cache_clear()
         broker._RESULTS = broker._ResultBytes()
         clickhouse._CLIENTS = clickhouse._Clients()
+        postgres._POOLS = postgres._Pools()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
@@ -464,9 +469,11 @@ def pooled_guard(
     """The helper it returns makes a stand-in for pooled Postgres hand each statement to
     the governance guard first, as the pool's query logger does, and answers the stand-in:
     a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
-    `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
+    `fetchval` and `execute` it wraps, with the three that commit in a transaction
+    (`fetchrow_in_transaction` and the like). A stand-in for a dedicated connection takes no
     helper: the guard is not shown that connection's statements. It takes the strict guard
-    over the census with it: without the census the guard reads no Postgres table."""
+    over the census with it: without the census the guard checks no delete from a Postgres
+    content table."""
     import inspect
 
     from server.core import governance_journal
@@ -481,7 +488,15 @@ def pooled_guard(
     def observed(stand_in: Any) -> Any:
         if inspect.isroutine(stand_in):
             return shown(stand_in)
-        for name in ("fetch", "fetchrow", "fetchval", "execute"):
+        for name in (
+            "fetch",
+            "fetchrow",
+            "fetchval",
+            "execute",
+            "fetchrow_in_transaction",
+            "fetchval_in_transaction",
+            "execute_in_transaction",
+        ):
             if hasattr(stand_in, name):
                 monkeypatch.setattr(stand_in, name, shown(getattr(stand_in, name)))
         return stand_in
@@ -563,6 +578,23 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.page_documents = _none  # type: ignore[assignment]
     yield
     documents.page_documents = before
+
+
+@pytest.fixture(autouse=True)
+def _no_repo_audience_rows() -> Iterator[None]:
+    """`code.repos` and every read under an audience read the org's stored repository
+    audience grants; here no repository names an audience, with no read. A test of the
+    grants replaces `repo_audience.stored_rows` with `monkeypatch`. No `monkeypatch`, as
+    `_no_page_documents`."""
+    from server.code.app import repo_audience
+
+    async def none(org: str) -> dict[str, Any]:
+        return {}
+
+    before = repo_audience.stored_rows
+    repo_audience.stored_rows = none  # type: ignore[assignment]
+    yield
+    repo_audience.stored_rows = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1273,6 +1305,19 @@ async def pg_clock(
     assert not leaked, f"the test left tasks on its loop: {leaked}"
 
 
+@pytest.fixture
+def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
+    """The lock table, `leases` and the send deadlines of `rmt_carry` on the clock the
+    test's loop runs on (`pg_clock`), which moves only while every task waits: a claim's
+    bound is no race with a loaded host."""
+    from server.core import leases, rmt_carry
+    from tests.unit.claims_fake import FakeLockTable
+
+    for module in (leases, rmt_carry):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
+    return FakeLockTable(pg_clock.monotonic)
+
+
 @pytest.fixture(autouse=True)
 def _settings_left_as_found() -> Iterator[None]:
     """Fail a test that leaves a settings field changed.
@@ -1731,6 +1776,24 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     for name, load in before_loads.items():
         setattr(sharing, name, load)
     grant_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every gate check reads its org's namespace label settings (`namespace_labels`)
+    through the grant cache. Unit fakes answer statements by shape, so no namespace has a
+    label setting, with no read, unless a test is marked `label_state`."""
+    from server.auth import namespace_labels
+
+    before = namespace_labels._load
+    if not request.node.get_closest_marker("label_state"):
+
+        async def _none(org: str) -> namespace_labels._OrgState:
+            return namespace_labels._state_of(())
+
+        namespace_labels._load = _none  # type: ignore[assignment]
+    yield
+    namespace_labels._load = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

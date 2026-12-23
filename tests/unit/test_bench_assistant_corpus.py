@@ -1,0 +1,225 @@
+"""The corpus bench's sets, documents and judges, offline: no server is called."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from bench import assistant_corpus as bench
+from server.assistant.domain.searched import searched
+
+LINES = bench.load("identifiers")
+
+
+def _whole(identifier: str, text: str) -> bool:
+    return (
+        re.search(rf"(?<![A-Za-z0-9]){re.escape(identifier)}(?![A-Za-z0-9])", text, re.I)
+        is not None
+    )
+
+
+def test_the_set_has_thirty_lines_each_with_its_own_documents() -> None:
+    assert len(LINES) == 30
+    assert len({line.id for line in LINES}) == 30
+    uris = [doc["source_uri"] for line in LINES for doc in bench.documents(line)]
+    assert len(uris) == len(set(uris)) == 120
+    assert all(uri.startswith("bench/assistant-corpus/") for uri in uris)
+
+
+def test_only_the_target_and_its_variant_name_the_identifier_whole() -> None:
+    for line in LINES:
+        target, variant, *decoys = bench.documents(line)
+        assert line.identifier in target["content"]
+        assert line.identifier.lower() in variant["content"]
+        assert _whole(line.identifier, variant["content"])
+        assert [d["source_uri"] for d in decoys] == list(line.decoy_uris)
+        for doc, decoy in zip(decoys, bench.decoys(line.identifier), strict=True):
+            # A decoy contains the identifier only inside a longer one.
+            assert line.identifier in doc["content"] and decoy in doc["content"]
+            assert not _whole(line.identifier, doc["content"])
+            assert doc["source_uri"].endswith(f"/{decoy.lower()}.md")
+
+
+def _answer(*cited: tuple[str, bool], run_id: str = "assistant-1") -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "citations": [{"kind": "doc", "ref": ref, "verified": ok} for ref, ok in cited],
+    }
+
+
+def test_a_line_passes_on_its_verified_target_and_no_decoy() -> None:
+    line = LINES[0]
+    decoy = line.decoy_uris[0]
+    assert bench.judge(line, _answer((line.target_uri, True))).passed
+    assert bench.judge(line, _answer((line.target_uri, True), (line.variant_uri, True))).passed
+    assert not bench.judge(line, _answer((line.target_uri, False))).passed
+    # A decoy cited at all fails the line, verified or not.
+    judged = bench.judge(line, _answer((line.target_uri, True), (decoy, False)))
+    assert not judged.passed and judged.decoys_cited == (decoy,)
+    assert judged.run_id == "assistant-1"
+
+
+def test_a_line_whose_answer_ran_outside_corpus_mode_is_withheld() -> None:
+    line = LINES[0]
+    judged = [
+        bench.judge(line, _answer((line.target_uri, True), run_id=run_id))
+        for run_id in ("assistant-1", "assistant-2", "assistant-3", "assistant-4")
+    ]
+    errored = bench.Judged("d", False, False, (), (), withheld="503")
+    # The first ran in corpus mode, the second outside it, the third could not read its
+    # catalogue; the fourth's row never arrived.
+    modes = {"assistant-1": "true", "assistant-2": "false", "assistant-3": "unread"}
+    confirmed = bench.in_corpus_mode([*judged, errored], modes)
+    assert confirmed[0] == judged[0]
+    assert [(j.passed, j.withheld) for j in confirmed[1:4]] == [
+        (False, "the answer ran outside corpus mode"),
+        (False, "the answer could not read its catalogue"),
+        (False, "the answer ran outside corpus mode"),
+    ]
+    assert confirmed[4] == errored
+    assert bench.verdict(confirmed[:1]) == "pass"
+    assert bench.verdict(confirmed[:2]) == "withheld"
+
+
+def test_the_ledger_parameter_quotes_each_run_id() -> None:
+    assert bench.ch_array([]) == "[]"
+    assert bench.ch_array(["assistant-1", "it's", "a\\b"]) == "['assistant-1','it\\'s','a\\\\b']"
+
+
+def test_the_verdict() -> None:
+    ok = bench.Judged("a", True, True, (), ())
+    bad = bench.Judged("b", False, False, (), ())
+    errored = bench.Judged("c", False, False, (), (), withheld="503")
+    assert bench.verdict([ok, ok]) == "pass"
+    assert bench.verdict([ok, bad]) == "fail"
+    assert bench.verdict([ok, bad], min_share=0.5) == "pass"
+    assert bench.verdict([ok, errored]) == "withheld"
+    assert bench.verdict([]) == "withheld"
+
+
+def test_only_a_source_or_repository_set_card_is_a_corpus() -> None:
+    def catalogue(reply: dict[str, Any]) -> bench.Post:
+        return lambda path, body: reply
+
+    assert bench.holds_corpus(catalogue({"sources": [{"type": "source"}]}), "acme", "ns")
+    sets = {"repository_sets": [{"type": "repository_set"}]}
+    assert bench.holds_corpus(catalogue(sets), "acme", "ns")
+    assert not bench.holds_corpus(catalogue({"sources": [{"type": "registration"}]}), "acme", "ns")
+    assert not bench.holds_corpus(catalogue({}), "acme", "ns")
+
+
+# ---- the time-scoped set
+
+# A Wednesday, a few minutes after midnight UTC.
+ASKED = datetime(2026, 12, 16, 0, 20, tzinfo=UTC)
+TIMED = bench.load_time_scoped("wiki")
+
+
+def test_the_time_scoped_set_has_twenty_lines_with_resolvable_windows() -> None:
+    assert len(TIMED) == 20 and len({line.id for line in TIMED}) == 20
+    assert all("{source}" not in line.question for line in TIMED)
+    scoped = [line for line in TIMED if line.sources]
+    assert scoped and all(line.sources == ("wiki",) and "wiki" in line.question for line in scoped)
+    for line in TIMED:
+        bounds = [bench.resolve(b, ASKED) for b in (line.since, line.until) if b is not None]
+        assert bounds == sorted(bounds) and all(b <= ASKED for b in bounds), line.id
+        assert line.date in ("", "created")
+
+
+@pytest.mark.parametrize(
+    ("bound", "instant"),
+    [
+        ("now", ASKED),
+        ("today", datetime(2026, 12, 16, tzinfo=UTC)),
+        ("today-3d", datetime(2026, 12, 13, tzinfo=UTC)),
+        ("week", datetime(2026, 12, 14, tzinfo=UTC)),
+        ("week-1w", datetime(2026, 12, 7, tzinfo=UTC)),
+        ("month", datetime(2026, 12, 1, tzinfo=UTC)),
+        ("month-1m", datetime(2026, 11, 1, tzinfo=UTC)),
+        ("month-12m", datetime(2025, 12, 1, tzinfo=UTC)),
+    ],
+)
+def test_a_bound_resolves_against_the_moment_asked(bound: str, instant: datetime) -> None:
+    assert bench.resolve(bound, ASKED) == instant
+
+
+def test_a_bound_of_another_form_is_refused() -> None:
+    with pytest.raises(ValueError, match="not a bound"):
+        bench.resolve("last week", ASKED)
+
+
+def _searched(*calls: dict[str, Any]) -> list[str]:
+    """The answer's `searched`, as the server writes it from `search.query` calls."""
+    receipts = [SimpleNamespace(op="search.query", arguments=args, result={}) for args in calls]
+    return searched(receipts)
+
+
+def test_searched_entries_read_back_as_written() -> None:
+    entries = _searched(
+        {"query": "q"},
+        {"query": "q", "sources": ["wiki", "tickets"], "since": "2026-12-07T00:00:00Z"},
+        {
+            "query": "q",
+            "tags": ["hr"],
+            "since": "2026-12-07",
+            "until": "2026-12-14",
+            "date": "created",
+        },
+    )
+    assert [bench.parse_searched(e) for e in entries] == [
+        bench.Searched(()),
+        bench.Searched(("tickets", "wiki"), "modified", date(2026, 12, 7)),
+        bench.Searched((), "created", date(2026, 12, 7), date(2026, 12, 14)),
+    ]
+
+
+def test_a_line_passes_on_one_search_with_its_sources_and_window() -> None:
+    last_week = next(line for line in TIMED if line.since == "week-1w" and line.sources)
+    window = {"since": "2026-12-07T00:00:00Z", "until": "2026-12-14T00:00:00Z", "date": "created"}
+    good = {"query": "q", "sources": ["wiki"], **window}
+
+    def passed(*calls: dict[str, Any]) -> bool:
+        return bench.judge_time(last_week, {"searched": _searched(*calls)}, ASKED).passed
+
+    # The host's first search names no window; the model's own search does.
+    assert passed({"query": "q"}, good)
+    assert not passed({"query": "q"})
+    assert not passed({**good, "sources": []})
+    assert not passed({**good, "sources": ["wiki", "tickets"]})
+    assert not passed({**good, "date": "modified"})
+    assert not passed({**good, "since": "2026-12-08T00:00:00Z"})
+    # `searched` names dates: within an hour of a midnight, the date on either side of it
+    # passes, and no other.
+    assert passed({**good, "since": "2026-12-06T23:30:00Z"})
+    assert not passed({**good, "since": "2026-12-05T23:30:00Z"})
+
+
+def test_an_open_bound_passes_no_bound_or_one_from_the_day_asked() -> None:
+    since_monday = next(line for line in TIMED if line.since == "week" and not line.sources)
+
+    def passed(**window: str) -> bool:
+        entries = _searched({"query": "q", **window})
+        return bench.judge_time(since_monday, {"searched": entries}, ASKED).passed
+
+    assert passed(since="2026-12-14T00:00:00Z")
+    assert passed(since="2026-12-14T00:00:00Z", until="2026-12-16T00:20:00Z")
+    # The hour before the question started the day before.
+    assert passed(since="2026-12-14T00:00:00Z", until="2026-12-15T23:59:00Z")
+    assert not passed(since="2026-12-14T00:00:00Z", until="2026-12-14T00:00:00Z")
+
+
+def test_the_time_scoped_run_records_when_each_line_was_asked() -> None:
+    line = TIMED[0]
+    window = {"since": "2026-12-15T00:00:00Z", "until": "2026-12-16T00:00:00Z", "date": "created"}
+
+    def post(path: str, body: dict[str, Any]) -> Any:
+        assert path == "/v1/assistant.ask" and body["question"] == line.question
+        return {"searched": _searched({"query": "q", "sources": ["wiki"], **window})}
+
+    (judged,) = bench.run_time_scoped(post, "acme", "ns", [line], clock=lambda: ASKED)
+    assert judged.passed and judged.asked_at == ASKED.isoformat()
+    assert bench.verdict([judged], min_share=bench.MIN_SHARE["time_scoped"]) == "pass"

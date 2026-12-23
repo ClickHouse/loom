@@ -41,13 +41,17 @@ macro_rules! parity {
 }
 
 parity! {
+    "audit.reads" => audit_reads(AuditReadsInput),
     "code.repos" => code_repos(CodeReposInput),
     "context.pack" => context_pack(ContextPackInput),
     "cost.budget_status" => cost_budget_status(BudgetStatusInput),
     "cost.summary" => cost_summary(CostSummaryInput),
+    "credentials.list" => credentials_list(CredentialsListInput),
+    "delegation.admin_consent.list" => delegation_admin_consent_list(AdminConsentListInput),
     "delegation.list" => delegation_list(DelegationListInput),
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),
+    "identity.members_in" => identity_members_in(IdentityMembersInInput),
     "insights.query" => insights_query(InsightsQueryInput),
     "knowledge.access.explain" => knowledge_access_explain(KnowledgeAccessExplainInput),
     "knowledge.catalog" => knowledge_catalog(KnowledgeCatalogInput),

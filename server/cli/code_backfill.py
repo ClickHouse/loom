@@ -22,6 +22,7 @@ from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import (
+    _fetch_entry,
     _held_refresh_lease,
     _identity,
     _local_entry,
@@ -1297,13 +1298,7 @@ async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> st
     if pinned:
         return await gitrepo.resolve_commit(git_dir, pinned)
     if not getattr(args, "no_fetch", False):
-        await gitrepo.fetch(
-            git_dir,
-            cfg.git_remote,
-            cfg.git_branch,
-            token=cfg.github_token,
-            proxy_identity=cfg.git_proxy_identity,
-        )
+        await _fetch_entry(cfg, git_dir)
     return await gitrepo.head_sha(git_dir, cfg.git_branch)
 
 

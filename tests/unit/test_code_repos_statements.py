@@ -38,11 +38,6 @@ _NAMED = re.compile(r"loom\.code_repos(?!\w)")
 
 SITES = {
     "server/cli/instance_export.py::_left_behind": "ch_only",
-    "server/cli/secrets.py::reseal_all": "ch_only",
-    "server/cli/secrets.py::reseal_postgres": "pg",
-    # Another table's key in _KEYS.
-    "server/cli/secrets.py::_reseal_registry": "mention",
-    "server/cli/secrets.py::_reseal_clickhouse": "mention",
     "server/code/app/index/repo_registry.py::upsert_access": "journal",
     "server/code/app/index/retire.py::code_tables_keyed_by_namespace": "mention",
     "server/code/store/index/code_repos.py::registry_rows": "ch_only",

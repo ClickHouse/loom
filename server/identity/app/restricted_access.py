@@ -27,9 +27,9 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
-from server.core.background import register_deferred_task
+from server.core.background import bounded_gather, register_deferred_task
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -37,6 +37,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 EVENT_TYPE = "namespace.restricted_access"
+# not a setting: the viewer checks `named_namespaces` runs side by side; the ClickHouse
+# pool bounds the total
+_CHECKS_AT_ONCE: Final = 8
 
 
 def digest_text(text: str) -> str:
@@ -169,9 +172,9 @@ async def named_namespaces(
 ) -> frozenset[str]:
     """The namespaces among `namespaces` that an answer may name to the current
     principal: those it reads as a viewer (`reads_named_namespace`), each distinct one
-    asked once. A check that fails or cannot be verified leaves its namespace out and
-    marks the request, and a failure logs the error's class, so it withholds a name and
-    never fails the answer."""
+    asked once, `_CHECKS_AT_ONCE` at a time. A check that fails or cannot be verified
+    leaves its namespace out and marks the request, and a failure logs the error's class,
+    so it withholds a name and never fails the answer."""
     from server.auth.fail_closed import note_answered_unverified
     from server.core.errors import LoomServerError
 
@@ -189,7 +192,7 @@ async def named_namespaces(
             return False
 
     asked = sorted({ns for ns in namespaces if ns})
-    verdicts = await asyncio.gather(*(named(ns) for ns in asked))
+    verdicts = await bounded_gather(_CHECKS_AT_ONCE, (named(ns) for ns in asked))
     return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
 
 

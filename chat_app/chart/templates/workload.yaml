@@ -1,0 +1,147 @@
+{{- include "loom-chat-app.checked" . }}
+{{- $name := include "loom-chat-app.fullname" . }}
+{{- $replicas := include "loom-chat-app.replicas" . | int }}
+{{- $embedded := eq .Values.store.mode "embedded" }}
+{{- $grace := (.Values.config.store | default dict).shutdown_grace_s | default 60 | int }}
+{{- /* The probes read the status file the app writes after each readiness pass, with
+the standard library only: loading the app every 10 seconds would cost a core. Ready
+while the last pass passed and is at most two intervals old; live while a pass ran
+within five. */}}
+{{- $status := "s=json.load(open('/run/chat-app/ready.json'))" }}
+{{- $ready := printf "import json,sys,time;%s;sys.exit(0 if s['ready'] and time.time()-s['checked_at']<=2*s['interval_s'] else 1)" $status }}
+{{- $live := printf "import json,sys,time;%s;sys.exit(0 if time.time()-s['checked_at']<=5*s['interval_s'] else 1)" $status }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  replicas: {{ $replicas }}
+  strategy:
+    {{- if $embedded }}
+    # Two Pods never share the store's file.
+    type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 0}
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "loom-chat-app.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "loom-chat-app.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "loom-chat-app.config" . | sha256sum | quote }}
+    spec:
+      os:
+        name: linux
+      nodeSelector:
+        kubernetes.io/os: linux
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The app's drain (store.shutdown_grace_s), and time to return the rest.
+      terminationGracePeriodSeconds: {{ add $grace 15 }}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers:
+          {{- range .Values.network.dns.nameservers }}
+          - {{ include "loom-chat-app.ipv4Address" . | quote }}
+          {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chat-app
+          image: {{ .Values.image | quote }}
+          args: [--config, /etc/loom-chat-app/config.yaml, serve]
+          securityContext:
+            {{- include "loom-chat-app.containerSecurity" . | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: [python, -IB, -c, {{ $ready | quote }}]
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            exec:
+              command: [python, -IB, -c, {{ $live | quote }}]
+            periodSeconds: 30
+            timeoutSeconds: 2
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command: [python, -IB, -c, {{ $live | quote }}]
+            periodSeconds: 30
+            timeoutSeconds: 2
+            failureThreshold: 30
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loom-chat-app
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets/loom-chat-app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: status
+              mountPath: /run/chat-app
+            {{- if $embedded }}
+            - name: store
+              mountPath: /var/lib/chat-app
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+            optional: false
+            defaultMode: 288
+            items:
+              - {key: config.yaml, path: config.yaml}
+        - name: secrets
+          projected:
+            defaultMode: 288
+            sources:
+              {{- if .Values.secrets.loomKey.name }}
+              - secret:
+                  name: {{ .Values.secrets.loomKey.name | quote }}
+                  optional: false
+                  items:
+                    - {key: {{ .Values.secrets.loomKey.key | quote }}, path: loom-key.pem}
+              {{- else }}
+              - secret:
+                  name: {{ .Values.secrets.loomToken.name | quote }}
+                  optional: false
+                  items:
+                    - {key: {{ .Values.secrets.loomToken.key | quote }}, path: loom-token}
+              {{- end }}
+              - secret:
+                  name: {{ .Values.secrets.platform.name | quote }}
+                  optional: false
+                  items:
+                    {{- range $credential, $key := .Values.secrets.platform.keys }}
+                    - {key: {{ $key | quote }}, path: {{ printf "platform-%s" $credential | quote }}}
+                    {{- end }}
+              {{- if not $embedded }}
+              - secret:
+                  name: {{ .Values.store.dsnSecret.name | quote }}
+                  optional: false
+                  items:
+                    - {key: {{ .Values.store.dsnSecret.key | quote }}, path: store-dsn}
+              {{- end }}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        - name: status
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        {{- if $embedded }}
+        - name: store
+          persistentVolumeClaim:
+            claimName: {{ $name }}-store
+        {{- end }}

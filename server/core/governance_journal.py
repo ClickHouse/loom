@@ -258,6 +258,14 @@ _PATHS: dict[str, PathRule] = {
     # rewrite that masks it, and the older versions of the value's row, which hold it
     # sealed; recorded by the document's address hash and the item id.
     "knowledge.source.held": _removal(_DOCUMENT_PURGE),
+    # The read receipts of the copies of a rolling source whose credential was revoked,
+    # by the copies' addresses or the source's id, in both receipt stores of each
+    # namespace that files them; recorded by the source and the addresses' hashes. Run by
+    # the source governance worker's revocation leg, and by its release leg for a copy a
+    # hold kept.
+    "knowledge.revocation_receipts": _removal(
+        frozenset({"loom.read_receipts", "loom.read_receipts_private"}), "worker"
+    ),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -377,12 +385,6 @@ _PATHS: dict[str, PathRule] = {
             "the document recorded it"
         ),
     ),
-    "code.reindex": PathRule(
-        "replace",
-        frozenset({"loom.code_files", "loom.code_chunks"}),
-        "worker",
-        reason="re-derived from the repository at its indexed commit; a restore re-indexes",
-    ),
     "conversation.state_reconcile": PathRule(
         "replace",
         frozenset(
@@ -463,6 +465,18 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "clears the old model's indexes at publication. The new indexes are built from "
             "the published vectors and catalogue cards"
+        ),
+    ),
+    "reembed.delete_old": PathRule(
+        "housekeeping",
+        frozenset(
+            {"loom.memory_embeddings", "loom.entity_vectors", "loom.conversation_embeddings"}
+        ),
+        "cli",
+        reason=(
+            "deletes the vectors of another embedding model, which no search reads, after "
+            "`loom reembed --delete-old` wrote the configured model's for each row it "
+            "embeds; an org whose rows wait for theirs keeps its old ones"
         ),
     ),
     "store.derived": PathRule(
@@ -678,7 +692,10 @@ _PATHS: dict[str, PathRule] = {
             "invalidates a cached answer whose cited code changed, which once restored fails "
             "the same hash check on its next read; and deletes an answer stored while an "
             "erasure or a redact may have passed it, with the answers quoting its memory "
-            "keys: a cached answer, which the next ask stores again"
+            "keys: the erasure or the redact that passed it recorded their removal, and "
+            "where neither is known what goes is a cached answer, which the next ask "
+            "stores again; and deletes an answer a negative outcome marked wrong, which "
+            "the next ask answers again"
         ),
     ),
     # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
@@ -753,8 +770,9 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason=(
             "deletes a row a running or recent erasure raced or left, which the erasure "
-            "recorded; and, where the waiting erasures cannot be read and one is presumed, "
-            "the index copies of a namespace with no index, which no search reads"
+            "recorded; where an erasure is only presumed (its ledger or directory could not "
+            "be read), the row the same call just wrote; and the index copies of a "
+            "namespace with no index, which no search reads"
         ),
         governance=GOVERNANCE_TABLES,
     ),

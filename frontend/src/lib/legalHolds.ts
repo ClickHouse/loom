@@ -209,10 +209,12 @@ const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n ==
 export function conflictsLine(hold: Pick<LegalHold, "conflicts" | "documents">): string {
   const past = Math.max(hold.conflicts?.past_retention ?? 0, 0);
   const ruled = Math.max(hold.conflicts?.rule_matched ?? 0, 0);
+  const revoked = Math.max(hold.conflicts?.revocation_purge ?? 0, 0);
   const clauses = (
     [
       [past, "is past its source's retention", "are past their source's retention"],
       [ruled, "matches an exclusion rule", "match an exclusion rule"],
+      [revoked, "waits for a credential revocation's purge", "wait for a credential revocation's purge"],
     ] as const
   )
     .filter(([n]) => n > 0)
@@ -224,7 +226,7 @@ export function conflictsLine(hold: Pick<LegalHold, "conflicts" | "documents">):
   const lead = `${first.n.toLocaleString()} of these documents ${first.words}${rest
     .map((c) => ` and ${c.n.toLocaleString()} ${c.words}`)
     .join("")}`;
-  return past + ruled === 1
+  return past + ruled + revoked === 1
     ? `${lead}. The hold keeps it until it is released; then it is deleted.`
     : `${lead}. The hold keeps them until it is released; then they are deleted.`;
 }

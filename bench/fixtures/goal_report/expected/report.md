@@ -6,11 +6,11 @@
 
 ## Cohorts
 
-| Cohort | Spend share | Traffic share | Units | Guarded | Main | Status |
-| --- | --- | --- | --- | --- | --- | --- |
-| cohort-a | 70.0% | 66.7% | 30 | yes | yes | gated |
-| cohort-b | 20.0% | 22.2% | 6 | yes | yes | reported, not gated (6 units, below 30) |
-| cohort-c | 10.0% | 11.1% | 6 | no | no | reported, not gated (outside the main cohorts) |
+| Cohort | Spend share | Traffic share | Units | Guarded | Main | Goal | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cohort-a | 70.0% | 66.7% | 30 | yes | yes | no | gated |
+| cohort-b | 20.0% | 22.2% | 6 | yes | yes | no | reported, not gated (6 units, below 30) |
+| cohort-c | 10.0% | 11.1% | 6 | no | no | no | reported, not gated (outside the main cohorts) |
 
 ## Decomposition
 

@@ -8,6 +8,7 @@ import {
   excludeLabel,
   exclusionRefusal,
   hasExclusionList,
+  isRolling,
   LET_BACK_IN,
   letInConfirm,
   letInLabel,
@@ -46,12 +47,12 @@ function buttonKey(action: ExclusionAction, uri: string): string {
   return `${action}:${uri}`;
 }
 
-/** One of the details' fixed sections, under its heading. */
-function DetailSection({ section, children }: { section: SourceSection; children: ReactNode }) {
-  const id = useId();
+/** One of the details' fixed sections, under its heading `id`, which a control of the
+ *  section hands the focus to when the part that held it leaves. */
+function DetailSection({ id, section, children }: { id: string; section: SourceSection; children: ReactNode }) {
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} />
+      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} focusable />
       {children}
     </section>
   );
@@ -97,7 +98,7 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links or its card. */
+   *  retention, its recording links, its card or a data set's mode. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -106,8 +107,8 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Bumped when Privacy and retention… changed the source, or channels were confirmed: the
-  // details are read again.
+  // Bumped when a section or a dialog of the details changed the source: the details, and
+  // the Overview's card with its tier, are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
@@ -137,6 +138,8 @@ export function SourceDetailsDialog({
     const button = focusTo.key ? buttons.current.get(focusTo.key) : undefined;
     (button ?? document.getElementById(excludedId))?.focus();
   }, [focusTo, excludedId]);
+  // Each section's heading is `${sectionsId}-${section}`.
+  const sectionsId = useId();
   // A Slack source's channels: the one Read again opened for, the one whose removal is
   // in flight, and where the focus goes once the reloaded list renders (a channel's row,
   // else the Channels heading).
@@ -275,13 +278,14 @@ export function SourceDetailsDialog({
       {detail && view && (
         <div className="space-y-6">
           {SECTION_ORDER.filter((section) => sectionShown(section, caller, changesExclusions)).map((section) => (
-            <DetailSection key={section} section={section}>
+            <DetailSection key={section} id={`${sectionsId}-${section}`} section={section}>
               {section === "overview" && (
                 <Overview
                   org={org}
                   namespace={namespace}
                   detail={detail}
                   view={view}
+                  version={nonce}
                   excludeButton={
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
@@ -317,7 +321,19 @@ export function SourceDetailsDialog({
                   }}
                 />
               )}
-              {section === "contract" && <Contract />}
+              {section === "contract" && (
+                <Contract
+                  org={org}
+                  namespace={namespace}
+                  name={name}
+                  rolling={isRolling(detail)}
+                  headingId={`${sectionsId}-contract`}
+                  onChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                />
+              )}
               {section === "access" && (
                 <Access
                   org={org}
@@ -333,6 +349,12 @@ export function SourceDetailsDialog({
                   onEditPrivacy={() => openPrivacy(undefined)}
                   onOpenRule={(rule) => openPrivacy({ rule })}
                   onOpenOptout={() => openPrivacy({ setting: "optout_reaction" })}
+                  onRecheckSaved={(recheck_after_s) => {
+                    setDetail((d) =>
+                      d?.access_rule ? { ...d, access_rule: { ...d.access_rule, recheck_after_s } } : d,
+                    );
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}

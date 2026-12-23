@@ -266,6 +266,7 @@ def _entry(
         namespace=r["namespace"],
         source_uri=uri,
         title=r["title"] or "",
+        source_class=r["source_class"],
         description=r["description"] or "",
         tags=list(r["tags"]),
         ingested_at=r["ingested_at"],

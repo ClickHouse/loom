@@ -82,6 +82,8 @@ the SHA-256 of its address. A free-text value, an erasure's scope or a blacklist
 is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_field`):
 the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
 id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
+It is also the id of the record `loom reconcile` writes before it runs an erasure again
+or requeues it.
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.
@@ -146,7 +148,11 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
-erasure's documents once their legal hold is released (`hold_waits.run_released`). The
+erasure's documents once their legal hold is released (`hold_waits.run_released`).
+So do the steps of an erasure `loom reconcile` runs again (`replay._run_steps`), the
+checks `loom erasure-re-verify --completed-since` makes of a completed erasure
+(`hygiene._re_verify_completed`) and the deletes of the cached answers a speaker erasure
+drops (`speaker_saga._drop_answer_caches`). The
 check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it
@@ -156,7 +162,8 @@ on the path of the record the delete's first call wrote.
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
-takes one. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
+takes one, or with the table's name where the helper's statement writes `loom.` before
+it. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
 The test fails until the function's `DELETE_SITES` entry maps it to a path whose tables
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
@@ -194,7 +201,11 @@ pass's delete after a reset (`steps_memory.delete_namespace_chunk_terms`) to
 an owner's deletion shares with a namespace erasure and an org's deletion
 (`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
 `source_worker.owner_delete`'s tables by the strict-guard cases in
-`tests/unit/test_connected_account_contracts.py`.
+`tests/unit/test_connected_account_contracts.py`. The index reset of a provider rebuild
+(`provider_index.reset_derived_index`) empties each table of `INDEX_SPECS` in a loop the
+scan does not follow, so the scan reads only its catalogue index: a strict-guard case in
+`tests/unit/test_provider_rebuild_inventory.py` holds all three tables to
+`provider.index_reset`'s.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by
@@ -215,7 +226,7 @@ A column the committed row omits is compared as what the insert commits: its DEF
 which the table's `TABLE_KEYS` entry names when it is not the type's empty value, and
 which the Postgres heads commit as ClickHouse does. A new row reads any other column it
 omits as its rule's default.
-The inventory in `governance_fields.py` names every column of the 21 governance tables:
+The inventory in `governance_fields.py` names every column of the 22 governance tables:
 a **governed** field carries a rule that gives a change its effect, an **ordinary** one
 the reason no access or retention reads it. `classify` returns the changed governed fields
 by effect:
@@ -375,6 +386,10 @@ org's deletion keeps them, so an erased person's ids stay in the outbox with no 
 Once rows are journalled, a row stays for at most the keep period (the longest backup
 interval plus 7 days) after it, when its day leaves the outbox. The erasure saga's own
 record goes to the outbox before the saga's first write.
+`loom reconcile` writes an erasure's record before it runs the erasure again or requeues
+it (after a Postgres restore, once the erasure's refusal rows are copied back), and a
+redaction it runs again writes a `memory.redact` record before it scrubs a version,
+whether the version is below the head or is the restored copy's head.
 
 ## Rolling upgrades
 

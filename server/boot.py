@@ -631,6 +631,12 @@ def _copy_signing_keys(ch: Any, unfinished: Unfinished) -> Step:
     return keyring.copy_step(ch)
 
 
+def _copy_audit_keys(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import audit_keys
+
+    return audit_keys.copy_step(ch)
+
+
 def _working_memory(ch: Any, unfinished: Unfinished) -> Step:
     from server.memory.app import working_memory_boot
 
@@ -1028,6 +1034,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:memory_extraction_queue": _memory_extraction_queue,
     # The signing keys and the root's record, then the ClickHouse rows deleted.
     "table_copied:signing_keys": _copy_signing_keys,
+    # The audit keys, then the ClickHouse rows deleted.
+    "table_copied:audit_keys": _copy_audit_keys,
     # The live working-memory blocks; the ClickHouse table is kept.
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
@@ -1609,6 +1617,39 @@ def start_probe_listener() -> Listener | None:
     return cell_probe.start_listener()
 
 
+async def open_sealed_values() -> list[asyncio.Task[None]]:
+    """Start the sealing root's refresh (`server.auth.sealing`), then load the active model
+    configuration, the first stored value a process opens: every read after this may unseal
+    one. While the key manager has not unwrapped the root, a configuration sealed under it
+    holds model work until the refresh loop applies it, and the snapshots of stored values
+    load those under it unopened until `reopen_sealed_snapshots` reads them again. The
+    refresh's task, tracked by the process's retirement gate; none without a key manager's
+    root."""
+    from server.auth import sealing
+    from server.core.retirement import get_gate
+    from server.insights.app.provider_runtime import load_active_configuration
+
+    sealing.on_unwrap(reopen_sealed_snapshots)
+    task = await sealing.start_refresh_loop()
+    await load_active_configuration(hold_sealed=True)
+    return [get_gate().track(task)] if task else []
+
+
+async def reopen_sealed_snapshots() -> None:
+    """Read again what a process holds opened from the stores, once the key manager
+    unwraps the sealing root after a failure: the signing keys, the tracker sources'
+    passwords and the repositories' tokens, each loaded unopened until then. Each read
+    keeps its last snapshot on a failure."""
+    from server.auth import keyring
+    from server.code.app.index import repo_registry
+    from server.tracker.app import registry_sources
+
+    if keyring.loaded():  # a process that verifies tokens
+        await keyring.refresh()
+    await registry_sources.refresh_db_sources(force=True)
+    await repo_registry.read_registry(whole=True)
+
+
 async def start_token_state() -> list[asyncio.Task[None]]:
     """Every process that verifies tokens loads the revocation snapshot, the
     signing keyring and the grant watermark at boot and re-reads them on their cadence.
@@ -1738,8 +1779,9 @@ def start_mirror_loops() -> list[asyncio.Task[None]]:
 
 
 def start_sharded_workers() -> bool:
-    """On a workers pod that does not lead (`leader.runs_shards`), start the code passes
-    over the entries it owns and return True; False elsewhere."""
+    """On a workers pod that does not lead (`leader.runs_shards`), start the sharded
+    workers (the code passes over the entries it owns and the source sync) and return
+    True; False elsewhere."""
     from server.workers import leader as _leader
     from server.workers.supervisor import get_supervisor
 
@@ -1774,7 +1816,8 @@ def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None]
     async def _on_lost() -> None:
         drain_s = _leader.drain_timeout_s()
         if _leader.runs_shards():
-            # A workers pod (in-process workers) keeps the code passes over its own entries.
+            # A workers pod (in-process workers) keeps the sharded workers: the code passes
+            # over its own entries and the source sync.
             await supervisor.stop_all(drain_timeout_s=drain_s, keep_sharded=True)
         else:
             await supervisor.stop_all(drain_timeout_s=drain_s)
@@ -1906,8 +1949,8 @@ def register_readiness_checks(ch: Any) -> None:
     module that keeps a piece of warm-up state owns its check; ClickHouse and
     the ledger are startup gates, read until they first pass."""
     from server.assistant.app import service as assistant_service
-    from server.auth import keyring, revocation
-    from server.code.app.index import mirrors, repo_registry, sandbox
+    from server.auth import keyring, revocation, sealing
+    from server.code.app.index import audience_config, mirrors, repo_registry, sandbox
     from server.core import deployment_config, grant_cache, model_work_gate, pg_profile, readiness
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
@@ -1941,9 +1984,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
+    readiness.register("sealing_root", sealing.readiness_check, startup=True)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
+    readiness.register("code_audience_config", audience_config.readiness_check, required=False)
     readiness.register("runtime_overrides", _overrides_ready)
     readiness.register("calibration", embedder_calibration.readiness_check)
     readiness.register("config_drift", deployment_config.readiness_check)

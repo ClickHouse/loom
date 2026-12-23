@@ -30,6 +30,7 @@ from server.code.app.search.shared import (
     page_plan,
 )
 from server.code.app.search.state import CodeSearchResult
+from server.code.app.search_cursor import ServedPool
 from server.code.app.search_legs import MODEL_LEG_MIN_MS, resolve_deadline_ms
 from server.code.app.spans import (
     code_span,
@@ -68,47 +69,17 @@ async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
 
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
-    # A repository group: its members, every one readable, searched as `namespaces` is; a
-    # group with one indexed member left is the single-namespace search on it.
-    if group := input.repo_group.strip():
-        from server.code.app import groups
-        from server.code.app import search_fanout as fanout
-
-        org, members = await groups.scope_of(input, op="code.search")
-        input = input.model_copy(update={"org": org, "repo_group": ""})
-        if len(members) >= 2:
-            return await fanout.fan_out(
-                input.model_copy(update={"namespaces": members}), handle_code_search, group=group
-            )
-        input = input.model_copy(update={"namespace": members[0]})
-    # Several namespaces: each authorized, the single-namespace search run per namespace, the
-    # ranks interleaved under one budget and one deadline. Unset: the single-namespace search.
-    if input.namespaces:
-        from server.code.app import search_fanout as fanout
-
-        if len(input.namespaces) >= 2:
-            return await fanout.fan_out(input, handle_code_search)
-        input = await fanout.normalize(input)
+    fanned, input = await _fan_out_or_single(input)
+    if fanned is not None:
+        return fanned
     started = time.monotonic()
     start_stage_wall()  # every code_span below reports into it
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
     budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
 
-    # A path outside the indexed prefixes is "not covered", not "no match":
-    # the agent should go read the file, not conclude the code doesn't exist.
-    not_covered = _not_covered_output(org, ns, input.path_prefix, CodeSearchOutput)
+    not_covered = await _not_covered_answer(input, org, ns, repo)
     if not_covered is not None:
-        not_covered.as_of = await index_as_of(repo, org, ns)
-        set_code_span_attributes(
-            route="not_covered",
-            results=0,
-            abstain=True,
-            abstain_code="not_covered",
-            retrieval_risk="abstain",
-            not_covered=True,
-            consumer=input.consumer,
-        )
         return not_covered
 
     across = await as_of_watch(repo, org, ns)  # before the first index read
@@ -135,22 +106,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     if input.user_id and input.user_id != "-":
         recent_dirs = await _user_recent_dirs(org, input.user_id)
 
-    extra_terms: list[str] | None = None
-    expand_calls = 0
-    if (
-        input.expand
-        and not reads_llm_free()  # an LLM-free read expands no query
-        and _budget_allows(budget, "query expansion", MODEL_LEG_MIN_MS)
-    ):
-        from server.code.app.answers import _propose_identifiers
-        from server.observability.budget import namespace_over_cap
-
-        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
-            from server.llm.client import get_llm_client
-
-            with code_span("search.query_expand"):
-                extra_terms = await _propose_identifiers(get_llm_client(), input.query)
-            expand_calls = 1
+    extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
 
     # Risk annotations are paid for INSIDE the request budget: reserve their
     # headroom before body-fill so the budget ceiling holds either way, then
@@ -191,7 +147,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
             hit = await memo.get(org, ns, memo_key)
         if hit is not None:
             return await _replay_memo_hit(
-                hit, input, across, embedding_model=embedding_model, started=started
+                hit, input, across, embedding_model=embedding_model, started=started, scope=scope
             )
 
     res = await run_search(
@@ -263,6 +219,81 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         pool_noted=pool_noted,
         across=across,
     )
+
+
+async def _fan_out_or_single(
+    input: CodeSearchInput,
+) -> tuple[CodeSearchOutput | None, CodeSearchInput]:
+    """(the merged answer, input) for a search over several namespaces, fanned out under one
+    budget and one deadline; (None, the input narrowed to its one namespace) for the
+    single-namespace search."""
+    # A repository group: its members, every one readable, searched as `namespaces` is; a
+    # group with one indexed member left is the single-namespace search on it.
+    if group := input.repo_group.strip():
+        from server.code.app import search_fanout as fanout
+
+        org, members = await fanout.group_scope(input)
+        input = input.model_copy(update={"org": org, "repo_group": ""})
+        if len(members) >= 2:
+            fanned = await fanout.fan_out(
+                input.model_copy(update={"namespaces": members}), handle_code_search, group=group
+            )
+            return fanned, input
+        input = input.model_copy(update={"namespace": members[0]})
+    # Several namespaces: each authorized, the single-namespace search run per namespace, the
+    # ranks interleaved under one budget and one deadline. Unset: the single-namespace search.
+    if input.namespaces:
+        from server.code.app import search_fanout as fanout
+
+        if len(input.namespaces) >= 2:
+            return await fanout.fan_out(input, handle_code_search), input
+        input = await fanout.normalize(input)
+    return None, input
+
+
+async def _not_covered_answer(
+    input: CodeSearchInput, org: str, ns: str, repo: CodeRepo
+) -> CodeSearchOutput | None:
+    """The "not covered" answer, with the index's freshness block and its span stamped, for a
+    `path_prefix` outside the indexed prefixes; None for a covered one."""
+    # A path outside the indexed prefixes is "not covered", not "no match":
+    # the agent should go read the file, not conclude the code doesn't exist.
+    not_covered = _not_covered_output(org, ns, input.path_prefix, CodeSearchOutput)
+    if not_covered is not None:
+        not_covered.as_of = await index_as_of(repo, org, ns)
+        set_code_span_attributes(
+            route="not_covered",
+            results=0,
+            abstain=True,
+            abstain_code="not_covered",
+            retrieval_risk="abstain",
+            not_covered=True,
+            consumer=input.consumer,
+        )
+    return not_covered
+
+
+async def _expand_query(
+    input: CodeSearchInput, org: str, ns: str, budget: code_deadline.Budget | None
+) -> tuple[list[str] | None, int]:
+    """(the identifiers the LLM proposes beside the query, the model calls spent: 1), or
+    (None, 0) when `expand` is unset, the read is LLM-free, the budget has no room for the
+    call or the namespace is over its LLM cap."""
+    if (
+        input.expand
+        and not reads_llm_free()  # an LLM-free read expands no query
+        and _budget_allows(budget, "query expansion", MODEL_LEG_MIN_MS)
+    ):
+        from server.code.app.answers import _propose_identifiers
+        from server.observability.budget import namespace_over_cap
+
+        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
+            from server.llm.client import get_llm_client
+
+            with code_span("search.query_expand"):
+                extra_terms = await _propose_identifiers(get_llm_client(), input.query)
+            return extra_terms, 1
+    return None, 0
 
 
 async def _request_rerank(input: CodeSearchInput, org: str, ns: str) -> str:
@@ -377,7 +408,7 @@ async def _finish_search(
     )
 
     as_of = await across.after()
-    next_cursor = _issue_search_cursor(
+    next_cursor, pool = _issue_search_cursor(
         input,
         org,
         ns,
@@ -421,6 +452,7 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
+    out._pool = pool
     # The history items hold the bound tracker's records: a watching caller learns the
     # tracker they were read from.
     if code_history.holds_tracker_records(res.history):
@@ -474,6 +506,7 @@ async def _replay_memo_hit(
     *,
     embedding_model: str,
     started: float,
+    scope: SearchScope,
 ) -> CodeSearchOutput:
     """A memo hit replayed with the current freshness block, traced and stamped on the span like
     a computed search."""
@@ -488,6 +521,7 @@ async def _replay_memo_hit(
         as_of=await across.after(),
         trace_run_id=trace_run_id,
     )
+    out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
     # The coverage is this call's, not the stored search's
     out.note = await embedding_coverage_note(across.repo, org, ns)
     # this call's own wall (the memo probe), not the stored computation's
@@ -526,6 +560,82 @@ async def _replay_memo_hit(
         memo_stale=bool(out.as_of.get("memo_stale")),
     )
     return out
+
+
+# What a search said of its confidence, which its pool keeps for the pages served from it.
+_POOL_CALIBRATION = (
+    "retrieval_risk",
+    "retrieval_confidence",
+    "route_agreement",
+    "calibration_explanation",
+    "top_similarity",
+    "score_explanation",
+)
+
+
+def _pool_calibration(answer: Any) -> dict[str, Any]:
+    """The calibration of `answer` (a search's result or a served answer) its pool keeps."""
+    return {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+
+
+def _memo_pool(
+    input: CodeSearchInput,
+    out: CodeSearchOutput,
+    across: AsOfAcross,
+    *,
+    embedding_model: str,
+    scope: SearchScope,
+) -> ServedPool | None:
+    """The pool a memoized answer's units were served from, the head of it in its order:
+    the one its cursor names, or, for an answer whose pool held no more than its page,
+    which no cursor named, one of its own units, stored only when a cut needs it. None for
+    an answer served from no pool (an abstention, a symbol route's definitions) or with
+    the tier off."""
+    from server.code.app import search_cursor as paging
+
+    if not paging.enabled() or out.abstain or not out.results:
+        return None
+    if any(u.kind == "symbol" for u in out.results):
+        return None
+    ph = _search_params_hash(input, embedding_model)
+    route = out.route.removesuffix("+memo")
+    at = list(range(len(out.results)))
+    if out.next_cursor:
+        try:
+            fields = paging.decode(out.next_cursor, kind="s", params=ph)
+        except paging.CursorError:
+            return None
+        return ServedPool(
+            org=across.org,
+            ns=across.ns,
+            pool_id=str(fields["r"]),
+            params=ph,
+            indexed_commit=str(fields.get("c") or ""),
+            issued=int(fields["t"]),
+            at=at,
+            route=route,
+        )
+    payload = paging.search_pool_payload(
+        query=input.query,
+        route=route,
+        model=embedding_model,
+        params=ph,
+        served=len(out.results),
+        pool=list(out.results),
+        calibration=_pool_calibration(out),
+        degraded=[],
+        shipment=across.applied,
+    )
+    return ServedPool(
+        org=across.org,
+        ns=across.ns,
+        pool_id=f"{out.trace_run_id}.{paging.search_scope_digest(scope)}",
+        params=ph,
+        indexed_commit=str(out.as_of.get("memo_commit") or ""),
+        at=at,
+        route=route,
+        row=payload,
+    )
 
 
 def _units_tier(units: list[Any]) -> str:
@@ -575,18 +685,20 @@ def _issue_search_cursor(
     scope: SearchScope,
     degraded: Sequence[str] = (),
     shipment: str | None = None,
-) -> str:
-    """Store the ranked pool (fire-and-forget) and return the cursor for
-    the page after the served one; "" when nothing remains, the search
-    abstained (the agent was told to grep), the route ranked no pool
-    (symbol routes) or the tier is off. `shipment`: `AsOfAcross.applied` of the
-    search, kept with the pool."""
+) -> tuple[str, ServedPool | None]:
+    """The cursor for the page after the served one, the ranked pool stored for it
+    (fire-and-forget), and the pool the served units came from, where a reply budget's
+    cut continues (`search_cursor.ServedPool`). The cursor is "" when nothing remains,
+    and the pool is then held unstored, for a cut to store. Neither for a search that
+    abstained (the agent was told to grep), a route that ranked no pool (symbol routes)
+    or with the tier off. `shipment`: `AsOfAcross.applied` of the search, kept with the
+    pool."""
     from server.code.app import search_cursor as paging
 
     pool = list(getattr(res, "pool", []) or [])
     served = len(res.units)
-    if not paging.enabled() or res.abstain or res.failure_reason or len(pool) <= served:
-        return ""
+    if not paging.enabled() or res.abstain or res.failure_reason or not pool:
+        return "", None
     ph = _search_params_hash(input, embedding_model)
     # Older replicas carry the opaque pool id through to the next cursor.
     pool_id = f"{run_id}.{paging.search_scope_digest(scope)}"
@@ -597,28 +709,24 @@ def _issue_search_cursor(
         params=ph,
         served=served,
         pool=pool,
-        calibration={
-            "retrieval_risk": res.retrieval_risk,
-            "retrieval_confidence": res.retrieval_confidence,
-            "route_agreement": res.route_agreement,
-            "calibration_explanation": res.calibration_explanation,
-            "top_similarity": res.top_similarity,
-            "score_explanation": res.score_explanation,
-        },
+        calibration=_pool_calibration(res),
         degraded=list(degraded),
         shipment=shipment,
     )
-    paging.put_pool(
-        org,
-        ns,
-        paging.pool_key("s", pool_id),
-        payload,
+    held = paging.ServedPool(
+        org=org,
+        ns=ns,
+        pool_id=pool_id,
+        params=ph,
         indexed_commit=indexed_commit,
+        # The served units are the head of the pool, in its order.
+        at=list(range(served)),
         route=res.route,
+        row=payload,
     )
-    return paging.encode(
-        kind="s", run_id=pool_id, offset=served, params=ph, indexed_commit=indexed_commit
-    )
+    if len(pool) <= served:
+        return "", held
+    return held.cursor_from(served), held
 
 
 async def _serve_search_page(
@@ -635,7 +743,6 @@ async def _serve_search_page(
     when the row could not be read — the caller re-searches and discloses
     the reason. A cursor this server did not issue for this request shape
     is a 400."""
-    from server.code.app import risk as code_risk
     from server.code.app import search_cursor as paging
     from server.code.domain.units import budget_units
     from server.core.errors import ValidationError
@@ -666,15 +773,7 @@ async def _serve_search_page(
     entries, next_offset, has_more = paging.take_page(
         pool, offset=offset, size=input.top_k, exclude=set(input.exclude_unit_ids)
     )
-    rows: list[dict[str, Any]] = []
-    if entries:
-        with code_span("search.page_bodies", results=len(entries)):
-            rows = await repo.chunks_by_keys(
-                org,
-                ns,
-                str(payload.get("model") or model),
-                [(str(e["path"]), str(e["id"])) for e in entries],
-            )
+    rows = await _page_bodies(repo, org, ns, str(payload.get("model") or model), entries)
     units = paging.rebuild_units(entries, rows)
 
     # the plan page 1 resolved
@@ -683,14 +782,7 @@ async def _serve_search_page(
         units, remaining_token_budget(plan.token_budget, plan.reserve), bodies=plan.bodies
     )
     if plan.annotate and units:
-        try:
-            with code_span("search.risk_annotate", results=len(units)):
-                tokens += await code_risk.annotate_units(
-                    repo, org, ns, units, reserve_tokens=plan.reserve
-                )
-        except Exception as e:  # the page is served without its risk block
-            logger.warning("code.search page: risk annotation failed", exc_info=True)
-            degradations.partial("code_index", "risk_unannotated", e)
+        tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
     calib = dict(payload.get("calib") or {})
     route = f"{payload.get('route') or 'hybrid'}+page"
@@ -740,42 +832,109 @@ async def _serve_search_page(
     # by the state that block was made from, after the page's own reads: a shipment that
     # reached its end while the page was read is one applied since the pool was ranked
     last = across.applied_after
-    return (
-        CodeSearchOutput(
-            results=units,
-            next_cursor=next_cursor,
-            has_more=has_more,
-            route=route,
-            as_of=paging.disclose(
-                as_of,
-                page_commit=str(row["indexed_commit"] or ""),
-                offset=offset,
-                fallback="",
-                # a pool an earlier build ranked carries no shipment and is not judged by it
-                applied_since=payload.get("shipment", last) != last,
-            ),
-            retrieval_risk=calib.get("retrieval_risk") or "low",
-            retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
-            route_agreement=float(calib.get("route_agreement") or 0.0),
-            calibration_explanation=str(calib.get("calibration_explanation") or ""),
-            tokens_returned=tokens,
-            score_explanation=str(calib.get("score_explanation") or "") + ", page=pool",
-            retrieval_work=with_stage_ms(
-                {
-                    "lexical_queries": 0,
-                    "vector_queries": 0,
-                    "symbol_queries": 0,
-                    "embedding_calls": 0,
-                    "page_read": 1,
-                    "body_rows": len(rows),
-                    "excluded_units": max(0, next_offset - offset - len(entries)),
-                }
-            ),
-            trace_run_id=trace_run_id,
-            top_similarity=float(calib.get("top_similarity") or 0.0),
+    page = CodeSearchOutput(
+        results=units,
+        next_cursor=next_cursor,
+        has_more=has_more,
+        route=route,
+        as_of=paging.disclose(
+            as_of,
+            page_commit=str(row["indexed_commit"] or ""),
+            offset=offset,
+            fallback="",
+            # a pool an earlier build ranked carries no shipment and is not judged by it
+            applied_since=payload.get("shipment", last) != last,
         ),
-        "",
-        offset,
+        retrieval_risk=calib.get("retrieval_risk") or "low",
+        retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
+        route_agreement=float(calib.get("route_agreement") or 0.0),
+        calibration_explanation=str(calib.get("calibration_explanation") or ""),
+        tokens_returned=tokens,
+        score_explanation=str(calib.get("score_explanation") or "") + ", page=pool",
+        retrieval_work=with_stage_ms(
+            {
+                "lexical_queries": 0,
+                "vector_queries": 0,
+                "symbol_queries": 0,
+                "embedding_calls": 0,
+                "page_read": 1,
+                "body_rows": len(rows),
+                "excluded_units": max(0, next_offset - offset - len(entries)),
+            }
+        ),
+        trace_run_id=trace_run_id,
+        top_similarity=float(calib.get("top_similarity") or 0.0),
+    )
+    page._pool = _page_pool(
+        org,
+        ns,
+        pool_id,
+        units,
+        pool[offset:next_offset],
+        first=offset,
+        params=ph,
+        row=row,
+        issued=int(fields["t"]),
+    )
+    return page, "", offset
+
+
+async def _page_bodies(
+    repo: CodeRepo, org: str, ns: str, model: str, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The chunk rows holding the bodies of a page's pool entries, read under the model the
+    pool was ranked with; none for an empty page."""
+    if not entries:
+        return []
+    with code_span("search.page_bodies", results=len(entries)):
+        return await repo.chunks_by_keys(
+            org, ns, model, [(str(e["path"]), str(e["id"])) for e in entries]
+        )
+
+
+async def _annotate_page(
+    repo: CodeRepo, org: str, ns: str, units: list[Any], *, reserve: int
+) -> int:
+    """The tokens the risk block on a page's units spent; 0 when the annotation failed and
+    the page is served without it."""
+    from server.code.app import risk as code_risk
+
+    try:
+        with code_span("search.risk_annotate", results=len(units)):
+            return await code_risk.annotate_units(repo, org, ns, units, reserve_tokens=reserve)
+    except Exception as e:  # the page is served without its risk block
+        logger.warning("code.search page: risk annotation failed", exc_info=True)
+        degradations.partial("code_index", "risk_unannotated", e)
+        return 0
+
+
+def _page_pool(
+    org: str,
+    ns: str,
+    pool_id: str,
+    units: list[Any],
+    entries: list[dict[str, Any]],
+    *,
+    first: int,
+    params: str,
+    row: dict[str, Any],
+    issued: int,
+) -> ServedPool | None:
+    """The pool a page's units were served from, with where each stands in it, which a cut
+    of the page continues in; None when a served unit is not among the page's `entries`
+    (the pool's slice from position `first`). `row`: the pool's stored row."""
+    at = {str(entry.get("id") or ""): i for i, entry in enumerate(entries, first)}
+    if not all(u.unit_id in at for u in units):
+        return None
+    return ServedPool(
+        org=org,
+        ns=ns,
+        pool_id=pool_id,
+        params=params,
+        indexed_commit=str(row["indexed_commit"] or ""),
+        issued=issued,
+        at=[at[u.unit_id] for u in units],
+        route=str(row["payload"].get("route") or ""),
     )
 
 
@@ -811,6 +970,9 @@ async def _page_by_research(
         remaining_token_budget(budget, history_tokens),
         bodies=plan.bodies,
     )
+    if isinstance(out._pool, ServedPool):
+        # The slice served stands where the offset put it in the pool searched again.
+        out._pool.at = out._pool.at[offset : offset + len(out.results)]
     out.tokens_returned += history_tokens
     if offset:
         # the pick's word and its cause sentence are of the first units, on the first page

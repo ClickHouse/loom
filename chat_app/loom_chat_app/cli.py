@@ -4,10 +4,12 @@ Text for a person by default; under `--json`, one JSON object per line on stdout
 exit codes do not depend on it: 1 for a command that found nothing to do, 2 for a
 config refusal, 3 when the store cannot be reached, 4 when `serve` stopped because the
 platform's event stream ended rather than on a stop signal; any other error that ends
-`serve` is raised. A refusal never prints a value from the config file. `serve` runs one
-replica until a stop signal; its log lines are JSON either way, so `--json` changes only
-how a refusal at start prints. `preview` prints a platform payload, which is JSON either
-way; `--json` prints it on one line.
+`serve` is raised. A refusal never prints a value from the config file. `serve` first
+runs the checks only Loom can answer (`app.live_checks`), refusing as a static error
+does, then runs one replica until a stop signal; its log lines are JSON either way, so
+`--json` changes only how a refusal at start prints. `preview` prints a platform payload,
+which is JSON either way; `--json` prints it on one line. `check-config` loads the config
+file as every command does and reaches nothing else: `ok`, or the refusal.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ def _parser() -> argparse.ArgumentParser:
         type=_var,
         help="a var as k=v, in place of its example",
     )
+    commands.add_parser("check-config", help="load the config file, and say ok or why not")
     return parser
 
 
@@ -163,13 +166,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _preview(args.adapter, args, out)
     try:
         cfg = config.load(config.path_from(args.config))
+        if args.command == "check-config":
+            out.say("ok", {"ok": True})
+            return 0
         if args.command == "preview":
             return _preview(cfg.platform.adapter, args, out)
         if args.command == "serve":
             return _serve(cfg)
         return asyncio.run(_run(cfg, args, out))
     except config.ConfigError as e:
-        out.fail(str(e), {"refused": e.code, "key": e.path})
+        data = {"refused": e.code, "key": e.path, **({"reason": e.reason} if e.reason else {})}
+        out.fail(str(e), data)
         return 2
     except StoreUnavailable as e:
         out.fail(f"store unavailable: {e}", {"error": "store_unavailable", "class": str(e)})

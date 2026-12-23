@@ -24,7 +24,7 @@ import httpx
 import pytest
 
 from server.clients import gdrive
-from server.code.app.index import pass_budget, repo_registry
+from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import current_query_tag, sequential_reads_active
@@ -70,7 +70,6 @@ from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
 from tests.fixtures.xlsx_files import cell, sheet, workbook
-from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -83,6 +82,8 @@ PDF = "application/pdf"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 KEY = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
+# The rolling gate through the process's fleet cache, which the world fixture replaces.
+_FLEET_AT_CACHED = source_sync.machines.fleet_at_cached
 
 
 def _file(file_id: str, mime: str, modified: str, **kw: Any) -> dict[str, Any]:
@@ -167,6 +168,8 @@ class _World:
         # Whether every replica keeps a rolling window, and each read of it.
         self.rolling_fleet = True
         self.fleet_reads: list[int] = []
+        # The `limit` of each read of a tracker source's addresses by container.
+        self.address_reads: list[int] = []
 
     # store
     async def all_active_sources(self) -> list[KnowledgeSource]:
@@ -205,6 +208,7 @@ class _World:
     def _copies(
         self, ns: str, tag: str, *, searchable_only: bool, pictures: bool
     ) -> list[dict[str, str]]:
+        """The copies in address order, as the store reads them in pages of addresses."""
         return [
             {
                 "source_uri": uri,
@@ -218,8 +222,9 @@ class _World:
                 "access_json": d.get("access_json", ""),
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
+                "source_container": d["metadata"].get("source_container", ""),
             }
-            for uri, d in self.docs.items()
+            for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR
             and d.get("namespace", ns) == ns
             and tag in d["tags"]
@@ -241,6 +246,22 @@ class _World:
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return len(await self.source_documents(org, ns, tag))
+
+    async def container_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
+        copies = await self.source_documents(org, ns, tag)
+        return dict(Counter(d["source_container"] for d in copies))
+
+    async def addresses_in(
+        self, org: str, ns: str, tag: str, containers: Any, *, after: str = "", limit: int
+    ) -> list[str]:
+        self.address_reads.append(limit)
+        copies = await self.source_documents(org, ns, tag)
+        found = sorted(
+            d["source_uri"]
+            for d in copies
+            if d["source_container"] in containers and d["source_uri"] > after
+        )
+        return found[:limit]
 
     # the folder store
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -285,7 +306,11 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-root-secret")
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 40)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 40)
+    # One turn at a time, in the registry's order on a workers pod too: the concurrent order
+    # and the pods' ranking have their own tests (test_knowledge_source_sync_order.py).
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 1)
+    monkeypatch.setattr(shards, "rank", lambda member, key: b"")
     for name in (
         "all_active_sources",
         "pending_delete_sources",
@@ -300,6 +325,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "revisions_at",
         "source_documents",
         "count_documents",
+        "container_counts",
+        "addresses_in",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
     monkeypatch.setattr(source_ops, "store", source_sync.store)
@@ -339,11 +366,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(gdrive, "access_token", _token)
 
-    async def _fleet_at(_ch: Any, migration: int) -> bool:
+    async def _fleet_at_cached(migration: int) -> bool:
         w.fleet_reads.append(migration)
         return w.rolling_fleet
 
-    monkeypatch.setattr(source_sync.machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr(source_sync.machines, "fleet_at_cached", _fleet_at_cached)
 
     async def _no_heads(org: str, ns: str, keys: Any) -> dict[str, Any]:
         return {}  # a rolling write leaves nothing to purge below it (`_Rolling` reads heads)
@@ -740,7 +767,7 @@ def test_a_flagged_copy_whose_address_moved_is_written_at_the_new_one(world: _Wo
 def test_unchanged_flagged_copies_do_not_hold_a_full_listing_at_the_pass_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     sample = "# Export\n\n```md\n[image1]: <data:image/png;base64,AAAA>\n```\n"
     world.files = [_file(f"doc{i}", DOCS, REV1) for i in (1, 2)]
     world.files.append(_file("doc3", DOCS, "2026-01-02T00:00:00.000Z"))
@@ -1032,7 +1059,7 @@ def test_a_credential_that_no_longer_opens_fetches_nothing(world: _World) -> Non
 def test_the_document_bound_cuts_the_turn_and_holds_the_stamp(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     world.files = [_file(f"doc{i}", DOCS, f"2026-01-0{i}T00:00:00.000Z") for i in range(1, 6)]
     world.states["decks"] = {
         "state_value": "",
@@ -1295,8 +1322,9 @@ def test_a_remove_during_the_turn_stops_it_before_the_next_write(
 
     monkeypatch.setattr(writes, "handle_knowledge_upsert", _upsert_then_remove)
     asyncio.run(source_sync.run_sync())
+    # The newest file is written first, and nothing after the remove.
     assert [inp.source_uri for inp, _ in world.upserts] == [
-        "https://docs.example.com/document/d/doc1/edit"
+        "https://docs.example.com/document/d/doc2/edit"
     ]
     assert "decks" not in world.states
 
@@ -1344,10 +1372,9 @@ def test_a_poll_turn_keeps_a_wait_and_a_request_written_after_the_pass_read(
 def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a turn runs, or its state row is written, after the wait for the
-    namespace's sources lease failed at the turn's start."""
-    from server.core.errors import OverloadedError
-
+    """Fails when a turn runs, its state row is written or its source counts as failed
+    after the wait for the namespace's sources lease failed at the turn's start: other
+    turns held the lease, and a later pass turns the source."""
     world.sources = [_source("aaa"), _source("bbb")]
     world.files = [_file("doc1", DOCS, REV1)]
     asked = json.dumps({"requested_at": "2026-11-01T00:00:00.000001+00:00"})
@@ -1370,7 +1397,23 @@ def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
     assert _detail(world, "bbb")["status"] == "ok" and len(_listings(world)) == 1
     assert [_source_tag(inp.tags) for inp, _ in world.upserts] == ["source:bbb"]
     assert world.states["aaa"] == {"state_value": "", "detail": asked}
-    assert (result.synced, result.failed) == (1, 1)
+    assert (result.synced, result.failed, result.errors) == (1, 0, [])
+    assert result.left_to_others == {f"{ORG}/{NS}/aaa"}
+
+
+def test_an_overloaded_read_under_the_sources_lease_fails_the_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the wait for the lease leaves a source to a later pass: a store that answers
+    OVERLOADED once the lease is held fails the turn as any other error does."""
+    world.sources = [_source("aaa")]
+
+    async def _overloaded(src: KnowledgeSource) -> None:
+        raise OverloadedError("ClickHouse is short of memory; retry shortly")
+
+    monkeypatch.setattr(source_sync, "_registered", _overloaded)
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.failed, result.left_to_others) == (1, set())
     assert result.errors == [f"{ORG}/{NS}/aaa: OverloadedError"]
 
 
@@ -1765,16 +1808,16 @@ def test_a_cut_pass_resumes_at_the_source_it_did_not_start(
 
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
         order.append(src.name)
-        run.left -= 1
+        if src.name == "bbb":
+            run.budget.stop_after = 0.0  # the pass's start window ends during this turn
         return source_sync.TurnResult()
 
     monkeypatch.setattr(source_sync, "_turn", _turn)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
     first = asyncio.run(source_sync.run_sync())
-    assert first.cut and order == ["aaa", "bbb"]
+    assert first.cut and first.cut_reason == CUT_TIME and order == ["aaa", "bbb"]
     assert cursor["at"] == f"{ORG}/{NS}/ccc"
     asyncio.run(source_sync.run_sync())
-    assert order[2:] == ["ccc", "aaa"]
+    assert order[2:] == ["ccc", "aaa", "bbb"]
 
 
 def test_a_pass_past_its_time_budget_starts_no_source(
@@ -1910,9 +1953,9 @@ def test_a_turn_that_ends_early_keeps_the_stored_waits(
     if ending == "rate_limited":
         world.fail_listing = 429
     else:
-        # An older file, listed first, uses the whole bound.
-        monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
-        world.files.insert(0, _file("doc0", DOCS, "2025-12-01T00:00:00.000Z"))
+        # A newer file, handled first, uses the whole bound.
+        monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+        world.files.insert(0, _file("doc0", DOCS, "2026-02-01T00:00:00.000Z"))
     asyncio.run(source_sync.run_sync())
     assert _waits(world)["pdf1"][1] == 1
 
@@ -2025,7 +2068,8 @@ def test_a_401_on_one_file_is_the_turn_s_credential(world: _World) -> None:
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
         _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
     ]
-    world.file_answers["doc1"] = httpx.Response(401)
+    # The newest file, handled first, is refused: no other file is fetched.
+    world.file_answers["doc2"] = httpx.Response(401)
     asyncio.run(source_sync.run_sync())
     assert world.docs == {}
     assert _detail(world)["status"] == "credential_invalid"
@@ -2055,20 +2099,22 @@ def test_a_lost_folder_writes_the_visible_ones_and_retires_nothing(world: _World
     assert _detail(world)["status"] == "failed"
 
 
-def test_a_maintainer_s_delete_request_goes_before_the_changed_files(
+def test_a_maintainer_s_delete_request_has_a_bound_of_its_own_beside_the_turns(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.docs[_uri("old1")] = {
-        "actor": SYNC_WORKER_ACTOR,
-        "tags": ["source:gone"],
-        "metadata": {"ingested_from": "old1", "source_revision": "r"},
-    }
+    for old in ("old1", "old2"):
+        world.docs[_uri(old)] = {
+            "actor": SYNC_WORKER_ACTOR,
+            "tags": ["source:gone"],
+            "metadata": {"ingested_from": old, "source_revision": "r"},
+        }
     world.sources.append(_source("gone", active=False, pending_delete=True, credential_enc=""))
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     result = asyncio.run(source_sync.run_sync())
-    assert result.retired == 1 and result.changed == 0
-    assert list(world.docs) == []
+    # One retirement under the pass's own bound, and the turn's write under its own.
+    assert result.retired == 1 and result.changed == 1 and result.cut
+    assert len(world.docs) == 2 and _uri("doc1") in world.docs
 
 
 def test_a_write_the_store_refuses_is_unconverted_at_once(
@@ -2299,9 +2345,10 @@ def test_a_full_turn_that_stays_incomplete_retries_a_given_up_file_once(
     elif held_by == "lost_folder":
         world.lost_folders = {FOLDER}
     else:
-        monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
-        world.files.append(_file("doc2", DOCS, "2026-01-02T00:00:00.000Z"))
-        world.files.append(_file("doc3", DOCS, "2026-01-03T00:00:00.000Z"))
+        # Older files, handled after it, which the bound leaves unwritten.
+        monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+        world.files.append(_file("doc2", DOCS, "2025-12-02T00:00:00.000Z"))
+        world.files.append(_file("doc3", DOCS, "2025-12-03T00:00:00.000Z"))
     world.states["decks"]["detail"] = json.dumps(_listed_long_ago(world))
     before = _requests_for(world, "bad1")
     asyncio.run(source_sync.run_sync())
@@ -2400,7 +2447,7 @@ def test_the_first_error_of_a_turn_is_the_one_it_reports(world: _World) -> None:
 def test_more_refused_files_than_the_bound_do_not_hold_the_stamp(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     world.files = [_file(f"bad{i}", DOCS, f"2026-01-0{i}T00:00:00.000Z") for i in range(1, 6)]
     for i in range(1, 6):
         world.file_answers[f"bad{i}"] = httpx.Response(403)
@@ -2422,7 +2469,7 @@ def test_more_refused_files_than_the_bound_do_not_hold_the_stamp(
 def test_a_file_over_the_listed_size_is_given_up_without_any_of_the_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     monkeypatch.setattr(settings, "knowledge_source_sync_max_file_bytes", 100)
     world.files = [
         _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="101"),
@@ -2448,7 +2495,7 @@ def test_a_credential_refusal_after_a_waiting_file_is_the_turn_s_status(world: _
 def test_repeated_full_runs_get_past_more_refused_files_than_the_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     world.files = [_file(f"bad{i}", DOCS, f"2026-01-0{i}T00:00:00.000Z") for i in range(1, 6)]
     for i in range(1, 6):
         world.file_answers[f"bad{i}"] = httpx.Response(403)
@@ -2508,7 +2555,7 @@ def test_a_file_refused_at_once_is_tried_again_when_it_changes_and_on_a_full_lis
 def test_a_turn_cut_by_the_bound_marks_the_pass_cut(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     world.files = [
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
         _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
@@ -2536,7 +2583,7 @@ def test_a_delete_request_cut_by_the_bound_marks_the_pass_cut(
             "tags": ["source:gone"],
             "metadata": {"ingested_from": n, "source_revision": "r"},
         }
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     result = asyncio.run(source_sync.run_sync())
     assert (result.retired, result.cut) == (1, True)
 
@@ -2554,7 +2601,7 @@ def test_a_delete_request_past_the_bound_waits_and_marks_the_pass_cut(
             "tags": [f"source:{n}"],
             "metadata": {"ingested_from": n, "source_revision": "r"},
         }
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     result = asyncio.run(source_sync.run_sync())
     assert (result.retired, result.cut) == (1, True)
     assert list(world.docs) == [_uri("bbb")]
@@ -2699,9 +2746,10 @@ def test_a_source_retired_after_its_sync_turn_mines_nothing(
     world.files = [_file("doc1", DOCS, REV1)]
     sync_one = source_sync._sync_one
 
-    async def _then_retired(src: Any, *args: Any) -> None:
-        await sync_one(src, *args)
+    async def _then_retired(src: Any, *args: Any, **kw: Any) -> Any:
+        turn = await sync_one(src, *args, **kw)
         world.sources = [dataclasses.replace(s, active=False) for s in world.sources]
+        return turn
 
     monkeypatch.setattr(source_sync, "_sync_one", _then_retired)
     asyncio.run(source_sync.run_sync())
@@ -2713,7 +2761,6 @@ def test_a_source_retired_after_its_sync_turn_mines_nothing(
 def test_a_document_written_by_a_turn_that_did_not_finish_is_mined_next_pass(
     world: _World, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
-    from server.workers import pass_context
 
     write_state = source_sync._write_state
     calls: list[int] = []
@@ -2915,13 +2962,21 @@ def test_a_document_no_longer_the_source_s_is_not_mined_and_leaves_the_map(
 
 
 @pytest.mark.usefixtures("mined")
-def test_mining_shares_the_pass_bound_and_goes_on_next_pass(
+def test_mining_shares_the_retirements_bound_and_goes_on_next_pass(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    world.docs[_uri("old1")] = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": ["source:gone"],
+        "metadata": {"ingested_from": "old1", "source_revision": "r"},
+    }
+    world.sources.append(_source("gone", active=False, pending_delete=True, credential_enc=""))
     world.files = [_file("doc1", DOCS, REV1)]
     result = asyncio.run(source_sync.run_sync())
-    # The one fetch spent the bound: the document waits for the next pass.
+    # The retirement spent the pass's bound, the turn wrote under its own: the document
+    # waits for the next pass's mining.
+    assert result.retired == 1 and result.changed == 1
     assert world.mined == [] and result.cut and _detail(world)["pending_extract"] == 1
     asyncio.run(source_sync.run_sync())
     assert [uri for uri, _, _ in world.mined] == [DOC1]
@@ -3118,7 +3173,6 @@ def test_a_stopped_pass_ends_the_leg_with_nothing_recorded(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.memory.app.decision_extract import ExtractReport
-    from server.workers import pass_context
 
     _second_source(world)
     stopped: list[bool] = []
@@ -3141,7 +3195,6 @@ def test_a_turn_ended_from_outside_writes_no_state_and_is_mined_next_pass(
     world: _World, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     from server.memory.app import decision_extract
-    from server.workers import pass_context
 
     world.files = [_file("doc1", DOCS, REV1)]
     asyncio.run(source_sync.run_sync())  # synced, then mined
@@ -3276,7 +3329,6 @@ def test_a_failed_state_write_of_a_waiting_source_does_not_stop_the_leg(
 def test_a_failed_read_of_a_source_s_documents_is_that_source_s_error(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.workers import pass_context
 
     _second_source(world)
     world.files = [_file("doc2", DOCS, REV2)]
@@ -3476,9 +3528,10 @@ def test_a_new_file_another_writer_holds_takes_no_room_under_the_bound(
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_max_documents", 1)
     world.docs[_uri("doc1")] = {"actor": "human:ann", "tags": [], "metadata": {}}
+    # The held one is the newer, handled first.
     world.files = [
-        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-01T00:00:00.000Z"),
     ]
     asyncio.run(source_sync.run_sync())
     assert _uri("doc2") in world.docs and _detail(world)["error"] == ""
@@ -3507,9 +3560,10 @@ def test_a_new_file_the_store_refuses_takes_no_room_under_the_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_max_documents", 1)
+    # The refused one is the newer, handled first.
     world.files = [
-        _file("bad1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("bad1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-01T00:00:00.000Z"),
     ]
     world.file_answers["bad1"] = httpx.Response(403)
     asyncio.run(source_sync.run_sync())
@@ -3521,8 +3575,8 @@ def test_a_new_file_past_the_room_is_counted_held_untried(
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_max_documents", 1)
     world.files = [
-        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("bad2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("bad2", DOCS, "2026-01-01T00:00:00.000Z"),
     ]
     # It would be refused, but past the room it is not tried, so it counts as held.
     world.file_answers["bad2"] = httpx.Response(403)
@@ -3618,7 +3672,7 @@ def test_a_shared_drive_the_account_left_holds_the_stamp_of_a_partial_turn(
 def test_the_pass_bound_marker_leads_an_item_note(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
     items = [
         {"type": "folder", "id": FOLDER, "recursive": False},
         {"type": "file", "id": "missing1"},
@@ -3794,9 +3848,8 @@ def test_the_pass_bound_mark_leads_an_earlier_mark() -> None:
     assert turn.state_error == "pass bound reached; listing: incomplete search"
 
 
-@pytest.mark.parametrize(("starved", "resumes"), [("bbb", "bbb"), ("aaa", "bbb")])
-def test_a_source_out_of_time_before_any_file_starts_the_next_pass(
-    world: _World, monkeypatch: pytest.MonkeyPatch, starved: str, resumes: str
+def test_a_turn_cut_at_its_document_bound_leaves_the_others_their_turns(
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.sources = [_source("aaa"), _source("bbb"), _source("ccc")]
     cursor = {"at": ""}
@@ -3804,18 +3857,22 @@ def test_a_source_out_of_time_before_any_file_starts_the_next_pass(
     monkeypatch.setattr(
         source_sync.pass_context, "set_cursor", lambda value: cursor.update(at=value)
     )
+    synced: list[str] = []
 
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
+        synced.append(src.name)
         turn = source_sync.TurnResult()
-        if src.name == starved:
+        if src.name == "aaa":
             turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
-            run.left = 0
+            run.left = 0  # its own budget, which no other turn reads
         return turn
 
     monkeypatch.setattr(source_sync, "_turn", _turn)
-    asyncio.run(source_sync.run_sync())
-    # On leftover time it goes first next; first and still starved, it moves on.
-    assert cursor["at"] == f"{ORG}/{NS}/{resumes}"
+    result = asyncio.run(source_sync.run_sync())
+    assert synced == ["aaa", "bbb", "ccc"]
+    assert result.cut and result.cut_reason == CUT_DOCUMENTS
+    # Every source started: the next pass starts at the first of the rest again.
+    assert cursor["at"] == f"{ORG}/{NS}/aaa"
 
 
 def test_a_requested_source_out_of_time_leaves_the_rest_their_place(
@@ -3846,39 +3903,6 @@ def test_a_requested_source_out_of_time_leaves_the_rest_their_place(
     asyncio.run(source_sync.run_sync())
     # bbb's request puts it first again; ccc, where the rest resumed, keeps its place.
     assert cursor["at"] == f"{ORG}/{NS}/ccc"
-
-
-def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world.sources = [_source("aaa"), _source("bbb"), _source("ccc")]
-    cursor = {"at": ""}
-    monkeypatch.setattr(source_sync.pass_context, "resume_cursor", lambda: cursor["at"])
-    monkeypatch.setattr(
-        source_sync.pass_context, "set_cursor", lambda value: cursor.update(at=value)
-    )
-    # aaa's request stays waiting (its turn never completes); bbb never has time.
-    detail = json.dumps({"full": True, "requested_at": "2026-01-01T00:00:00+00:00"})
-    world.states["aaa"] = {"state_value": "", "detail": detail}
-    synced: list[str] = []
-
-    async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
-        synced.append(src.name)
-        turn = source_sync.TurnResult()
-        if src.name == "aaa":
-            turn.mark(source_sync.TurnMark.INCOMPLETE_SEARCH)
-        elif src.name == "bbb":
-            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
-            run.left = 0
-        return turn
-
-    monkeypatch.setattr(source_sync, "_turn", _turn)
-    asyncio.run(source_sync.run_sync())
-    asyncio.run(source_sync.run_sync())
-    # Pass 1: bbb led the rest and ran out, so pass 2 starts the rest at ccc; there bbb,
-    # not first, ran out again on what was left, so the next pass starts with it.
-    assert synced == ["aaa", "bbb", "aaa", "ccc", "bbb"]
-    assert cursor["at"] == f"{ORG}/{NS}/bbb"
 
 
 @pytest.mark.parametrize(
@@ -4129,8 +4153,9 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
         _file("deck1", SLIDES, "2026-01-02T00:00:00.000Z"),
     ]
-    # Read off the wall clock, so two turns a second apart differ in them.
-    times = {"last_synced_at", "full_listed_at", "cut_at"}
+    # Read off the wall clock, so two turns a second apart differ in them; a prompt turn
+    # alone writes `prompt_synced_at` (checked below).
+    times = {"last_synced_at", "full_listed_at", "cut_at", "prompt_synced_at"}
 
     def _written() -> tuple[Any, ...]:
         docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]
@@ -4147,6 +4172,8 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
     docs, state, stamp, audits = _written()
     assert [actor for _, actor in docs] == [SYNC_WORKER_ACTOR] * 2
     assert "requested_at" not in state and not request_markers.pending[(ORG, NS, "decks")]
+    prompted = _detail(world)
+    assert prompted["prompt_synced_at"] == prompted["last_synced_at"]
     for kept in (world.docs, world.upserts, world.states, world.audits, world.requests):
         kept.clear()
     _ask(world, request_markers)
@@ -4158,6 +4185,7 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
     poll = asyncio.run(source_sync.run_sync())
     assert (poll.synced, poll.changed) == (1, 2)
     assert _written() == (docs, state, stamp, audits)
+    assert "prompt_synced_at" not in _detail(world)
 
 
 def test_a_request_is_served_by_the_poll_pass_when_the_request_worker_is_stopped(
@@ -4423,9 +4451,9 @@ def test_a_release_survives_a_turn_that_ends_before_the_file(
 ) -> None:
     suite = _three_with_the_second_held(world, monkeypatch)
     suite["state"][_uri("doc2")] = "satisfied"
-    # An older new file, listed first, uses the whole pass bound.
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
-    world.files.insert(0, _file("doc0", DOCS, "2025-12-01T00:00:00.000Z"))
+    # A newer new file, handled first, uses the whole turn's bound.
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    world.files.insert(0, _file("doc0", DOCS, "2026-02-01T00:00:00.000Z"))
     asyncio.run(source_sync.run_sync())
     assert _uri("doc0") in world.docs and _uri("doc2") not in world.docs
     assert list(_detail(world)["checks_held"]) == ["doc2"]
@@ -4453,10 +4481,11 @@ def test_past_500_a_held_file_is_counted_and_not_recorded(
 ) -> None:
     monkeypatch.setattr(source_sync, "CHECKS_HELD_RECORDED", 2)
     suite = _suite_holds(world, monkeypatch, _uri("doc1"), _uri("doc2"), _uri("doc3"))
+    # Newest first: doc1 and doc2 are recorded, doc3 is past the bound.
     world.files = [
-        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc1", DOCS, "2026-01-03T00:00:00.000Z"),
         _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
-        _file("doc3", DOCS, "2026-01-03T00:00:00.000Z"),
+        _file("doc3", DOCS, "2026-01-01T00:00:00.000Z"),
     ]
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
@@ -4635,7 +4664,7 @@ def test_a_released_file_listed_with_no_address_drops_its_record(
     assert "modifiedTime >" in _listings(world)[-1]
 
 
-# ---- shared helpers a slack turn uses, and its token lanes -------------------------------
+# ---- shared helpers a slack turn uses ---------------------------------------------------
 
 
 def test_sync_item_takes_a_slack_address_only_when_its_turn_names_the_prefix() -> None:
@@ -5035,234 +5064,6 @@ def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> N
     assert source_sync._ripe_of(gdrive, now) is None
 
 
-def _slack_sources(n: int, kind: str = "slack") -> list[KnowledgeSource]:
-    return [KnowledgeSource(ORG, NS, f"{kind}-{i:02d}", kind, f"id-{kind}-{i}") for i in range(n)]
-
-
-class _Lanes:
-    """`_sync_one` as a turn that sleeps, recording what ran at once."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, lane: Callable[[KnowledgeSource], str]):
-        self.running: set[str] = set()
-        self.most = 0
-        self.order: list[str] = []
-        self.overlaps: list[tuple[str, frozenset[str]]] = []
-        self.waits: dict[str, float] = {}
-        monkeypatch.setattr(source_sync_slack, "lane_of", lane)
-        monkeypatch.setattr(source_sync, "_sync_one", self.turn)
-
-    async def turn(
-        self, src: KnowledgeSource, run: Any, result: Any, *, lease_wait_s: float = 5.0
-    ) -> None:
-        self.order.append(src.name)
-        self.waits[src.name] = lease_wait_s
-        self.overlaps.append((src.name, frozenset(self.running)))
-        self.running.add(src.name)
-        self.most = max(self.most, len(self.running))
-        await asyncio.sleep(0.01)
-        self.running.discard(src.name)
-
-
-def test_slack_sources_of_the_rest_turn_in_lanes_one_per_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lanes = _Lanes(monkeypatch, lambda s: s.name)
-    order = _slack_sources(20)
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._sync_order(order, 0, order, run, result))
-    assert sorted(lanes.order) == sorted(s.name for s in order)
-    assert 1 < lanes.most <= source_sync.SLACK_TOKEN_LANES
-    assert set(lanes.waits.values()) == {source_sync.SLACK_LANE_LEASE_WAIT_S}
-
-
-def test_sources_of_one_token_turn_one_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
-    lanes = _Lanes(monkeypatch, lambda s: "one-token")
-    order = _slack_sources(3)
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
-    asyncio.run(source_sync._sync_order(order, 0, order, run, source_sync.PassResult()))
-    assert lanes.most == 1 and lanes.order == [s.name for s in order]
-
-
-def test_another_kind_between_slack_sources_never_runs_beside_a_lane(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lanes = _Lanes(monkeypatch, lambda s: s.name)
-    slack, docs = _slack_sources(4), _slack_sources(1, "gdrive")
-    order = slack[:2] + docs + slack[2:]
-    asked = [KnowledgeSource(ORG, NS, "asked", "slack", "id-asked")]
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
-    asyncio.run(source_sync._sync_order(asked + order, 1, order, run, source_sync.PassResult()))
-    beside = dict(lanes.overlaps)
-    assert beside["gdrive-00"] == frozenset() and beside["asked"] == frozenset()
-    assert lanes.order.index("gdrive-00") == 3  # after the first block's two lanes
-    assert lanes.waits["gdrive-00"] == lanes.waits["asked"] == 5.0
-
-
-def test_a_pass_out_of_time_starts_nothing_more_and_resumes_at_the_first_not_started(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lanes = _Lanes(monkeypatch, lambda s: "one-token")
-    order = _slack_sources(3) + _slack_sources(1, "gdrive")
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
-    cursors: list[str] = []
-    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
-    real = lanes.turn
-
-    async def _spend(src: KnowledgeSource, *a: Any, **kw: Any) -> None:
-        await real(src, *a, **kw)
-        if src.name == "slack-00":
-            run.left = 0  # the document bound is spent by the first turn
-
-    monkeypatch.setattr(source_sync, "_sync_one", _spend)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._sync_order(order, 0, order, run, result))
-    assert lanes.order == ["slack-00"] and result.cut
-    assert cursors[-1] == source_sync._cursor_of(order[1])
-
-
-def test_lanes_share_the_document_bound_and_never_spend_past_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    order = _slack_sources(20)
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
-    least = [run.left]
-    started: list[str] = []
-
-    async def _writes(src: KnowledgeSource, run: Any, result: Any, **kw: Any) -> None:
-        started.append(src.name)
-        for _ in range(5):
-            if run.cut_by():
-                return
-            run.left -= 1  # checked and spent with no await between, as every Slack path
-            least[0] = min(least[0], run.left)
-            await asyncio.sleep(0)
-
-    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name)
-    monkeypatch.setattr(source_sync, "_sync_one", _writes)
-    cursors: list[str] = []
-    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._sync_order(order, 0, order, run, result))
-    assert run.left == 0 and least[0] == 0 and result.cut
-    assert started == [s.name for s in order[: source_sync.SLACK_TOKEN_LANES]]
-    assert cursors[-1] == source_sync._cursor_of(order[source_sync.SLACK_TOKEN_LANES])
-
-
-@pytest.mark.parametrize("stopped", [False, True], ids=["error", "stop"])
-def test_a_lane_that_raises_starts_no_other_and_its_error_reaches_the_pass(
-    monkeypatch: pytest.MonkeyPatch, stopped: bool
-) -> None:
-    order = _slack_sources(18)
-    finished: list[str] = []
-
-    async def _turn(src: KnowledgeSource, run: Any, result: Any, **kw: Any) -> None:
-        if src.name == "slack-00":
-            raise RuntimeError("boom")
-        await asyncio.sleep(0)
-        if stopped and src.name == "slack-01":
-            raise pass_context.PassStopped()  # a stop outranks the error
-        for _ in range(3):
-            await asyncio.sleep(0)
-        finished.append(src.name)
-
-    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name)
-    monkeypatch.setattr(source_sync, "_sync_one", _turn)
-    cursors: list[str] = []
-    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
-    start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
-    with pytest.raises(pass_context.PassStopped if stopped else RuntimeError):
-        asyncio.run(source_sync._sync_order(order, 0, order, run, source_sync.PassResult()))
-    # The lanes in flight finish; none starts after the error.
-    assert sorted(finished) == [s.name for s in order[1 + stopped : source_sync.SLACK_TOKEN_LANES]]
-    assert cursors[-1] == source_sync._cursor_of(order[source_sync.SLACK_TOKEN_LANES])
-
-
-def test_one_token_s_sources_and_a_drive_source_between_them_all_turn_within_three_passes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """One token, 80 s Slack turns, a 10 s drive source after the fifth, a 450 s window:
-    each pass's cursor is the first source of its order that did not start."""
-    clock = ManualClock()
-    monkeypatch.setattr(pass_budget, "time", SimpleNamespace(monotonic=clock.monotonic))
-    slack = _slack_sources(10)
-    rest = slack[:5] + _slack_sources(1, "gdrive") + slack[5:]
-    passes: list[list[str]] = []
-
-    async def _turn(src: KnowledgeSource, run: Any, result: Any, **kw: Any) -> None:
-        passes[-1].append(src.name)
-        clock.advance(80.0 if src.kind == "slack" else 10.0)
-
-    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: "one-token")
-    monkeypatch.setattr(source_sync, "_sync_one", _turn)
-    cursors: list[str] = []
-    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
-    ends: list[str] = []
-    for _ in range(3):
-        passes.append([])
-        order = pass_budget.rotate_to(rest, ends[-1] if ends else "", key=source_sync._cursor_of)
-        run = source_sync.Pass(budget=PassBudget(clock.t, clock.t + 450.0), left=40)
-        asyncio.run(source_sync._sync_order(order, 0, rest, run, source_sync.PassResult()))
-        ends.append(cursors[-1])
-    # A7, A3, A9 of the example: slack-06, slack-02, slack-08.
-    assert ends == [source_sync._cursor_of(slack[i]) for i in (6, 2, 8)]
-    assert passes[0] == [s.name for s in rest[:7]]
-    assert {name for ran in passes for name in ran} == {s.name for s in rest}
-
-
-@pytest.mark.parametrize(
-    ("tokens", "lanes"), [(100, source_sync.SLACK_TOKEN_LANES), (1, 1)], ids=["100", "one"]
-)
-def test_a_hundred_slack_sources_start_in_waves_and_the_next_pass_resumes_after_them(
-    monkeypatch: pytest.MonkeyPatch, tokens: int, lanes: int
-) -> None:
-    """100 Slack sources of 110 s turns and a 450 s window, on 100 tokens or one: each
-    pass starts a wave of turns at 0, 110, 220, 330 and 440 s, one per lane (80 or 5), and
-    its cursor names the first source of its order that did not start."""
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(pass_budget, "time", SimpleNamespace(monotonic=clock.monotonic))
-    rest = _slack_sources(100)
-    starts: list[tuple[str, float]] = []
-
-    async def _turn(src: KnowledgeSource, run: Any, result: Any, **kw: Any) -> None:
-        starts.append((src.name, clock.t))
-        await asyncio.sleep(110.0)
-
-    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name if tokens > 1 else "one")
-    monkeypatch.setattr(source_sync, "_sync_one", _turn)
-    cursors: list[str] = []
-    monkeypatch.setattr(source_sync.pass_context, "set_cursor", cursors.append)
-    started = 5 * lanes
-    turned: set[str] = set()
-    loop = asyncio.new_event_loop()
-    try:
-        with idle_time(loop, clock):
-            for _ in range(2):
-                order = pass_budget.rotate_to(
-                    rest, cursors[-1] if cursors else "", key=source_sync._cursor_of
-                )
-                begun, starts[:] = clock.t, []
-                run = source_sync.Pass(budget=PassBudget(begun, begun + 450.0), left=1000)
-                result = source_sync.PassResult()
-                loop.run_until_complete(source_sync._sync_order(order, 0, rest, run, result))
-                waves = Counter(at - begun for _, at in starts)
-                assert waves == dict.fromkeys((0.0, 110.0, 220.0, 330.0, 440.0), lanes)
-                assert result.cut
-                assert [n for n, _ in starts] == [s.name for s in order[:started]]
-                assert cursors[-1] == source_sync._cursor_of(order[started])
-                turned |= {n for n, _ in starts}
-    finally:
-        loop.close()
-    # On 100 tokens two passes turn every source; one token's lane turns ten.
-    assert len(turned) == min(100, 2 * started)
-
-
 class _QueuedLease:
     """The namespace's sources lease on a manual clock: callers take it in arrival order
     and each holds it HOLD_S; one whose turn would come later than its `wait_s` is
@@ -5297,23 +5098,24 @@ class _QueuedLease:
 
 
 @pytest.mark.parametrize(
-    "wait_s", [source_sync.SLACK_LANE_LEASE_WAIT_S, source_ops.SOURCES_LEASE_WAIT_S]
+    "wait_s", [source_sync.TURN_STATE_LEASE_WAIT_S, source_ops.SOURCES_LEASE_WAIT_S]
 )
-def test_sixteen_lanes_of_one_namespace_start_and_write_their_states_within_the_lease_wait(
+def test_turns_of_one_namespace_start_and_write_their_states_within_the_lease_wait(
     world: _World, monkeypatch: pytest.MonkeyPatch, wait_s: float
 ) -> None:
-    """Every lane takes the namespace's sources lease at the block's start and again at
-    the window's end, where every turn's budget ends: 30 s holds all sixteen, the 5 s
-    every other caller keeps does not."""
-    order = _slack_sources(16)
+    """Every turn of a pass takes the namespace's sources lease at its start and again at
+    the window's end, where every turn's budget ends: 30 s holds sixteen at once, the 5 s
+    every other caller keeps does not. A start that waits it out writes nothing and leaves
+    its source to a later pass, with no failure counted."""
+    order = [KnowledgeSource(ORG, NS, f"chat-{i:02d}", "slack", f"id-chat-{i}") for i in range(16)]
     world.sources = list(order)
     lease = _QueuedLease(len(order))
     monkeypatch.setattr(source_ops, "sources_lease", lease.lease)
-    monkeypatch.setattr(source_sync, "SLACK_LANE_LEASE_WAIT_S", wait_s)
-    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name)
+    monkeypatch.setattr(source_sync, "TURN_STATE_LEASE_WAIT_S", wait_s)
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", len(order))
 
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
-        await lease.started.wait()  # every lane reached its start
+        await lease.started.wait()  # every turn reached its start
         lease.now = 112.5  # every turn's budget ends at the pass's start window
         turn = source_sync.TurnResult()
         turn.kind_state["slack_purge_whole"] = {f"slack://T1/C1/day/{src.name}": ["d", "t"]}
@@ -5323,19 +5125,20 @@ def test_sixteen_lanes_of_one_namespace_start_and_write_their_states_within_the_
     start = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)
     result = source_sync.PassResult()
-    asyncio.run(source_sync._sync_order(order, 0, order, run, result))
+    asyncio.run(source_sync._sync_order(order, order, run, result))
     assert set(lease.taken) == {wait_s}
     written = {
         n for n in world.states if "slack_purge_whole" in json.loads(world.states[n]["detail"])
     }
     if wait_s != source_ops.SOURCES_LEASE_WAIT_S:
-        # Each lane took it twice, at its start and at its state write.
+        # Each turn took it twice, at its start and at its state write.
         assert lease.refused == 0 and len(lease.taken) == 2 * len(order)
         assert written == {s.name for s in order}
     else:
-        # Queued past 5 s at the block's start: the 12th to the 16th lose their turn.
+        # Queued past 5 s at the pass's start: the 12th to the 16th lose their turn.
         assert lease.refused == 5 and written == {s.name for s in order[:11]}
-        assert result.failed == 5
+        assert result.failed == 0 and result.errors == []
+        assert result.left_to_others == {source_sync._cursor_of(s) for s in order[11:]}
 
 
 @pytest.mark.usefixtures("mined")
@@ -5352,7 +5155,6 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
         return source_sync.TurnResult()
 
     monkeypatch.setattr(source_sync_slack, "turn", _quiet)
-    monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: "one-token")
     now = datetime.now(UTC)
 
     def _thread(ts: str, last: datetime) -> str:
@@ -6107,7 +5909,30 @@ def test_below_the_gate_a_rolling_source_moves_no_clock(
     assert r.revisions == {DOC1: 1} and r.purges == []
     detail = _detail(world)
     assert "rolling_since" not in detail and "rolling_purge_below" not in detail
-    assert world.fleet_reads == [source_sync.GDRIVE_ROLLING_MIGRATION] * 2  # once a pass
+    assert world.fleet_reads == [source_sync.GDRIVE_ROLLING_MIGRATION] * 2  # once a turn
+
+
+def test_a_rolling_turn_reads_the_gate_through_the_process_cache(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each rolling turn reads every replica's heartbeat for the gate rather than
+    the process's cached answer (`fleet_at_cached`): a turn that reaches the gate after
+    another turn read it reads no heartbeat."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 2)
+    world.sources = [_source("aaa"), _source("bbb")]
+    world.files = [_file("doc1", DOCS, REV1)]
+    reads: list[int] = []
+
+    async def _fleet_state(_ch: Any, migration: int) -> bool:
+        reads.append(migration)
+        return True
+
+    monkeypatch.setattr(source_sync.machines, "fleet_at_cached", _FLEET_AT_CACHED)
+    monkeypatch.setattr(source_sync.machines, "fleet_state", _fleet_state)
+    monkeypatch.setattr(source_sync.machines, "get_client", lambda: None)
+    asyncio.run(source_sync.run_sync())
+    assert reads == [source_sync.GDRIVE_ROLLING_MIGRATION]
+    assert _detail(world, "aaa")["rolling_since"] and _detail(world, "bbb")["rolling_since"]
 
 
 def test_a_source_kept_as_any_source_stamps_nothing_and_clears_its_clock(
@@ -6186,13 +6011,22 @@ def test_a_cancelled_turn_stops_without_purging(
     world.files = [_file("doc1", DOCS, REV1)]
     asyncio.run(source_sync.run_sync())
 
-    async def _cancelled(*_: Any, **__: Any) -> None:
-        raise asyncio.CancelledError
+    async def _cancelled_pass() -> None:
+        # The pass's task is what a deadline or a shutdown cancels; the cancel reaches each
+        # turn in flight (`InFlight.run`).
+        pass_task = asyncio.current_task()
+        assert pass_task is not None
 
-    monkeypatch.setattr(source_sync, "retire_absent", _cancelled)
+        async def _cancelled(*_: Any, **__: Any) -> None:
+            pass_task.cancel()
+            await asyncio.sleep(1)  # where the cancel reaches the turn
+
+        monkeypatch.setattr(source_sync, "retire_absent", _cancelled)
+        await source_sync.run_sync(full=True)
+
     r.at(26)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(source_sync.run_sync(full=True))
+        asyncio.run(_cancelled_pass())
     assert r.revisions == {DOC1: 2} and r.purges == []
 
 
@@ -6217,7 +6051,7 @@ def test_a_turn_that_raises_still_purges_and_records_its_own_error(
     async def _holds_fail(*_: Any) -> None:
         raise ValueError("holds")
 
-    monkeypatch.setattr(source_sync, "_turn_holds", _holds_fail)
+    monkeypatch.setattr(source_sync, "turn_holds", _holds_fail)
     r.at(52)  # derived again at day 26: due again
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 3} and len(r.purges) == 1

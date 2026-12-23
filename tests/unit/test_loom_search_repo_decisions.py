@@ -1217,16 +1217,13 @@ async def test_two_rows_of_one_decision_key_count_as_one_decision(monkeypatch) -
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("top_k", "explain", "kept"),
-    [(10, None, True), (20, None, False), (20, True, True), (10, False, False)],
+    [(10, None, False), (50, None, False), (50, True, True), (10, False, False)],
 )
 async def test_merged_decisions_explain_as_the_home_search_does(
     monkeypatch, top_k, explain, kept
 ) -> None:
-    # the pass asks with explain=True, and its merged hits keep or drop their
-    # score_components by the caller's top_k and explain
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
+    # the pass asks with explain=True, and its merged hits keep their score_components
+    # only under the caller's explain=True, at any top_k
     calls: list[Any] = []
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search(PLANES, calls))
     inp = BASE.model_copy(update={"top_k": top_k, "explain": explain})
@@ -1238,12 +1235,39 @@ async def test_merged_decisions_explain_as_the_home_search_does(
 
 
 @pytest.mark.asyncio
-async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatch) -> None:
-    # a role ceiling settles the home search at 10: its hits are explained and credited
-    # at 10, so are the decisions merged into them, though the request asked for 20
-    from server.settings import settings
+@pytest.mark.parametrize("repo_ns", [TRUNK, ""])
+async def test_the_home_search_names_search_query_for_a_larger_budget(
+    search_env, monkeypatch, repo_ns
+) -> None:
+    """Through the real memory.search, with and without a repository's decisions merged: a
+    shared row whose copy the body budget leaves out keeps its clip, and its `next` names
+    search.query with a larger body_budget_tokens, the call that serves it whole there."""
+    import json
+    from dataclasses import replace
 
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+    from server.memory.domain.search_types import SHARED_AGENT
+    from server.memory.store import shared as shared_repo
+
+    async def copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
+        return {k: (json.dumps("step " * 4_000), 1) for k in keys}  # 5,000 tokens
+
+    monkeypatch.setattr(shared_repo, "shared_values", copies)
+    shared = _svc_hit("release/checklist", sim=0.9, mtype="semantic")
+    search_env.hits_by_ns["me"] = [replace(shared, identity=(SHARED_AGENT, "-", "-"))]
+    inp = BASE.model_copy(
+        update={"render": "", "tags": [], "namespace_scope": "this", "bodies": "unit"}
+    )
+    out = await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=repo_ns)
+    (row,) = out.results
+    assert (row.memory_key, row.content_excerpt) == ("release/checklist", shared.content_excerpt)
+    assert row.body_truncated is True and row.next == SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+
+@pytest.mark.asyncio
+async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatch) -> None:
+    # a role ceiling settles the home search at 10: its hits are credited at 10, so are
+    # the decisions merged into them, though the request asked for 20
     search = _search(PLANES, [])
 
     async def capped(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -1259,7 +1283,7 @@ async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatc
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", capped)
     monkeypatch.setattr("server.memory.app.search.telemetry.credit_merged_hits", credit)
-    inp = BASE.model_copy(update={"top_k": 20})
+    inp = BASE.model_copy(update={"top_k": 20, "explain": True})
     out = await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=TRUNK)
     (decision,) = [h for h in out.results if h.memory_key == "decision:evict"]
     assert not getattr(decision, "_elide", frozenset()) and credited == [10]
@@ -1344,3 +1368,34 @@ async def test_a_fact_the_search_ranked_down_never_leads_from_the_top(
     out = MemorySearchOutput(results=[*rows, far], embedding_model="fake")
     payload = await _assemble(monkeypatch, out, namespace_scope="this")
     assert _lead(payload) == lead
+
+
+def test_the_reads_a_memory_section_names_carry_the_audience_the_search_named() -> None:
+    """Fails when the memory section's next page, or the read of the document a decision's
+    quote was said in, drops the audience the search was cut to: the reader's next call
+    would find the page expired or read for the caller alone."""
+    from datetime import UTC, datetime
+
+    from server.auth import reach
+    from server.memory.api.models_trust import QuoteOut
+    from server.memory.app.decision_trust import TrustFields
+
+    trust = TrustFields(
+        origin="meeting",
+        quote=QuoteOut(text="we ship on friday", said_at=datetime(2026, 1, 2, tzinfo=UTC)),
+        source_title="Planning",
+        quote_source=("team", "meetings/planning.md"),
+    )
+    dumped = {"results": [], "next_page": "page/abc@0"}
+    with reach.bound(reach.Reach(org="acme", audience=reach.parse_audience("group:g"))):
+        section = fanout.memory_section(dict(dumped), "launch", "team")
+        quote = fanout.decision_quote(trust)
+    assert section["cut"]["next"]["arguments"]["audience"] == "group:g"
+    assert quote is not None and quote.next is not None
+    assert quote.next.arguments == {
+        "source_uri": "meetings/planning.md",
+        "namespace": "team",
+        "audience": "group:g",
+    }
+    plain = fanout.memory_section(dict(dumped), "launch", "team")
+    assert "audience" not in plain["cut"]["next"]["arguments"]

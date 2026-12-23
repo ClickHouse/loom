@@ -531,7 +531,8 @@ async def _listed_turn(
         listed_ids = {f["id"] for f in items}
         result.waits = {k: v for k, v in result.waits.items() if k in listed_ids}
     stored = await sync.stored_copies_with_room(src, result, listed=[f["uri"] for f in items])
-    for meta in metas:
+    # Newest first: a turn cut at its document bound leaves the oldest for the next.
+    for meta in sync.newest_first(metas, key=lambda m: source.listed[m.item_id]):
         f = source.listed[meta.item_id]
         prior = stored.get(f["id"])
         write = functools.partial(

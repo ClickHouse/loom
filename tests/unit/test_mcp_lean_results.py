@@ -560,24 +560,13 @@ def test_a_task_brief_is_served_as_its_poster_wrote_it(monkeypatch: pytest.Monke
     assert response_body(op, arguments, op.output_model(**pulled))["tasks"][0]["brief"] == brief
 
 
-# The keys whose MCP shape the full profile's `outputSchema` declares in place of the
-# model's (`mcp_schemas._leaf_served_shape`): a continuation and a hit's lifecycle.
-_SERVED_SHAPE_KEYS = frozenset({"next", "next_live", "lifecycle"})
-
-
-def _served_shape_errors(tool: str, reply: dict[str, Any]) -> list[str]:
+def _schema_errors(tool: str, reply: dict[str, Any]) -> list[str]:
     """Where `reply` breaks the `outputSchema` that `tool` declares on `?toolset=all` and
-    `?schema_profile=full`, at a continuation or a lifecycle. A required value the lean
-    pass drops elsewhere (`embedding_model`, an empty list) breaks it too, and is not
-    counted here."""
+    `?schema_profile=full`."""
     listing = asyncio.run(mcp_tools._tools_descriptor(schema_profile="full", toolset="all"))
     schema = next(d["outputSchema"] for d in listing if d["name"] == tool)
     errors = jsonschema.Draft202012Validator(schema).iter_errors(reply)
-    return [
-        f"{list(e.absolute_path)}: {e.message}"
-        for e in errors
-        if _SERVED_SHAPE_KEYS & {str(part) for part in e.absolute_path}
-    ]
+    return [f"{list(e.absolute_path)}: {e.message}" for e in errors]
 
 
 @pytest.mark.parametrize("tool", ["loom_knowledge_search", "loom_search"])
@@ -606,7 +595,7 @@ def test_the_full_profile_declares_the_continuations_and_lifecycle_it_serves(
     served = structured["knowledge" if tool == "loom_search" else "results"]
     served = served["results"] if tool == "loom_search" else served
     assert "tool" in served[1]["next"] and "status" not in served[0]["use_guidance"]["lifecycle"]
-    assert _served_shape_errors(tool, structured) == []
+    assert _schema_errors(tool, structured) == []
 
 
 def test_a_definition_never_carries_the_compiler_tiers_placeholder_signature() -> None:
@@ -1016,6 +1005,58 @@ def test_a_top_k_past_the_setting_is_clamped_over_mcp_and_named(
     assert result.applied == [capped[0], held]
 
 
+@pytest.mark.parametrize("sent", [{}, {"bodies": None}, {"bodies": ""}, {"bodies": "bogus"}])
+def test_an_unset_or_unknown_bodies_is_left_unset_over_mcp(sent: dict[str, Any]) -> None:
+    """Over MCP an unset or unknown `bodies` sends none, so each section serves its stored
+    unit: fails when MCP pins a body tier of its own."""
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments = {"query": "q", **sent}
+    coerce_search_arguments(arguments)
+    assert "bodies" not in arguments
+
+
+@pytest.mark.parametrize("bodies", ["full", "excerpt", "none", "unit"])
+def test_a_named_bodies_is_kept_over_mcp(bodies: str) -> None:
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments = {"query": "q", "bodies": bodies}
+    coerce_search_arguments(arguments)
+    assert arguments["bodies"] == bodies
+
+
+@pytest.mark.parametrize(
+    ("sent", "served", "named"),
+    [
+        (50, 200, True),
+        (8000, 8000, False),
+        ("8000", 8000, False),
+        (8000.0, 8000, False),
+        (99_999, 32_000, True),
+        (99_999.0, 32_000, True),
+        ("x", None, False),
+        (-5, None, False),
+        (8000.5, None, False),
+    ],
+)
+def test_a_body_budget_is_clamped_into_its_bounds_over_mcp(
+    sent: Any, served: Any, named: bool
+) -> None:
+    """Over MCP a `body_budget_tokens` past its bounds reads the nearer bound, named as the
+    reply's `applied` entry, a whole number sent as a float or a string reads as one, and
+    one that is no whole number is dropped, where HTTP would refuse both; `top_k` still
+    clamps."""
+    from server.core.read_envelope import Applied
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments: dict[str, Any] = {"query": "q", "body_budget_tokens": sent, "top_k": 500}
+    clamps = coerce_search_arguments(arguments)
+    assert arguments.get("body_budget_tokens") == served
+    assert arguments["top_k"] == 100
+    clamp = [Applied(field="body_budget_tokens", requested=sent, served=served)]
+    assert [c for c in clamps if c.field == "body_budget_tokens"] == (clamp if named else [])
+
+
 def test_stage_kept_only_when_undecided() -> None:
     decided = {"memory_key": "a", "said_by": "user", "stage": "decided", "value": "x"}
     undecided = {"memory_key": "b", "said_by": "assistant", "stage": "undecided", "value": "y"}
@@ -1056,8 +1097,8 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     when its kind is not marked truncated, or when another connection's result is cut."""
     import contextvars
 
+    from server.observability.assistant_call import set_assistant_call
     from server.settings import settings
-    from server.transport.assistant_call import set_assistant_call
     from tests.unit.test_native_assistant import _widest_worklist_answer
 
     bound = settings.assistant_max_tool_result_chars
@@ -1094,10 +1135,10 @@ def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     import contextvars
     from types import SimpleNamespace
 
+    from server.observability.assistant_call import set_assistant_call
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.settings import settings
     from server.transport import gates
-    from server.transport.assistant_call import set_assistant_call
     from tests.unit.test_native_assistant import _widest_worklist_answer
 
     stored = _widest_worklist_answer("upstream_changed", 5)

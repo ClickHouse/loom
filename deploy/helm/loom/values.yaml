@@ -25,6 +25,16 @@ otelServiceName: ""
 # listens on every interface refuses to start without it.
 publicBaseUrl: ""
 
+# The generation of this release's configuration (LOOM_CONFIG_GENERATION, set here only),
+# ordered across replicas: a repository entry's audience_grants apply only from a newer
+# generation than the one stored, so during a rollout an old pod never takes a change back.
+# Raise it with every change to the entries' audience_grants; 0 = unversioned.
+configGeneration: 0
+# With configGeneration 0, use the release revision under helm upgrade (0 on install).
+# The revision is in the web and workers pod templates, so every helm upgrade or rollback
+# then restarts every one of those pods, even one that changes no value.
+configGenerationFromRevision: false
+
 clickhouse:
   # One ClickHouse service for every pod (Cloud, or a self-managed server with
   # Keeper). On a self-managed replicated cluster point every pod at one replica.
@@ -122,16 +132,26 @@ llm:
 
 # Secrets. Either the chart creates one Secret from these values, or name an
 # existing Secret (External Secrets Operator, Sealed Secrets, ...) holding the
-# same keys: LOOM_JWT_SECRET, LOOM_CH_PASSWORD and any provider key.
+# same keys: LOOM_JWT_SECRET, LOOM_SEALING_SECRET, LOOM_CH_PASSWORD and any
+# provider key.
 secrets:
   existingSecret: ""
   jwtSecret: ""
-  # The root secret jwtSecret replaced, while a rotation is under way
-  # (LOOM_JWT_SECRET_PREVIOUS): what it sealed still opens (it verifies no
-  # token). A post-upgrade Job reseals the stored values under jwtSecret; remove
-  # it once `loom secrets reseal --check` exits 0. With existingSecret, put
-  # LOOM_JWT_SECRET_PREVIOUS in that Secret instead.
-  jwtSecretPrevious: ""
+  # The sealing root (LOOM_SEALING_SECRET), required: stored credentials,
+  # signing keys and the audit key are sealed and opened under it alone, so a
+  # leaked jwtSecret opens none of them. At least 32 characters, different from
+  # jwtSecret. A pre-upgrade Job (sealing-check) refuses an upgrade while a
+  # stored value does not open under it, and a post-upgrade Job reseals what its
+  # previous root opens. A key manager's wrapped root goes in
+  # secrets.extra.LOOM_SEALING_KMS_KEY instead, and its command in
+  # env.LOOM_SEALING_KMS_COMMAND. With existingSecret, put LOOM_SEALING_SECRET in
+  # that Secret instead.
+  sealingSecret: ""
+  # The root sealingSecret replaced, or the next one before it seals
+  # (LOOM_SEALING_SECRET_PREVIOUS): it opens what it sealed and seals nothing.
+  # Remove it once `loom secrets reseal --check` exits 0. With existingSecret,
+  # put LOOM_SEALING_SECRET_PREVIOUS in that Secret instead.
+  sealingSecretPrevious: ""
   clickhousePassword: ""
   # The bearer token between the Loom pods and the extractor's
   # (LOOM_DOCUMENT_EXTRACTOR_TOKEN), 16 characters or more; needed with
@@ -439,6 +459,15 @@ sandbox:
 mustMatchChange:
   publish: ""
 
+# The pre-upgrade Job (sealing-check) that runs this release's
+# `loom secrets reseal --check-open` before anything changes. It reads every stored value,
+# a row per span a document's screening holds included, and verifies each in turn, tens of
+# thousands a second. Past activeDeadlineSeconds the Job is stopped and the upgrade fails
+# with nothing changed: raise it, and `helm upgrade --timeout` above it, for a deployment
+# that holds tens of millions.
+sealingCheck:
+  activeDeadlineSeconds: 600
+
 # Separate background-workers StatefulSet (LOOM_SERVES_TRAFFIC=false). Off: the web pods
 # elect one leader that runs the workers in a child process. With `enabled` off the chart
 # switches the compiler tiers off on the web pods unless env, extraEnv or settingsFile turns
@@ -499,8 +528,10 @@ workers:
   pgDedicatedLongMax: 2
   # Further workers StatefulSets, each serving the shard group of its `name`: the code
   # namespaces in its `repos` run on its pods (a group of one pod is a pin), the others on the
-  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). `replicaCount`
-  # (1), `resources` and `claim` default to the workers'; `env` takes `LOOM_CODE_*` settings.
+  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). Document
+  # sources sync on every workers pod of every group, so a group's pods also run source turns,
+  # with their model, embedder and upstream calls. `replicaCount` (1), `resources` and `claim`
+  # default to the workers'; `env` takes `LOOM_CODE_*` settings.
   #   groups: [{name: heavy, replicaCount: 2, repos: [code-loom]}]
   groups: []
 

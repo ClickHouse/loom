@@ -35,6 +35,7 @@ from server.knowledge.app import (
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
 from server.knowledge.domain.removals import TRANSITIONS, Decided, Removal, listing_digest
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
+from server.knowledge.store import revocation_queue
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
@@ -111,6 +112,8 @@ class Leg:
     scrubbed: list[tuple[str, str, int, int]] = field(default_factory=list)
     scrub_deletes: list[tuple[str, str, dict[int, int]]] = field(default_factory=list)
     scrub_fails: set[str] = field(default_factory=set)  # namespaces whose scrub fails
+    owners: dict[str, str] = field(default_factory=dict)  # mirror -> the namespace it serves
+    source_namespaces: list[str] = field(default_factory=list)  # where each row was read
 
     def add(self, *recs: Removal, org: str = ORG, ns: str = NS) -> None:
         self.records.setdefault((org, ns), []).extend(recs)
@@ -176,7 +179,11 @@ class Leg:
 
     async def latest_source(self, org: str, ns: str, name: str) -> Any:
         self.source_reads.append(name)
-        return self.sources.get(name)
+        self.source_namespaces.append(ns)
+        return None if ns in self.owners else self.sources.get(name)  # a mirror holds no row
+
+    async def owners_of(self, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        return {(o, m): self.owners[m] for o, m in keys if m in self.owners}
 
     async def get_many_by_uris(
         self, org: str, ns: str, uris: list[str], *, include_superseded: bool = False
@@ -247,6 +254,7 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
     monkeypatch.setattr(document_removals, "privacy_remove", w.privacy_remove)
     monkeypatch.setattr(document_removals, "deferred_namespaces", w.deferred_namespaces)
     monkeypatch.setattr(hold_release.sources_store, "latest_source", w.latest_source)
+    monkeypatch.setattr(hold_release.mirrors_store, "owners_of", w.owners_of)
     monkeypatch.setattr(hold_release.documents, "get_many_by_uris", w.get_many_by_uris)
     monkeypatch.setattr(hold_release.writes, "handle_knowledge_bulk_delete", w.bulk_delete)
     monkeypatch.setattr(hold_release.audit, "emit", w.emit)
@@ -531,6 +539,46 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     leg.head("u1", superseded_at=DEFERRED_AT)
     run_ns(leg)
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
+
+
+MIRROR = "acl-" + "a" * 24
+
+
+@pytest.mark.parametrize("kind", ["gdrive", "slack"])
+def test_a_mirrors_revocation_deferral_is_judged_by_its_registry_row(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when a mirror's deferral of cause `credential_revoked` is judged with no row,
+    which removes the copy of a worker source that read its upstream again since, and of
+    a Slack source whose token clock stopped, which its own evaluator keeps; or when a
+    record of another cause there is judged by the namespace's row."""
+    again = DEFERRED_AT + timedelta(hours=1)
+    worker = {"credential_mode": "worker", "worker_subject": "agent:w"}
+    leg.sources["drive"] = KnowledgeSource(
+        ORG,
+        NS,
+        "drive",
+        kind,
+        "s-1",
+        created_at=DEFERRED_AT - timedelta(days=30),
+        **({} if kind == "slack" else worker),
+    )
+    detail = {"status": "ok", "verified_at": again.isoformat()} if kind == "gdrive" else {}
+
+    async def states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
+        assert ns == NS
+        return {n: {"state_value": "", "detail": json.dumps(detail)} for n in sources}
+
+    monkeypatch.setattr(hold_release.sources_store, "read_states", states)
+    leg.owners[MIRROR] = NS
+    revoked, opted = record("u1#s-1", "credential_revoked"), record("u2#s-1", "optout")
+    leg.add(revoked, opted, ns=MIRROR)
+    leg.head("u1#s-1")
+    _, result = run_ns(leg, ns=MIRROR)
+    assert leg.state("u1#s-1", ns=MIRROR) == "cancelled" and result.cancelled == 1
+    # No evaluator answers an opt-out with no row: kept, never judged by the row.
+    assert leg.state("u2#s-1", ns=MIRROR) == "deferred" and result.kept == 1
+    assert sorted(leg.source_namespaces) == sorted([NS, MIRROR])
 
 
 SLACK_URI = "slack://T0123ABCD/C0123ABCD/1764590000.000100"
@@ -1263,10 +1311,25 @@ def _sources_leg(
     shared: list[Any] | None = None,
     optout: Any = None,
     rolling: Any = None,
+    revoked: Any = None,
 ) -> None:
-    """The sources leg answers `tally`, the rolling leg `rolling`, the catalogue leg
-    `catalog` and the opt-out leg `optout` (empty tallies by default); each records its
-    stop time in `seen`, and the first three their pass reads in `shared`."""
+    """The revocation leg answers `revoked`, the sources leg `tally`, the rolling leg
+    `rolling`, the catalogue leg `catalog`, the opt-out leg `optout` (empty tallies by
+    default) and the advice leg an empty tally; each records its stop time in `seen`, and
+    the sources, rolling and catalogue legs their pass reads in `shared`."""
+    purge = source_governance.revocation_purge
+    revoked = revoked if revoked is not None else purge.Tally()
+
+    async def revocation_leg(*, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        return revoked
+
+    async def overdue() -> int:
+        return 0
+
+    monkeypatch.setattr(purge, "run_leg", revocation_leg)
+    monkeypatch.setattr(revocation_queue, "overdue", overdue)
 
     def leg(answer: Any) -> Any:
         async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
@@ -1294,6 +1357,13 @@ def _sources_leg(
 
     monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
+    async def advice_leg(_reads: Any, *, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        return source_governance.mode_advice.Tally()
+
+    monkeypatch.setattr(source_governance.mode_advice, "run_pass", advice_leg)
+
 
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[float] = []
@@ -1314,16 +1384,19 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    # The sources leg first, then the rolling leg, the release leg, and the catalogue leg
-    # over the same pass's reads, its refresh phase stopping at its own share before its
-    # retags'; the opt-out leg last, to the pass's deadline.
+    # The revocation leg first, then the sources leg, the rolling leg, the release leg,
+    # and the catalogue leg over the same pass's reads, its refresh phase stopping at its
+    # own share before its retags'; the opt-out leg to the pass's deadline, and the advice
+    # leg last, a namespace's reads and write before it.
     assert seen == [
+        100.0 + 600.0 * 0.25,
         100.0 + 600.0 * 0.5,
         100.0 + 600.0 * 0.7,
         100.0 + 600.0 * 0.8,
         100.0 + 600.0 * 0.85,
         100.0 + 600.0 * 0.95,
         100.0 + 600.0,
+        100.0 + 600.0 - 300.0,
     ]
     sources_reads, rolling_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
@@ -1332,6 +1405,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     assert counts["tags_rewritten"] == 7
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
     assert ctx.public_counts == {
+        "revocations_done": 0,
+        "revocations_pending": 0,
         "removed": 3,
         "deferred": 0,
         "shortened": 0,
@@ -1359,6 +1434,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "index_refreshed": 0,
         "optout_namespaces": 0,
         "optout_rewritten": 0,
+        "advice_namespaces": 0,
+        "advice_moves": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30

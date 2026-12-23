@@ -261,9 +261,9 @@ def test_only_the_callers_text_turns_reach_the_agent() -> None:
         ]
     )
     assert kept == [
-        {"role": "user", "content": "a"},
-        {"role": "assistant", "content": "b"},
-        {"role": "user", "content": "d"},
+        {"role": "user", "content": "a", "name": "", "speaker": "asker"},
+        {"role": "assistant", "content": "b", "name": "", "speaker": "assistant"},
+        {"role": "user", "content": "d", "name": "", "speaker": "asker"},
     ]
     # What to send instead, in plain words.
     for messages in ([{"role": "assistant", "content": "no question"}], [], [{"role": "user"}]):
@@ -1242,6 +1242,24 @@ def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world
     ticket = asyncio.run(run())
     assert ticket.mirrored
     assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
+
+
+def test_the_ticket_names_who_the_answer_reads_as(world):
+    """The digest keys the catalogue a process keeps for the answer's reads: another
+    subject, or the same one acting for someone, reads as another reader."""
+    from server.auth.context import principal_of
+    from server.core import request_work
+
+    async def opened(auth: AuthInfo) -> str:
+        request_work.begin()
+        ticket = await runtime.open_answer(auth, ORG, NS)
+        ticket.release()
+        return ticket.reader_digest
+
+    alice, bob, acting = _caller(), _caller(subject="bob"), _caller(impersonated_by="bot")
+    digests = [asyncio.run(opened(auth)) for auth in (alice, bob, acting)]
+    assert digests == [principal_of(alice), principal_of(bob), principal_of(acting)]
+    assert len(set(digests)) == 3
 
 
 @pytest.mark.parametrize("failure", [False, True])

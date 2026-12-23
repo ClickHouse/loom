@@ -298,6 +298,13 @@ The server default is `LOOM_MCP_TOOLSET` (`core`). Coding agents use `?toolset=c
 Curated rosters combine with `,` or `+` (`?toolset=coding,tracker`). The rosters are
 tabled in the [MCP reference](../../reference/mcp.md#toolsets).
 
+A new token's setup takes its toolset from the **Toolset** choice under **Connect** on
+**Settings → Tokens**: Client default, Read only (`context`), Memory and read
+(`core+context`) or Coding and read (`coding+context`), for a chat client as for a coding
+agent. `loom token create --toolset <name>` prints setups on that toolset. The choice
+shapes only the URL, so picking another needs no new token
+([toolset](../../guides/tokens-and-grants.md#toolset)).
+
 Two more URL parameters shape a connection:
 
 - `?schema_profile=compact` sends the first paragraph of each description and the

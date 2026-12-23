@@ -43,9 +43,10 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
   ([requirements](./deployment.md#clickhouse-requirements)). Create the database:
   `CREATE DATABASE loom`. On a self-managed replicated cluster, point every pod at one
   replica.
-- **A root secret.** `LOOM_JWT_SECRET`, at least 32 random bytes
-  (`openssl rand -hex 32`). Every pod shares it, and it seals the signing keys and stored
-  credentials in ClickHouse, so keep a copy outside the cluster.
+- **Two root secrets**, each at least 32 random bytes (`openssl rand -hex 32`) and every
+  pod sharing both: the signing root `LOOM_JWT_SECRET`, and the sealing root
+  `LOOM_SEALING_SECRET`, which seals the signing keys and stored credentials. Nothing
+  stored opens without the sealing root, so keep a copy outside the cluster.
 - **A public URL.** `publicBaseUrl`, what clients reach Loom on. Pods refuse to start
   without it.
 
@@ -56,6 +57,7 @@ helm install loom deploy/helm/loom -n loom --create-namespace \
   --set publicBaseUrl=https://loom.example.com \
   --set clickhouse.host=abc123.us-east-1.aws.clickhouse.cloud \
   --set secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set secrets.sealingSecret=$(openssl rand -hex 32) \
   --set secrets.clickhousePassword=... \
   --set secrets.extra.OPENAI_API_KEY=...
 kubectl -n loom rollout status deploy/loom
@@ -65,12 +67,17 @@ The first pod runs the migrations under the migrate lease and the others wait fo
 so the first install takes a few minutes. The startup probe allows 15 minutes
 (`probes.startup`), which also covers cloning the git mirrors.
 
-The embedding settings go through `embedding.*`, and the root secret and its previous
-value through `secrets.jwtSecret` and `secrets.jwtSecretPrevious`; the chart guards these
-(below). The root secret can instead live in the `secrets.existingSecret` Secret, whose
-contents the chart cannot check. The chart refuses all of them in `env`, `extraEnv`,
-`settingsFile` and `secrets.extra`, and an `envFrom` source must not carry them either. The
-deployment probe port goes through `cellProbe.port` below. Every other
+The embedding settings go through `embedding.*`, the signing root through
+`secrets.jwtSecret`, and the sealing root and its previous value through
+`secrets.sealingSecret` and `secrets.sealingSecretPrevious` (at least 32 characters,
+different from `secrets.jwtSecret`); the chart guards these (below). A render without a
+sealing root fails: stored credentials open under it alone. The roots can instead live in
+the `secrets.existingSecret` Secret, whose contents the chart cannot check; a set
+`secrets.sealingSecret` or `secrets.sealingSecretPrevious` then fails. A key manager's
+wrapped root goes in `secrets.extra.LOOM_SEALING_KMS_KEY` and its command in
+`env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in
+`env`, `extraEnv`, `settingsFile` and `secrets.extra`, and an `envFrom` source must not
+carry them either. The deployment probe port goes through `cellProbe.port` below. Every other
 setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
 the [configuration reference](../reference/configuration.md), except the
 [compiler-tier switches](#compiler-tiers), which go in `env`, `extraEnv` or
@@ -143,7 +150,8 @@ the cell preparation checks remain required.
 ```bash
 kind create cluster
 helm install loom deploy/helm/loom -f deploy/helm/loom/values-kind.yaml \
-  --set secrets.jwtSecret=$(openssl rand -hex 32)
+  --set secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set secrets.sealingSecret=$(openssl rand -hex 32)
 kubectl port-forward svc/loom 7777:7777
 ```
 
@@ -196,7 +204,7 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
     target: { name: loom-secrets }
     refreshInterval: "0" # sync on demand only (see below)
     dataFrom:
-      - extract: { key: loom/production } # LOOM_JWT_SECRET, LOOM_CH_PASSWORD, OPENAI_API_KEY
+      - extract: { key: loom/production } # LOOM_JWT_SECRET, LOOM_SEALING_SECRET, LOOM_CH_PASSWORD, OPENAI_API_KEY
   ```
 
 - **Identity.** The service account carries an IRSA role annotation, for Bedrock, S3
@@ -255,9 +263,9 @@ nothing: leave `mustMatchChange.publish` and `LOOM_JWT_SECRET` as they are. Unde
 Postgres authority a pre-upgrade publish Job ([changing what cannot
 roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
 boot has copied the signing keys, the sessions' refresh grants and the model provider
-configurations into Postgres fails: its `loom secrets reseal --dry-run` refuses until then,
-and `loom signing-key record-root` until the signing keys are copied. Publish a root change
-with a later upgrade, once the new build serves.
+configurations into Postgres fails: its `loom signing-key record-root` refuses until the
+signing keys are copied. Publish a root change with a later upgrade, once the new build
+serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to
@@ -296,6 +304,27 @@ There is no migration Job. Every pod migrates at boot under a ClickHouse lease, 
 Job would only repeat that step, and a pre-upgrade hook would run the new schema while
 every old pod still serves, outside the window the carry barrier protects.
 
+`configGeneration` orders the release's configurations (`LOOM_CONFIG_GENERATION`, set
+only there): a repository entry's `audience_grants` is stored only from a newer
+generation than the one stored, so a pod of the previous ReplicaSet never takes a change
+back ([audience grants](../features/code-index/repositories.md#audience-grants)). Raise
+it with every change to the entries' `audience_grants`, or a changed value applies only
+what both values allow and the pods report `code_audience_config_unversioned`. Left at 0,
+with `configGenerationFromRevision: true`, it is the release revision under
+`helm upgrade` (0 on install). The revision is then in the web and workers pod templates,
+so every `helm upgrade` or `helm rollback` restarts every one of those pods, even one
+that changes no value; with the switch off (the default) a release that changes nothing
+restarts nothing. A release rendered with `helm template` has no revision: set
+`configGeneration`. Never lower the generation, also when switching
+`configGenerationFromRevision` off or setting `configGeneration` in place of the
+revision: an entry whose generation is below the stored one is never applied, and
+`loom doctor` names it. Set `configGeneration` above the last revision the release used.
+A `helm rollback` reapplies the older revision's manifest, so under
+`configGenerationFromRevision` it lowers the generation: the rolled-back entries'
+`audience_grants` only narrow what is stored, none of their widenings applies until a
+later `helm upgrade` at a higher revision, and `loom doctor` names those entries until
+then.
+
 ## Changing what cannot roll
 
 The embedding settings (`embedding.*`) and `LOOM_JWT_SECRET` must be the same on every
@@ -324,30 +353,33 @@ next upgrade: follow the publish with a `helm upgrade --reuse-values` (the same 
 publish), or a later `kubectl rollout restart` surges every web pod. A `helm rollback` to
 the publish revision brings that strategy back too: follow it the same way. Then:
 
-- **New root secret:** tokens the old root signed (kid `default`) stop verifying at once;
+- **New signing root:** tokens the old root signed (kid `default`) stop verifying at once;
   mint new ones. Tokens signed with a keyring key (`loom signing-key rotate`) keep
-  verifying. Set `secrets.jwtSecretPrevious` to the old root in the same upgrade, and what
-  it sealed keeps opening: after the rollout a `post-upgrade` Job runs
-  `loom secrets reseal`, which seals the stored credentials, signing keys and rebuild
-  recipes again under the new root (the publish Job checks first that it can, so a
-  failing one publishes nothing). The reseal and that check refuse while a model change
-  is pending, so the upgrade stops before it publishes: let a rebuild finish, and retry
-  or discard a failed one in Admin › Models first. The previous root only opens sealed
-  values; it never verifies a token. Remove it in a later upgrade once
-  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then it also
-  counts the SSO sign-ins in flight (a code, a device grant,
-  an approval or link awaiting its click) whose identity-provider token only the old root
-  opens: they are not rewritten, and expire within minutes; the check names when the last
-  one does. Under the Postgres authority it waits the same way for the SSO sessions whose
-  refresh token was issued before the new root was recorded, which lapse within 30 days.
-  A value it lists as opening with neither root was lost before this rotation:
-  enter it again. Without it, the stored credentials stop opening: enter them again.
-  Neither the reseal nor its check reaches a tracker feed's token or API key, which is
-  kept in the team's own record database: a successful `loom tracker-feed sync` turn
-  seals it again, so let one finish for every feed repository with a sealed credential
-  before removing the previous root.
-  If the old root leaked, also rotate the signing keys and retire the old kids
+  verifying. The signing root seals no stored value, so nothing is resealed. If the old
+  root leaked, also rotate the signing keys and retire the old kids
   ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
+- **The sealing root:** each change rolls the pods (the Secret's checksum keys both
+  values), and after the rollout the `post-upgrade` Job runs `loom secrets reseal`
+  whenever `LOOM_SEALING_SECRET`, `LOOM_SEALING_SECRET_PREVIOUS` or
+  `LOOM_SEALING_KMS_KEY` is set, `secrets.existingSecret` included. It retries an exit 2
+  (a key manager that has not answered) every 10 s until the Job's deadline, ends
+  successfully on an exit 3 (a model change in progress: nothing was written, and the next
+  upgrade's Job reseals), and fails the upgrade on any other failure. A replacement is
+  three upgrades: the new root as `secrets.sealingSecretPrevious`, then the two swapped
+  (the Job reseals), then the previous cleared once
+  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then the check
+  also counts the SSO sign-ins in flight (a code, a device grant, an approval or link
+  awaiting its click) whose identity-provider token only the previous root opens: they
+  are not rewritten, and expire within minutes; the check names when the last one does.
+  Under the Postgres authority it waits the same way for the SSO sessions whose
+  identity-provider token only the previous root opens: they are not resealed, and lapse
+  within 30 days. The check also fails while it lists a value as opening under neither
+  root: a previous root that is not the one replaced opens none of the values under it,
+  so keep the previous root until each listed value is entered again, or until the
+  reseal moves it with the replaced root set as `secrets.sealingSecretPrevious`. Neither
+  the reseal nor its check reaches a tracker feed's token, which is kept in the team's own
+  record database: before clearing the previous root, sync every repository the feed
+  configures, as [the rotation steps](./deployment.md#identity-and-authentication) give.
 - **New embedding model:** run `loom reembed` in a pod
   ([deployment](./deployment.md)).
 
@@ -357,8 +389,29 @@ Run the upgrade with `--wait` and a `--timeout` above the startup budget (15 min
 fails after the Job ran (the Job half-done, or the apply refused), every pod is drifted: run
 the same upgrade again with the same token, which publishes again. If the upgrade timed out
 after the rollout started, the pods already carry the token and the retry does not publish;
-while `secrets.jwtSecretPrevious` is set, every upgrade's `post-upgrade` Job reseals what is
-left, and `loom secrets reseal` does it by hand.
+every upgrade's `post-upgrade` Job reseals what is left, and `loom secrets reseal` does it
+by hand.
+
+Every upgrade first runs a `pre-upgrade` Job, before every other hook:
+`loom secrets reseal --check-open` from the new image. When a stored value does not open
+under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS`, the upgrade stops there with
+nothing changed, and the Job's log names each value. From a release older than 1.5.0,
+upgrade to 1.5.0 first: its `post-upgrade` reseal moves the values sealed under
+`LOOM_JWT_SECRET` to the sealing root. From 1.5.0 on, set the root that sealed them as
+`secrets.sealingSecretPrevious`, run `loom secrets reseal` in a pod of the running release,
+which moves those it opens, or enter each value again. When the check cannot run (no
+sealing root set, a key manager or a store that does not answer), the upgrade stops the
+same way and the log says why. The check reads every stored value, a row per span a
+document's screening holds included, and verifies each in turn, tens of thousands a second
+on the Job's one CPU. Past `sealingCheck.activeDeadlineSeconds` (600 by default) Kubernetes
+stops the Job and the upgrade fails with nothing changed: for a deployment that holds tens
+of millions, raise it, and the upgrade's `--timeout` above it. After the upgrade from 1.5.0,
+run the check once more in a pod of this release. Argo CD would run that Job before every
+sync, the first one too, while the release's ClickHouse may not exist yet, so the Job
+carries `argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the sync
+that moves to this release, see
+`kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0 on the running
+release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -374,20 +427,16 @@ hooks do not publish on install: follow the install with an upgrade that sets a 
 With `secrets.existingSecret` the chart cannot see the Secret's contents, so it does not
 guard a new root secret there. A pod that starts after the Secret changed and before the
 publish is drifted and never ready, so change it only together with a publish: with the
-External Secrets Operator, update Secrets Manager (the new `LOOM_JWT_SECRET`, and the old
-one as `LOOM_JWT_SECRET_PREVIOUS`; `secrets.jwtSecretPrevious` applies to the chart's own
-Secret only), force a sync
+External Secrets Operator, update Secrets Manager (the new `LOOM_JWT_SECRET`), force a sync
 (`kubectl annotate externalsecret loom-secrets force-sync=$(date +%s) --overwrite`), wait
 for the ExternalSecret to be `Ready`, then upgrade with a new token, which rolls the pods
 so they read it. The guard and the live replica count read the release with `lookup`,
 which `helm template` (and so Argo CD) does not run: there the guard is off, and every
 render with a token set would publish again, so never set `mustMatchChange.publish` there.
-A publish is then `loom secrets reseal --dry-run && loom signing-key record-root && loom
-deployment publish --yes` in a pod with the new env (the dry run checks the previous root
-while the old one is still the recorded root), then `loom secrets reseal` once the new pods
-serve. A `loom login` code shown while the root changes stops matching (its key derives
-from the root): run `loom login` again. So does an SSO sign-in started on a pod with the
-other root: start it again.
+A publish is then `loom signing-key record-root && loom deployment publish --yes` in a pod
+with the new env. A `loom login` code shown while the root changes stops matching (its key
+derives from the root): run `loom login` again. So does an SSO sign-in started on a pod
+with the other root: start it again.
 
 ## Cache and git mirrors
 
@@ -437,8 +486,8 @@ fixed at install with the rest of the template.
 
 `workers.groups` adds a StatefulSet per [shard group](code-index-operations.md#shard-groups),
 `<release>-workers-<name>`, from the workers' template, each serving the group of its name and
-running the code namespaces in its `repos`; `replicaCount`, `resources` and `claim` default to
-the workers':
+running the code namespaces in its `repos`, and the document source sync as every workers pod
+does; `replicaCount`, `resources` and `claim` default to the workers':
 
 ```yaml
 workers:
@@ -794,7 +843,9 @@ all but one through a drain. ClickHouse-only, the second pod is a standby with w
 Under the Postgres authority every workers pod also runs the code workers that read the git
 mirrors over the code entries it owns and keeps only their mirrors, so those workers scale
 with the pods: `max(2, ceil(entries / 250))`
-([entry shards](code-index-operations.md#entry-shards)).
+([entry shards](code-index-operations.md#entry-shards)). Each of those pods also runs
+document source sync turns, up to `knowledge_source_sync_concurrency` at once, so sync
+throughput scales with the pods too; size `workers.resources` for them.
 
 The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each old
 pod before it starts the replacement, so a claim is never attached on two nodes. With

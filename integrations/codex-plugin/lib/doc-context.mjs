@@ -27,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dueNotice, onceNotice, tokensOf } from "./attention.mjs";
 import { sectionFinder, textSha256, WORD_CHAR } from "./doc-sections.mjs";
-import { heldLine, markedWithin, seenKey, withHeld, withMarks } from "./file-context.mjs";
+import { heldLine, markedWithin, seenKey, withFenceNote, withHeld, withMarks } from "./file-context.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, patchText } from "./loom-client.mjs";
 import { COMMIT_ID } from "./run-hook.mjs";
@@ -181,8 +181,10 @@ function closingLine(answer) {
 /** The documents part of one file's block (`answer` is lookupFileContext's):
  *  the open marks of a repository document read, then the sections that cover
  *  the file, each unless this agent context was shown it within `ttlMs` (a read
- *  passes Infinity, an edit its window). Returns {text, keys}: "" when nothing
- *  is left to print, and what the printed marks and rows are held under. */
+ *  passes Infinity, an edit its window). The header's sentence on the fence
+ *  markers prints only when a line left fences copied text (withFenceNote).
+ *  Returns {text, keys}: "" when nothing is left to print, and what the
+ *  printed marks and rows are held under. */
 export function documentsBlock(answer, state, { agentId, fileAbs, now, ttlMs, settings }) {
   const spent = sessionSpent(state, settings);
   const unshown = (item) => !markedWithin(state.held, item.key, now, ttlMs);
@@ -202,7 +204,7 @@ export function documentsBlock(answer, state, { agentId, fileAbs, now, ttlMs, se
   if (closing && (marks.length || rows.some(({ r }) => r.note && r.text_owner?.kind === "repository"))) {
     lines.push(closing);
   }
-  return { text: lines.join("\n"), keys: [...marks, ...rows].map(({ key }) => key) };
+  return { text: withFenceNote(lines.join("\n")), keys: [...marks, ...rows].map(({ key }) => key) };
 }
 
 /** `state` once `block` (documentsBlock's or editLines') printed at `now`: its
@@ -497,8 +499,9 @@ function overflowLine(more, left) {
  *  (tier, then file) and stop at EDIT_LINES_MAX; each file with sections left
  *  out adds its own overflow line. Once the session's budget is spent, short
  *  lines of the symbols the edit names or changes, no overflow, and none past
- *  `settings.editShortMax` a session. Returns {text, keys, edits, short} for
- *  withPrinted, `text` "" when there is no line. */
+ *  `settings.editShortMax` a session, led by the sentence on the fence markers
+ *  when a line fences a copied document's path (withFenceNote). Returns {text,
+ *  keys, edits, short} for withPrinted, `text` "" when there is no line. */
 export function editLines(files, state, { agentId, now, ttlMs, settings }) {
   const spent = sessionSpent(state, settings);
   const kept = files.map((file) => state.files?.[file.abs]);
@@ -519,7 +522,7 @@ export function editLines(files, state, { agentId, now, ttlMs, settings }) {
     });
   }
   return {
-    text: lines.filter(Boolean).join("\n"),
+    text: withFenceNote(lines.filter(Boolean).join("\n")),
     keys: printed.map((c) => c.key),
     edits: true,
     short: spent ? printed.length : 0,

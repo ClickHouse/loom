@@ -46,7 +46,14 @@ async def test_fetch_pull_heads_sends_one_stdin_fetch_without_prune(monkeypatch)
     calls: list[tuple[tuple[str, ...], bytes | None]] = []
 
     async def fake_git(
-        git_dir, *args, timeout_s=0.0, remote="", token="", stdin=None, proxy_identity=""
+        git_dir,
+        *args,
+        timeout_s=0.0,
+        remote="",
+        token="",
+        stdin=None,
+        proxy_identity="",
+        by_path=False,
     ):
         calls.append((args, stdin))
         return ""
@@ -970,13 +977,13 @@ async def test_ingest_fetches_only_open_pr_heads_the_mirror_lacks(monkeypatch) -
 
     sent: list[list[int]] = []
 
-    async def remote(git_dir, remote, *, token="", proxy_identity=""):
+    async def remote(git_dir, remote, *, token="", proxy_identity="", by_path=False):
         return {5: "5" * 40, 4: "4" * 40, 3: "3" * 40, 2: "2" * 40}
 
     async def local(git_dir):
         return {5: "5" * 40}  # 5 is current; 4, 3, 2 are behind; the batch takes two
 
-    async def fetch(git_dir, remote, numbers, *, token="", proxy_identity=""):
+    async def fetch(git_dir, remote, numbers, *, token="", proxy_identity="", by_path=False):
         sent.append(list(numbers))
         return len(numbers)
 

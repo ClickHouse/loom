@@ -8,8 +8,10 @@ import {
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   fileTypePatterns,
+  isTrackerItem,
   kindLabel,
   LAST_FULL_LISTING,
+  linearDataSetNames,
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
@@ -25,6 +27,7 @@ import {
   sourceConfigText,
   sourceItemText,
   syncBadge,
+  trackerItemText,
   turnTimesLine,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
@@ -61,6 +64,7 @@ export function Overview({
   namespace,
   detail,
   view,
+  version,
   excludeButton,
   onEditCard,
   onShowDocuments,
@@ -69,6 +73,9 @@ export function Overview({
   namespace: string;
   detail: KnowledgeSourceDetail;
   view: DetailView;
+  /** Moves each time the details read the source again: the card's clocks and tier are
+   *  read again with them. */
+  version: number;
   excludeButton?: (uri: string, title: string) => ReactNode;
   onEditCard?: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
@@ -97,7 +104,14 @@ export function Overview({
   const copyAge = rolling ? rollingAgeLine(detail) : "";
   return (
     <div className="space-y-4">
-      <CardBlock org={org} namespace={namespace} name={detail.name} card={detail.card} onEdit={onEditCard} />
+      <CardBlock
+        org={org}
+        namespace={namespace}
+        name={detail.name}
+        card={detail.card}
+        version={version}
+        onEdit={onEditCard}
+      />
       {detail.kind === "recording" && detail.participants === "unavailable" && (
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}
@@ -178,9 +192,11 @@ export function Overview({
           </MetaRow>
         ) : detail.items?.length ? (
           <MetaRow label="Reads" mono>
-            {detail.items.map((item) => (
-              <div key={sourceItemText(item)}>{sourceItemText(item)}</div>
-            ))}
+            {detail.items.map((item) => {
+              // A tracker's team by the name and key its teams answer.
+              const text = isTrackerItem(item) ? trackerItemText(item, detail.teams ?? []) : sourceItemText(item);
+              return <div key={text}>{text}</div>;
+            })}
           </MetaRow>
         ) : (
           Object.entries(detail.config).map(([k, v]) => (
@@ -189,11 +205,14 @@ export function Overview({
             </MetaRow>
           ))
         )}
-        {!!detail.include?.length && (
-          <MetaRow label="File types" mono>
-            {fileTypePatterns(detail.include)}
-          </MetaRow>
-        )}
+        {!!detail.include?.length &&
+          (detail.kind === "linear" ? (
+            <MetaRow label="Data sets">{linearDataSetNames(detail.include)}</MetaRow>
+          ) : (
+            <MetaRow label="File types" mono>
+              {fileTypePatterns(detail.include)}
+            </MetaRow>
+          ))}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
         {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (

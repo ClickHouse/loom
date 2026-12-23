@@ -1,0 +1,13 @@
+{
+  "op": "identity.members_in",
+  "request": {
+    "org": "acme",
+    "group": "group:parity",
+    "persons": ["parity@example.com"]
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Only a bot registered with audience groups checks membership, and the parity world's token is a person's."
+  }
+}

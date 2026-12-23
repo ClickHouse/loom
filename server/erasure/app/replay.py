@@ -80,14 +80,18 @@ after the one the erasure completed in (`steps_pg.held_unpublished_heads`): a he
 last committed before the bound; for a user's scope also a head the user wrote whose
 text was written before it, and another writer's head that names the user since
 before it; for a namespace's also a head first committed in its namespace before it
-whose text was written before it. A commit that stores no text carries the writer, the
+whose text was written before it. A commit that stores no new text, a save of the text
+the document holds with no new original among them, carries the writer, the
 text's time and the time of each name it does not set from the row it replaces, so a
 kept document the user wrote, or any of a namespace's, is recorded however often such
 a commit followed. A head whose text was written from the bound on gets no row, at an
-address the erasure kept too, unless another writer wrote it and it names the user
-since before the bound (the release rewrites the name alone). A text stored again
-unchanged takes the time of that write (a metadata edit with `reindex`, an unguarded
-write of the same text), so its head gets none either, nor does a document moved into
+address the erasure kept too, unless another writer wrote it and either it names the
+user since before the bound (the release rewrites the name alone) or it does not name
+the user and a row of the user's is stored at its address, in ClickHouse or as a
+delivery not yet settled in Postgres, whatever the head's
+times (the release erases the user's rows there and leaves the head). A revision
+published from a draft takes the time of its publish, so one published from the bound
+on gets none either, nor does a document moved into
 the namespace since. A head left out stays after its hold is released, until an
 erasure requested after the release reaches it. Those are addresses the restored
 ClickHouse does not list: a document it lists is recorded whatever its head's times,
@@ -113,6 +117,12 @@ idempotent, so a reconcile cut off is run again whole. A user erasure's
 `chunk_vectors.drop` is not run again after a Postgres restore, though its two resets of
 the document vector index are Postgres rows: the reconcile's reset of every index is
 written over the pending one the restore may bring back.
+
+The record of each erasure the reconcile runs again or requeues is written to the
+governance outbox as the first write of `replay` and of `requeue`
+(`saga.record_erasure_again`), after `copy_refusals` where that ran, and the steps a
+replay runs are inside the removal path `erasure.request`, as quorum writes, as the
+saga's own are (`_run_steps`).
 """
 
 from __future__ import annotations
@@ -123,7 +133,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 
-from server.core import pg, pg_lease, pg_registry
+from server.core import governance_journal, pg, pg_lease, pg_registry
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
@@ -133,12 +143,14 @@ from server.erasure.app.saga import (
     audit_actor,
     audit_namespace,
     checkpoint,
+    record_erasure_again,
     request_row_template,
 )
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
     DOCUMENT_PEOPLE_STEP,
     DOCUMENT_STEPS,
+    DOCUMENTS_TOMBSTONE_STEP,
     HOLD_WAITS_STEP,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -390,14 +402,31 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
     return run
 
 
+def _on_restored_clickhouse(name: str, step: Any, names_before: datetime) -> Any:
+    """`step` with the keyword its replay after a ClickHouse restore binds. The name
+    rewrite takes its bound, `names_before`. The documents step takes `rows_only`:
+    neither the bucket nor Postgres was restored, and both hold what was uploaded after
+    the erasure completed, so the step erases the scope's originals in the restored
+    ClickHouse rows alone and deletes no object, no Postgres catalog row and no Postgres
+    upload record. Every other step runs as in the saga."""
+    if name == DOCUMENT_PEOPLE_STEP:
+        return partial(step, before=names_before)
+    if name == DOCUMENTS_TOMBSTONE_STEP:
+        return partial(step, rows_only=True)
+    return step
+
+
 async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) -> str:
     """Run a completed erasure `entry` again on the restored store, restored to `point`,
     under its own id; "completed" once every step ran, else the `ErasureStepError` of the
     first that failed. Its completed row carries no census (`erasure-re-verify` reads it
-    unverified): one would count the other store's later writes."""
+    unverified): one would count the other store's later writes. The erasure's record is
+    written first (`record_erasure_again`); one that cannot be written ends the entry
+    before any other write."""
     input, row = _request(entry)
-    await _retain_mark(row)
     erasure_id = str(entry["id"])
+    await record_erasure_again(input, erasure_id, REPLAY_ACTOR)
+    await _retain_mark(row)
     completed_at = to_naive_utc(entry["completed_at"])
     # A name set after the second the erasure completed in is a write it did not cover.
     # After a ClickHouse restore Postgres may hold one, and ClickHouse a version published
@@ -453,7 +482,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
             _beside_holds(
                 input.scope_type,
                 n,
-                partial(step, before=names_before) if n == DOCUMENT_PEOPLE_STEP else step,
+                _on_restored_clickhouse(n, step, names_before),
                 erasure_id,
             ),
         )
@@ -468,9 +497,11 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # since the point is owed again, so the bound of the name rewrite keeps the
         # owed heads it records to those the erasure covered: by a head's last commit,
         # or by its writer and the times of its text, its names and its first commit,
-        # which a commit that stores no text leaves as they were, but a name it sets.
-        # A head whose text was written, or stored again unchanged, from the bound on
-        # gets no row, but another writer's that names the user since before it.
+        # which a commit that stores no new text leaves as they were, but a name it sets.
+        # A head whose text was written, or published from a draft, from the bound on
+        # gets no row, but another writer's that names the user since before it, or
+        # that does not name the user where a row of the user's is stored at its
+        # address, in ClickHouse or as a delivery not yet settled in Postgres.
         steps.append(
             (
                 HOLD_WAITS_STEP,
@@ -530,49 +561,55 @@ async def _run_steps(
     input: ErasureRequestInput, erasure_id: str, steps: list[tuple[str, Any]], row: RequestRow
 ) -> None:
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
-    name in the mutation tag, its failure an `ErasureStepError` naming it."""
+    name in the mutation tag, its failure an `ErasureStepError` naming it, and all of
+    them, a speaker erasure's included, inside the removal path `erasure.request` as
+    quorum writes, as the saga's own run."""
     from server.core import namespace_write_marks as marks
 
-    if input.scope_type == "speaker":
-        await speaker_saga.replay_steps(input.org, erasure_id, input.scope_value, row, steps)
-        return
-    # As `run_saga` sets them.
-    scope: str | list[str] = input.scope_value
-    if input.scope_type == "namespace_list":
-        scope = parse_namespace_list(input.scope_value)
-    if input.scope_type == "user_id":
-        await marks.bump(input.org, marks.ORG_WIDE, "erasure")
-    with (
-        erasure_mutations.saga_scope(erasure_id),
-        erasure_mutations.recorded_scope(row["requested_at"]),
-    ):
-        for name, step in steps:
-            with erasure_mutations.step_scope(name):
-                try:
-                    if input.scope_type == "user_id":
-                        await step(input.org, scope)
-                    elif input.scope_type == "session":
-                        # One session of one namespace: it names no mirror.
-                        session = parse_session_scope(input.scope_value)
-                        await step(input.org, session.namespace, session.session_id)
-                    else:
-                        async with erased_scope(input.org, "namespace", scope) as expanded:
-                            if not row.get("mirror_marked") and any(
-                                is_mirror_name(ns)
-                                for ns in erasure_mutations.namespaces_of(expanded)
-                            ):
-                                await _promote_mark(row)
-                            await step(input.org, expanded)
-                except Exception as e:
-                    raise ErasureStepError(name, e) from e
+    with governance_journal.journalled_by("erasure.request"):
+        if input.scope_type == "speaker":
+            await speaker_saga.replay_steps(input.org, erasure_id, input.scope_value, row, steps)
+            return
+        # As `run_saga` sets them.
+        scope: str | list[str] = input.scope_value
+        if input.scope_type == "namespace_list":
+            scope = parse_namespace_list(input.scope_value)
+        if input.scope_type == "user_id":
+            await marks.bump(input.org, marks.ORG_WIDE, "erasure")
+        with (
+            erasure_mutations.saga_scope(erasure_id),
+            erasure_mutations.recorded_scope(row["requested_at"]),
+        ):
+            for name, step in steps:
+                with erasure_mutations.step_scope(name):
+                    try:
+                        if input.scope_type == "user_id":
+                            await step(input.org, scope)
+                        elif input.scope_type == "session":
+                            # One session of one namespace: it names no mirror.
+                            session = parse_session_scope(input.scope_value)
+                            await step(input.org, session.namespace, session.session_id)
+                        else:
+                            async with erased_scope(input.org, "namespace", scope) as expanded:
+                                if not row.get("mirror_marked") and any(
+                                    is_mirror_name(ns)
+                                    for ns in erasure_mutations.namespaces_of(expanded)
+                                ):
+                                    await _promote_mark(row)
+                                await step(input.org, expanded)
+                    except Exception as e:
+                        raise ErasureStepError(name, e) from e
 
 
 async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime) -> None:
     """Leave an open erasure `entry` to the recovery worker on the store restored to
-    `point`."""
+    `point`. The erasure's record is written first (`record_erasure_again`), also for an
+    entry the restored row shows ended; one that cannot be written ends the entry before
+    any other write."""
     # The saga the recovery worker resumes keeps this actor on every row it writes: not
     # REPLAY_ACTOR, whose rows a later reconcile trusts whatever their time.
     input, row = _request(entry, actor=RECOVERY_WORKER_ACTOR)
+    await record_erasure_again(input, str(entry["id"]), REPLAY_ACTOR)
     await _retain_mark(row)
     if restored == "postgres":
         await pg_ledger.record(row)

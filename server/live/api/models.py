@@ -20,7 +20,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import Cut, Envelope
+from server.core.read_envelope import AudienceEcho, AudienceInput, Cut, Envelope
 from server.live.domain.formats import Format
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.arguments import PerItemInput
@@ -34,11 +34,11 @@ _ParamName = Annotated[str, Field(max_length=64)]
 
 # not a setting: the most calls the wire takes, the maximum of `live_query_max_calls`
 CALLS_WIRE_MAX = 256
-# not a setting: the longest ad hoc statement the wire takes
-SQL_WIRE_MAX = 65_536
+# not a setting: the longest ad hoc statement or query the wire takes
+ADHOC_WIRE_MAX = 65_536
 # The refusal of a call that names neither an operation nor a live source with a
-# statement, or both.
-CALL_SHAPE = "Send op, or source with sql."
+# statement or a query, or more than one.
+CALL_SHAPE = "Send op, or source with sql or promql."
 # not a setting: the longest deadline the wire takes, the maximum of
 # `live_query_deadline_max_s`
 DEADLINE_MS_WIRE_MAX = 600_000
@@ -113,9 +113,9 @@ class ReducePlan(ClosedModel):
 
 
 class LiveCallIn(ClosedModel):
-    """One call: an approved operation, or one ad hoc statement on a live source.
+    """One call: an approved operation, or ad hoc SQL or PromQL on a live source.
 
-    A statement runs only on a live source whose admin turned ad hoc SQL on."""
+    Ad hoc text runs only on a live source whose admin turned it on."""
 
     # A label echoed on the call's answer; c<position> when unset.
     id: Annotated[str, Field(max_length=64)] | None = None
@@ -125,7 +125,11 @@ class LiveCallIn(ClosedModel):
     source: Annotated[str, Field(min_length=3, max_length=256)] | None = None
     # One read-only statement (SELECT, WITH, DESCRIBE, SHOW or EXPLAIN ESTIMATE) over the
     # source's tables, with its values written in, sent with `source` instead of `op`.
-    sql: Annotated[str, Field(min_length=1, max_length=SQL_WIRE_MAX)] | None = None
+    sql: Annotated[str, Field(min_length=1, max_length=ADHOC_WIRE_MAX)] | None = None
+    # One PromQL query on a PromQL live source, sent with `source` instead of `op`; the
+    # source's enforced label matchers are added to every selector. A range query takes
+    # params start, end and step, an instant one time or nothing.
+    promql: Annotated[str, Field(min_length=1, max_length=ADHOC_WIRE_MAX)] | None = None
     # The operation's typed parameters, checked against its declaration: a JSON number for
     # an int, a time as now, now-1h or ISO 8601 with Z or an offset.
     params: dict[
@@ -155,13 +159,23 @@ class LiveCallIn(ClosedModel):
 
     @model_validator(mode="after")
     def _one_target(self) -> LiveCallIn:
-        sent = (self.op is not None, self.source is not None, self.sql is not None)
-        if sent not in ((True, False, False), (False, True, True)):
+        sent = (
+            self.op is not None,
+            self.source is not None,
+            self.sql is not None,
+            self.promql is not None,
+        )
+        allowed = (
+            (True, False, False, False),
+            (False, True, True, False),
+            (False, True, False, True),
+        )
+        if sent not in allowed:
             raise ValueError(CALL_SHAPE)
         return self
 
 
-class LiveQueryInput(ReplyChars, PerItemInput):
+class LiveQueryInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     # The calls, run in parallel; at most live_query_max_calls. Not with handle.
     calls: list[LiveCallIn] | None = Field(
@@ -246,6 +260,8 @@ class LiveCallEstimate(BaseModel):
     estimable: bool
     # The counts are withheld because a table read is not attested.
     counts_withheld: bool = False
+    # A PromQL call's points per series, which `ceiling` then bounds; null for rows.
+    points: int | None = None
 
 
 class LiveHandleRef(BaseModel):
@@ -337,7 +353,7 @@ class LiveCallResult(BaseModel):
     receipt: LiveReceipt | None = None
 
 
-class LiveQueryOutput(Envelope):
+class LiveQueryOutput(Envelope, AudienceEcho):
     # The request's id, which every statement's query id and log comment carry.
     request_id: str
     # Each call's answer, in the request's order.

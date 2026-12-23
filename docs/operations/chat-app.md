@@ -1,9 +1,10 @@
 # Chat app
 
 This guide runs the chat app on its first chat platform: creating the platform app,
-giving the chat app its credentials, checking what it posts, and answering an erasure
-request. The chat app answers direct messages with Loom's assistant, acting for the
-person who asked. How it works is in the
+giving the chat app its credentials, installing it on Kubernetes, choosing whom it
+answers and how much, checking what it posts, reading its readiness and alerts, and
+answering an erasure request. The chat app answers direct messages
+with Loom's assistant, acting for the person who asked. How it works is in the
 [chat app architecture](../architecture/chat-app.md); every configuration key is in its
 [README](../../chat_app/README.md).
 
@@ -23,26 +24,42 @@ make each answer read only what that person may read:
    ends its earlier tokens.
 
 Without the flag, acting for a person is attribution: the ledger names the person, but
-the answer reads what the bot reads, for everyone who can message the app, a guest or
-an external member with a verified email included. `/v1/whoami` sent with the app's
-token and `X-Loom-On-Behalf-Of` reports `acting_for_mode: strict` once both steps are
-done. Either way, Loom's ledger row of an answer names the person as the subject and the
-chat app as the party that asked.
+the answer reads what the bot reads, for everyone who can message the app. `/v1/whoami`
+sent with the app's token and `X-Loom-On-Behalf-Of` reports `acting_for_mode: strict`
+once both steps are done. Either way, Loom's ledger row of an answer names the person as
+the subject and the chat app as the party that asked.
+
+Without step 1 Loom ignores the acting-for header, and the app fails its
+`not_trusted_caller` [readiness](#readiness) check, with or without
+`identity.required_grant`: each person reads that the assistant is unavailable, the turn
+settles with the reason `not_trusted_caller`, and the app logs a `not_ready_refusal`
+error line naming the check.
 
 ## The platform app
 
 1. Create the app from its manifest,
    `chat_app/loom_chat_app/adapters/slack/manifest.yaml`, in the platform's app
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
-   uses, `chat:write`, `im:history`, `users:read` and `users:read.email`, subscribes to
-   direct messages (`message.im`) and turns on socket mode, so the chat app opens an
-   outbound connection and takes no inbound traffic.
+   uses: `app_mentions:read`, `channels:read`, `chat:write`, `groups:read`,
+   `im:history`, `im:read`, `mpim:read`, `reactions:write`, `users:read` and
+   `users:read.email`. It subscribes to direct messages (`message.im`) and mentions of
+   the app (`app_mention`), and turns on socket mode, so the chat app opens an outbound
+   connection and takes no inbound traffic. An installed app gets a scope the manifest
+   adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
 
 Edit the manifest only together with the adapter: the chat app's tests fail when the
 manifest asks for a scope the code does not use, or lacks one it does.
+
+When an upgrade changes the manifest, install the app again from the new manifest
+before you deploy the new build. A build whose scopes the installed app lacks refuses
+every question it cannot check: without `im:read`, every direct message reads "I
+couldn't check this conversation; please try again.", and each failed lookup logs a
+`conversation_lookup_failed` warning whose `error` is `missing_scope`. The earlier build
+runs on the wider install unchanged, since it only acknowledges the events it does not
+handle.
 
 ## Credentials
 
@@ -66,8 +83,123 @@ line of at most 200 characters, with no end mark of its own. A note the person c
 act on alone, such as the one for a person the platform has no verified email for, ends
 with "For help: `<pointer>`.". Empty, the default, leaves the sentence out.
 
-A person is answered only when the platform has confirmed their email. Everyone else is
-told privately that the app cannot tell who they are, and Loom is not asked.
+## Install on Kubernetes
+
+The [chart](../../chat_app/chart/README.md) in `chat_app/chart` runs the image
+`chat_app/Dockerfile` builds, as an `@sha256:` reference.
+
+1. Register the app's bot with `viewer` on each namespace answers read, the home
+   namespace first, acting for a person strictly:
+
+   ```bash
+   loom bot create --name chat-app --org acme --namespace-role handbook=viewer \
+     --namespace-role policies=viewer --generate-key chat-app.pem --acting-for strict
+   ```
+
+2. Add its subject, `sa:chat-app`, to `LOOM_TRUSTED_CALLERS` on the Loom server.
+3. Create the platform app from its manifest ([the platform app](#the-platform-app)).
+4. Create the Secrets the values name, then install the chart:
+
+   ```bash
+   kubectl -n chat create secret generic chat-app-loom-key --from-file=key.pem=chat-app.pem
+   kubectl -n chat create secret generic chat-app-platform \
+     --from-file=bot-token=bot-token.txt --from-file=app-token=app-token.txt
+   helm install loom-chat-app chat_app/chart -n chat -f values.yaml
+   ```
+
+   `values.yaml` sets the image, `config` (the app's config file), the Secrets' names
+   and the egress: the resolvers, HTTPS to the platform's API and to Loom, and in
+   Postgres mode the database. `config` names the bot and the namespaces it was
+   registered on, the home namespace first:
+
+   ```yaml
+   config:
+     loom:
+       url: https://loom.example.com
+       org: acme
+       namespace: handbook
+       namespaces: [policies]
+       client_id: chat-app
+     platform:
+       adapter: slack
+     identity:
+       email_domains: [example.com]
+   ```
+
+   `chat_app/chart/examples/` holds one values file per store mode.
+
+5. As a platform admin, open the dashboard's Users → Bots: the bot shows each namespace
+   of its ceiling at `viewer` and acts for a person strictly. The Pod turns ready once
+   every [readiness](#readiness) check passes.
+
+## Whom it answers
+
+```yaml
+identity:
+  email_domains: [example.com, .corp.example.com]
+  required_grant: true
+  unmapped: refuse
+  automations: [B0123456789]
+```
+
+The app asks Loom acting for a person only when the platform confirmed their email and
+its domain is one of `identity.email_domains` (an entry that starts with a dot also
+takes its subdomains). Under `unmapped: refuse`, the default, the list is required: a
+config without it is refused with `email_domains_empty`. Before anything reaches Loom
+the app refuses, telling the asker privately:
+
+| The asker reads                                                          | When                                                            |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| "I can't tell who you are, so I can't answer."                           | no confirmed email in the domains, under `unmapped: refuse`     |
+| "Your account can't use this app."                                       | the platform deactivated them, or Loom refuses to act for them  |
+| "I can't answer guests of this workspace."                               | they are a guest of the workspace                               |
+| "You don't have access to any source I answer from yet; ask for access." | Loom says they hold no grant of their own (`required_grant`)    |
+| "I answer in direct messages."                                           | a direct conversation of several people                         |
+| "I don't answer in conversations shared with other organisations."       | a conversation shared with, or pending to, another organisation |
+| "I couldn't check this conversation; please try again."                  | the platform did not answer the conversation's lookup           |
+| "Answers in this conversation aren't set up yet."                        | any conversation but a direct one with the app                  |
+
+The sentences a person cannot act on alone end with "For help: `<pointer>`.".
+
+- `required_grant: true`, the default, answers a person only once Loom confirms they
+  hold a grant of their own on a namespace of the app's token, so a person who reaches
+  the sources only through everyone's access is told to ask for access. Turn it off to
+  answer anyone Loom acts for.
+- `unmapped: service` answers a person the app cannot map as the app itself, naming
+  their platform id to Loom in `X-Loom-Unmapped-Person`. `chat-app serve` refuses to
+  start under it, with `unmapped_service_refused`, while Loom records each read with its
+  person (`audit_reads_required` other than `off`) or while a namespace the app answers
+  from is open neither to everyone nor to the public: those answers would reach people
+  no grant admits. The reason `not_trusted_caller` says Loom reported no namespace at
+  all: list the app's subject in `LOOM_TRUSTED_CALLERS`, or upgrade Loom.
+- `automations` lists the platform bot ids whose posts are answered, as the app itself.
+  Every other bot's post is ignored.
+
+## How much it answers
+
+```yaml
+limits:
+  inflight_per_replica: 8
+  queue_wait_s: 30
+  per_person:
+    questions: 6
+    window_s: 60
+ui:
+  marks:
+    limited: hourglass
+```
+
+- `inflight_per_replica` answers run at once on each replica. A question beyond them
+  waits in the store for any replica with a free slot, up to `queue_wait_s` seconds;
+  past that the asker reads "I'm busy right now; try again in a minute.", and the
+  question is not answered later. A Loom that answers `OVERLOADED` sends the question
+  back to wait for as long as Loom asks, within the same wait.
+- `per_person` lets one person ask `questions` questions in `window_s` seconds. The
+  first question past it reads "You can ask 6 questions every 60 seconds. Ask this one
+  again in a moment." and gets the `ui.marks.limited` reaction; a later one in the
+  window only the reaction. Neither is answered later.
+- A question over 20,000 characters reads "Your message is over 20,000 characters; send
+  the relevant part."
 
 ## Checking what it posts
 
@@ -82,12 +214,84 @@ chat-app --config /etc/loom-chat-app/config.yaml preview unmapped
 
 Without `--adapter` it uses the config's adapter. An unknown adapter, entry or var exits 1.
 
+## Readiness
+
+Every `readiness.check_interval_s` (60 seconds by default) each replica runs the checks
+below, each within 5 seconds; a check that errors or runs out of time fails. While any
+check fails, or the last pass is over two intervals old, the replica is not ready: every
+question it picks gets "The assistant is unavailable right now; try again in a minute."
+with its request id, settles with the first failing check as its reason, and logs a
+`not_ready_refusal` error line naming the checks. Events are still stored and
+acknowledged, but their questions are refused the same way and not answered later: the
+asker asks again once the replica is ready. A change logs `readiness_changed` with the
+failing checks, each followed after a colon by what it points at where there is one (the
+namespace, the field or the reason, as in `namespace_unreachable:policies`). The status
+file (`readiness.status_file`) holds the check names for the probes, and
+`loom_chat_app_not_ready{check}` reads 1 for each.
+
+| Check                          | Fails when                                                                                                    | Fix                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `platform_disconnected`        | at a pass, the platform's event connection has been down for over 10 seconds                                  | the app-level token; the egress to the platform                                          |
+| `loom_not_ready`               | Loom's `/v1/health/ready` does not answer 200                                                                 | Loom itself; the egress to Loom                                                          |
+| `store_unreachable`            | the store does not answer a query                                                                             | the database, its DSN file and the egress to it; in embedded mode, the claim             |
+| `token_invalid`                | Loom refuses the app's token                                                                                  | the key or the token file; a disabled or replaced bot                                    |
+| `token_not_viewer`             | the token holds a role other than `viewer`                                                                    | register the bot with `viewer` on each namespace                                         |
+| `namespace_unreachable`        | the token does not reach `loom.namespace` or a namespace of `loom.namespaces`                                 | add the namespace the log line names to the bot, or remove it from the config            |
+| `not_trusted_caller`           | Loom ignores the app's acting-for header                                                                      | add `sa:<client_id>` to `LOOM_TRUSTED_CALLERS`                                           |
+| `acting_for_not_strict`        | Loom acts for a person by attribution, and a namespace answers read is not open to everyone                   | replace the bot with `--acting-for strict`                                               |
+| `required_grant_unsatisfiable` | under `identity.required_grant`, no person or group holds a grant on a namespace answers read                 | grant people on a namespace, or turn `required_grant` off                                |
+| `ceiling_not_answer_set`       | under `identity.required_grant`, the token reaches a namespace answers do not read                            | remove the namespace the log line names from the bot, or add it to `loom.namespaces`     |
+| `token_expiring`               | the token in hand ends within `readiness.token_min_left_s` (900 seconds by default)                           | the process renewing the token file; with a key, the bot's key and Loom's token endpoint |
+| `missing_scope:<scope>`        | the platform app was not granted a scope the adapter uses                                                     | install the app again from the current manifest                                          |
+| `contract_too_old`             | Loom does not serve a field the app sends or reads, which the log line names                                  | upgrade Loom; during its rolling upgrade the check may come and go                       |
+| `embedded_store_taken`         | another process holds the embedded store's file                                                               | stop the other replica: the embedded store serves one                                    |
+| `unmapped_service_refused`     | under `identity.unmapped: service`, Loom's answers say the app cannot serve it safely; the log line names why | as for the same refusal at start ([whom it answers](#whom-it-answers))                   |
+| `readiness_stale`              | no pass completed within two intervals                                                                        | the replica's `readiness_error` log lines                                                |
+| `<check>:unread`               | Loom or the platform failed the check's read, or gave no answer in 5 s; the status file names the check       | what stopped the read, often the cause of `loom_not_ready` at the same pass              |
+
+With a bot key the app renews its token 60 seconds before `token_min_left_s`, so
+`token_expiring` fails only while renewal keeps failing. The SDK renews a token halfway
+through its life at the latest and a bot's token lives an hour, so with a key
+`token_min_left_s` is at most 1740; a higher one is refused at load. A bot whose
+`max_access_token_s` is under twice `token_min_left_s` plus 60 seconds (1920 at the
+defaults) has its token renewed later than that, and `token_expiring` fails for part of
+each token's life: raise the bot's maximum. With `loom.token_file`, the app also logs a
+`token_expires_in_days` warning once a day while the token ends within
+`readiness.token_warn_days` (14 by default): the process that renews the file may have
+stopped. The checks read Loom acting for `identity.canary_subject`, by default
+`canary@chat-app.invalid`, a subject no person holds; a canary in one of
+`identity.email_domains` is refused with `canary_is_person`.
+
 ## Alerts
 
-Alert on `loom.chat_app.misconfigured_turns{reason}`. It counts each turn Loom refused
+With `alerts.prometheusRule.enabled` and `telemetry.otlpEndpoint` set, the chart ships two
+rules for the Prometheus Operator, each with a runbook:
+[`LoomChatAppDeadLetters`](alerts.md#loomchatappdeadletters), any turn left dead, and
+[`LoomChatAppNotReady`](alerts.md#loomchatappnotready), a failing readiness check for 5
+minutes or a release that exports nothing. The app exports its metrics over OTLP/HTTP,
+and Prometheus's OTLP receiver stores them under the job
+`loom/<telemetry.service_name>`, which the chart sets to the release's full name.
+
+Alert too on `loom.chat_app.misconfigured_turns{reason}`. It counts each turn Loom refused
 as misconfigured, such as a token Loom will not let act for a person, or a person Loom
 cannot resolve. The asker's note says the team has been told; this counter is how the
-team is told. `loom.chat_app.answers{outcome,reason}` counts every settled turn, and
+team is told. Alert too on any `grant_check_failed` error line: Loom refused the app's
+own setup, and every mapped person is refused. Its reason names why:
+`not_trusted_caller` (Loom does not list the app's subject as a trusted caller),
+`whoami_refused` (Loom refuses the acting-for header from the app's token, such as a
+strict caller's delegated token), `not_authenticated` (Loom refuses the app's token),
+`contract_too_old` (Loom sends no `holds_own_grant`), or the code of a failure asking
+again cannot change, such as `auth_invalid` when Loom refuses the app's token or the
+bot's key.
+
+`loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
+person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
+for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
+the slots are. A question asked outside a direct conversation counts in neither
+`refusals` nor `misconfigured_turns`: it shows only in
+`loom.chat_app.answers{outcome=misconfigured,reason=no_audience}`.
+`loom.chat_app.requeued{reason}` counts the questions Loom had no room for.
+`loom.chat_app.answers{outcome,reason}` counts every settled turn, and
 `loom.chat_app.dead_turns` the turns waiting for `chat-app replay`.
 
 ## Erasure requests

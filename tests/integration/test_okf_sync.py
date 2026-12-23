@@ -6,8 +6,9 @@ other writers put in the target, under another agent or under the import's own a
 stay; a link removed at the source leaves the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
-coming home to the namespace it was exported from; and the commands with no token on a
-server without sign-in, as Loom Lite runs."""
+coming home to the namespace it was exported from; a copy deleted at the target, which
+stays deleted and fails no run, beside a rejected one, which is written again; and the
+commands with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -452,6 +453,59 @@ def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
     assert written == ("edited holds twice", "claude", "alice", "-")
     assert (got["source_class"], got["source_trace"]) == ("imported", "okf:semantic/edited.md")
     assert versions("kept") == before["kept"]
+
+
+def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_comes_back(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A writer of the target deletes one copy and rejects another. Each later import of
+    the unchanged source exits 0, names the deleted copy's file, counts it apart from the
+    failed and writes no row for it; the rejected copy is written again, active."""
+    url = control_plane_url
+    ns = f"okf-del-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "deleted": "The rota for the payments on-call changes every Monday morning.",
+        "rejected": "The cache for the search service is flushed after each deploy.",
+        "stays": "The backup of the orders database is taken at midnight.",
+    }
+    for key, value in values.items():
+        body = {"namespace": ns, "agent": "writer-a", "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", {**body, "memory_type": "semantic"})
+
+    def sync(run: int) -> str:
+        bundle = tmp_path / str(run)
+        exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+        _loom(url, seed, *exp, "--out", str(bundle))
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return _loom(url, writer, *imp, "--agent", "okf-sync", "--prune")
+
+    def copy(key: str) -> dict[str, Any]:
+        return _op(url, writer, DST_ORG, "memory.get", {**who, "memory_key": key})
+
+    who = {"namespace": ns, "agent": "okf-sync"}
+    assert "3 written, 0 unchanged, 0 failed (" in sync(1)
+    gone = _op(url, writer, DST_ORG, "memory.delete", {**who, "memory_key": "deleted"})
+    assert gone["tombstoned"]
+    wrong = {**who, "memory_key": "rejected", "rejection_reason": "wrong"}
+    _op(url, writer, DST_ORG, "memory.reject", wrong)
+    assert copy("rejected")["status"] == "rejected"
+
+    named = "skipped semantic/deleted.md: refused by a previous deletion"
+    refused = "0 failed, 1 refused by a previous deletion ("
+    second = sync(2)
+    assert named in second
+    assert f"1 written, 1 unchanged, {refused}" in second
+    assert not copy("deleted")["found"]
+    back = copy("rejected")
+    assert (back["status"], back["value"]) == ("active", values["rejected"])
+    assert (back["source_class"], back["source_trace"]) == ("imported", "okf:semantic/rejected.md")
+
+    third = sync(3)
+    assert named in third
+    assert f"0 written, 2 unchanged, {refused}" in third
+    assert not copy("deleted")["found"]
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

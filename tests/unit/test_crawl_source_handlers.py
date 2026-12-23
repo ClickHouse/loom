@@ -4,14 +4,16 @@ a listing shows crawl options only to an operator, a provider outage answers ret
 an update proves the operator before it compares items, an add stores
 `discover_org_wide` beside its selectors, a malformed add, or an operator's malformed
 update, is a bad config, the mining switch named alone registers nothing again, a check
-names an API the upstream turned off and releases no source held for it, and an add,
-rotate or update refuses that API as such."""
+names an API the upstream turned off and releases no source held for it, an add, rotate
+or update refuses that API as such, and an approved key is stored sealed under the
+sealing root."""
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -24,6 +26,7 @@ import pytest
 from server.clients import _vendor
 from server.core import request_work
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -170,17 +173,18 @@ async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_
 
 @pytest.mark.asyncio
 async def test_a_removal_marks_the_retired_source_for_the_link_repair(
-    world: dict[str, list[Any]], removal: list[str]
+    world: dict[str, list[Any]], removal: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only a removal writes the mark the governance pass's link repair reads, naming the
     source it retired and when, once that source's row is retired."""
+    monkeypatch.setattr(sources, "naive_utc_now_ms", lambda: datetime(2026, 3, 4, 5, 6, 7, 8000))
     await sources.handle_knowledge_source_remove(_REMOVE)
     (mark,) = [change[REMOVAL_MARK] for change in world["state"] if REMOVAL_MARK in change]
     assert mark["source_id"] == _SOURCE.source_id
-    read = removal_mark(json.dumps({REMOVAL_MARK: mark}), _SOURCE.source_id)
-    assert read is not None and abs((datetime.now(UTC) - read.at).total_seconds()) < 60
+    read = removal_mark(mark, _SOURCE.source_id)
+    assert read is not None and read.at == datetime(2026, 3, 4, 5, 6, 7, 8000, tzinfo=UTC)
     assert not read.done  # the repair has yet to find the source holding nothing
-    assert removal_mark(json.dumps({REMOVAL_MARK: mark}), "another source") is None
+    assert removal_mark(mark, "another source") is None
 
 
 @pytest.mark.asyncio
@@ -447,6 +451,7 @@ async def test_every_source_answer_states_its_access_rule(
         "limits": ["selected_groups_only", "link_shares_not_read"],
         "permission_lag_bound_s": None,
         "capped": False,
+        "recheck_after_s": None,  # a crawl source takes no recheck age
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):
@@ -782,3 +787,29 @@ async def test_a_crawl_registration_refuses_a_turned_off_api_as_such(
     with pytest.raises(ValidationError) as plain:
         await calls[op]()
     assert plain.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+
+
+async def test_an_approved_key_is_stored_sealed_under_the_sealing_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an approval seals the key through a helper the sources module no longer
+    has, or stores it where the sealing root does not open it."""
+    draft = SimpleNamespace(deadline=time.monotonic() + 60, members=0, validate=AsyncMock())
+    monkeypatch.setattr(crawl_sources, "_draft", AsyncMock(return_value=draft))
+    monkeypatch.setattr(crawl_sources.gdrive, "parse_service_account", lambda _: "account")
+    monkeypatch.setattr(
+        crawl_sources.crawl_authority, "configured_bounds", lambda: SimpleNamespace(body_bytes=1)
+    )
+    expansion = SimpleNamespace(people=["ana@example.com"], customer="C0acme")
+    monkeypatch.setattr(crawl_sources.crawl_expansion, "expand", AsyncMock(return_value=expansion))
+    monkeypatch.setattr(crawl_sources.crawl_delegation, "require_read_only", AsyncMock())
+    monkeypatch.setattr(crawl_sources, "current_auth", lambda: object())
+    monkeypatch.setattr(
+        crawl_sources.source_registration,
+        "capture",
+        AsyncMock(return_value=("admin@example.com", "approval")),
+    )
+    source, _ = await crawl_sources._approve(_SOURCE, "service-account-key", expected=None)
+    assert unseal(sources._SECRET_PURPOSE, source.secret_enc) == "service-account-key"
+    assert (source.credential_enc, source.crawl_customer_id) == ("", "C0acme")
+    assert draft.members == 1

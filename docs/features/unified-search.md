@@ -108,32 +108,36 @@ lists these notes. In a general search over several tracker namespaces, one that
 `loom_search: tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces` lists the ones
 that answered, and their matches stay.
 
-| Argument           | Meaning                                                                                                                                                                                                                                                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `query`            | The question, searched in every section. A query with no word (no run of letters or digits), the empty one included, lists newest first under `contains` or a filter and is refused without one ([an empty query](#an-empty-query-and-the-order-by-date)).                                                               |
-| `contains`         | Exact text every hit must hold (an error string, a flag), 1–200 characters; past-session turns holding it are listed newest first ([literal filters](#literal-filters)).                                                                                                                                                 |
-| `contains_whole`   | Default false. With `true`, match `contains` only as a whole identifier, as `knowledge.search` does.                                                                                                                                                                                                                     |
-| `match`            | `any` (default) or `all`: keep only the documents holding every word of the query, at most 32 words.                                                                                                                                                                                                                     |
-| `uri_prefix`       | Up to 8 address prefixes: keep only the documents under one of them.                                                                                                                                                                                                                                                     |
-| `sources`          | Up to `search_sources_max` source names (32 by default): keep only the documents of these sources, their mirrored copies included. The sections that hold no source's documents are skipped ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                      |
-| `kinds`            | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds. Sent with `sources`, a source must hold both.                                                                                                                                                                                |
-| `date`             | `modified` (default) or `created`: the date `since` and `until` compare. Under `created` a document that records no creation time is left out and counted in `coverage.trimmed.no_created_at`.                                                                                                                           |
-| `order`            | `relevance` or `recent` (newest first). Unset, a query with a word is ranked by relevance, and one with no word is listed newest first under `contains` or a filter ([the order by date](#an-empty-query-and-the-order-by-date)).                                                                                        |
-| `literal`          | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
-| `min_similarity`   | 0–1: the similarity under which the knowledge section leaves a hit out; unset uses `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, and 0 serves the hits `coverage.trimmed.below_floor` counts.                                                                                                                         |
-| `top_k`            | Default 5, 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                                                                                                                |
-| `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one, the catalogue cards on a first page only.                                                                                                                                                                                |
-| `coverage`         | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                                                                                                                                                             |
-| `tags`             | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`.                                                                                                                                              |
-| `tags_every`       | Default false. Keep the rows carrying every one of `tags` instead of any one.                                                                                                                                                                                                                                            |
-| `exclude_tags`     | Up to 64 tags: leave out the memory rows and documents carrying any of them ([tag filters](#tag-filters)).                                                                                                                                                                                                               |
-| `recipe`           | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                                                                                                                                                                  |
-| `bodies`           | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                                                                                                                                                                     |
-| `page`             | The `page` of an earlier response's `cut.next`, `memory.cut.next` or `knowledge.cut.next` ([paging](#paging)). A `cut.next` or `knowledge.cut.next` page keeps the first call's filters. A `memory.cut.next` page takes the first call's tag fields or none: another tag filter leaves the memory section `unavailable`. |
-| `explain`          | A `why:` note per memory hit; nothing withheld.                                                                                                                                                                                                                                                                          |
-| `live`             | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
-| `live_deadline_ms` | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
-| `reviewed_only`    | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| Argument             | Meaning                                                                                                                                                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `query`              | The question, searched in every section. A query with no word (no run of letters or digits), the empty one included, lists newest first under `contains` or a filter and is refused without one ([an empty query](#an-empty-query-and-the-order-by-date)).                                                               |
+| `contains`           | Exact text every hit must hold (an error string, a flag), 1–200 characters; past-session turns holding it are listed newest first ([literal filters](#literal-filters)).                                                                                                                                                 |
+| `contains_whole`     | Default false. With `true`, match `contains` only as a whole identifier, as `knowledge.search` does.                                                                                                                                                                                                                     |
+| `match`              | `any` (default) or `all`: keep only the documents holding every word of the query, at most 32 words.                                                                                                                                                                                                                     |
+| `uri_prefix`         | Up to 8 address prefixes: keep only the documents under one of them.                                                                                                                                                                                                                                                     |
+| `sources`            | Up to `search_sources_max` source names (32 by default): keep only the documents of these sources, their mirrored copies included. The sections that hold no source's documents are skipped ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                      |
+| `kinds`              | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds. Sent with `sources`, a source must hold both.                                                                                                                                                                                |
+| `date`               | `modified` (default) or `created`: the date `since` and `until` compare. Under `created` a document that records no creation time is left out and counted in `coverage.trimmed.no_created_at`.                                                                                                                           |
+| `order`              | `relevance` or `recent` (newest first). Unset, a query with a word is ranked by relevance, and one with no word is listed newest first under `contains` or a filter ([the order by date](#an-empty-query-and-the-order-by-date)).                                                                                        |
+| `literal`            | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
+| `min_similarity`     | 0–1: the similarity under which the knowledge section leaves a hit out; unset uses `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, and 0 serves the hits `coverage.trimmed.below_floor` counts.                                                                                                                         |
+| `top_k`              | Default 5, 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                                                                                                                |
+| `sections`           | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one, the catalogue cards on a first page only.                                                                                                                                                                                |
+| `coverage`           | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                                                                                                                                                             |
+| `tags`               | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`.                                                                                                                                              |
+| `tags_every`         | Default false. Keep the rows carrying every one of `tags` instead of any one.                                                                                                                                                                                                                                            |
+| `exclude_tags`       | Up to 64 tags: leave out the memory rows and documents carrying any of them ([tag filters](#tag-filters)).                                                                                                                                                                                                               |
+| `recipe`             | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                                                                                                                                                                  |
+| `bodies`             | What each memory hit carries. Unset: the write-time clip (a summary row its head) at every `top_k`, whatever `bodies` the namespace's `retrieval_defaults` set; `excerpt` (200 characters; a decision or constraint row as stored), `full` (the clip), `unit`, `none`. Document hits keep the matched passage.           |
+| `body_budget_tokens` | 200–32,000 tokens `bodies: "unit"` spends on whole values; unset uses `memory.search`'s 4,000. Over MCP it is served but not listed.                                                                                                                                                                                     |
+| `page`               | The `page` of an earlier response's `cut.next`, `memory.cut.next` or `knowledge.cut.next` ([paging](#paging)). A `cut.next` or `knowledge.cut.next` page keeps the first call's filters. A `memory.cut.next` page takes the first call's tag fields or none: another tag filter leaves the memory section `unavailable`. |
+| `explain`            | A `why:` note per memory hit; nothing withheld.                                                                                                                                                                                                                                                                          |
+| `live`               | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
+| `live_deadline_ms`   | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
+| `reviewed_only`      | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
+| `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
+| `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
 
 ### Live connected sources
 
@@ -144,8 +148,10 @@ configuration. Another person's registration or a shared ingestion credential is
 never used for this leg.
 
 The optional `live` section contains hits marked `live=true`, with their provider,
-identifier, title and URL, at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are
-returned to the caller and never ingested or stored. Every registration searched, at
+identifier, title and URL, and the connected source each came from (`source`: its
+namespace and name), at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are returned to
+the caller and never ingested; only a reply cut to its budget stores the live hits it left
+out, as a short-lived live handle ([paging](#paging)). Every registration searched, at
 most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES`, runs at once as its own leg under one
 deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
 different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
@@ -162,7 +168,7 @@ protected-client handling.
 
 The same section also runs the search operations of the live sources in the namespaces
 the search reads, one leg per live source after the connected sources' legs, and returns
-their rows in the section's `rows`
+their rows in the section's `op_results`
 ([search operations](./live-queries.md#search-operations)).
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
@@ -334,8 +340,12 @@ similar, and the hit's `code_changed_places` counts only the home rows. A hit se
 by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
 `[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
 is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
-not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, has none and ends
-with `[cut here]` alone.
+not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, that the body
+budget left out names `search.query with the same arguments and a larger body_budget_tokens` when that search at the
+largest budget serves it whole: 32,000 tokens, or, where that is lower, the reply budget past 8,000 characters kept for
+the rest of the reply, in tokens (its characters / 4), each body then costed as the reply writes it, its JSON with
+non-ASCII characters escaped. The bound is an estimate: a reply whose other content takes more than that still has the
+body cut by the transport. Any other shared row served short has no `next` and ends with `[cut here]` alone.
 
 A definition whose name another live definition of the namespace holds with different text
 ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) is followed by the other
@@ -395,6 +405,14 @@ An answer names the call that reads more in a `next`, which a client makes as it
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
   changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+- `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
+  never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
+  `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
+  hits continue through `cut.next_live` until the handle expires (`LOOM_LIVE_HANDLE_TTL_S`, 900 seconds by default), and
+  only the caller who made the cut reads it. A cut whose handle is not stored, past the org's handle bytes
+  (`LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG`), while the fleet is still upgrading, when the write fails, or when no hit's
+  source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
+  says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
   search alone (`sections: ["memory"]`) and counts its matches only.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
@@ -410,6 +428,41 @@ An answer names the call that reads more in a `next`, which a client makes as it
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page
 that is unknown, expired or made by another caller answers no hits with `abstain_code: "page_expired"` and runs no
 section; over MCP it is an `isError` result. Run the search again without `page`.
+
+### Shaping a reply
+
+`search.query` takes `knowledge.search`'s three shaping fields
+([shaping a reply](./knowledge.md#shaping-a-reply)). None of them changes which hits an
+answer holds or their order:
+
+- `snippet_chars` (40 to 4,000) cuts the content of each document hit of the knowledge
+  section to a window around the `contains` match, else around the most query words. A
+  cut hit carries `snippet_truncated: true` and a `next` that reads the whole passage.
+  Memory, conversation, tracker and catalogue hits are not cut.
+- `fields` keeps only the named hit fields, in every section. Each hit also keeps what
+  addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
+  `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
+  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them.
+  A name that no section's hits carry answers 422 `VALIDATION_FAILED` with reason
+  `unknown_field`, before any section runs. Profile hits and the live section's
+  `op_results` stay whole, and a field name only they carry is refused.
+- `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
+  place of `results`; a section with no hit keeps `results: []`. Each section's
+  coverage, cut and reader block, and the live section's `op_results`, stay as they
+  are.
+
+Over MCP, the text of a hit copied from outside Loom or read live is fenced in a shaped
+answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-model)).
+
+A section's next page, and a page of a reply cut to its budget, keep the call's
+`fields` and `format`. Over MCP, `loom_search` lists the three fields, except on the
+`coding` and `tasks` listings, which serve them unlisted, and shapes its structured
+content; its text summary is rendered from the whole hits, so a reply budget holds no
+more hits than it does without `fields` and `format`, and neither its cut line nor a
+refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
+is sent, so it holds more hits when they are shaped. The typed results of
+the SDKs cannot read a projected or table answer
+([shaping a reply](./knowledge.md#shaping-a-reply)).
 
 ### Example
 
@@ -482,6 +535,17 @@ sessions were searched ([searching past sessions](./conversations-and-sessions.m
 structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `by`, `content_excerpt` and a non-home
 `namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
 can hold a turn of the current session: an MCP call carries no client session id.
+
+On a `?toolset=context` connection the arguments take the options its `loom_search`
+lists ([the `context` toolset](../reference/mcp.md#the-context-toolset)). This call lists
+documents, one passage each, and past-session turns newest first, and skips memory, the
+profile and the tracker:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "when can we deploy?", "top_k": 5, "order": "recent", "collapse_documents": true }
+```
 
 ### `search.query` over HTTP and the SDKs
 
@@ -599,6 +663,71 @@ read differently, are listed with the reason on each op's reference
 [`knowledge.search`](../reference/operations/knowledge.md#knowledgesearch)). The MCP
 tool's schema names none of them.
 
+### Rechecking access
+
+A knowledge hit served from a copy whose access is checked per item (a mirrored source's
+copy, read through the caller's identity on its stored access list) is as current as the
+source's last sync. `recheck_permissions: n` asks the source, now, whether the caller may
+still read the item of each of the first `n` such hits of the knowledge section, all at
+once; namespace-wide copies are never rechecked.
+
+- A shared source's copy is checked against the item's current access list, read under
+  the source's credential; only the `gdrive` reader reads that list, so a shared
+  source's copy of any other kind is not asked about. A connected source's copy is
+  re-read through its owner's account: the owner may read it unless that account is
+  refused the item, and anyone else gets no answer.
+- A hit whose item's current access list leaves the caller out is left out of the
+  answer, with every other hit of its item and every copy of the item that `dedupe`
+  folded into a kept hit's `alternates`, and counted nowhere: not in `coverage`,
+  `applied`, `dedupe_collapsed`, the ledger or a receipt. The next such hit of the page
+  takes its place and is rechecked in a second round; a place that round frees again
+  goes to the next such hit unrechecked. The section is not refilled past its page, so a
+  `top_k: 3` search with one such hit answers two. A section that searched again past
+  rules promoted for another bot fills the freed place from that wider search. Under
+  `order: "recent"` the copies folded into the hit left out that belong to no revoked
+  item, rows of the page itself, are served in its stead, narrowed and dressed as the
+  page is and rechecked by none.
+- A recheck that gets no answer serves the hit as last synced, within its stored access
+  list, and names its `ref` in `coverage.recheck_unavailable`, which no coverage view
+  cuts: an upstream rate limit, a source credential the upstream refused (for every
+  item or for this one), the deadline, an item the source reports gone or moved, a list
+  the source withheld, access evidence that could not be read, a shared source's copy
+  of a kind other than `gdrive` and a connected source's copy for anyone but its owner.
+  So does any other hit that holds one of the first `n` places unless a recheck of the
+  request admitted its item: one that takes a place the second round freed, a copy
+  served in a left-out hit's stead, a passage the glossary pass adds, or one a later step
+  of the answer (the similarity floor, a leading home fact) moves up. A hit of an item
+  the request admitted live is never named. `coverage.complete` does not change. The
+  other copies in a hit's `alternates` are not rechecked and not named.
+- `coverage.rechecked` is the `n` served, whatever the rechecks found.
+- A later page of a listing ordered by date rechecks the top of the documents it lists
+  past the cursor with the first call's `recheck_permissions`, so a hit an earlier page
+  left out after its last served hit is rechecked again. The hits a reply-budget cut
+  parked (`cut.next`, `page`) are served as last synced, unrechecked and unnamed: they
+  ranked below the rechecked top or were rechecked before the cut; send
+  `recheck_permissions` on a new search to recheck them.
+- Under a bound audience every rechecked hit is served as last synced and named: the
+  audience's admission checked more readers than a live recheck of one caller can.
+- `n` is at most `knowledge_search_recheck_max_items` (10 by default, 0 to 50; 0 turns
+  rechecks off); a larger request is served at the setting and named in `applied`.
+  `recheck_permissions` above 0 beside `known_as_of` or `as_of` is refused with
+  `PAST_TIME_UNSUPPORTED`.
+- The rechecks run in at most two rounds, each in parallel, and a page asks its sources
+  about at most `2n` items in all, also when the section renders it again (a wider search
+  or a renewed render): a hit past them is served as last synced and named. They end by
+  the earlier of `knowledge_live_search_timeout_s` (5 s by default) from their start and
+  0.1 s before the section is cut, since the op's latency budget leaves the upstream wait
+  out: a recheck that has not answered by then ends as unavailable, so a slow source
+  costs the hit its recheck, never the section.
+  Each recheck is one upstream call on the budget the source's sync draws on; a widened
+  or later render of the same request asks the source once per item. The rechecks'
+  audit rows are filed under the copy's mirror, where no token reads them.
+
+`uri_prefix` keeps the hits of one part of a central source, such as one team's space:
+`uri_prefix: ["https://wiki.example.com/spaces/team-a/"]` serves only pages under it,
+from a mirrored copy as from a namespace-wide one, and `recheck_permissions` then
+rechecks the top of those.
+
 ### At another time
 
 `known_as_of` (a record time) and `as_of` (a date in the world) make `loom_search` and
@@ -613,8 +742,8 @@ sections that read then: per kind the level of the one that answered it, their g
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
-"all"`, `uri_prefix`), the source filters, an order by date, and a `sections` list that
-names no section answering then are refused beside a time field with
+"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions` and
+a `sections` list that names no section answering then are refused beside a time field with
 `PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
@@ -935,6 +1064,13 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`) is
+  fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
+  ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
+  and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
+  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
+  what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
+  true for a fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
@@ -1120,6 +1256,7 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 | `LOOM_SEARCH_PAGE_TTL_S`                                                     | Seconds a page stays readable ([MemorySearch](../reference/configuration.md#memorysearch)).                                                       |
 | `LOOM_SEARCH_TOP_K_MAX`, `LOOM_SEARCH_SOURCES_MAX`                           | The most hits a section returns, and the most `sources` or `kinds` one search names ([MemorySearch](../reference/configuration.md#memorysearch)). |
 | `LOOM_SEARCH_EXCLUDE_MAX`                                                    | The most refs one search names in `exclude` ([MemorySearch](../reference/configuration.md#memorysearch)).                                         |
+| `LOOM_KNOWLEDGE_SEARCH_RECHECK_MAX_ITEMS`                                    | The most `recheck_permissions` served ([rechecking access](#rechecking-access); [Knowledge → Search](../reference/configuration.md#search)).      |
 | `LOOM_SEARCH_CATALOG_USAGE_PRIOR_WEIGHT`                                     | How far a caller's own card reads lift its catalogue cards ([catalogue cards](#catalogue-cards); [Mcp](../reference/configuration.md#mcp)).       |
 
 ## Limits

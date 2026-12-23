@@ -161,6 +161,15 @@ def ok_stamp(detail: Mapping[str, Any]) -> str:
     return found if isinstance(found, str) else ""
 
 
+def success_age_s(
+    src: KnowledgeSource, detail: dict[str, Any], health: SourceHealth, now: datetime
+) -> int | None:
+    """Whole seconds from `src`'s last successful sync (`last_success`) to `now`, 0 for a
+    time ahead of it; None when no time is known, never 0, which would read as fresh."""
+    last = last_success(src, detail, health)
+    return None if last is None else max(0, int((now - last).total_seconds()))
+
+
 def disabled_released(detail: Mapping[str, Any], src_updated_at: datetime | None) -> bool:
     """Whether a source may turn again: True unless its status is `upstream_disabled` and
     no admin updated it (`src_updated_at`) or asked for a sync (`requested_at`) after the

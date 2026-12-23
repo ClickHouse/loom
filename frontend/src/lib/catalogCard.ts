@@ -9,10 +9,12 @@ import type {
   ClocksView,
   CostView,
   KnowledgeCatalogOutput,
+  ModeMove,
   ProbeView,
   PushedSet,
 } from "../api/catalog";
 import { fmtDuration } from "./duration";
+import { fmtInt } from "./format";
 import { kindLabel } from "./knowledgeSources";
 import { stateWords } from "./sourceHealthWords";
 import { rungText, rungWords, wordLine } from "./sourceContract";
@@ -293,6 +295,38 @@ export function hitAt1Line(probe: ProbeView | null): string {
 
 /** What the Hit@1 line counts, its title. */
 export const HIT_AT_1_TITLE = "How many of the card's example questions find this card first among the catalogue hits.";
+
+const pct = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** Each reason code of a mode move in words, with its figure when the server sends the
+ *  figures (to an admin alone). */
+const MOVE_REASON_WORDS: Readonly<Record<string, (s: Readonly<Record<string, number>> | null) => string>> = {
+  reads_high: (s) =>
+    s?.live_calls_per_day !== undefined
+      ? `read live ${fmtInt(Math.round(s.live_calls_per_day))} times a day`
+      : "read live often",
+  latency_over_share: (s) =>
+    s?.live_p95_share !== undefined ? `p95 at ${pct(s.live_p95_share)} of the deadline` : "slow upstream",
+  rate_limited: (s) =>
+    s?.rate_limited_share !== undefined
+      ? `${pct(s.rate_limited_share)} of calls rate limited`
+      : "rate limited upstream",
+  repeats: (s) => (s?.repeat_share !== undefined ? `${pct(s.repeat_share)} of calls repeat` : "the same calls repeat"),
+  reads_low: (s) =>
+    s?.reads_per_week !== undefined ? `copies read ${s.reads_per_week.toFixed(1)} times a week` : "copies seldom read",
+  cost_high: (s) => (s?.sync_cost_usd !== undefined ? `${usd(s.sync_cost_usd)} to keep them` : "copies cost to keep"),
+  capped_by_terms: () => "as far as the terms allow",
+  capped_by_capability: () => "as far as its proven capabilities allow",
+};
+
+/** One mode move in words: "Move documents from live to rolling (28 days): read live 60
+ *  times a day, p95 at 60% of the deadline". A reason code this dashboard has no words for
+ *  shows as itself. */
+export function moveLine(move: ModeMove): string {
+  const why = move.reasons.map((r) => (Object.hasOwn(MOVE_REASON_WORDS, r) ? MOVE_REASON_WORDS[r](move.signals) : r));
+  const head = `Move ${move.data_set} from ${rungWords(move.current)} to ${rungWords(move.to)}`;
+  return why.length ? `${head}: ${why.join(", ")}` : head;
+}
 
 /** The rest of each `summary` line that names this card: "follows 500 channels". */
 export function summaryFor(card: Pick<CatalogCard, "namespace" | "name">, summary: readonly string[]): string[] {

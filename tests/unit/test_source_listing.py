@@ -49,7 +49,7 @@ def world(monkeypatch):
         discoverable=lambda _item: True,
     )
 
-    def add(uri, stamp, *, source=SID, allowed=True, tags=("wanted",), title=None):
+    def add(uri, stamp, *, source=SID, allowed=True, tags=("wanted",), title=None, source_class=""):
         namespace, sid = NS, source
         stored = uri + "#" + sid
         row = {
@@ -60,6 +60,7 @@ def world(monkeypatch):
             "content_sha256": "",
             "revision": 0,
             "title": title or stored,
+            "source_class": source_class,
             "description": "Description",
             "tags": ["source-id:" + sid, *tags],
             "ingested_at": NOW + timedelta(seconds=stamp),
@@ -75,7 +76,7 @@ def world(monkeypatch):
         state.docs[key], state.allowed[key], state.counts[key] = row, allowed, stamp
         return key
 
-    async def check(candidates, *, chunks=False):
+    async def check(candidates, *, chunks=False, live=True):
         assert len(candidates) <= 64 and not chunks
         if state.conditional_error:
             raise RuntimeError("private permission backend")
@@ -127,6 +128,8 @@ def world(monkeypatch):
         return set(pairs) & state.shadows
 
     plan.check = AsyncMock(side_effect=check)
+    # No source of the fixture sets a recheck age.
+    plan.settle = plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(source_documents.store.pg, "enabled", lambda: False)
     monkeypatch.setattr(source_documents.store, "list_candidates", discovery)
     monkeypatch.setattr(
@@ -156,7 +159,7 @@ async def test_selection_reads_no_preview_or_chunk_count_before_title_projection
 
     _state, plan, add = world
     add("gdrive:a", 10)
-    selected = await source_listing.select(
+    selected, _ = await source_listing.select(
         plan, KnowledgeListInput(org="acme", namespace="team", limit=1), None, namespaces=["team"]
     )
     assert [item.candidate["source_uri"] for item in selected] == ["gdrive:a#" + SID]
@@ -172,7 +175,7 @@ async def test_shared_plan_discovery_keeps_each_childs_resolved_namespace_scope(
     plan.discovery_sources[(NS, OTHER_SID)] = "another-team"
     add("gdrive:ours", 10)
     add("gdrive:other", 20, source=OTHER_SID)
-    selected = await source_listing.select(
+    selected, _ = await source_listing.select(
         plan,
         KnowledgeListInput(org="acme", namespace="team", limit=2),
         None,
@@ -190,7 +193,7 @@ async def test_source_selection_keeps_its_own_copy_despite_other_source_and_ordi
     add("gdrive:a", 10, title="Requested source")
     add("gdrive:a", 20, source=OTHER_SID, title="Another source")
     state.shadows.add(("team", "gdrive:a"))
-    selected = await source_listing.select(
+    selected, _ = await source_listing.select(
         plan,
         KnowledgeListInput(org="acme", namespace="team", limit=1),
         None,
@@ -207,16 +210,13 @@ async def test_unknown_source_selection_opens_no_conditional_discovery(world):
 
     state, plan, add = world
     add("gdrive:a", 10)
-    assert (
-        await source_listing.select(
-            plan,
-            KnowledgeListInput(org="acme", namespace="team"),
-            None,
-            namespaces=["team"],
-            source_id="unregistered",
-        )
-        == []
-    )
+    assert await source_listing.select(
+        plan,
+        KnowledgeListInput(org="acme", namespace="team"),
+        None,
+        namespaces=["team"],
+        source_id="unregistered",
+    ) == ([], None)
     assert state.discovered == 0
     plan.check.assert_not_awaited()
 
@@ -228,7 +228,7 @@ async def test_final_selection_barrier_only_catalogs_apply_ordinary_shadows(worl
     state, plan, add = world
     add("gdrive:a", 10)
     input = KnowledgeListInput(org="acme", namespace="team")
-    selected = await source_listing.select(
+    selected, _ = await source_listing.select(
         plan, input, None, namespaces=["team"], source_id=source_id
     )
     state.shadows.add(("team", "gdrive:a"))
@@ -259,6 +259,20 @@ async def test_family_winner_is_chosen_before_tags_without_mixing_copy_fields(wo
     assert await collect(world, tags=["wanted"]) == []
     [row] = await collect(world)
     assert row["title"] == "new copy" and row["tags"] == ["other"] and row["chunk_count"] == 100
+
+
+async def test_a_copy_names_the_class_its_source_wrote_it_with(world):
+    """Fails when a mirrored source's copy is listed with no class, so the MCP fence cannot
+    reach its title and preview, or with another copy's class."""
+    _state, _plan, add = world
+    add("gdrive:a", 100, source_class="external")
+    add("gdrive:a", 80, source=OTHER_SID, source_class="imported")
+    add("gdrive:b", 90)
+    rows = await collect(world)
+    assert [(r["source_uri"], r["source_class"]) for r in rows] == [
+        ("gdrive:a", "external"),
+        ("gdrive:b", ""),
+    ]
 
 
 async def test_denied_newest_copy_has_no_effect_on_admitted_copy_or_position(world):
@@ -294,7 +308,7 @@ async def test_the_final_check_refuses_a_page_holding_a_copy_listing_now_leaves_
     _state, plan, add = world
     add("gdrive:a", 10)
     input = KnowledgeListInput(org="acme", namespace="team")
-    selected = await source_listing.select(plan, input, None, namespaces=["team"], source_id=SID)
+    selected, _ = await source_listing.select(plan, input, None, namespaces=["team"], source_id=SID)
     assert await source_listing.finish(plan, input, selected, source_id=SID) is not None
     plan.discoverable = lambda _item: False
     assert await source_listing.finish(plan, input, selected, source_id=SID) is None

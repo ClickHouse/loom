@@ -93,7 +93,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "knowledge add: doc={} chunks={}",
             doc.doc_id, doc.chunks_created
         );
-        let fetched = client.knowledge_get(KnowledgeGetInput::new(&uri)).await?;
+        let fetched = client
+            .knowledge_get(KnowledgeGetInput::new().source_uri(&uri))
+            .await?;
         if !fetched.found || fetched.content.as_deref() != Some(value.as_str()) {
             return Err("knowledge read did not match the write".into());
         }

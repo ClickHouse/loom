@@ -34,10 +34,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth import aliases, authz, machines
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import admits_org_wide, org_wide_view
+from server.auth.org_view import admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import leases, pg
+from server.core import governance_journal, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
@@ -87,6 +88,7 @@ from server.erasure.store import speaker_suppressions as entries_store
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store.rows import RequestRow
 from server.erasure.store.speaker_items import After, Item, decision_item, key_of, key_text
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
     document_state,
     legal_holds,
@@ -431,8 +433,9 @@ def _needs_admin(ns: str) -> AuthInsufficientError:
 async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> DecisionReach:
     """Who may erase this scope: admin on its one namespace, or an org admin for several;
     an org admin admitted by the org-wide view alone never names a restricted namespace
-    hidden from it or a collection it may not read. The reach of the decisions the saga
-    purges: the org for an org-wide admin, else the scope's namespaces."""
+    hidden from it or a collection it may not read. A refusal by a view a failed read cut
+    is marked the server's (`org_view.org_wide_view_read`). The reach of the decisions the
+    saga purges: the org for an org-wide admin, else the scope's namespaces."""
     scope = parse_speaker_scope(input.scope_value)
     org, named = input.org, sorted(scope.namespaces)
     if any(is_reserved_name(ns) for ns in named):
@@ -449,9 +452,11 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
             raise _needs_admin(named[0])
         view_needed = True
     if view_needed:
-        view = await org_wide_view(auth, org, erasing=True)
+        view, cut = await org_wide_view_read(auth, org, erasing=True)
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
+                if cut:
+                    note_answered_unverified()
                 raise _needs_admin(ns)
     return "org" if authz.org_wide_admin(auth, org) else "scope"
 
@@ -1024,13 +1029,16 @@ def in_reach(scope: SpeakerScope, key: MemoryKey) -> bool:
 
 
 async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
-    """The cached answers that may quote the purged decisions, of every namespace named."""
+    """The cached answers that may quote the purged decisions, of every namespace named:
+    deleted inside the removal path `erasure.request`, as quorum writes, on every route
+    that calls it, with no record of its own. The write-mark bumps run outside it."""
     names = sorted(set(namespaces))
     if not names:
         return
-    await graph_steps.delete_llm_response_cache_by_namespace(org, names)
-    await graph_steps.delete_ask_precedents_by_namespace(org, names)
-    await graph_steps.delete_code_answers_by_namespace(org, names)
+    with governance_journal.journalled_by("erasure.request"):
+        await graph_steps.delete_llm_response_cache_by_namespace(org, names)
+        await graph_steps.delete_ask_precedents_by_namespace(org, names)
+        await graph_steps.delete_code_answers_by_namespace(org, names)
     from server.core import namespace_write_marks
 
     for ns in names:
@@ -1898,7 +1906,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
-        _bump(out, table if table in steps_ledgers.RECEIPT_TABLES else f"events:{table}", n)
+        _bump(out, table if table in RECEIPT_TABLES else f"events:{table}", n)
     code = await speaker_code_rows.count_code_rows(
         run.org, run.code_namespaces(), await run.logins()
     )

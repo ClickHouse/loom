@@ -36,6 +36,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
+from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
@@ -356,12 +357,48 @@ async def _forget_feed(org: str, name: str) -> None:
         logger.warning("tracker.source.remove: feed report of %s/%s not cleared: %s", org, name, e)
 
 
+# The summary of a source whose check has not answered yet. The dashboard reads any other
+# summary of a view with no verdict as the reason nothing is read from the source
+# (`CONTRACT_UNCHECKED` in frontend/src/lib/trackerSources.ts).
+CONTRACT_UNCHECKED = "unchecked"
+
+
+def _no_verdict(summary: str) -> dict[str, Any]:
+    """The contract view of a source no check answered for, with why in `summary`."""
+    return {
+        "ok": None,
+        "summary": summary,
+        "checked_at": "",
+        "optional_present": [],
+        "features": {},
+        "readiness": None,
+    }
+
+
+async def _read_again_past_an_unopened(keys: Iterable[str]) -> bool:
+    """One forced read of the registry when this process's snapshot holds a source of
+    `keys` whose stored password does not open, and whether it was made: a rotate or a
+    reseal another process served may be newer than the snapshot, and the caller who has
+    just rotated must not be told to rotate."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    if not any(sources.credential_unopened(key) for key in keys):
+        return False
+    await registry_sources.refresh_db_sources(force=True)
+    return True
+
+
 async def _contract_view(
     key: str, name: str, database: str, configured: bool, org: str = ""
 ) -> dict[str, Any]:
     """The cached contract verdict of the source keyed `key`, which `org` knows as
-    `name`, else one bounded check; never raises."""
+    `name`, else one bounded check; never raises. A source whose stored password does not
+    open is not read, whatever was cached while it did: the card says why."""
+    from server.tracker.domain import sources
 
+    if sources.credential_unopened(key):
+        return _no_verdict("the stored password no longer opens; rotate the credential")
     rep = contract_reports.cached(key)
     if rep is None and configured and org:
         # A verdict another process reached within the minute — the check itself costs ~120 ms
@@ -382,14 +419,7 @@ async def _contract_view(
             logger.info("tracker.source.list: contract check of %r did not answer: %s", key, e)
             rep = None
     if rep is None:
-        return {
-            "ok": None,
-            "summary": "unchecked",
-            "checked_at": "",
-            "optional_present": [],
-            "features": {},
-            "readiness": None,
-        }
+        return _no_verdict(CONTRACT_UNCHECKED)
     d = rep.to_dict()
     rows = template_readiness(rep)
     view = {
@@ -559,6 +589,10 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     # here without waiting for this process's next tracker read; `fresh` (the page right after
     # its own add) forces a consistent re-read
     await registry_sources.refresh_db_sources(force=bool(input.fresh))
+    if not input.fresh:
+        await _read_again_past_an_unopened(
+            ep.key for ep in sources.endpoints_for(input.org).values()
+        )
     subject = acting_subject()
     by_key = {ep.key: ep for ep in sources.endpoints_for(input.org).values()}
     entries = sources.namespace_entries_for(input.org)
@@ -590,7 +624,9 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
             _contract_view(key, name, ep.database if ep else "", configured, org=input.org),
-            _freshness(input.org, fresh_ns) if (configured and fresh_ns) else _none(),
+            _freshness(input.org, fresh_ns)
+            if (configured and fresh_ns and not sources.credential_unopened(key))
+            else _none(),
         )
         out.append(
             {
@@ -615,6 +651,60 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     return TrackerSourceListOutput(
         sources=out, self_service=bool(settings.tracker_self_service_enabled)
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class CredentialFacts:
+    """A tracker source as the credential inventory lists it, from what the listing
+    reads: its name, where its entry comes from (`config`, `registry`), the tracker
+    namespaces it feeds, how it is read (`mapping`, `views`) and its feed's last run.
+    `feed` is None when no run was reported; `feed_read` is false when the report could
+    not be read, which says nothing of a run."""
+
+    org: str
+    name: str
+    origin: str
+    namespaces: tuple[str, ...]
+    mode: str
+    feed: dict[str, Any] | None
+    feed_read: bool
+
+
+async def credential_facts(
+    org: str | None, names: Collection[str] | None = None
+) -> list[CredentialFacts]:
+    """Each tracker source of `org`, or of every org with None, in (org, name) order; with
+    `names`, only the sources so named, whose feeds alone are read."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    await registry_sources.refresh_db_sources()
+    every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
+    by_org: dict[str, list[Any]] = {}
+    for ep in every:
+        if ep.org and (org is None or ep.org == org) and (names is None or ep.name in names):
+            by_org.setdefault(ep.org, []).append(ep)
+    fed: dict[str, list[str]] = {}
+    for (entry_org, ns), entry in sources.namespace_entries().items():
+        if entry_org in by_org:
+            fed.setdefault(entry.source, []).append(ns)
+    out: list[CredentialFacts] = []
+    for one in sorted(by_org):
+        endpoints = sorted(by_org[one], key=lambda ep: ep.name)
+        feeds = await _feed_views(one, sorted({ep.name for ep in endpoints}))
+        out += [
+            CredentialFacts(
+                org=one,
+                name=ep.name,
+                origin=sources.source_origin(ep.key),
+                namespaces=tuple(sorted(fed.get(ep.key, ()))),
+                mode="mapping" if ep.mapping_json else "views",
+                feed=None if feeds is None else feeds.get(ep.name),
+                feed_read=feeds is not None,
+            )
+            for ep in endpoints
+        ]
+    return out
 
 
 def _mapping_view(raw: str) -> dict[str, Any] | None:
@@ -743,7 +833,8 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
 
 def _join_policy(spec: dict[str, Any], replaces: dict[str, Any] | None) -> str:
     """A namespace's join rule: `approval` for a restricted one, or the `closed` rule of
-    the soft-deleted row it takes back; the spec's own rule, `open` by default, otherwise."""
+    the soft-deleted restricted row it takes back; otherwise the spec's own rule, `open`
+    by default."""
     from server.identity.domain.take_back import kept_join_rule
 
     if spec["restricted"]:
@@ -1113,7 +1204,7 @@ async def handle_tracker_source_inspect(
     if str(input.name or "").strip():
         _, src = await _authority(input.org, str(input.name).strip().lower(), "one")
         host, port, secure, database = src.host, src.port, src.secure, src.database
-        user, password = src.user, src.password
+        user, password = src.user, _stored_password(src)
     else:
         if not all(str(v).strip() for v in (input.host, input.database, input.user)):
             raise ValidationError("host, database and user are required", code="BAD_INPUT")
@@ -1170,7 +1261,7 @@ async def handle_tracker_source_set_mapping(
         secure=src.secure,
         database=src.database,
         user=src.user,
-        password=src.password,
+        password=_stored_password(src),
         key=key,
         refuse_contract=not dry_run,
         mapping=mp,
@@ -1462,6 +1553,30 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     return key, src
 
 
+def _unopened_refusal(name: str) -> ValidationError:
+    """The refusal of a call that would use a source's stored password while no root of
+    this process opens it: the call would sign in with none and answer the source's own
+    authentication error."""
+    return ValidationError(
+        f"the password stored for tracker source {quoted_name(name)} does not open with "
+        f"{root_names()}; enter the credential again with tracker.source.rotate, or ask the "
+        "operator to set the previous root to the one that sealed it and run "
+        "`loom secrets reseal`",
+        code="CREDENTIAL_REFUSED",
+    )
+
+
+def _stored_password(src: DbSource) -> str:
+    """`src`'s stored password, opened, for a probe that connects with it: a probe with
+    the empty one fails at the source. SealingUnavailable (503) while it waits for the key
+    manager; refuses one that does not open."""
+    if src.password_waits:
+        raise SealingUnavailable()
+    if src.password_unopened:
+        raise _unopened_refusal(src.name)
+    return src.password
+
+
 def _registered(org: str, name: str) -> DbSource:
     """The registry row of `name` as last refreshed; refuses a source that is not
     registered."""
@@ -1662,12 +1777,18 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     await registry_sources.refresh_db_sources()
     name = str(input.name).strip().lower()
     key = sources.key_for(input.org, name)
+    if key is not None and await _read_again_past_an_unopened([key]):
+        key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
             code="NOT_A_SOURCE",
         )
+    if sources.credential_unopened(key):
+        raise _unopened_refusal(name)
+    if sources.credential_waits(key):
+        raise SealingUnavailable()
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]

@@ -138,8 +138,8 @@ built from it is right.
   codes, paraphrases, old and current policy versions, multi-document
   questions), and the top-hit similarity on answerable and unanswerable
   queries; `--param KEY=VALUE` sets one ranking knob of the search
-  (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
-  date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
+  (`SEARCH_FIELDS` in the harness); depth, scope, filters, order and reply
+  shape are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
   baseline, with the bootstrap interval over the fixture's clusters. `--op search.query`
   scores the knowledge section of `search.query` instead, under its similarity floor and
   its defaults (`QUERY_FIELDS` in the harness names its knobs), and records the
@@ -167,11 +167,11 @@ built from it is right.
   `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
-  one measurement that differs in one arm (a request knob, `--arm-field`, or a
-  runtime setting each run recorded with `--setting`, `--arm-setting`), judged per
-  query class on nDCG@10 at a -3-point non-inferiority margin. A class under 300
-  queries is `unresolved`; exit 0 only when every class passes. Offline: it reads the
-  two files.
+  one measurement that differs in one arm (`--arm-field`, a request knob both reports
+  carry in `params`, or `--arm-setting`, a runtime setting each run recorded with
+  `--setting`), judged per query class on nDCG@10 at a -3-point non-inferiority
+  margin. A class under 300 queries is `unresolved`; exit 0 only when every class
+  passes. Offline: it reads the two files.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,
@@ -355,6 +355,18 @@ External harnesses with loom plugged in live in their own folders:
   the ledger that a question after a greeting reads the prefix the greeting cached.
   Spends model money and changes two live settings while it runs, caching and its
   lifetime (pinned to `5m`), putting both back at its end.
+- **`assistant_corpus.py`** — whether an answer in a namespace with documents cites the
+  document an identifier names and none whose identifier only contains it: `build`
+  writes a target, a case variant and two decoys for each of 30 identifiers
+  (`fixtures/assistant_corpus/`), `run --set identifiers` asks each question through
+  `assistant.ask` and judges its citations, and `clean` deletes the documents.
+  `run --set time_scoped --source <name>` asks 20 questions about a relative time, some
+  about the named source, and passes a line when one of the answer's `searched` entries
+  names its sources and the window relative to the moment it was asked, each bound
+  within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
+  document source, else it stops with `withheld`, and reads each answer's ledger row
+  through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
+  mode. Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -517,6 +529,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_reply_chars.py`** — reply characters of a search at the server's
+  default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
+  10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.
+  It prints the median and p95 per call, explanation characters apart, under a
+  `--build` label, so one run per build compares a default change.
 - **`write_rate.py`** — writes at a fixed rate (`memory.set` and
   `conversation.append` against a server, or the append's inserts in-process:
   batched by default, as `ch_batched_inserts` sends them, and committed with

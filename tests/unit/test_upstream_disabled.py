@@ -237,9 +237,9 @@ def test_no_file_is_fetched_after_an_answer_a_file_s_own_read_left_out(world: _W
     (its comments) answered that the API is turned off: the next file's check settles it
     as its own and the listing goes on."""
     world.sources = [_source(kind_options={"include_comments": True})]
-    world.files = [
-        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+    world.files = [  # newest first, as a turn handles them: doc1's read goes first
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-01T00:00:00.000Z"),
     ]
     world.comments["doc1"] = _refusal("accessNotConfigured")
     asyncio.run(source_sync.run_sync())

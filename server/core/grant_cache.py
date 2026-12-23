@@ -47,7 +47,7 @@ from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import account_address_refusal, has_aliases
+from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -58,6 +58,9 @@ GRANTS, GROUPS, COLLECTIONS = "grants", "groups", "collections"
 # The registry's kind (Postgres only): its notices name a namespace, which goes to the
 # registry caches' hooks (`on_namespace`) instead of moving the org's mark.
 NAMESPACES = "namespaces"
+# The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
+# its own, so a maintainer's change reaches every process within the watermark poll.
+CODE_AUDIENCE = "code_audience"
 # The kinds whose change also moves the org's policy, as `changed` does on every call.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
 
@@ -642,16 +645,19 @@ async def _read(org: str, subject: str) -> GrantMap:
     returns is the statement's less an address that spells another subject
     (`account_address_refusal`). Under Postgres it reads the registry's, the links' and the
     grants' heads (`_read_in_postgres`); a subject of one spelling (an agent, a service
-    account, a group) has no ties to read."""
+    account, a group) has no ties to read, nor has the public principal. A row under a
+    tied `public` ranks 0 for anyone but the public principal: that row is its grant,
+    which opens a collection to every caller (`sharing`), never this subject's."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
-    human = has_aliases(subject)
+    human = has_aliases(subject) and not is_public(subject)
     if pg.enabled():
         return await _read_in_postgres(org, subject, human)
     with own_write_reads():
         row = await get_client().query_one(
-            _TIES_AND_RANKS, params={"org": org, "sub": subject, "human": human}
+            _TIES_AND_RANKS,
+            params={"org": org, "sub": subject, "human": human, "public": PUBLIC},
         )
     row = row or {}
     return GrantMap(
@@ -673,7 +679,7 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
     ClickHouse-only's."""
     from server.core import pg
 
-    rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human)
+    rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human, PUBLIC)
     # fetch_rows sends nothing for text Postgres cannot store; the statement itself always
     # answers one row.
     if not rows:
@@ -692,8 +698,9 @@ def _pg_read_sql() -> str:
     when `$3` (the subject has aliases) is true, the held and capping spellings folded from
     them as `_read` describes, and the grants of those spellings, one
     `namespace_grants_by_subject` descent each. `released_aliases <> '{}'` is the predicate
-    of the index that holds the released spellings' keys. The helpers are imported here:
-    their modules import this one."""
+    of the index that holds the released spellings' keys; `$4` is the public principal,
+    whose tied row ranks 0 for any other subject. The helpers are imported here: their
+    modules import this one."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
@@ -722,6 +729,7 @@ FROM tied AS t, LATERAL (
     FROM (
         SELECT namespace,
             max(CASE WHEN {LIVE_GRANT} AND lower(subject) = ANY(t.held)
+                    AND (lower(subject) <> $4 OR $2 = $4)
                 THEN {pg_grants.RANK} ELSE 0 END) AS rank
         FROM loom.namespace_grants
         WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
@@ -767,7 +775,10 @@ _TIES_AND_RANKS = (
                    held
             FROM (
                 SELECT namespace,
-                       max(if({live} AND has(held, lower(subject)), {rank}, 0)) AS rank
+                       max(if({live} AND has(held, lower(subject))
+                                  AND (lower(subject) != {public:String}
+                                       OR {sub:String} = {public:String}),
+                              {rank}, 0)) AS rank
                 FROM loom.namespace_grants FINAL
                 WHERE org = {org:String}
                   AND (has(held, lower(subject)) OR has(capping, lower(subject)))

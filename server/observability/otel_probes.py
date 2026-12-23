@@ -17,7 +17,7 @@ from typing import Any
 from server.core import pg
 from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import not_reserved_sql
+from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
@@ -456,8 +456,8 @@ def hold_slack_follow(rows: list[tuple[str, str, str]]) -> None:
 def _slack_follow_fresh() -> bool:
     """Whether this process holds a reading of the source sync worker's no older than
     twice the longest gap between the ends of two passes: the longer of the sync interval
-    and the idle interval, plus a whole pass. Only the process that runs the worker does
-    (the workers child by default)."""
+    and the idle interval, plus a whole pass. Only a process that runs the worker does:
+    every workers pod, else the workers child, each reading every Slack source."""
     held = _slack_follow
     gap = max(
         settings.knowledge_source_sync_interval_seconds,
@@ -776,6 +776,47 @@ def _probe_requalify() -> _Series:
     return {"requalify_sources": [(float(rows[0][0] if rows else 0), {})]}
 
 
+# The permission rechecks of the last 15 minutes by source kind: the verify legs' live.leg
+# rows, which only a recheck files under a mirror. A leg ends other than `searched` when
+# the upstream failed and when the caller's access could not be verified, since the access
+# step runs inside the leg. Legs that say the kind cannot be rechecked for the caller are
+# left out, and a kind with fewer than `min_legs` legs gives no row, so the gauge carries a
+# share and never a volume.
+_PERMISSION_RECHECK_SQL = f"""
+SELECT JSONExtractString(subject, 'operation_id') AS kind,
+       countIf(JSONExtractString(subject, 'state') != 'searched') / count() AS unavailable
+FROM loom.audit_log
+WHERE ts > now() - INTERVAL 15 MINUTE
+  AND event_type = 'live.leg'
+  AND {mirror_name_sql("namespace")}
+  AND JSONExtractString(subject, 'engine') = 'native'
+  AND JSONExtractString(subject, 'state') != 'not_found'
+  AND NOT (JSONExtractString(subject, 'state') = 'skipped'
+           AND JSONExtractString(subject, 'reason') = 'identity')
+GROUP BY kind
+HAVING count() >= {{min_legs:UInt32}}
+ORDER BY kind
+LIMIT 1000
+"""
+# not a setting: below it a share says nothing (the live leg alert's floor)
+RECHECK_SHARE_MIN_LEGS = 20
+
+
+def _probe_permission_recheck() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The share of permission rechecks that could not be checked live, by source kind;
+    cached five minutes."""
+    rows = (
+        _probe_client()
+        .query(_PERMISSION_RECHECK_SQL, parameters={"min_legs": RECHECK_SHARE_MIN_LEGS})
+        .result_rows
+    )
+    return {
+        "permission_recheck_unavailable": [
+            (float(share), {"kind": str(kind)}) for kind, share in rows
+        ]
+    }
+
+
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
 # cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
 # build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
@@ -836,6 +877,8 @@ def _state_gauge_probes() -> dict[str, Any]:
         # Both tables stay in ClickHouse under either authority.
         "requalify_probe": _census_only(_probe_requalify),
         "recording_stall_probe": None if pg.enabled() else _census_only(_probe_recording_stall),
+        # The audit log is in ClickHouse under either authority.
+        "permission_recheck_probe": _census_only(_probe_permission_recheck),
     }
 
 

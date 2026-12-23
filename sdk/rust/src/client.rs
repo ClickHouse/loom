@@ -816,7 +816,7 @@ impl Client {
                             crate::not_applied::not_applied(op, &body, &bytes, false)
                         {
                             // The failure keeps the answer's notes, `ignored_args` among them.
-                            metadata.record_notes(&bytes);
+                            metadata.record_notes(op, &bytes);
                             log::error!(target: "clickhouse_loom", "{op} not_applied attempts={sent} rid={request_id}");
                             return Err(CallFailure {
                                 error,
@@ -834,7 +834,7 @@ impl Client {
                         }
                         return match result {
                             Ok(data) => {
-                                metadata.record_notes(&bytes);
+                                metadata.record_notes(op, &bytes);
                                 Ok((CallResult { data, metadata }, token))
                             }
                             Err(error) => Err(CallFailure {

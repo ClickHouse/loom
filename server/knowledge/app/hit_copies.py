@@ -278,14 +278,16 @@ def copy_keys(hit: _SearchHit) -> set[CopyKey]:
 
 
 def _text_digest(hit: _SearchHit) -> str:
-    """What two copies of one text share (`same_text`): the digest of the text as Loom
-    deduplicates documents; '' for a hit with no text, which is no copy."""
-    return sha256_document_text(hit.content) if hit.content.strip() else ""
+    """What two copies of one text share (`same_text`): the digest of the whole passage
+    (`passage_text`, which a snippet does not change) as Loom deduplicates documents; ''
+    for a hit with no text, which is no copy."""
+    text = hit.passage_text
+    return sha256_document_text(text) if text.strip() else ""
 
 
 def alternate(hit: _SearchHit, why: FoldReason) -> Alternate:
     """`hit` as an alternate of the hit it folded into, for `why`."""
-    return Alternate(
+    copy = Alternate(
         ref=hit.ref,
         namespace=hit.namespace,
         source_uri=hit.source_uri,
@@ -295,6 +297,8 @@ def alternate(hit: _SearchHit, why: FoldReason) -> Alternate:
         synced_from=hit.synced_from,
         why=why,
     )
+    copy._stored_at = hit._stored_at
+    return copy
 
 
 def folds(hits: Iterable[_SearchHit]) -> dict[FoldReason, int]:

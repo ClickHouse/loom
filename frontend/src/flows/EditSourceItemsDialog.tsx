@@ -32,10 +32,15 @@ import {
   detailsHidden,
   hasMiningSwitch,
   isRolling,
+  isTrackerItem,
+  LINEAR_DATA_SETS,
   MAX_BACKFILL_DAYS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   okChannelNames,
+  patternItemChanged,
+  proposeItem,
+  proposePatternProblems,
   rollingChoice,
   rollingDaysValid,
   ROLLING_DAYS_HELP,
@@ -53,16 +58,22 @@ import {
   sourceLinkProblems,
   sourceLinks,
   storedFollowItem,
+  storedPatternItem,
+  toggleLinearInclude,
+  trackerItemSets,
+  trackerItemText,
+  trackerSetChanges,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { FollowPatterns } from "./FollowPatterns";
-import { FOLLOW_CHANNELS_LABEL, FOLLOW_NOTHING_READ } from "./SourceRegistrationFields";
+import { FOLLOW_CHANNELS_LABEL, FOLLOW_NOTHING_READ, ProposeSwitch } from "./SourceRegistrationFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -152,12 +163,16 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [includeText, setIncludeText] = useState((storedFollow?.include ?? []).join("\n"));
   const [excludeText, setExcludeText] = useState((storedFollow?.exclude ?? []).join("\n"));
   const followSent = following ? followItem(includeText, excludeText) : null;
-  const followChanged =
-    slack &&
-    (following !== (storedFollow !== null) ||
-      (following &&
-        (JSON.stringify(followSent?.include) !== JSON.stringify(storedFollow?.include ?? []) ||
-          JSON.stringify(followSent?.exclude) !== JSON.stringify(storedFollow?.exclude ?? []))));
+  const followChanged = slack && patternItemChanged(followSent, storedFollow);
+  // Its propose item likewise. A source of private channels proposes none, so it is shown
+  // no switch.
+  const proposable = slack && !source.kind_options?.private_channels;
+  const [storedPropose, setStoredPropose] = useState(() => (slack ? storedPatternItem(source.items, "propose") : null));
+  const [proposing, setProposing] = useState(storedPropose !== null);
+  const [proposeIncludeText, setProposeIncludeText] = useState((storedPropose?.include ?? []).join("\n"));
+  const [proposeExcludeText, setProposeExcludeText] = useState((storedPropose?.exclude ?? []).join("\n"));
+  const proposeSent = proposing ? proposeItem(proposeIncludeText, proposeExcludeText) : null;
+  const proposeChanged = slack && patternItemChanged(proposeSent, storedPropose);
   // The author tags likewise; null: the source takes no kind options.
   const [storedTags, setStoredTags] = useState(source.kind_options ? authorTagsChoice(source.kind_options) : null);
   const [tags, setTags] = useState(storedTags);
@@ -175,6 +190,15 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
   const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
   const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
+  // A tracker source's team and workspace rows each have their data sets; `sets` holds the
+  // rows edited here, by index, and Save sends each changed one again with its `include`.
+  // Customer requests are offered, as on the add form, on a restricted place alone.
+  const tracker = source.kind === "linear" && items.some(isTrackerItem);
+  const [sets, setSets] = useState<Record<number, string[]>>({});
+  const classification = useClassification(org, namespace, tracker);
+  const restricted = classification === "restricted";
+  const setChanges = tracker ? trackerSetChanges(items, sets, removed, classification === "standard") : [];
+  const setsChanged = setChanges.length > 0;
   // A slack source's backfill window as the server holds it, and as the form has it; null:
   // the source answered none.
   const [storedDays, setStoredDays] = useState(slack ? (source.backfill_days ?? null) : null);
@@ -198,12 +222,14 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   };
   const switchedWords = [
     followChanged && (following ? "channels followed by name" : "channels no longer followed by name"),
+    proposeChanged && (proposing ? "channels proposed by name" : "channels no longer proposed by name"),
     miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
     daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
     tagsChanged && `author tags turned ${tags}`,
     commentsChanged && `comments turned ${comments ? "on" : "off"}`,
     rollingDaysChanged && `rolling window set to ${fmtInt(rollingDays)} days`,
     rederiveChanged && `re-derivation turned ${rederive ? "on" : "off"}`,
+    setsChanged && `data sets changed for ${setChanges.length} ${setChanges.length === 1 ? "item" : "items"}`,
   ];
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
@@ -223,7 +249,19 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed, mining, tags, comments, days, followSent, rollingDays, rederive]);
+  const stamp = JSON.stringify([
+    links,
+    removed,
+    mining,
+    tags,
+    comments,
+    days,
+    followSent,
+    proposeSent,
+    rollingDays,
+    rederive,
+    sets,
+  ]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
@@ -236,8 +274,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     commentsChanged ||
     daysChanged ||
     followChanged ||
+    proposeChanged ||
     rollingDaysChanged ||
-    rederiveChanged;
+    rederiveChanged ||
+    setsChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -250,12 +290,17 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // refusal of a total over the cap keeps the review.
   const problems = sourceLinkProblems(source.kind, links);
   // The server refuses removing every item: a source with none is retired instead. A slack
-  // source's follow item is no row, and it stays unless the switch is turned off.
-  if ((rows > 0 || storedFollow !== null) && removals === rows && links.length === 0 && !following)
+  // source's follow and propose items are no rows, and each stays unless its switch is
+  // turned off.
+  const singles = storedFollow !== null || storedPropose !== null;
+  if ((rows > 0 || singles) && removals === rows && links.length === 0 && !following && !proposing)
     problems.push("A source keeps at least one item: retire the source to remove them all.");
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
+  if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
   if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
+  if (setChanges.some((item) => !(item.include as string[]).length))
+    problems.push("Each team or workspace reads at least one data set.");
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
@@ -287,10 +332,17 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           ...selected,
           ...selectedChannels.map((c) => ({ type: "channel", id: c.id })),
           ...(followChanged && !following ? [{ type: "follow" }] : []),
+          ...(proposeChanged && !proposing ? [{ type: "propose" }] : []),
+        ];
+        // A changed follow or propose item replaces the stored one.
+        const addItems = [
+          ...(followChanged && followSent ? [followSent] : []),
+          ...(proposeChanged && proposeSent ? [proposeSent] : []),
+          ...setChanges,
         ];
         const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
-          ...(followChanged && followSent ? { add_items: [followSent] } : {}),
+          ...(addItems.length ? { add_items: addItems } : {}),
           ...(removeItems.length ? { remove_items: removeItems } : {}),
           ...switched,
           ...(needsNotice ? { members_notified: true } : {}),
@@ -357,7 +409,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         setStoredRolling({ days: rollingDays ?? storedRolling.days, rederive: rederive ?? storedRolling.rederive });
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
-    if (!missed.includes("add_items") && !missed.includes("remove_items")) setStoredFollow(storedFollowItem(out.items));
+    if (!missed.includes("add_items") && !missed.includes("remove_items")) {
+      setStoredFollow(storedFollowItem(out.items));
+      setStoredPropose(storedPatternItem(out.items, "propose"));
+    }
+    if (!missed.includes("add_items")) setSets({});
     setReview(null);
   };
 
@@ -445,6 +501,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setItems(fresh.items ?? []);
       setChannels(slackChannelsOf(fresh));
       setRemoved([]);
+      setSets({});
       const freshMining = hasMiningSwitch(fresh) ? fresh.mine_decisions === true : null;
       setStoredMining(freshMining);
       setMining(freshMining);
@@ -466,6 +523,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setFollowing(freshFollow !== null);
       setIncludeText((freshFollow?.include ?? []).join("\n"));
       setExcludeText((freshFollow?.exclude ?? []).join("\n"));
+      const freshPropose = slack ? storedPatternItem(fresh.items, "propose") : null;
+      setStoredPropose(freshPropose);
+      setProposing(freshPropose !== null);
+      setProposeIncludeText((freshPropose?.include ?? []).join("\n"));
+      setProposeExcludeText((freshPropose?.exclude ?? []).join("\n"));
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
@@ -502,8 +564,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       description={
         slack
           ? mining === null
-            ? "Add channel links, remove selected channels, follow channels by name, or change how far back this source reads."
-            : "Add channel links, remove selected channels, follow channels by name, change how far back this source reads, or turn decision mining on or off."
+            ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
+            : "Add channel links, remove selected channels, follow or propose channels by name, change how far back this source reads, or turn decision mining on or off."
           : mining === null
             ? "Add content links or remove selected items from this source."
             : "Add content links, remove selected items, or turn decision mining on or off for this source."
@@ -582,16 +644,37 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             ))
           ) : !slack && items.length ? (
             items.map((item, index) => (
-              <Checkbox
-                key={JSON.stringify(item)}
-                label={sourceItemText(item)}
-                checked={removed.includes(index)}
-                onCheckedChange={() =>
-                  setRemoved((values) =>
-                    values.includes(index) ? values.filter((value) => value !== index) : [...values, index],
-                  )
-                }
-              />
+              <div key={JSON.stringify(item)} className="space-y-1">
+                <Checkbox
+                  label={isTrackerItem(item) ? trackerItemText(item, source.teams) : sourceItemText(item)}
+                  checked={removed.includes(index)}
+                  onCheckedChange={() =>
+                    setRemoved((values) =>
+                      values.includes(index) ? values.filter((value) => value !== index) : [...values, index],
+                    )
+                  }
+                />
+                {tracker && isTrackerItem(item) && !removed.includes(index) && (
+                  <fieldset
+                    aria-label={`Data sets of ${trackerItemText(item, source.teams)}`}
+                    className="ml-6 flex flex-wrap gap-3"
+                  >
+                    {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
+                      <Checkbox
+                        key={o.value}
+                        label={o.label}
+                        checked={(sets[index] ?? trackerItemSets(item)).includes(o.value)}
+                        onCheckedChange={() =>
+                          setSets((held) => ({
+                            ...held,
+                            [index]: toggleLinearInclude(held[index] ?? trackerItemSets(item), o.value),
+                          }))
+                        }
+                      />
+                    ))}
+                  </fieldset>
+                )}
+              </div>
             ))
           ) : (
             <p className="text-xs text-text-muted">Current items are not available. You can still add links.</p>
@@ -627,6 +710,17 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                 exclude={excludeText}
                 onInclude={setIncludeText}
                 onExclude={setExcludeText}
+              />
+            )}
+            {proposable && (
+              <ProposeSwitch
+                idPrefix="source"
+                on={proposing}
+                include={proposeIncludeText}
+                exclude={proposeExcludeText}
+                onSwitch={setProposing}
+                onInclude={setProposeIncludeText}
+                onExclude={setProposeExcludeText}
               />
             )}
           </div>

@@ -11,9 +11,10 @@ from server.core.ch import get_client, set_query_tag
 from server.core.llm_provider import provider_of
 from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import install_provider_keys
+from server.core.secrets_at_rest import SealingUnavailable
 from server.embedding import embedder
 from server.insights.api.models_provider_setup import ProviderSetupInput
-from server.insights.app.provider_credentials import open_configuration
+from server.insights.app.provider_credentials import open_configuration, unopened_refusal
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
 from server.insights.domain.provider_serving_policy import serving_vector_settings
 from server.insights.domain.provider_setup import (
@@ -184,10 +185,7 @@ def _active_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
     try:
         return open_configuration(active["envelope"])
     except ValueError:
-        raise RuntimeError(
-            "Saved model configuration cannot be decrypted; restore the signing secret "
-            "used to save it before starting Loom."
-        ) from None
+        raise RuntimeError(f"{unopened_refusal()} before starting Loom.") from None
 
 
 def _hold_admission(config_id: str, refusal: str = "") -> None:
@@ -270,10 +268,16 @@ def _serving_settings(
     return {}
 
 
-async def load_active_configuration(rows: list[dict[str, Any]] | None = None) -> None:
+async def load_active_configuration(
+    rows: list[dict[str, Any]] | None = None, *, hold_sealed: bool = False
+) -> None:
     """Keep unfinished rebuilds closed across refreshes and process restarts.
 
     `rows` are the configurations the refresh pass read; None reads them here.
+    `hold_sealed`, at a serving process's start: a configuration sealed under the sealing
+    root, which the key manager has not unwrapped yet, holds model work (503, retried)
+    instead of raising SealingUnavailable, and the refresh loop applies it and resumes
+    once the root opens.
 
     This local reconciliation is not a distributed drain acknowledgement. The
     coordinator must separately await deferred writes and all other replicas.
@@ -294,7 +298,14 @@ async def load_active_configuration(rows: list[dict[str, Any]] | None = None) ->
         if not root or settings.local_llm_allowed(root):
             return
         _applied_version = ""  # retry this revision until the host is allowed again
-    setup = _active_setup(active)
+    try:
+        setup = _active_setup(active)
+    except SealingUnavailable:
+        if not hold_sealed:
+            raise
+        if pending is None and _maintenance_config_id is None:
+            _hold_admission(str(active["config_id"]))
+        return
     target = _embedding_target(setup)
     changed = target != current_embedding()
     if setup is not None and _refuse(setup, pending is None, str(active["config_id"])):
@@ -408,6 +419,8 @@ async def refresh_loop() -> None:
             from server.insights.app.provider_coordinator import coordinate_once
 
             await coordinate_once(rows)
+        except SealingUnavailable:
+            pass  # Health's `sealing_root` names it; the pass after the unwrap applies it
         except Exception:  # noqa: BLE001 — retain last good settings on transient DB/decryption failures
             log.warning(
                 "Model configuration refresh failed; retaining last successfully loaded settings"

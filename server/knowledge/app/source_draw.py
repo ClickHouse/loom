@@ -33,7 +33,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from server.auth.single_user import acting_subject
-from server.clients import recording, slack, upstream_draw
+from server.clients import github_issues, recording, slack, upstream_draw
 from server.core import upstream_budget
 from server.core.errors import BadConfigError
 from server.core.upstream_budget import Declared
@@ -49,7 +49,12 @@ ANONYMOUS = "anonymous"
 # The method classes each kind's client draws its budget as; a kind not named draws one,
 # `default`.
 METHOD_CLASSES: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
-    {"slack": slack.METHOD_CLASSES}
+    {
+        "github": github_issues.METHOD_CLASSES,
+        "slack": slack.METHOD_CLASSES,
+        # A PromQL live source's runner draws a range query and an instant one apart.
+        "promql": frozenset({"promql.range", "promql.instant"}),
+    }
 )
 _DEFAULT_CLASSES: Final = frozenset({"default"})
 

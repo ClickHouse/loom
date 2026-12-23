@@ -2,12 +2,14 @@
 and `run_answer`, which streams an answer through the runtime as the chat route does and
 returns the events its client reads; `whole_response` is the chat route's whole response
 for such an answer. A turn can replay a provider stream with citations through the
-route's own parser, against the search results the answer's request sent."""
+route's own parser, against the search results the answer's request sent. `tool_call`
+makes one call through an answer's tools without the loop around it."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -32,6 +34,9 @@ from tests.unit.clock_fake import ManualClock, idle_time
 ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
 # The org and namespace every answer `run_answer` streams is asked in.
 ORG, NAMESPACE = "acme", "acme-handbook"
+# What a read the host makes for itself (`tools.Tools.read_op`) answers, by its op and
+# body: the op's answer, or the response the route sends.
+ReadAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
 
 
 @dataclass
@@ -101,9 +106,10 @@ def _no_results(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
     return {"results": []}
 
 
-def _mcp(answer: ToolAnswer) -> Starlette:
+def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
     """The MCP endpoint an answer's tool calls reach (`tools.Tools._request`), answering
-    each call with `answer`."""
+    each call with `answer`, and with `reads` the `/v1/<op>` route the host's own reads
+    reach; without it they are not found, so an answer reads no catalogue."""
 
     async def call(request: Request) -> Response:
         body = await request.json()
@@ -114,7 +120,15 @@ def _mcp(answer: ToolAnswer) -> Starlette:
         result = {"content": [], "structuredContent": got}
         return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})
 
-    return Starlette(routes=[Route("/mcp", call, methods=["POST"])])
+    async def read(request: Request) -> Response:
+        assert reads is not None
+        got = reads(request.path_params["op"], await request.json())
+        return got if isinstance(got, Response) else JSONResponse(got)
+
+    served = [Route("/mcp", call, methods=["POST"])]
+    if reads is not None:
+        served.append(Route("/v1/{op}", read, methods=["POST"]))
+    return Starlette(routes=served)
 
 
 def _event(chunk: bytes) -> Any:
@@ -129,6 +143,7 @@ def run_answer(
     turns: Sequence[Turn | str] | None = None,
     agent_model: model.AgentModel | None = None,
     tools_answer: ToolAnswer = _no_results,
+    reads: ReadAnswer | None = None,
     live: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
@@ -138,13 +153,14 @@ def run_answer(
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, or
     `agent_model`, given instead of them, answers its requests, each tool call is answered by
-    `tools_answer` behind the MCP transport's own bounds, and `overrides` are settings.
-    The spend gate admits every call. With `clock`, the answer's loop runs on it
-    (`idle_time`): a turn's stall and the answer's deadline move that clock alone. With
-    `search_results`, the scripted route sends document reads as search results, as a
-    route of `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and `ticket` the
-    admitted answer's (one of its own by default). Returns the answer and the events a
-    client reads, decoded, a failure ending them as the route's error event."""
+    `tools_answer` behind the MCP transport's own bounds, each read the host makes for
+    itself by `reads` (none is found without it), and `overrides` are settings. The spend
+    gate admits every call. With `clock`, the answer's loop runs on it (`idle_time`): a
+    turn's stall and the answer's deadline move that clock alone. With `search_results`,
+    the scripted route sends document reads as search results, as a route of
+    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and `ticket` the admitted
+    answer's (one of its own by default). Returns the answer and the events a client reads,
+    decoded, a failure ending them as the route's error event."""
     if (turns is None) == (agent_model is None):
         raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
@@ -168,11 +184,13 @@ def run_answer(
     scripted = agent_model if turns is None else ScriptedModel(turns)
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
-    monkeypatch.setattr(tools, "_app", _mcp(tools_answer))
+    monkeypatch.setattr(tools, "_app", _mcp(tools_answer, reads))
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
-        admitted = ticket or runtime.Ticket(ORG, NAMESPACE, "answer-token", 1, "viewer")
+        admitted = ticket or runtime.Ticket(
+            ORG, NAMESPACE, "answer-token", 1, "viewer", reader_digest="reader"
+        )
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
@@ -205,3 +223,19 @@ def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> 
 
     held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id=request_id))
     return asyncio.run(routes._whole(ended(), held))  # type: ignore[arg-type]
+
+
+# The ids `tool_call` gives calls that name none, distinct for calls made at once.
+_CALL_IDS = itertools.count(1)
+
+
+async def tool_call(
+    native: tools.Tools, name: str, raw: dict[str, Any], *, origin: str, call_id: str = ""
+) -> tools.CallRecord:
+    """One call through `native`: checked (`Tools.prepare`), sent as it was prepared when
+    it passes, without the answer loop's spend checks, then committed."""
+    call_id = call_id or f"{origin}-{next(_CALL_IDS)}"
+    prepared = native.prepare(call_id, name, raw, origin=origin, wrapped=False)
+    record = prepared if isinstance(prepared, tools.CallRecord) else await native.dispatch(prepared)
+    native.commit([record])
+    return record

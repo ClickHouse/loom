@@ -248,6 +248,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
+    # The audit keys (`loom.audit_keys`): a key's earlier versions once it is resealed or
+    # blanked, and the rows the upgrade's copy carried into Postgres.
+    "server/core/audit_keys.py": {
+        ("_drop_older", "DELETE FROM", "{TABLE}"): 1,
+        ("copy_step.clear", "DELETE FROM", "{TABLE}"): 1,
+    },
     # The boot's seal of the rows stored plain, over the tables whose writers seal.
     "server/core/content_keys.py": {("_update", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -372,6 +378,15 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
+    },
+    # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
+    # loom.audit_removal_markers), written before each receipt delete.
+    "server/erasure/store/removal_markers.py": {("_insert_sql", "INSERT INTO", "{MARKERS}"): 1},
+    # A revocation purge's deletes of read receipts, over the two receipt tables (`TABLE`,
+    # loom.read_receipts; `PRIVATE_TABLE`, loom.read_receipts_private).
+    "server/memory/store/read_receipts.py": {
+        ("delete_for_addresses", "DELETE FROM", "{table}"): 1,
+        ("delete_for_source", "DELETE FROM", "{table}"): 1,
     },
     "server/memory/store/decision_purge.py": {
         ("delete_rows", "DELETE FROM", "{table}"): 1,

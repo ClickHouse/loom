@@ -268,12 +268,14 @@ from loom import (
     credentials,
     ops,
 )
+from loom._not_applied import AUDIENCE_HEADER
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
-from loom.errors import BackendUnavailable
-from loom.ops import OPS
+from loom.errors import AuthInsufficient, BackendUnavailable, NotAppliedError
+from loom.ops import OPS, TOOLSET_MAX_CHARS
 from loom.run import run_header
+from loom.transport import HEADER_VALUE_RULE, is_header_value
 
 
 class _Family(Protocol):
@@ -361,6 +363,13 @@ def _field(pair: str) -> tuple[str, Any]:
 def _run_id(value: str) -> str:
     if not run_header(value):
         raise argparse.ArgumentTypeError("a run id is printable ASCII and not blank")
+    return value
+
+
+def _header_value(value: str) -> str:
+    """A flag's value that goes as a header, refused here so the refusal names the flag."""
+    if not is_header_value(value):
+        raise argparse.ArgumentTypeError(HEADER_VALUE_RULE)
     return value
 
 
@@ -475,6 +484,7 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
         "loom-cli",
         base_url=_server(args),
         profile=args.profile,
+        audience=args.audience,
         **agent_options(),
     )
     try:
@@ -533,10 +543,46 @@ async def _token(args: argparse.Namespace) -> Any:
             return await agent.account.revoke_token(args.name)
         entries, saves_to = _token_target(args.entries or ["*"], args.saves_to)
         return await agent.account.create_token(
-            entries, name=args.name, ttl_days=args.ttl_days, saves_to=saves_to
+            entries,
+            name=args.name,
+            ttl_days=args.ttl_days,
+            saves_to=saves_to,
+            toolset=args.toolset,
+            personal=args.personal,
         )
     finally:
         await agent.close()
+
+
+# A minted token stands, and is shown once, whatever the server did with `--toolset`.
+_TOKEN_THEN = "the token was made without it; add ?toolset=<name> to the MCP URL above"
+_PERSONAL_NEEDS_LOGIN = (
+    "loom token create: --personal needs the session `loom login` stores, not a token "
+    "from LOOM_API_KEY or a file"
+)
+
+
+def _run_token(args: argparse.Namespace) -> int:
+    """`loom token`: the answer as JSON. A token minted without `--toolset` is printed all
+    the same, before the line that says so; a `--personal` mint refused for how its
+    caller signed in says which credential it needs."""
+    try:
+        answer = asyncio.run(_token(args))
+    except NotAppliedError as e:
+        if e.answer is None:
+            raise
+        print(json.dumps(e.answer, indent=2, default=str))
+        sys.stdout.flush()
+        print(cli_output.not_applied_line(e.fields, _TOKEN_THEN), file=sys.stderr)
+        return 1
+    except AuthInsufficient as e:
+        if e.detail.get("reason") != "sign_in_required":
+            raise
+        cli_output.report(_typed(args), e)
+        print(_PERSONAL_NEEDS_LOGIN, file=sys.stderr)
+        return 1
+    print(json.dumps(answer, indent=2, default=str))
+    return 0
 
 
 async def _connect(args: argparse.Namespace) -> str:
@@ -675,6 +721,15 @@ def _token_target(entries: list[Any], saves_to: str | None) -> tuple[Any, str | 
     return (entries if entries != ["*"] else "*"), None
 
 
+def _toolset_name(value: str) -> str:
+    """A `--toolset` value, sent as typed: the server answers whether it names a listing."""
+    if not value.strip() or len(value) > TOOLSET_MAX_CHARS:
+        raise argparse.ArgumentTypeError(
+            f"expected a toolset name of 1 to {TOOLSET_MAX_CHARS} characters, such as context"
+        )
+    return value
+
+
 def _role_entry(value: str) -> dict[str, str]:
     ns, sep, role = value.partition("=")
     if not sep:
@@ -693,9 +748,33 @@ namespace save (`saves_to`).
   loom token create --name ci --namespace-role support=writer --namespace docs
   loom token create --name nightly --namespace support --ttl-days 0   # never expires
   loom token create --name notes --namespace handbook --namespace mine --saves-to mine
+  loom token create --name reader --toolset context --namespace docs
+  loom token create --personal --toolset coding+context --namespace app --namespace app-notes
   loom token list
   loom token revoke --name ci
 """
+
+
+def _whoami_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "whoami",
+        help="show who the server verifies you as, with the credential a call sends",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--profile", help="credentials profile (default: the credential a call sends)")
+    p.add_argument("--server", help=credentials.SERVER_HELP)
+    p.add_argument(
+        "--on-behalf-of",
+        type=_header_value,
+        metavar="SUBJECT",
+        help=f"ask as a trusted caller acting for SUBJECT ({credentials.ON_BEHALF_OF_HEADER})",
+    )
+    p.add_argument(
+        "--audience",
+        type=_header_value,
+        metavar="PRINCIPAL",
+        help=f"ask for a content read answered for PRINCIPAL ({AUDIENCE_HEADER})",
+    )
 
 
 def _token_parser(sub: Any) -> None:
@@ -748,6 +827,19 @@ def _token_parser(sub: Any) -> None:
     )
     create.add_argument(
         "--ttl-days", type=int, default=None, help="days it lives (default 90; 0: never expires)"
+    )
+    create.add_argument(
+        "--toolset",
+        metavar="NAME",
+        type=_toolset_name,
+        help="the MCP listing the printed setups mount, such as context, core+context or "
+        "coding+context (default: coding for coding agents, the server's for other clients); "
+        "a setup, never a grant",
+    )
+    create.add_argument(
+        "--personal",
+        action="store_true",
+        help="a My coding agent token that acts as you; needs the session `loom login` stores",
     )
     actions.add_parser("list", parents=[common], help="the tokens you made")
     revoke = actions.add_parser("revoke", parents=[common], help="end a token now")
@@ -802,6 +894,7 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
+    p.add_argument("--audience", help=cli_docs.AUDIENCE_HELP)
     p.add_argument(
         "--namespace", help="namespace for an op (default: your token's default namespace)"
     )
@@ -832,7 +925,6 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the server verifies you as, with the credential a call sends"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -848,6 +940,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
                 help=f"seconds to wait out the router's rate limit for --org "
                 f"(default {credentials.ORG_LOOKUP_WAIT_S:g})",
             )
+    _whoami_parser(sub)
     _call_parser(sub)
     _token_parser(sub)
     _connect_parser(sub)
@@ -1119,9 +1212,15 @@ def _run(args: argparse.Namespace) -> int:
             confirmed = credentials.logout(args.profile)
             print("Signed out." if confirmed else "Signed out here; the server did not confirm.")
         elif args.cmd == "whoami":
-            print(json.dumps(credentials.whoami(args.profile), indent=2))
+            answer = credentials.whoami(
+                args.profile,
+                args.server,
+                on_behalf_of=args.on_behalf_of or "",
+                audience=args.audience or "",
+            )
+            print(json.dumps(answer, indent=2))
         elif args.cmd == "token":
-            print(json.dumps(asyncio.run(_token(args)), indent=2, default=str))
+            return _run_token(args)
         elif args.cmd == "connect":
             url = asyncio.run(_connect(args))
             print(f"To connect {args.provider}, open:\n{url}")

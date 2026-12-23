@@ -594,8 +594,7 @@
               "none",
               "unit"
             ],
-            "default": "excerpt",
-            "description": "Memory: excerpt (200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
+            "description": "Memory: unset or full is the stored clip (1,200 chars; a summary its head), excerpt (200 chars)"
           }
         },
         "required": [

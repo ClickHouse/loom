@@ -18,10 +18,12 @@ ends that hold. While an embedder or store outage holds this process's passes
 (`dependency_holds`), a pass starts no turn; a held extractor service holds only the
 files routed to it (`source_sync._fetchable`).
 
-All prompt turns together handle `knowledge_source_sync_documents_per_pass` documents
-per sync interval, counted in this process, so the turns of a deployment handle at most
-twice that setting per interval however many sources are asked for. A prompt turn mines
-nothing: mining stays with the sync worker's pass.
+All prompt turns together handle `knowledge_source_sync_documents_per_turn` documents
+per sync interval, counted in this process, however many sources are asked for: one
+turn's share of the sync worker's. A prompt turn mines nothing: the source's next turn
+in the sync worker's pass mines what it wrote, and a workers pod does not count a prompt
+turn as a recent one (`source_sync._turned_lately`), so the next pass to reach the source
+runs that turn.
 
 The worker stopped, or a marker lost, costs latency only: the request is
 `requested_at` in the source's sync state, which the sync worker's pass serves.
@@ -64,7 +66,7 @@ class _Process:
         """Documents the prompt turns may still handle in this sync interval."""
         if now - self.window_started >= float(settings.knowledge_source_sync_interval_seconds):
             self.window_started, self.spent = now, 0
-        return max(0, int(settings.knowledge_source_sync_documents_per_pass) - self.spent)
+        return max(0, int(settings.knowledge_source_sync_documents_per_turn) - self.spent)
 
 
 _PROCESS = _Process()

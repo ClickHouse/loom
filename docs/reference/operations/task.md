@@ -16,6 +16,7 @@ Accept a triaged task into the inbox's backlog (owner side), optionally setting 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -27,6 +28,7 @@ Accept a triaged task into the inbox's backlog (owner side), optionally setting 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -38,6 +40,7 @@ Mark a task blocked, releasing its lease, with the reason and what it is blocked
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -49,6 +52,7 @@ Mark a task blocked, releasing its lease, with the reason and what it is blocked
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -60,6 +64,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -70,6 +75,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -81,6 +87,7 @@ Claim a todo task under a lease; the returned fence guards every later progress,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -90,6 +97,7 @@ Claim a todo task under a lease; the returned fence guards every later progress,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -101,6 +109,7 @@ WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (l
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -112,6 +121,7 @@ WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (l
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -148,6 +158,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -167,6 +178,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task as stored, or the earlier one on an idempotent replay. |
 | `created` | `bool` | False when `idempotency_key` matched an earlier task. |
 | `seq` | `int` | The returned row's version; on a new task, the seq of its `created` event. |
@@ -180,6 +192,7 @@ WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the qu
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -191,6 +204,7 @@ WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the qu
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -202,6 +216,7 @@ WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, an
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -213,6 +228,7 @@ WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, an
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -224,6 +240,7 @@ One task by `task_id`: its state, lease, poster, result and history.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -236,6 +253,7 @@ One task by `task_id`: its state, lease, poster, result and history.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the task does not exist or the caller may not read it. |
 | `task` | `TaskPayload \| None` | The task; null when not found. |
 
@@ -247,6 +265,7 @@ WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionall
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -257,6 +276,7 @@ WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionall
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -268,6 +288,7 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -281,6 +302,7 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the task does not exist or the caller may not read it. |
 | `events` | `list[TaskEventPayload]` | The task's events in seq order. |
 
@@ -292,6 +314,7 @@ Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -313,6 +336,7 @@ Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tasks` | `list[dict[str, Any]]` | One object per task, by priority then age unless `newest_first`. |
 | `truncated` | `bool` | True when more tasks matched than `limit`. |
 
@@ -324,6 +348,7 @@ Record a progress note on a claimed task without extending its lease.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -334,6 +359,7 @@ Record a progress note on a claimed task without extending its lease.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -345,6 +371,7 @@ Record a progress note on a claimed task without extending its lease.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -358,6 +385,7 @@ Record a progress note on a claimed task without extending its lease.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tasks` | `list[TaskPayload]` | The tasks claimed (or listed, for `triage`), by priority then age; empty when nothing arrived in time. |
 | `waited_ms` | `int` | Milliseconds the call spent, long-poll wait included. |
 | `backend` | `str` | The lease arbiter that took the claims: `keeper`, or `postgres` under the Postgres authority. |
@@ -371,6 +399,7 @@ Owner side: cancel here, re-post into another inbox as a child task (the destina
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -381,6 +410,7 @@ Owner side: cancel here, re-post into another inbox as a child task (the destina
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The original task, now `cancelled`. |
 | `replacement` | `TaskPayload` | The new task in `to_inbox`; its `parent_task_id` is the original. |
 
@@ -392,6 +422,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -402,6 +433,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -413,6 +445,7 @@ A deferred task back to ``todo`` now, ahead of its ``resume_at``.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -422,6 +455,7 @@ A deferred task back to ``todo`` now, ahead of its ``resume_at``.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -433,6 +467,7 @@ Move a blocked task back to todo; the inbox's owner side, or the poster when the
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -442,6 +477,7 @@ Move a blocked task back to todo; the inbox's owner side, or the poster when the
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 
@@ -453,6 +489,7 @@ Edit the brief.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -470,6 +507,7 @@ Edit the brief.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the edit. |
 | `seq` | `int` | The seq of the `updated` event. |
 | `conflict` | `bool` | Always false: a version mismatch answers 409 with the current row instead. |
@@ -482,6 +520,7 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -498,6 +537,7 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `events` | `list[TaskEventPayload]` | Events in seq order; the last few seconds are held back so a row still landing on another replica is not skipped. |
 | `next_seq` | `int` | The cursor for the next call: the last event's seq, or `since_seq` when none. |
 | `waited_ms` | `int` | Milliseconds the call spent, long-poll wait included. |
@@ -510,6 +550,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -520,6 +561,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `task` | `TaskPayload` | The task after the transition. |
 | `seq` | `int` | The seq of the event this call wrote. |
 

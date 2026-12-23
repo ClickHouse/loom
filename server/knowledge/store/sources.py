@@ -78,7 +78,11 @@ from server.knowledge.domain.live_chunks import (
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
+    MERGED_KIND,
     NATIVE_ACCOUNT_BINDING,
+    SERVED_OR_MIRRORED_SLACK_ROW,
+    SERVED_ROW,
+    WIRE_KIND,
     WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
     WORKER_RESTORE_ROWS,
@@ -95,11 +99,14 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     READS_AS,
+    RECHECK_AFTER_S,
+    REMOVAL_MARK,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    MappedSource,
     WorkerSourceHistory,
     discovers_org_wide,
     id_list_config,
@@ -107,6 +114,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    recheck_after,
     retired,
     state_key,
     stored_config,
@@ -163,8 +171,6 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# A row's kind as `_source` reads it: an older row holds it in the legacy column alone.
-_KIND_SQL = "if(source_kind = '', kind, source_kind)"
 
 
 async def crawl_approval_page(
@@ -445,6 +451,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         discover_org_wide=discovers_org_wide(stored),
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
+        recheck_after_s=recheck_after(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -522,6 +529,59 @@ async def names_by_id(
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def reads_as_rows(
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    scope: str,
+    scope_params: dict[str, Any],
+    limit: int,
+    with_principals: bool,
+    ch: _CHClient | None = None,
+) -> list[MappedSource]:
+    """The org's active sources whose `reads_as` mapping names one of `labels`, by
+    namespace and name, `limit` at most, each with its id and the labels its mapping names,
+    read back as label names alone, which is all a listing of the labels needs; and
+    `with_principals`, its whole mapping as a reader takes it. No other column is read. No
+    row of a namespace in `hidden`, nor of a collection `scope` leaves out
+    (`collection_clause`'s fragment and its `scope_params`; "" for every collection), is
+    read, so none decides the limit. No label reads nothing."""
+    if not labels:
+        return []
+    if pg.enabled():
+        return await pg_sources.reads_as_rows(
+            org,
+            labels,
+            hidden=hidden,
+            readable=_pg_readable(scope, scope_params),
+            limit=limit,
+            with_principals=with_principals,
+        )
+    not_hidden, bound = ch_params.none_of("namespace", hidden, "map_hidden")
+    keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    mapping = f", JSONExtractRaw(options_json, '{READS_AS}') AS mapping" if with_principals else ""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, source_id, {keys} AS labels{mapping} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND NOT pending_delete "
+        f"AND hasAny({keys}, {{labels:Array(String)}}) AND {not_hidden}{scope} "
+        "ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params={**scope_params, "org": org, "labels": list(labels), **bound, "limit": limit},
+    )
+    return [
+        MappedSource(
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            tuple(r["labels"]),
+            (stored_reads_as({READS_AS: json_object(str(r["mapping"]))}) or {})
+            if with_principals
+            else {},
+        )
+        for r in rows
+    ]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -582,7 +642,7 @@ async def selectable_sources_in(
         found = await pg_sources.selection_rows(org, namespaces, names=names, kinds=kinds)
         return [_source(r) for r in found]
     within, bound = ch_params.one_of("namespace", namespaces, "names")
-    for column, values, param in (("name", names, "named"), (_KIND_SQL, kinds, "kinds")):
+    for column, values, param in (("name", names, "named"), (MERGED_KIND, kinds, "kinds")):
         if values:
             term, more = ch_params.one_of(column, values, param)
             within, bound = f"{within} AND {term}", {**bound, **more}
@@ -683,10 +743,45 @@ async def connected_sources(
 async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Every active source of every org, in (org, namespace, name) order: the sync
     worker's work list."""
+    return await active_sources_of(None, ch=ch)
+
+
+async def active_sources_of(
+    org: str | None,
+    *,
+    named: Collection[tuple[str, str]] | None = None,
+    ch: _CHClient | None = None,
+) -> list[KnowledgeSource]:
+    """The active sources of one org (read on the sort prefix `org`), or of every org with
+    None, in (org, namespace, name) order; with `named`, only those (namespace, name)
+    sources."""
+    if named is not None and not named:
+        return []
+    pairs = sorted(named or ())
+    where = ["active"]
     if pg.enabled():
-        return [_source(r) for r in await pg_sources.rows("active")]
+        args: list[Any] = []
+        if org is not None:
+            args.append(org)
+            where.append(f"org = ${len(args)}")
+        if named is not None:
+            args += [[ns for ns, _ in pairs], [name for _, name in pairs]]
+            where.append(
+                f"(namespace, name) IN (SELECT * FROM unnest(${len(args) - 1}::text[], "
+                f"${len(args)}::text[]))"
+            )
+        return [_source(r) for r in await pg_sources.rows(" AND ".join(where), *args)]
+    params: dict[str, Any] = {}
+    if org is not None:
+        where.append("org = {org:String}")
+        params["org"] = org
+    if named is not None:
+        where.append("(namespace, name) IN {named:Array(Tuple(String, String))}")
+        params["named"] = pairs
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active ORDER BY org, namespace, name"
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {' AND '.join(where)} "
+        "ORDER BY org, namespace, name",
+        params=params,
     )
     return [_source(r) for r in rows]
 
@@ -731,7 +826,7 @@ async def removed_sources(
     else:
         found = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-            f"WHERE NOT active AND {_KIND_SQL} IN {{kinds:Array(String)}} "
+            f"WHERE NOT active AND {MERGED_KIND} IN {{kinds:Array(String)}} "
             "ORDER BY org, namespace, name",
             params={"kinds": list(kinds)},
         )
@@ -989,14 +1084,15 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors alone: it is mirrored, never mined
-        # or tagged.
+        # A crawl source's options are its selectors alone: it is mirrored, never mined,
+        # tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
             **({READS_AS: src.reads_as} if src.reads_as else {}),
+            **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
@@ -1550,6 +1646,103 @@ async def read_follow_states(
     }
 
 
+# The member of a sync state a source's removal writes, which the governance pass's link
+# repair reads alone.
+_REMOVAL_MARKS = (
+    f"SELECT namespace, state_key, JSONExtractRaw(detail, '{REMOVAL_MARK}') AS mark "
+    f"FROM {STATE_TABLE} FINAL "
+    "WHERE org = {org:String} "
+    "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}"
+)
+
+
+async def read_removal_marks(
+    org: str, sources: Mapping[tuple[str, str], str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """{(namespace, name): removal mark} of the sources of `org` whose sync state holds
+    one (`REMOVAL_MARK`), `sources` being {(namespace, name): source id}, as
+    `read_states_of` reads them. ClickHouse answers the member alone, not the rest of
+    `detail` (its maps by document among it); a Postgres head's `detail` holds no map by
+    document, so `read_states_of` serves it. A decision statement: it chooses which
+    removed sources the governance pass retracts."""
+    if not sources:
+        return {}
+    if pg.enabled():
+        states = await read_states_of(org, sources)
+        details = {key: json_object(state["detail"]) for key, state in states.items()}
+        return {
+            key: detail[REMOVAL_MARK]
+            for key, detail in details.items()
+            if isinstance(detail.get(REMOVAL_MARK), dict)
+        }
+    keys = {(namespace, state_key(name)): (namespace, name) for namespace, name in sources}
+    client = ch or _default_client()
+    marks: dict[tuple[str, str], dict[str, Any]] = {}
+    with decision_reads():
+        for some in ch_params.chunks(list(keys)):
+            for r in await client.query_all(_REMOVAL_MARKS, params={"org": org, "keys": some}):
+                if mark := json_object(str(r.get("mark") or "")):
+                    marks[keys[(str(r["namespace"]), str(r["state_key"]))]] = mark
+    return marks
+
+
+# The members of a source's sync state the scheduled probes read once a source can be due:
+# its status, its governance block, its last probe's record, and a Slack source's config
+# copy, which its probe checks the credential against, so a probe reads no state of its own
+# before its write.
+_PROBE_MEMBERS = ("status", "blocked", "probe", "slack_config")
+_PROBE_COLUMNS = ", ".join(f"JSONExtractRaw(detail, '{m}') AS {m}" for m in _PROBE_MEMBERS)
+
+
+def _raw_member(raw: str) -> Any:
+    """A member `JSONExtractRaw` answered; None for an absent or unreadable one."""
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+async def read_probe_states(
+    sources: Mapping[tuple[str, str, str], str],
+    statuses: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """{(org, namespace, name): {status, blocked, probe, slack_config}} of the sources whose
+    sync state's status is one of `statuses`, `sources` being {(org, namespace, name):
+    source id}, of any org: what the scheduled probes read once a source can be due.
+    ClickHouse answers those members alone, not the rest of `detail` (its maps by document
+    among it), in one statement whatever the number of sources, the keys bound within form
+    fields (`ch_params.one_of`); a Postgres head's `detail` holds no map by document, so
+    `read_states_across` serves it."""
+    if not sources:
+        return {}
+    if pg.enabled():
+        states = await read_states_across(sources)
+        details = {key: json_object(state["detail"]) for key, state in states.items()}
+        return {
+            key: {m: detail.get(m) for m in _PROBE_MEMBERS}
+            for key, detail in details.items()
+            if detail.get("status") in statuses
+        }
+    keys = {(org, ns, state_key(name)): (org, ns, name) for org, ns, name in sources}
+    keyed, bound = ch_params.one_of(
+        "(org, namespace, state_key)", list(keys), "keys", of="Tuple(String, String, String)"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT org, namespace, state_key, {_PROBE_COLUMNS} FROM {STATE_TABLE} FINAL "
+        f"WHERE {keyed} AND JSONExtractString(detail, 'status') IN {{statuses:Array(String)}} "
+        "LIMIT {lim:UInt32}",
+        params={**bound, "statuses": sorted(statuses), "lim": len(keys)},
+    )
+    return {
+        keys[(str(r["org"]), str(r["namespace"]), str(r["state_key"]))]: {
+            m: _raw_member(str(r.get(m) or "")) for m in _PROBE_MEMBERS
+        }
+        for r in rows
+    }
+
+
 async def read_states_by_id(
     org: str,
     namespace: str,
@@ -1860,24 +2053,20 @@ async def sources_with_gap_above(
 
 def _served_states(*, mirrored_slack: bool = False) -> str:
     """The sync states of the org's sources shown to every reader of their namespace
-    (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The
+    (`SERVED_ROW`), after a statement's own `not_reserved_sql()` and scope terms. The
     state of a removed source stays, so the registry's active row is joined in; a
     mirrored or worker source's is left out, and `_ACTIVE_NAMESPACE`, which each constant
     built from this appends, leaves out an inactive namespace's. With
     `mirrored_slack` also a shared Slack source whose copies sit in the namespace's
-    mirror, whose namespace row holds only codes and a waiting time, never a channel's id
-    or name. `pg_sources._served` repeats these filters for the Postgres reads: a filter
-    changed here changes there too."""
-    access = f"access = '{NAMESPACE_ACCESS}'"
-    if mirrored_slack:
-        access = f"({access} OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack'))"
+    mirror (`SERVED_OR_MIRRORED_SLACK_ROW`), whose namespace row holds only codes and a
+    waiting time, never a channel's id or name. `pg_sources._served` repeats these
+    filters for the Postgres reads: a filter changed here changes there too."""
+    served = SERVED_OR_MIRRORED_SLACK_ROW if mirrored_slack else SERVED_ROW
     return f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
-      WHERE org = {{org:String}} AND active
-        AND {access} AND credential_mode = 'shared'
-        AND NOT {WORKER_HISTORY}
+      WHERE org = {{org:String}} AND active AND {served}
   )"""
 
 
@@ -1894,6 +2083,15 @@ _SERVED_STATES = _served_states() + _ACTIVE_NAMESPACE
 _WAITING_STATES = _served_states(mirrored_slack=True) + _ACTIVE_NAMESPACE
 
 
+# A source's sync state whose last turn failed, with `prefix` and `passed` bound: the rule
+# the failing-sources list and the totals' failing count both read.
+# `pg_sources._FAILING_HEAD` spells it for the Postgres reads.
+_FAILING_STATE = (
+    "startsWith(state_key, {prefix:String})"
+    " AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}"
+)
+
+
 # The served sources whose last turn failed, newest failure first, each row with how many
 # there are.
 def _failing_sources_sql(scope: str) -> str:
@@ -1905,8 +2103,7 @@ SELECT
     count() OVER () AS failing
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
-  AND startsWith(state_key, {{prefix:String}})
-  AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
+  AND {_FAILING_STATE}
   AND {not_reserved_sql()}{scope}{_SERVED_STATES}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
@@ -1990,13 +2187,13 @@ async def _pg_failing_sources(
 
 
 def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | None:
-    """The collections a Postgres read of the served sources keeps: the Postgres statement
+    """The collections a Postgres read of the registry keeps: the Postgres statement
     spells `collection_clause`'s scope again from its two parameters, and any other scope
     refuses rather than reading past it. None for a caller that reads every one."""
     if not scope:
         return None
     if scope_params.keys() != {"col_prefix", "col_readable"}:
-        raise ValueError("a served-source read takes collection_clause's scope alone")
+        raise ValueError("a registry read takes collection_clause's scope alone")
     return scope_params
 
 
@@ -2011,18 +2208,45 @@ class OrgScope(pg.Scope, Protocol):
     def params(self) -> Mapping[str, Any]: ...
 
 
-# An org's active sources past a (namespace, name) key, in that order, in the namespaces
-# `scope` admits, but for an inactive namespace's: the sorting key's prefix
-# `(org, namespace, name)`, so a page costs one range read whatever the org's size.
-def _org_page_sql(scope: str) -> str:
+# An org's active sources but for a mirror's and an inactive namespace's: what a page and
+# its totals read, before the caller's scope terms, on the sorting key's prefix `(org,
+# namespace, name)`. `pg_sources._ORG_ROWS` holds the same filters.
+_ORG_SOURCES = f"""org = {{org:String}} AND active
+  AND {not_reserved_sql()}{_ACTIVE_NAMESPACE}"""
+
+
+# Those sources in the namespaces `scope` admits past a (namespace, name) key, in that
+# order, of the kinds bound as `kinds` when `kinds` is set, so a page costs one range read
+# whatever the org's size.
+def _org_page_sql(scope: str, *, kinds: bool) -> str:
+    kind = f"\n  AND {WIRE_KIND} IN {{kinds:Array(String)}}" if kinds else ""
     return f"""
 SELECT {_COLUMNS}
 FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND active
-  AND {not_reserved_sql()}{scope}{_ACTIVE_NAMESPACE}
-  AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}})
+WHERE {_ORG_SOURCES}{scope}
+  AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}}){kind}
 ORDER BY namespace, name
 LIMIT {{limit:UInt32}}
+"""
+
+
+# How many of those sources `scope` admits, and how many of them are shown to every reader
+# of their namespace and ended their last turn failing (`_FAILING_STATE`), in one read of
+# the registry: the failing sync states are a set.
+def _org_totals_sql(scope: str) -> str:
+    return f"""
+SELECT
+    count() AS sources,
+    countIf(
+        {SERVED_ROW}
+        AND (namespace, concat({{prefix:String}}, name)) IN (
+            SELECT namespace, state_key
+            FROM {STATE_TABLE} FINAL
+            WHERE org = {{org:String}} AND {_FAILING_STATE}
+        )
+    ) AS failing
+FROM {TABLE} FINAL
+WHERE {_ORG_SOURCES}{scope}
 """
 
 
@@ -2032,26 +2256,60 @@ async def org_sources_page(
     after: tuple[str, str],
     *,
     limit: int,
+    kinds: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[KnowledgeSource]:
     """A page of the org's active sources in the namespaces `scope` admits (a
     `resolve_org_scope` filter on `namespace`), `limit` at most, ordered by (namespace,
-    name) after `after`; ("", "") starts at the first. Every mirror is out of every scope;
+    name) after `after`; ("", "") starts at the first. With `kinds`, only sources whose
+    listed kind (`domain.wire_kind`) is one of them. Every mirror is out of every scope;
     an inactive namespace's sources are left out."""
     if pg.enabled():
-        rows = await pg_sources.org_page(org, scope, after, limit=limit)
+        rows = await pg_sources.org_page(org, scope, after, limit=limit, kinds=kinds)
         return [_source(r) for r in rows]
     found = await (ch or _default_client()).query_all(
-        _org_page_sql(scope.where),
+        _org_page_sql(scope.where, kinds=bool(kinds)),
         params={
             **scope.params,
             "org": org,
             "after_ns": after[0],
             "after_name": after[1],
             "limit": limit,
+            **({"kinds": list(kinds)} if kinds else {}),
         },
     )
     return [_source(r) for r in found]
+
+
+class OrgTotals(NamedTuple):
+    # The org's active sources in the scope, on every page together.
+    sources: int
+    # Of those shown to every reader of their namespace, the ones whose last turn failed.
+    failing: int
+
+
+async def org_sources_totals(
+    org: str, scope: OrgScope, *, ch: _CHClient | None = None
+) -> OrgTotals:
+    """The totals of every page `org_sources_page` lists under `scope`, whatever their
+    kinds: the sources, and those `failing_sources` counts among them. In Postgres mode one
+    statement joins the registry to the sync heads, the scope's terms on the registry."""
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        return OrgTotals(
+            *await pg_sources.org_totals(org, SYNC_STATE_CONSUMER, scope, passed=PASSED_STATUSES)
+        )
+    rows = await (ch or _default_client()).query_all(
+        _org_totals_sql(scope.where),
+        params={
+            **scope.params,
+            "org": org,
+            "prefix": STATE_KEY_PREFIX,
+            "passed": list(PASSED_STATUSES),
+        },
+    )
+    # An ungrouped count answers one row.
+    return OrgTotals(int(rows[0]["sources"]), int(rows[0]["failing"]))
 
 
 async def notice_waiting_sources(
@@ -2350,9 +2608,10 @@ async def source_revisions(
     """Each live document the sync wrote under `tag` (`domain.home`): its address, the
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
-    was written (`text_sha256`) and the archive import job that wrote it (`import_job`).
-    A tag filter over the namespace's key prefix like `source_documents`, read in pages
-    of addresses (`_revisions`), so no document is left out.
+    was written (`text_sha256`) and the archive import job that wrote it (`import_job`),
+    and for a tracker copy its team or data set (`source_container`). A tag filter over
+    the namespace's key prefix like `source_documents`, read in pages of addresses
+    (`_revisions`), so no document is left out.
 
     With `searchable_only`, only a document whose chunks are live counts: a write cut
     between its document row and its chunks leaves a version nobody can search, and
@@ -2369,6 +2628,8 @@ _TAGGED_COPIES = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
+# A tracker copy's team, or the data set it came from (`source_fields.SOURCE_CONTAINER`).
+_CONTAINER = "JSONExtractString(metadata, 'source_container')"
 # The addresses of one page of `_revisions` or `revalidation_page`, and of one batch of
 # `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
@@ -2563,6 +2824,8 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_import_job') AS import_job, "
         # When a rolling source's copy was derived; '' for any other copy.
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
+        # A tracker copy's team or data set.
+        f"{_CONTAINER} AS source_container, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2606,6 +2869,7 @@ async def _with_liveness(
             "listing_sha256": str(r.get("listing_sha256") or ""),
             "import_job": str(r.get("import_job") or ""),
             "derived_at": str(r.get("derived_at") or ""),
+            "source_container": str(r.get("source_container") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
@@ -2651,6 +2915,52 @@ async def count_documents(
     return int((row or {}).get("n") or 0)
 
 
+async def container_counts(
+    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{team or data set: how many live documents} the sync wrote under `tag`, by each
+    copy's `source_container` ('' for a copy that names none): one row per container, no
+    copy read. A decision statement: the counts decide which of a tracker source's teams
+    and data sets still hold copies to remove or retire."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_CONTAINER} AS container, count() AS n "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} GROUP BY container",
+            params=_revision_params(org, namespace, tag, False),
+        )
+    return {str(r["container"]): int(r["n"]) for r in rows}
+
+
+async def addresses_in(
+    org: str,
+    namespace: str,
+    tag: str,
+    containers: Collection[str],
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The first `limit` addresses after `after`, in order, of the live documents the sync
+    wrote under `tag` whose `source_container` is one of `containers`. A decision
+    statement: the answer is what a tracker source's turn removes or retires."""
+    if not containers:
+        return []
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri FROM loom.documents FINAL {_TAGGED_COPIES} "
+            f"AND {_CONTAINER} IN {{containers:Array(String)}} "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "containers": sorted(set(containers)),
+                "after": after,
+                "limit": limit,
+            },
+        )
+    return [str(r["source_uri"]) for r in rows]
+
+
 # An assigned source's live copies: its own key range of the documents table
 # (`assigned_prefix`) and the sync's actor. Never the `source:<name>` tag: a source
 # assigned again under the name owns no copy of the earlier one, and a document a member
@@ -2689,27 +2999,36 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
-async def deleted_copies(
+async def sync_copies(
     org: str,
     namespace: str,
     *,
     tag: str = "",
     prefix: str = "",
     since: datetime,
+    live: bool = False,
     after: str,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """One page, in address order past `after`, of the (address, doc_id) of one source's
-    own copies, as `copies_named` names them, deleted since `since`: those a restore can
-    still bring back. A decision statement: a short page leaves one restorable."""
+    own copies, as `copies_named` names them: those deleted since `since`, which a restore
+    can still bring back, and with `live` the live ones too, every copy a purge reaches.
+    Read from each address's newest version, whose writer decides: a document a member
+    wrote, at a copy's address or not, is the member's. A decision statement: a short page
+    leaves a copy restorable or unpurged. ValueError with neither a tag nor a prefix, which
+    would reach every source's copies in the namespace."""
+    if not (tag or prefix):
+        raise ValueError("a source's copies are named by a tag or an address prefix")
+    deleted = "superseded_at >= {since:DateTime}"
+    kept = f"(superseded_at IS NULL OR {deleted})" if live else deleted
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT source_uri, toString(doc_id) AS doc_id FROM loom.documents FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} AND startsWith(source_uri, {prefix:String}) "
             "AND ({tag:String} = '' OR has(tags, {tag:String})) "
-            "AND actor = {actor:String} AND superseded_at >= {since:DateTime} "
+            f"AND actor = {{actor:String}} AND {kept} "
             "ORDER BY source_uri LIMIT {limit:UInt32}",
             params={
                 "org": org,
@@ -3001,6 +3320,8 @@ __all__ = [
     "SubjectSource",
     "TABLE",
     "active_count",
+    "active_sources_of",
+    "addresses_in",
     "all_active_sources",
     "assigned_across",
     "assigned_copies",
@@ -3008,12 +3329,12 @@ __all__ = [
     "assigned_sources_page",
     "assigned_stored",
     "assigned_stored_at",
+    "container_counts",
     "copies_at",
     "count_assigned_copies",
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
-    "deleted_copies",
     "directory_row",
     "document_at",
     "every_copy",
@@ -3044,6 +3365,7 @@ __all__ = [
     "sources_with_gap_above",
     "spliced",
     "state_row",
+    "sync_copies",
     "trust_made",
     "worker_history_owners",
     "write_backfill_state",

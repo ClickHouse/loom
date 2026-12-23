@@ -66,9 +66,18 @@ async def test_registrations_vet_lists_only_the_hosts_the_operator_named(
 ) -> None:
     resolves(monkeypatch, lambda host: ["10.0.0.5"])
     monkeypatch.setattr(settings, "live_private_hosts", "db.example.com")
-    assert await registrations.vet("acme", "db.example.com") == ("", "10.0.0.5")
+    assert await registrations.vet("acme", "db.example.com") == ("", ("10.0.0.5",))
     refusal, _ = await registrations.vet("acme", "other.example.com")
     assert "private or local address" in refusal and "10.0.0.5" not in refusal
+
+
+async def test_every_address_is_answered_and_the_first_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolves(monkeypatch, lambda host: ["10.0.0.6", "10.0.0.5"])
+    monkeypatch.setattr(settings, "live_private_hosts", "db.example.com")
+    assert await registrations.vet("acme", "db.example.com") == ("", ("10.0.0.6", "10.0.0.5"))
+    assert await vet_host("db.example.com", private_listed=True) == ("", "10.0.0.6")
 
 
 async def test_an_added_host_is_vetted_as_the_list_spells_it(
@@ -79,7 +88,7 @@ async def test_an_added_host_is_vetted_as_the_list_spells_it(
     for sent in ("DB.Example.com", "db.example.com."):
         host = LiveSourceAddInput(org="acme", namespace="team", name="events", host=sent).host
         assert host == "db.example.com"
-        assert await registrations.vet("acme", host) == ("", "10.0.0.5")
+        assert await registrations.vet("acme", host) == ("", ("10.0.0.5",))
 
 
 def test_the_private_host_list_is_validated() -> None:

@@ -195,6 +195,10 @@ def test_the_architecture_page_lists_every_streaming_model_module():
         ("bedrock_signer_missing", "bedrock_configuration_missing"),
         ("bedrock_gateway_required", "bedrock_requires_direct_route"),
         ("bedrock_keyless_gateway", "bedrock_requires_direct_route"),
+        # A reasoning effort only the anthropic and openai routes send.
+        ("bedrock_effort", "effort_unsupported"),
+        ("vertex_effort", "effort_unsupported"),
+        ("local_effort", "effort_unsupported"),
     ],
 )
 def test_configuration_refuses_before_admission_reads(configured, monkeypatch, condition, reason):
@@ -202,6 +206,15 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
         monkeypatch.setattr(settings, "assistant_model", "bedrock:fixture-profile")
         monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    if condition.endswith("_effort"):
+        monkeypatch.setattr(settings, "assistant_reasoning_effort", "medium")
+    if condition == "vertex_effort":
+        monkeypatch.setattr(settings, "assistant_provider", "vertex")
+        monkeypatch.setattr(settings, "assistant_model", "vertex:gemini-3.1-flash-lite")
+    elif condition == "local_effort":
+        monkeypatch.setattr(settings, "assistant_provider", "local")
+        monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+        monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     if condition == "disabled":
         monkeypatch.setattr(settings, "assistant_enabled", False)
     elif condition == "legacy_enablement":
@@ -345,9 +358,9 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
         definition = service.current_definition()
-        async for _ in agent._model(
-            state, [{"role": "user", "content": "Hello!"}], [], turn, definition
-        ):
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
+        async for _ in agent._model(state, messages, [], turn, definition, size=size):
             pass
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
@@ -382,11 +395,10 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
         definition = service.current_definition()
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
         frames = [
-            frame
-            async for frame in agent._model(
-                state, [{"role": "user", "content": "Hello!"}], [], turn, definition
-            )
+            frame async for frame in agent._model(state, messages, [], turn, definition, size=size)
         ]
         expected = cost_accumulator.turn_cost_usd(
             "claude-haiku-4-5", input_tokens=100, output_tokens=10

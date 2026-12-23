@@ -9,9 +9,14 @@ import pytest
 from conftest import Backend, ask
 from fake_loom import FakeLoom, refusal
 from loom_chat_app import intake, inventory
-from loom_chat_app.adapters.base import MessageRef, Posted, Target
-from loom_chat_app.adapters.testing import MemoryPlatform
-from loom_chat_app.admission import Admission, Admit, Refuse
+from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    MessageRef,
+    PlatformError,
+    Posted,
+    Target,
+)
+from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store, Turn, turn_id
 
@@ -19,11 +24,6 @@ pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 TTL = 30
 QUESTION = "When are deploys frozen?"
-
-
-class Refusing(Admission):
-    async def admit(self, turn: Turn) -> Admit | Refuse:
-        return Refuse("refused", "not_admitted")
 
 
 async def put(store: Store, platform: MemoryPlatform, key: str = "m1") -> str:
@@ -91,7 +91,11 @@ async def test_the_admission_pass_asks_nothing_and_the_answer_pass_posts(
     # person who asked.
     assert re.fullmatch(r"chat-[0-9a-f]{24}", done.request_id)
     assert fake_loom.headers == [
-        {"X-Request-Id": done.request_id, "X-Loom-On-Behalf-Of": "member-1@example.com"}
+        {
+            "X-Request-Id": done.request_id,
+            "X-Loom-On-Behalf-Of": "member-1@example.com",
+            "X-Loom-Unmapped-Person": "",
+        }
     ]
     [post] = platform.posts
     assert post.target == Target("channel-1", "m1")
@@ -112,6 +116,42 @@ async def test_the_admission_pass_asks_nothing_and_the_answer_pass_posts(
     assert done.marks["posted"] == [
         {"conversation": "channel-1", "key": post.posted.key, "kind": "message", "part": "answer"}
     ]
+    assert turn_events == ["stored", "posted"]
+
+
+async def test_an_answer_that_wrapped_up_is_posted_and_settles_as_ok_partial(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    turn_events: list[str],
+) -> None:
+    # The contract's `ok_partial` stream: the model wrapped up before it read every
+    # source, and the completion's outcome says so.
+    fake_loom.events = FakeLoom("ok_partial").events
+    tid = await put(store, platform)
+    await both_passes(store, make_runner())
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason, done.run_id) == (
+        "posted",
+        "ok_partial",
+        "",
+        "run-1",
+    )
+    assert fake_loom.completions[tid] == 1
+    [post] = platform.posts
+    assert (post.payload.entry, post.payload.place) == ("answer", "thread")
+    assert post.payload.vars == {
+        "answer": "Deploys freeze from Friday noon [1].",
+        "omitted": "",
+        "sources": "[1] Deploy handbook (Mar 2026)",
+    }
+    assert post.metadata == {
+        "type": "loom_answer",
+        "run_id": "run-1",
+        "turn_id": tid,
+        "part": "answer",
+    }
     assert turn_events == ["stored", "posted"]
 
 
@@ -144,7 +184,8 @@ async def test_a_resumed_turn_settles_from_its_answer_post_before_any_check(
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
 ) -> None:
-    runner = make_runner(admission=Refusing())
+    runner = make_runner()
+    platform.people["member-1"] = member("member-1", is_guest=True)  # a check would refuse
     tid = await put(store, platform)
     earlier = await posted_earlier(platform, tid, "answer", "answer", "run-0")
     await runner.run_turn(await picked_again(store, backend, tid))
@@ -155,6 +196,44 @@ async def test_a_resumed_turn_settles_from_its_answer_post_before_any_check(
     ]
     assert len(platform.posts) == 1
     assert fake_loom.requests == []
+
+
+async def test_a_resumed_direct_turn_finds_its_answer_while_the_lookup_fails(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    # A new process's empty cache meets a rate-limited platform: the direct event tells
+    # the kind, and the answer an earlier attempt posted settles the turn.
+    runner = make_runner()
+    tid = await put(store, platform)
+    await posted_earlier(platform, tid, "answer", "answer", "run-0")
+    platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    await runner.run_turn(await picked_again(store, backend, tid))
+    done = await turn(store, tid)
+    assert (done.state, done.reason) == ("posted", "found_post")
+    assert [p.payload.entry for p in platform.posts] == ["answer"]
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
+
+
+async def test_a_resumed_turn_with_no_answer_asks_for_its_failing_conversation_once(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    # The resume read and the checks share the pass's one lookup, a failed one included.
+    runner = make_runner()
+    tid = await put(store, platform)
+    platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    await runner.run_turn(await picked_again(store, backend, tid))
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "conversation_lookup")
+    assert platform.lookups["conversation"] == 1
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
 async def test_a_replayed_turn_settles_from_the_answer_its_last_attempt_posted(
@@ -298,7 +377,7 @@ async def test_a_terminal_failure_posts_loom_s_next_step_and_settles_with_its_ou
         403,
         {
             "code": "AUTH_INSUFFICIENT",
-            "reason": "subject_refused",
+            "reason": "namespace_refused",
             "outcome": "refused",
             "next_step": "You cannot ask this app; ask an admin for access.",
             "retryable": False,
@@ -306,7 +385,11 @@ async def test_a_terminal_failure_posts_loom_s_next_step_and_settles_with_its_ou
     )
     await both_passes(store, runner)
     failed = await turn(store, tid)
-    assert (failed.state, failed.outcome, failed.reason) == ("failed", "refused", "subject_refused")
+    assert (failed.state, failed.outcome, failed.reason) == (
+        "failed",
+        "refused",
+        "namespace_refused",
+    )
     [note] = platform.posts
     assert (note.payload.entry, note.metadata["part"]) == ("loom_failure", "note")
     assert note.text == (
@@ -340,7 +423,9 @@ async def test_a_deleted_question_is_not_asked(
     runner = make_runner()
     tid = await put(store, platform)
     del platform.messages[MessageRef("channel-1", "m1")]
-    await both_passes(store, runner)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
     gone = await turn(store, tid)
     assert (gone.state, gone.outcome, gone.reason) == ("failed", "skipped", "question_gone")
     assert platform.posts == []
@@ -350,28 +435,40 @@ async def test_a_deleted_question_is_not_asked(
 async def test_a_refused_turn_is_settled_in_its_admission_pass(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    runner = make_runner(admission=Refusing())
+    runner = make_runner()
+    platform.people["member-1"] = member("member-1", is_guest=True)
     tid = await put(store, platform)
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.run_turn(admitting)
     refused = await turn(store, tid)
-    assert (refused.state, refused.outcome, refused.reason) == ("failed", "refused", "not_admitted")
-    assert fake_loom.requests == [] and platform.posts == []
+    assert (refused.state, refused.outcome, refused.reason) == ("failed", "refused", "guest")
+    assert [p.payload.entry for p in platform.posts] == ["guest_refused"]
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
+    assert await store.pick(runner.holder, TTL) is None
 
 
-async def test_a_question_outside_a_direct_conversation_is_skipped(
+async def test_a_question_in_a_channel_is_told_privately_it_is_not_set_up(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
+    platform.conversations["channel-1"] = ConversationInfo("public", external=False)
     event = ask(platform, "m1", kind="mention")
     await intake.take(event, store, platform, lambda: None)
     tid = turn_id(event.platform, event.workspace, event.conversation, event.key)
     admitting = await store.pick_stored("replica-a", TTL)
     assert admitting is not None
     await make_runner().run_turn(admitting)
-    skipped = await turn(store, tid)
-    assert (skipped.state, skipped.outcome, skipped.reason) == ("failed", "skipped", "not_direct")
-    assert fake_loom.requests == [] and platform.posts == []
+    refused = await turn(store, tid)
+    assert (refused.state, refused.outcome, refused.reason) == (
+        "failed",
+        "misconfigured",
+        "no_audience",
+    )
+    [note] = platform.posts
+    assert (note.payload.entry, note.private_to, note.metadata) == ("not_set_up", "member-1", {})
+    assert note.text == "Answers in this conversation aren't set up yet."
+    assert refused.marks.get("posted", []) == []
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
 async def test_maintain_dead_letters_a_lapsed_turn_at_the_attempt_limit(

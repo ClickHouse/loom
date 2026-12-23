@@ -334,3 +334,7 @@ def test_unread_holds_purge_nothing_in_the_namespace(monkeypatch: pytest.MonkeyP
     ran = asyncio.run(driver())
     assert purge.calls == [] and ran.public["deferred"] == 2
     assert all(r.state == "removed" for _, _, r in removals.records)
+    # The batch says why it counts them deferred: the revocation leg counts none of them.
+    group = [r for _, _, r in removals.records]
+    batch = asyncio.run(document_removals.purge_batch("o", "n", group, "p_again"))
+    assert (batch.holds_unread, batch.deferred, batch.group) == (True, 2, [])

@@ -22,17 +22,19 @@ from __future__ import annotations
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import machines
 from server.core import lease_writes, leases
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import OverloadedError
-from server.core.hosts import vet_host
+from server.core.hosts import vet_host_addresses
+from server.core.secrets_at_rest import unseal
 from server.core.ttl_cache import MISS, TtlCache
+from server.live.domain import hop_grant
 from server.live.domain.model import (
     LegFailure,
     Limits,
@@ -46,15 +48,24 @@ from server.live.store import sources, specs
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
 
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 
 @dataclass(frozen=True, slots=True)
 class Pinned:
     """A registration host vetted for one connection: the address to connect to, or the
-    refusal ("" when vetted)."""
+    refusal ("" when vetted), and every address the host resolved to, `address` first."""
 
     host: str
     address: str
     refusal: str
+    addresses: tuple[str, ...] = ()
+
+    def admits(self, address: str) -> bool:
+        """Whether a connection to `address` may stay: the host resolves to it now. A
+        rotated answer moves `address` alone."""
+        return address == self.address or address in self.addresses
 
 
 # not a setting: how long another process's write may take to reach this one's reads
@@ -100,9 +111,36 @@ async def head(org: str, namespace: str, name: str, *, fresh: bool = False) -> R
     return None if found is None or found.deleted else found.registration()
 
 
+def engine_row(found: SourceRow) -> SourceRow:
+    """`found` as engine code reads it: the checklist, the golden check, a cards run's
+    value reads and a runner. An `obo` row's sealed credential is the key its grants are
+    signed with, which only the broker opens (`sealed_key`): it comes without it, so no
+    login or upstream request is ever handed the key."""
+    return replace(found, credential_enc="") if found.credential_mode == "obo" else found
+
+
 async def leg_row(reg: Registration) -> SourceRow:
-    """A runner's read of the row `reg` was resolved from: a missing or removed row, or
-    one another write has since replaced, refuses the leg."""
+    """A runner's read of the row `reg` was resolved from, as engine code reads it
+    (`engine_row`): a missing or removed row, or one another write has since replaced,
+    refuses the leg."""
+    return engine_row(await _resolved(reg))
+
+
+async def sealed_key(reg: Registration) -> str:
+    """The sealed key an `obo` registration's grants are signed with: the broker's read of
+    the row `reg` was resolved from, refused as `leg_row` refuses."""
+    return (await _resolved(reg)).credential_enc
+
+
+def signing_key(sealed: str) -> Ed25519PrivateKey:
+    """The key an `obo` registration's sealed credential holds, which its grants are
+    signed with; ValueError when it does not open as one, '' included, and
+    SealingUnavailable while the key manager has not unwrapped a sealing root it may be
+    under."""
+    return hop_grant.private_key(unseal(sources.CREDENTIAL_PURPOSE, sealed, warn=False))
+
+
+async def _resolved(reg: Registration) -> SourceRow:
     found = await row(reg.org, reg.namespace, reg.source_name)
     if (
         found is None
@@ -176,11 +214,12 @@ async def limits_for(org: str, namespace: str, name: str) -> Limits:
     return found.limits if found is not None else Limits()
 
 
-async def vet(org: str, host: str) -> tuple[str, str]:
-    """(refusal, address) of a registration host of `org`, the refusal naming no
-    address. `host` is spelled as `ascii_host` spells it, as the add input stores every
-    host and as `live_private_hosts` lists them."""
-    return await vet_host(
+async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+    """(refusal, every vetted address, the one to pin first; none when refused) of a
+    registration host of `org`, the refusal naming no address. `host` is spelled as
+    `ascii_host` spells it, as the add input stores every host and as
+    `live_private_hosts` lists them."""
+    return await vet_host_addresses(
         host,
         private_listed=host in settings.live_private_host_set(),
         name_address=False,
@@ -196,8 +235,8 @@ async def pin(source: SourceRow, host: str | None = None) -> Pinned:
     if (hit := _PINS.get(key)) is not None:
         return hit
     started = time.monotonic()
-    refusal, address = await vet(source.org, h)
-    out = Pinned(h, address, refusal)
+    refusal, addresses = await vet(source.org, h)
+    out = Pinned(h, addresses[0] if addresses else "", refusal, addresses)
     _PINS.put(key, out, started=started)
     return out
 

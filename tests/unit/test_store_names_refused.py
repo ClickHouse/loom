@@ -92,12 +92,23 @@ def test_only_crs_and_24_lowercase_hex_digits_is_a_store_name() -> None:
     assert not naming.is_mirror_name(STORE)
 
 
-def test_the_reserved_form_is_exactly_the_two_forms() -> None:
+def test_the_reserved_form_is_exactly_the_three_forms() -> None:
     assert naming.is_reserved_name(STORE) and naming.is_reserved_name(MIRROR)
-    candidates = [STORE, MIRROR, *NOT_STORES, "acl-short", "acl-0123456789abcdef01234567-2"]
+    assert naming.is_reserved_name(naming.shadow_of("team"))
+    candidates = [
+        STORE,
+        MIRROR,
+        naming.shadow_of("team"),
+        *NOT_STORES,
+        "acl-short",
+        "acl-0123456789abcdef01234567-2",
+        "team~derived2",
+        "a~b~derived",
+        "~derived",
+    ]
     for name in candidates:
         assert naming.is_reserved_name(name) == (
-            naming.is_store_name(name) or naming.is_mirror_name(name)
+            naming.is_store_name(name) or naming.is_mirror_name(name) or naming.is_shadow(name)
         ), name
 
 
@@ -123,7 +134,7 @@ def test_the_postgres_term_is_the_same_form() -> None:
 
 @pytest.mark.parametrize("auth", [None, _platform_admin()])
 async def test_the_gate_admits_no_token_to_a_store(auth: AuthInfo | None) -> None:
-    with pytest.raises(PermissionError, match="reserved for mirrors and code stores"):
+    with pytest.raises(PermissionError, match="reserved for mirrors, code stores and derived rows"):
         await authz.check_authorized(auth, Role.VIEWER, org="o", namespace=STORE)
 
 
@@ -228,7 +239,7 @@ async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
 
 
 def test_the_reserved_names_include_the_store_form() -> None:
-    with pytest.raises(ValidationError, match="reserved for mirrors and code stores"):
+    with pytest.raises(ValidationError, match="reserved for mirrors, code stores and derived rows"):
         refuse_unwritable_name(STORE)
     refuse_unwritable_name(NOT_STORES[0])
 
@@ -250,7 +261,7 @@ async def test_restore_refuses_a_store_as_its_target() -> None:
         audit_tail=[],
     )
     restore = NamespaceRestoreInput(org="o", target_namespace=STORE, payload=payload)
-    with pytest.raises(ValidationError, match="reserved for mirrors and code stores"):
+    with pytest.raises(ValidationError, match="reserved for mirrors, code stores and derived rows"):
         await namespace_snapshot.handle_namespace_restore(restore)
 
 
@@ -632,7 +643,7 @@ def test_the_default_namespace_cannot_be_a_store(monkeypatch: pytest.MonkeyPatch
     from server.settings import Settings
 
     monkeypatch.setenv("LOOM_AUTH_REQUIRED", "false")
-    with pytest.raises(SettingsError, match="reserved for mirrors and code stores"):
+    with pytest.raises(SettingsError, match="reserved for mirrors, code stores and derived rows"):
         Settings(default_namespace=STORE, _env_file=None)  # type: ignore[call-arg]
 
 
@@ -672,6 +683,8 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # keep a mirror's copies through its namespace's, the model-call check that holds a
 # mirror's copies as restricted, the document store that keeps access lists in mirrors
 # alone, the access explanation that looks for a copy where a mirrored source keeps it,
+# the release leg that judges a mirror's revoked deferral by its namespace's registry row,
+# the read receipts that name a mirror apart, the probe that counts a mirror's rechecks,
 # and the helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
@@ -682,7 +695,9 @@ _MIRROR_ONLY = {
     "server/erasure/app/saga_steps.py",
     "server/erasure/domain/scopes.py",  # a speaker scope's mirror choices name a mirror each
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
+    "server/insights/app/reads.py",  # a private receipt names a mirror `mirror`, any other name `private`
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
+    "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
     "server/knowledge/app/legal_holds.py",
     "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
@@ -698,6 +713,7 @@ _MIRROR_ONLY = {
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/observability/events.py",  # `write_private_event`
+    "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
 }
 
 

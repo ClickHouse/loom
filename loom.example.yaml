@@ -827,9 +827,9 @@ settings:
   # Where a call without a token that names no namespace lands on a single-user server,
   # on the ops whose transport fills one (every MCP tool call but code.* and tracker.*,
   # and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by
-  # default (provisioned at boot). Ignored when auth is required; `personal-*` and a
-  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
-  # rejected. [restart]
+  # default (provisioned at boot). Ignored when auth is required; `personal-*`, a
+  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) and a derived
+  # shadow's (one ending in `~derived`) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -937,9 +937,20 @@ settings:
   # and signing key sets it keeps. [restart]
   # org_identity_cache_orgs: 10000
 
+  # JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on stdin,
+  # writing the root to stdout and exiting 0. Run once per process, then on a backoff
+  # after a failure. "" = none. [restart]
+  # sealing_kms_command: ""
+
   # Seconds between re-reads of loom.signing_keys in every process (at least 1); `loom
   # signing-key rotate` waits out two of the slowest process's. [restart]
   # jwt_keyring_refresh_seconds: 30.0
+
+  # Days a stored credential may go unrotated before credentials.list and Users ->
+  # Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from
+  # the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert.
+  # [live]
+  # credential_max_age_days: 0
 
   # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
   # the process serves only while its cell's rows accept it
@@ -1339,6 +1350,11 @@ settings:
   # sends none. [live]
   # auth_delegation_renew_notice_days: 7
 
+  # Membership checks one caller may make: a burst of this many, then this many a
+  # minute, split across server copies (at least one each); past it 429. An unreadable
+  # limiter refuses. [live]
+  # identity_members_in_per_minute: 60
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1410,6 +1426,39 @@ settings:
   # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
   # [live]
   # assistant_turn_key_window_s: 3600
+
+  # Characters of the source catalogue in a corpus answer's system block; past it, item
+  # descriptions, then item names, then counts and dates are left out, and a line says
+  # so. [live]
+  # assistant_catalog_chars: 12000
+
+  # Characters of the namespace guide in a corpus answer's system block, its heading and
+  # fence included, cut at a line break with a note when longer; 0, or a bound too small
+  # to hold the heading and the fence, leaves the guide out. [live]
+  # assistant_guide_chars: 8000
+
+  # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+  # time) past which the answer is asked to finish from the evidence it holds; the
+  # budgets themselves still end it. [live]
+  # assistant_wrap_up_share: 0.8
+
+  # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
+  # in UTF-8 bytes; a request's history_budget_chars may only lower it. [live]
+  # assistant_history_share: 0.3
+
+  # Tool calls of one model turn sent at once; they share the answer's cost allowance
+  # and are kept in call order. 1 sends them one at a time. [live]
+  # assistant_parallel_tool_calls: 4
+
+  # Reasoning effort of an answer whose request names none ("" sends none), a default
+  # and not a limit; refused as effort_unsupported on any provider but anthropic or
+  # openai. [restart]
+  # assistant_reasoning_effort: ""
+
+  # Let the anthropic provider clear old tool results once a request's input tokens pass
+  # an eighth of assistant_max_context_bytes; citations still verify against Loom's
+  # receipts. [live]
+  # assistant_provider_compaction: false
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -1567,6 +1616,11 @@ settings:
   # platform_admin). False: each op's own role decides. [restart]
   # code_self_service_platform_admin_only: false
 
+  # Directories a path given to code.repo.add may sit under on a single-user server:
+  # comma-separated, absolute or `~/`, the outer of nested ones kept; empty refuses all.
+  # [restart]
+  # code_local_roots: ""
+
   # Where the code ingest worker clones a self-service entry's bare mirror (one per
   # repository of an org, shared by its branches) and keeps its compiler-tier checkout
   # (one per entry). [restart]
@@ -1588,6 +1642,13 @@ settings:
   # Seconds between re-reads of loom.code_repos; under the Postgres authority each
   # re-read reads only the orgs whose repository entries changed. [restart]
   # code_repos_refresh_seconds: 30
+
+  # The generation of this deployment's configuration (Helm: configGeneration, or the
+  # release revision with configGenerationFromRevision), ordered across replicas: a
+  # replica applies an operator entry's audience_grants only when its generation is
+  # newer than the one stored, and an equal one only as a narrowing. 0 = unversioned.
+  # [restart]
+  # config_generation: 0
 
   # Seconds a bare clone may take before the worker gives up for the pass and retries
   # next pass. [restart]
@@ -3660,6 +3721,22 @@ settings:
   # `locator.authors_total` counts them all. [live]
   # knowledge_hit_authors_max: 20
 
+  # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
+  # is refused with 422 `limit_exceeded`, which names this setting. [live]
+  # knowledge_fetch_max_items: 20
+
+  # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their
+  # sources; a call naming more is refused with 422 `limit_exceeded`, which names this
+  # setting. [live]
+  # knowledge_fetch_fresh_max_items: 10
+
+  # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+  # `recheck_permissions`; a larger request is served at this many and `applied` names
+  # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+  # so a page asks its sources about at most twice this many items. 0 turns rechecks
+  # off. [live]
+  # knowledge_search_recheck_max_items: 10
+
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
   # overrides it for its hits. [live]
@@ -4154,10 +4231,44 @@ settings:
   # BACKEND_UNAVAILABLE. [live]
   # knowledge_source_probe_timeout_s: 20.0
 
-  # Seconds between two golden-parameter probes of one approved operation of a ready
-  # live source; the live_registration_check worker passes every 60 s and probes the
-  # operations this spacing makes due. [live]
+  # Seconds between two scheduled probes: of one approved operation of a ready live
+  # source (the live_registration_check worker), and of one document source whose last
+  # turn failed or whose upstream API is turned off (knowledge_source_probes). Both
+  # workers pass every 60 s and probe what this spacing makes due. [live]
   # source_probe_interval_seconds: 300
+
+  # Seconds one scheduled probe of a document source may take in all; past it the
+  # probe's status is timeout. A request's probe (add, update, check, rotate) keeps
+  # knowledge_source_probe_timeout_s. [live]
+  # source_probe_timeout_s: 120.0
+
+  # Mode advice on a catalogue card: a live data set with at least this many live legs a
+  # day over the window is advised to move to index when its legs are slow or limited.
+  # [live]
+  # knowledge_mode_advice_promote_reads_per_day: 50.0
+
+  # Slow: the p95 of its legs' time is above this share of the default leg deadline
+  # (knowledge_live_search_timeout_s). [live]
+  # knowledge_mode_advice_latency_share: 0.5
+
+  # Limited: more than this share of its legs were rate limited upstream. [live]
+  # knowledge_mode_advice_rate_limited_share: 0.01
+
+  # A live data set at least this share of whose legs repeat a call within its
+  # permission lag bound is advised to move to a cache. [live]
+  # knowledge_mode_advice_cache_repeat_share: 0.3
+
+  # Advised to move to live: an indexed or rolling data set read fewer times a week than
+  # this over a whole window, whose sync cost is at least
+  # knowledge_mode_advice_demote_min_cost_usd. [live]
+  # knowledge_mode_advice_demote_reads_per_week: 1.0
+
+  # US dollars of embedding and extraction spend over the window that make a seldom-read
+  # data set's copies worth dropping. [live]
+  # knowledge_mode_advice_demote_min_cost_usd: 5.0
+
+  # Days of reads, legs and spend each day's mode advice is computed from. [live]
+  # knowledge_mode_advice_window_days: 30
 
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
@@ -4232,6 +4343,10 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Groups of one person counted for an audience that names them; past it no group grant
+  # counts, only what the person's own grants and everyone's admit. [live]
+  # knowledge_identity_max_groups_per_reader: 2000
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
@@ -4287,16 +4402,27 @@ settings:
   # nothing left waits the worker's 900 s interval. [restart]
   # knowledge_source_governance_behind_interval_seconds: 30
 
+  # Seconds from learning that a rolling source's credential was revoked until its
+  # copies are purged; the floor covers one governance interval, one pass and the
+  # purge's deletes. [live]
+  # rolling_revocation_purge_s: 3600
+
   # Seconds the store check waits after a pass that left checking to do (a check or a
   # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
   # interval. [restart]
   # knowledge_store_check_behind_interval_seconds: 15
 
-  # Documents one pass fetches, writes, retires or mines for decisions across the
-  # namespace sources; the rest wait for the next pass. Also the documents the turns a
-  # sync request starts may fetch, write or retire in one sync interval, all of them
-  # together. [live]
-  # knowledge_source_sync_documents_per_pass: 40
+  # Documents one sync turn fetches, writes or retires, at most (unchanged listed
+  # documents do not count); the turn then ends with cut_reason `documents` and its next
+  # turn goes on. Every turn has its own, and so has a pass's retirement of removed
+  # sources and its decision mining. Also the documents the turns sync requests start
+  # may handle in one sync interval, all of them together. [live]
+  # knowledge_source_sync_documents_per_turn: 500
+
+  # Sync turns one process runs at once. The sync worker runs on every workers pod under
+  # the Postgres authority, and on the leader alone otherwise; a source never runs two.
+  # [live]
+  # knowledge_source_sync_concurrency: 4
 
   # Seconds after a source's turn finished before a sync request may start its next one;
   # a request made sooner starts when they have passed. A change notification's request
@@ -4304,7 +4430,7 @@ settings:
   # knowledge_source_sync_request_gap_seconds: 120
 
   # Documents one pass fetches, writes and retires for the mirrored sources, apart from
-  # the namespace sources' per-pass bound, so a mirror's size never takes their share.
+  # the namespace sources' per-turn bound, so a mirror's size never takes their share.
   # [live]
   # knowledge_source_mirror_documents_per_pass: 40
 
@@ -4387,13 +4513,22 @@ settings:
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10
 
-  # The channels one Slack follow item reads or waits on; past it the rest are named
-  # (follow_capped) and not read, the copies of one read before kept. [live]
+  # The channels one Slack source's follow and propose items read, wait on or offer
+  # together. The follow item's read channels take their places first, then the ones
+  # read from offers, then the follow item's waiting ones: past it the rest are named
+  # (follow_capped) and not read, the copies of one read before kept. Offers take what
+  # is left: the rest are counted and not offered, and a confirmed one waits for a
+  # place. [live]
   # knowledge_source_follow_max_channels: 500
 
   # Days a followed Slack channel may wait for its notice before ops.incidents names its
   # source and the Slack follow gauge's notice_overdue check rises above 0. [live]
   # knowledge_source_pending_notice_incident_days: 3
+
+  # Rows of loom.documents one reads_as dry run may read to count a mirror's copies;
+  # past it that mirror's counts answer null and the dry run's hash still confirms.
+  # [live]
+  # knowledge_source_reads_as_count_max_rows_to_read: 5000000
 
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
@@ -4591,20 +4726,25 @@ settings:
   # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
   # "assistant", nor where "coding" lists the code tools alone); on every toolset but
   # "assistant" this is visibility only and every op stays callable by name over MCP and
-  # /v1/*, except that loom_op on "readonly" routes read ops only. "core"      —
-  # (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). "coding"
-  # — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with
+  # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
+  # "context" refuses a direct call of any other op too. "core"      — (default)
+  # _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). "coding"    —
+  # _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with
   # `?toolset=coding`. A connection bound to a repository lists the code tools alone
   # when its URL carries `schema_profile=compact`. "tracker", "tasks" — the tracker
   # plane and the task inbox rosters. "atomic"    — CRUD + scratchpad + run ledger
   # (_MCP_ATOMIC_OPS), policy-shaped descriptions. "readonly"  — the "all" listing
   # without the tools whose readOnlyHint is false; loom_op routes read ops only.
-  # "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
-  # that resolves to it. Not a server-wide read-only switch: a request naming another
-  # toolset gets it, and the token is the boundary. "all"       — the stable ops plus
-  # the experimental ops the core or atomic roster lists; the other experimental ops
-  # stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops
-  # under mcp_code_upload_tools aside. An unknown value is "core". [restart]
+  # "context"   — the typed read tools loom_search, loom_fetch and loom_query, each with
+  # its fixed set of options, and loom_op, which routes read ops only. It joins any
+  # curated roster: "core+context" and "coding+context" keep their other part's tools
+  # and route writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are
+  # callable on a connection that resolves to it. Not a server-wide read-only switch: a
+  # request naming another toolset gets it, and the token is the boundary. "all"       —
+  # the stable ops plus the experimental ops the core or atomic roster lists; the other
+  # experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the
+  # two upload ops under mcp_code_upload_tools aside. An unknown value is "core".
+  # [restart]
   # mcp_toolset: "core"
 
   # tools/list schema profile: "standard" (curated prose + inputSchema), "full" (+
@@ -6251,14 +6391,9 @@ settings:
   # caller, of the caller's own rows for a narrowed one; fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
-  # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
-  # constraint row keeps its stored excerpt. [live]
+  # Body length (chars) for bodies="excerpt"; a decision or constraint row keeps its
+  # stored excerpt. [live]
   # memory_search_excerpt_chars: 200
-
-  # Above this top_k a search that pinned no `bodies` serves excerpts, and per-hit
-  # explanation / score_components ride only under `explain: true`. Keys, order and
-  # scores are unchanged. 0 = never. [live]
-  # memory_search_excerpt_bodies_k: 15
 
   # Seconds loom_search's read of the scoped repository's decisions may take; a slower
   # read adds nothing and the memory section serves the home search alone. [live]
@@ -6356,7 +6491,8 @@ settings:
   # memory_search_bm25_live_tail: true
 
   # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
-  # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+  # or the hits a reply budget cut from a search. A page past it answers `page_expired`,
+  # and so does an `audit.reads` continuation this long after its page was served.
   # [live]
   # search_page_ttl_s: 1800
 

@@ -55,6 +55,9 @@ _stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
 # `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
 # long as the purge lag.
 _tags_pending: list[tuple[int, float]] = []
+# The revocation purge entries past their due time, and when the revocation leg's pass
+# counted them (Unix seconds), set and reported as the pending tags.
+_revocation_overdue: list[tuple[int, float]] = []
 # The active sources whose newest card probe flags their card, and when the catalogue
 # leg's pass counted them (Unix seconds), set and reported as the pending tags.
 _cards_probe_failing: list[tuple[int, float]] = []
@@ -372,6 +375,22 @@ def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] 
         "listed a window to its end (window_advanced_at), in "
         "knowledge_source_sync_full_interval_seconds; nothing while source sync is off, when "
         "no such source holds a time, or under the Postgres authority",
+        unit="1",
+    )
+
+
+def _register_permission_recheck_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The share of permission rechecks that could not be checked live, by source kind.
+    No probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.permission_recheck_unavailable_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "permission_recheck_unavailable")],
+        description="Share of the last 15 minutes' live permission rechecks "
+        "(recheck_permissions) that could not be checked, so their hits were served as last "
+        "synced, by source kind; no point for a kind with fewer than 20 rechecks, nor "
+        "outside the process that holds the supervisor lease",
         unit="1",
     )
 
@@ -1284,34 +1303,7 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    meter.create_observable_gauge(
-        name="loom.source.tags_pending",
-        callbacks=[_tags_pending_owners],
-        description="Sources and repository document sets whose copies do not all carry "
-        "their card's tags yet, as the knowledge_source_governance pass last left them; "
-        "mirrored sources are not counted. Reported for an hour after that pass, by its "
-        "process.",
-        unit="{owner}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.catalog.cards_probe_failing",
-        callbacks=[_cards_probe_failing_sources],
-        description="Active sources whose card's examples last failed or rely on a field "
-        "their last complete listing lacked, as the knowledge_source_governance pass "
-        "last counted them. Reported for an hour after that pass, by its process.",
-        unit="{source}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.knowledge.rolling_overdue_sources",
-        callbacks=[_rolling_overdue_sources],
-        description="Active rolling sources whose oldest copy waits past its re-derive age, "
-        "as the knowledge_source_governance pass last counted them; each such copy is "
-        "removed at its window less a day. Reported for an hour after that pass, by its "
-        "process.",
-        unit="{source}",
-    )
+    _register_governance_gauges(meter)
 
     meter.create_observable_gauge(
         name="loom.quota.orgs_near",
@@ -1393,6 +1385,19 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="{operation}",
     )
 
+    # Set by the credential_upkeep pass in the lease holder, each hour.
+    from server.observability import credential_age
+
+    meter.create_observable_gauge(
+        name="loom.credentials.overdue",
+        callbacks=[credential_age.reading],
+        description="Stored credentials older than credential_max_age_days, by kind, as "
+        "the credential_upkeep pass last counted them; the age counts from the owning "
+        "scope's last rotation, which a reseal keeps. Reported for two hours after that "
+        "pass, by the workers-lease holder; 0 for every kind while the setting is 0",
+        unit="{credential}",
+    )
+
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1412,6 +1417,50 @@ def _register_worker_gauges(meter: Any) -> None:
         callbacks=[_breaker],
         description="Langfuse score-POST breaker: 0=closed 1=half-open 2=open",
         unit="1",
+    )
+
+
+def _register_governance_gauges(meter: Any) -> None:
+    """What the `knowledge_source_governance` pass last counted, each reported for an hour
+    after that pass by its process."""
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.revocation_purge_overdue",
+        callbacks=[_revocation_overdue_entries],
+        description="Rolling sources whose credential was revoked and whose copies are not "
+        "all purged by their rolling_revocation_purge_s bound, as the "
+        "knowledge_source_governance pass last counted them. Reported for an hour after "
+        "that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.source.tags_pending",
+        callbacks=[_tags_pending_owners],
+        description="Sources and repository document sets whose copies do not all carry "
+        "their card's tags yet, as the knowledge_source_governance pass last left them; "
+        "mirrored sources are not counted. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{owner}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.catalog.cards_probe_failing",
+        callbacks=[_cards_probe_failing_sources],
+        description="Active sources whose card's examples last failed or rely on a field "
+        "their last complete listing lacked, as the knowledge_source_governance pass "
+        "last counted them. Reported for an hour after that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.rolling_overdue_sources",
+        callbacks=[_rolling_overdue_sources],
+        description="Active rolling sources whose oldest copy waits past its re-derive age, "
+        "as the knowledge_source_governance pass last counted them; each such copy is "
+        "removed at its window less a day. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{source}",
     )
 
 
@@ -1896,6 +1945,7 @@ def register_state_gauges(
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
+    permission_recheck_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1911,6 +1961,9 @@ def register_state_gauges(
 
     `index_cache_probe` feeds the document index reads and their cache misses, per
     ClickHouse replica, from one `system.query_log` read on the lease holder.
+
+    `permission_recheck_probe` feeds the share of permission rechecks that failed, by
+    source kind, from the rechecks' audit rows, on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1924,6 +1977,7 @@ def register_state_gauges(
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
         _register_recording_stall_gauge(meter, recording_stall_probe)
+        _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
@@ -2106,6 +2160,15 @@ def set_tags_pending(owners: int) -> None:
         pass
 
 
+def set_revocation_overdue(entries: int) -> None:
+    """Publish how many revocation purge entries are past their due time. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _revocation_overdue[:] = [(int(entries), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_cards_probe_failing(sources: int) -> None:
     """Publish how many active sources the catalogue leg counted with a failing card probe.
     Never raises."""
@@ -2195,6 +2258,15 @@ def _tags_pending_owners(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_tags_pending)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+
+
+def _revocation_overdue_entries(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_revocation_overdue)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 

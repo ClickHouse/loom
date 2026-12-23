@@ -24,6 +24,7 @@ STEP_MODULES = (
     "server.erasure.store.steps_ledgers",
     "server.erasure.store.steps_index_vectors",
     "server.erasure.store.steps_discussion_turns",
+    "server.erasure.store.steps_labels",
 )
 # A partition drop is one statement, inside a saga or not.
 ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
@@ -43,6 +44,12 @@ _ROWS = rows_by_substring(
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so
         # the drive carries on to the reads after the census.
         "FROM loom.authority_copy": [{"m": []}],
+        # The receipt stream has a start and one hour of receipts in scope, and the check
+        # after the marker insert finds none unmarked, so a receipt step's delete renders.
+        # Before "count()", which the hours and the check also hold.
+        "AS applied_at FROM loom._migrations": [{"applied_at": datetime(2026, 1, 1)}],
+        "SELECT toStartOfHour(ts) AS h": [{"h": datetime(2026, 1, 1), "n": 1}],
+        "count() AS unmarked": [{"unmarked": 0}],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
@@ -141,9 +148,10 @@ async def _run_steps(
             params = inspect.signature(fn).parameters
             # A user step keyed by the user id and the user's spellings (the code traces)
             # takes both, and one scoped to the namespaces it claimed (the label scrub)
-            # takes them.
+            # takes them after its scope. A step whose scope is the namespaces (the label
+            # settings) takes the scope there.
             spelled = (["alice"],) if {"user_id", "spellings"} <= params.keys() else ()
-            claimed = (["n", "n2"],) if "namespaces" in params else ()
+            claimed = (["n", "n2"],) if "namespaces" in list(params)[2:] else ()
             try:
                 await fn(ORG, *scope, *spelled, *claimed, ch=ch)
             except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
@@ -547,7 +555,8 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
-    document, the held scope's four reads, the census's held addresses, a page of
+    document, the held scope's four reads, the census's held addresses, for a user
+    their rows at given addresses, a page of
     erasable documents, a release runner's keys, and for a namespace the originals the
     held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held
@@ -572,6 +581,11 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
+    if user:
+        # The user's rows at the address of another writer's held head not yet published.
+        await steps_held._users_rows_at(
+            ORG, holders[0], spellings, [("n", "doc://b")], owners=holders[1], ch=ch
+        )
     pages = [
         p
         async for p in steps_held.erasable_pages(

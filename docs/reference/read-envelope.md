@@ -21,6 +21,7 @@ summary sentence, the evidence fields every document hit carries, the reply budg
 | `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                              |
 | `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. |
 | `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                             |
+| `audience`                | string, absent if none  | The audience a content read was served for, as sent.                                                                                                   |
 
 An `applied` entry:
 
@@ -125,38 +126,62 @@ leads, and `dropped` when it failed; it is absent when neither applied
 | `refused`      | The caller may not read the leg.                |
 | `not_found`    | The leg names nothing that exists.              |
 
-| Reason                    | Meaning                                                             | Narrows |
-| ------------------------- | ------------------------------------------------------------------- | ------- |
-| `filtered_out`            | The request's filters leave the leg out.                            | yes     |
-| `no_query`                | The leg needs words to search.                                      | yes     |
-| `not_at_record_time`      | The leg has no past-time view.                                      | yes     |
-| `identity`                | The leg needs a user or session.                                    | yes     |
-| `order_recent`            | The leg is not used when ordering by date.                          | yes     |
-| `audience`                | The leg is not readable by the audience.                            | no      |
-| `not_permitted`           | The caller may not read the leg.                                    | no      |
-| `deadline`                | The leg ran out of time.                                            | no      |
-| `timeout`                 | The leg's call timed out.                                           | no      |
-| `hits`, `bytes`, `series` | A result, size or series cap was reached.                           | no      |
-| `breaker_open`            | Paused after repeated failures.                                     | no      |
-| `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out. | no      |
-| `scope_ceiling`           | The scope is past its limit.                                        | no      |
-| `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it. | no      |
-| `not_configured`          | The leg is not configured.                                          | no      |
-| `sources_unread`          | Source states could not be read.                                    | no      |
-| `cards_unread`            | Source cards could not be read.                                     | no      |
-| `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
-| `owner`                   | The live source is another person's connected account.              | yes     |
-| `kind`                    | The live source's kind is not searched live.                        | no      |
-| `budget`                  | The org ran too many live legs at once.                             | no      |
-| `source_limit`            | The live source is past the limit of sources one search reads.      | no      |
-| `registration_refused`    | The live registration failed its checks.                            | no      |
-| `reach_unverified`        | The caller's access to the live source could not be verified.       | no      |
-| `upstream_error`          | The live source answered with an error.                             | no      |
-| `mapping_changed`         | The live source's tool changed and needs approval.                  | no      |
+| Reason                    | Meaning                                                                         | Narrows |
+| ------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `filtered_out`            | The request's filters leave the leg out.                                        | yes     |
+| `no_query`                | The leg needs words to search.                                                  | yes     |
+| `not_at_record_time`      | The leg has no past-time view.                                                  | yes     |
+| `identity`                | The leg needs a user or session.                                                | yes     |
+| `order_recent`            | The leg is not used when ordering by date.                                      | yes     |
+| `audience`                | The read lost a namespace to its audience, or does not run for one.             | no      |
+| `not_permitted`           | The caller may not read the leg.                                                | no      |
+| `deadline`                | The leg ran out of time.                                                        | no      |
+| `timeout`                 | The leg's call timed out.                                                       | no      |
+| `hits`, `bytes`, `series` | A result, size or series cap was reached.                                       | no      |
+| `breaker_open`            | Paused after repeated failures.                                                 | no      |
+| `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out.             | no      |
+| `scope_ceiling`           | The scope is past its limit.                                                    | no      |
+| `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it.             | no      |
+| `not_configured`          | The leg is not configured.                                                      | no      |
+| `sources_unread`          | Source states could not be read.                                                | no      |
+| `cards_unread`            | Source cards could not be read.                                                 | no      |
+| `lexical_capped`          | Very common words were ranked over a sample of the chunks.                      | no      |
+| `owner`                   | The live source is a connected account that only its owner's own session reads. | yes     |
+| `kind`                    | The live source's kind is not searched live.                                    | no      |
+| `budget`                  | The org ran too many live legs at once.                                         | no      |
+| `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |
+| `registration_refused`    | The live registration failed its checks.                                        | no      |
+| `reach_unverified`        | The caller's access to the live source could not be verified.                   | no      |
+| `credential`              | The live source's stored key could not be read.                                 | no      |
+| `upstream_error`          | The live source answered with an error.                                         | no      |
+| `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
 for is not listed.
+
+Under an audience ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)),
+a leg searched whole while the read lost a namespace to the audience is `partial` with
+`audience`. The live leg searches no connected account: it is `skipped` with `audience`,
+or `partial` with `audience` when the live sources' search operations of the namespaces
+read were searched. The documents leg of `knowledge.search`, `loom_search` and
+`context.pack`, and the memory leg of a `memory.search` or `loom_search` over the
+caller's namespaces (`all_mine`), stay `searched`: their reads count what the audience
+cut from their scope in `withheld.audience` ([withheld and trimmed](#withheld-and-trimmed)),
+and a count above zero keeps the answer from being `complete`. Such a leg is `partial`
+with `audience` when its count failed or was not sent, when the audience cut more of its
+scope than the read's namespace limit, which leaves the rest uncounted, or any of the
+scope of a search under a source filter, which counts none of it, when the audience
+cost it what no count covers (mirrored copies, the memories of one user), or on a later
+page of a memory search, which counts nothing. Every leg of a `loom_search` is `partial`
+with `audience` when the audience cut the repository its code scope names, whose
+documents and decisions no count covers, and every leg of one that names its
+`namespaces` is when the request lost any namespace to the audience: no read counts a
+name the audience cut. The marker holds no count and no name, and under an audience the
+summary sentence names neither the marked legs nor the `audience` count, so the answer
+says nothing of what the audience may not read. Every content read echoes the audience
+in `audience`, left out when the request sent none: an answer without it was not
+narrowed.
 
 | `held_back` reason      | Hits held back because                             |
 | ----------------------- | -------------------------------------------------- |
@@ -246,15 +271,16 @@ states kept for its namespace, so the next search on that replica reads them aga
 
 ### Withheld and trimmed
 
-| `withheld` reason    | Items held back because they are                                     |
-| -------------------- | -------------------------------------------------------------------- |
-| `unverified_copy`    | copies whose freshness could not be verified                         |
-| `stale_copy`         | copies older than their source allows                                |
-| `acl_stale`          | copies with a stale access list                                      |
-| `audience`           | not readable by every member of the audience                         |
-| `label`              | labelled for other readers                                           |
-| `changed_since_page` | changed, or no longer readable, since a continuation's page was made |
-| `unplaceable`        | outside their source's scope                                         |
+| `withheld` reason     | Items held back because they are                                     |
+| --------------------- | -------------------------------------------------------------------- |
+| `unverified_copy`     | copies whose freshness could not be verified                         |
+| `stale_copy`          | copies older than their source allows                                |
+| `acl_stale`           | copies with a stale access list                                      |
+| `audience`            | not readable by every member of the audience                         |
+| `label`               | labelled for other readers                                           |
+| `changed_since_page`  | changed, or no longer readable, since a continuation's page was made |
+| `unplaceable`         | outside their source's scope                                         |
+| `recheck_unavailable` | past their source's recheck age, and the source gave no answer       |
 
 `unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
 read of the documents leg left out because no worker verified them within the bound,
@@ -269,7 +295,48 @@ access list admits but whose source's listing or group read is older than
 access list excludes the caller is counted nowhere. The copies of a source whose listing
 is past that bound are never searched for the answer: each ranked read of mirrored copies
 counts them from one more read of its own, closed at the read's page size, so a source
-that stopped syncing costs that read however many copies it holds.
+that stopped syncing costs that read however many copies it holds. `recheck_unavailable`
+counts the copies past their source's
+[recheck age](../features/knowledge.md#a-sources-recheck-age) that the source, asked live,
+gave no answer for; a copy the source no longer lets the caller open is counted nowhere.
+
+`audience` counts the candidates of the namespaces the caller reads and the audience does
+not, which a read under that audience serves none of: up to the read's namespace limit of
+those namespaces, of the kinds its fan-out reads, or those inside the collection it
+searches. A search under a source filter (`sources`, `kinds`) counts none of them: the
+sources it selects are those of the namespaces it reads. Each ranked read of the documents
+leg but the exact-key and rewrite ones counts the documents of those namespaces that rank
+ahead of the last row it serves, each once, under `audience` alone, whatever the state of
+their copies. A date ranking, a literal ranking or a keyword
+ranking from text ranks them in the statement that ranks its page. A keyword ranking from
+postings leaves them to one statement of their own beside it that ranks them from their
+text, so the postings read only the namespaces served; when a page is ranked both ways,
+each cut namespace is ranked once and counted against the merged page. The vector leg
+ranks them in a read of their own, as it ranks the namespaces it serves: through the
+vector index of each one whose index the request may read, by a scan of the others. It
+counts those at or nearer than its page's last hit, and the namespaces it serves keep
+their vector index. A search that reads in two passes, the private namespaces first and
+the public ones when the first finds nothing close, ranks those namespaces in each pass
+and counts them once, after the last, against the page the passes serve together. A
+`memory.search` ranks those namespaces' memories with the fact leg of its main vector
+search, scored in the search's own mode, and counts each one that ranks at or above the
+pool's `top_k`-th hit, or every one when the pool is shorter. A count is what those
+statements' windows held, a bound in neither direction: a window can hold more rows than
+the page shows (a fused search, a reranker's head), a search that ranks again to fill its
+page (a deeper fetch past rows it may not serve, a wider search behind a filter, a later
+tier) counts against that deeper page, the keyword scores of the two passes of a
+private-first search each come from their own pass's corpus statistics, the exact-key and
+rewrite legs of a hybrid search read none of those namespaces, and no count reads live
+sources or what a Postgres authority holds beyond the search copies. A count that fails, fails open in
+part, is still running 0.25 seconds after the page it counts for is read, or is not sent
+because the ClickHouse pool has no free slot for each statement it sends at once, leaves
+the page served, names `knowledge: audience_uncounted` or
+`memory.search: audience_uncounted` in `degraded`, and leaves the leg `partial` with
+`audience`. An audience also costs a read what no count covers, and the leg is then
+`partial` with `audience` too: the documents leg, the mirrored copies of the namespaces it
+reads, when one of them holds an active mirrored source and the caller's own read would
+serve mirrored copies; the memory leg, the memories of one user (`user_id` other than
+`-`), when a namespace it reads holds one the search would serve.
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |
@@ -363,19 +430,20 @@ filled with a guess. A value Loom does not know is `null`, and
 no time earlier than 1971 is served: an upstream that sends 0 for an unknown time, or a
 stored epoch, reads `null`.
 
-| Field          | Type            | Meaning                                                                                                                                                                                                                                         |
-| -------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ref`          | string          | The hit's stable ref, `doc:` and 24 hex characters: the same namespace, address, chunk and document version give the same ref on every search. It names no stored address.                                                                      |
-| `created_at`   | string or null  | When the item was created at its source, ISO 8601 in UTC; `null` when the source does not say.                                                                                                                                                  |
-| `authority`    | string          | The grade an admin set on the hit's source (`primary`, `authoritative`, `corroborating`); `unrated` for a source with no grade and for a hit no source wrote.                                                                                   |
-| `evidence`     | string          | `discovery`: the hit is a passage a search found, not the whole item.                                                                                                                                                                           |
-| `matched_by`   | list of strings | How the hit matched, the most exact first (below).                                                                                                                                                                                              |
-| `text_range`   | object or null  | Where the hit's text sits in the text `knowledge.get` serves of its document by default (below).                                                                                                                                                |
-| `rerank_score` | number or null  | The score the reranker gave the hit; `null` when no reranker ordered it, or the reranker gives no score (`builtin:openai` orders without one).                                                                                                  |
-| `ranked_by`    | string or null  | What ordered the hit (below).                                                                                                                                                                                                                   |
-| `synced_from`  | object or null  | Where a copy a source wrote came from: the source's `name`, its `kind`, the host's `document_id` and `synced_at`; `null` for a hit no source wrote.                                                                                             |
-| `alternates`   | list of objects | The readable [copies](../features/knowledge.md#copies-seen-hits-and-one-hit-per-document) folded into the hit, each with its `ref`, `namespace`, `source_uri`, `chunk_idx`, `revision`, `title`, `synced_from` and `why`; absent when none did. |
-| `next`         | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)).                                                      |
+| Field               | Type            | Meaning                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ref`               | string          | The hit's stable ref, `doc:` and 24 hex characters: the same namespace, address, chunk and document version give the same ref on every search. It names no stored address.                                                                                                                                              |
+| `created_at`        | string or null  | When the item was created at its source, ISO 8601 in UTC; `null` when the source does not say.                                                                                                                                                                                                                          |
+| `authority`         | string          | The grade an admin set on the hit's source (`primary`, `authoritative`, `corroborating`); `unrated` for a source with no grade and for a hit no source wrote.                                                                                                                                                           |
+| `evidence`          | string          | `discovery`: the hit is a passage a search found, not the whole item.                                                                                                                                                                                                                                                   |
+| `matched_by`        | list of strings | How the hit matched, the most exact first (below).                                                                                                                                                                                                                                                                      |
+| `text_range`        | object or null  | Where the hit's text sits in the text `knowledge.get` serves of its document by default (below); on a hit `snippet_chars` cut, where the window it serves sits.                                                                                                                                                         |
+| `rerank_score`      | number or null  | The score the reranker gave the hit; `null` when no reranker ordered it, or the reranker gives no score (`builtin:openai` orders without one).                                                                                                                                                                          |
+| `ranked_by`         | string or null  | What ordered the hit (below).                                                                                                                                                                                                                                                                                           |
+| `synced_from`       | object or null  | Where a copy a source wrote came from: the source's `name`, its `kind`, the host's `document_id` and `synced_at`; `null` for a hit no source wrote.                                                                                                                                                                     |
+| `alternates`        | list of objects | The readable [copies](../features/knowledge.md#copies-seen-hits-and-one-hit-per-document) folded into the hit, each with its `ref`, `namespace`, `source_uri`, `chunk_idx`, `revision`, `title`, `synced_from` and `why`; absent when none did.                                                                         |
+| `snippet_truncated` | boolean         | `true` when `snippet_chars` cut the hit's text to a window of its passage ([shaping a reply](../features/knowledge.md#shaping-a-reply)); absent otherwise.                                                                                                                                                              |
+| `next`              | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). On a cut hit (`snippet_truncated`) whose `text_range` is known, the `knowledge.get` that reads its whole passage by `chars`. |
 
 A search about another time (`known_as_of`) serves what its hits' documents say today
 (`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
@@ -469,13 +537,13 @@ A reply over its budget is cut by its op's shape. The cut sets `truncated` and `
 `reason` is `transport_ceiling` when `mcp_reply_max_chars` bound the reply and
 `reply_budget` otherwise:
 
-| Shape    | Ops                                                                                                                                                                                                          | Cut                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `items`  | `search.query`, `knowledge.search`, `memory.search`, `conversation.search`, `knowledge.list`, `ops.capabilities`, `knowledge.outline`, `skill.get`, `ops.incidents`, `session.brief_list`, `knowledge.query` | The last items in serve order are left out and counted in `dropped`. When not even the first fits, its longest text field (`content`, `content_excerpt`, `value`, `text`, `body` or `description`) is served in part, ending in `…[clipped: read the item by its address]`, and counted in `clipped`; a `next` that replays the call ([continuing a cut answer](#continuing-a-cut-answer)) resumes inside the clipped item, and any other `next` after it. A field rendered from a list's items is left out when the cut leaves out or clips one of them: the memory reader block and its instructions (`reader_block`, `reader_instructions`) and the count of the document hits' copies (`dedupe_collapsed`). A `search.query`, `knowledge.search`, `memory.search` or `conversation.search` cut parks the hits it leaves out and names the page that reads them in `next` ([parked continuation](#parked-continuation)). A `knowledge.list` cut names the call that reads on in `next` and in `next_cursor`, and sets `next_cursor` to null when it has none. An `ops.capabilities` cut names the call that lists the ops after the last one kept in `next` and in `next_cursor`, so every op is reachable over MCP. `knowledge.outline` serves its `section_content` first and then its `sections`, `document_anchors`, `document_marks` and `anchor_warnings`, and `skill.get` its `SKILL.md` (`content`, or `unserved_content` for a revision that is not published) and then its `files`, `unserved_files`, `operations`, `evidence` and `history`: a reply that the text alone overflows is cut inside the text, with every item left out. Both continue as [a cut answer](#continuing-a-cut-answer) does. So do `ops.incidents`, which serves its `incidents` and then its `objectives`, `session.brief_list`, which serves its `briefs`, and `knowledge.query`, which serves its `rows`. Each `knowledge.query` page holds the `row_ids` of the rows it holds, in their order. |
-| `rows`   | `insights.query`                                                                                                                                                                                             | The last rows are left out and counted in `dropped`, and `row_count` counts the rows served. There is no `next`: narrow `limit` or `sql`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `ranges` | `context.fetch`, `knowledge.source.live`                                                                                                                                                                     | The text is cut. A `context.fetch` cut names the call that reads on in `next` and in `next_offset`: by characters, the offset after the text served; with `pattern`, the matches whose line was served whole, and at least one. A `knowledge.source.live` cut keeps the rest of its `document` and continues as [a cut answer](#continuing-a-cut-answer) does, reading the resource again through its worker.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `self`   | `code.read`, `code.diagram`, `code.rename_plan`, `knowledge.get`, `knowledge.catalog`                                                                                                                        | The op fits its answer to the budget as it builds it. The transport cuts only an answer that still does not fit, as it cuts any other read (below); a cut of a `code.read`, `code.diagram` or `code.rename_plan` answer has no `next`. A `knowledge.catalog` page names the call that reads on in `next` and `cut.next`: the same request at the `cursor` after its last entry. A `knowledge.get` page names the call that reads on in `cut.next`: the same range from `reply_offset`, the characters it has served, checked against `reply_set`, the version the first page read. Over MCP a page of a copied document is planned with the measure of its fenced form: its fields, its text's fence and the line that explains the markers; over HTTP, as it is sent, unfenced. A transport cut of a page's text leaves out `range`, `hidden_passages`, `bidi_controls`, `cut.next` and `cut.remaining`, and says `complete: false`; a cut of one of the page's lists counts the entries it leaves out in `dropped` and keeps the text, `range`, `cut.next` and `complete`. A `knowledge.get` read at a past time is paged the same way when its answer is the text (`as_recorded: "exact"`), and a passage at a time, never clipped, when it is the passages of an earlier ingestion (`identified`): `reply_offset` then counts passages and `reply_set` digests them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `whole`  | `erasure.speaker_preview`, `memory.chain`                                                                                                                                                                    | Never cut, and refused over its budget: a confirmation erases what a preview lists, and a chain's edges name its nodes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Shape    | Ops                                                                                                                                                                                                                                                                                                                   | Cut                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items`  | `search.query`, `knowledge.search`, `memory.search`, `conversation.search`, `code.search`, `code.bisect_candidates`, `decision.precedents`, `memory.demonstrate`, `procedure.match`, `knowledge.list`, `ops.capabilities`, `knowledge.outline`, `skill.get`, `ops.incidents`, `session.brief_list`, `knowledge.query` | The last items in serve order are left out and counted in `dropped`. When not even the first fits, its longest text field (`content`, `content_excerpt`, `value`, `text`, `body` or `description`) is served in part, ending in `…[clipped: read the item by its address]`, and counted in `clipped`; a `next` that replays the call ([continuing a cut answer](#continuing-a-cut-answer)) resumes inside the clipped item, and any other `next` after it. A field rendered from a list's items is left out when the cut leaves out or clips one of them: the memory reader block and its instructions (`reader_block`, `reader_instructions`), the count of the document hits' copies (`dedupe_collapsed`) and the examples' `few_shot_block` of `memory.demonstrate`. A `search.query`, `knowledge.search`, `memory.search` or `conversation.search` cut parks the hits it leaves out and names the page that reads them in `next` ([parked continuation](#parked-continuation)), and so does a `code.bisect_candidates`, `decision.precedents`, `memory.demonstrate` or `procedure.match` cut. The live results of a `search.query` or `knowledge.search` answer come last in serve order: a cut leaves a live hit out whole, never clipped, and names the `live.query` call that pages the live hits it left out in `next_live` ([handles from a search](../features/live-queries.md#handles-from-a-search)). A `code.search` cut names the cursor of the first result it leaves out in its ranked pool ([a code search](#a-code-search-cut)). A `knowledge.list` cut names the call that reads on in `next` and in `next_cursor`, and sets `next_cursor` to null when it has none. An `ops.capabilities` cut names the call that lists the ops after the last one kept in `next` and in `next_cursor`, so every op is reachable over MCP. `knowledge.outline` serves its `section_content` first and then its `sections`, `document_anchors`, `document_marks` and `anchor_warnings`, and `skill.get` its `SKILL.md` (`content`, or `unserved_content` for a revision that is not published) and then its `files`, `unserved_files`, `operations`, `evidence` and `history`: a reply that the text alone overflows is cut inside the text, with every item left out. Both continue as [a cut answer](#continuing-a-cut-answer) does. So do `ops.incidents`, which serves its `incidents` and then its `objectives`, `session.brief_list`, which serves its `briefs`, and `knowledge.query`, which serves its `rows`. Each `knowledge.query` page holds the `row_ids` of the rows it holds, in their order. |
+| `rows`   | `insights.query`                                                                                                                                                                                                                                                                                                      | The last rows are left out and counted in `dropped`, and `row_count` counts the rows served. There is no `next`: narrow `limit` or `sql`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `ranges` | `context.fetch`, `knowledge.source.live`                                                                                                                                                                                                                                                                              | The text is cut. A `context.fetch` cut names the call that reads on in `next` and in `next_offset`: by characters, the offset after the text served; with `pattern`, the matches whose line was served whole, and at least one. A `knowledge.source.live` cut keeps the rest of its `document` and continues as [a cut answer](#continuing-a-cut-answer) does, reading the resource again through its worker.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `self`   | `code.read`, `code.diagram`, `code.rename_plan`, `knowledge.get`, `knowledge.catalog`                                                                                                                                                                                                                                 | The op fits its answer to the budget as it builds it. The transport cuts only an answer that still does not fit, as it cuts any other read (below); a cut of a `code.read`, `code.diagram` or `code.rename_plan` answer has no `next`. A `knowledge.catalog` page names the call that reads on in `next` and `cut.next`: the same request at the `cursor` after its last entry. A `knowledge.get` page names the call that reads on in `cut.next`: the same range from `reply_offset`, the characters it has served, checked against `reply_set`, the version the first page read. Over MCP a page of a copied document is planned with the measure of its fenced form: its fields, its text's fence and the line that explains the markers; over HTTP, as it is sent, unfenced. A transport cut of a page's text leaves out `range`, `hidden_passages`, `bidi_controls`, `cut.next` and `cut.remaining`, and says `complete: false`; a cut of one of the page's lists counts the entries it leaves out in `dropped` and keeps the text, `range`, `cut.next` and `complete`. A `knowledge.get` read at a past time is paged the same way when its answer is the text (`as_recorded: "exact"`), and a passage at a time, never clipped, when it is the passages of an earlier ingestion (`identified`): `reply_offset` then counts passages and `reply_set` digests them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `whole`  | `audit.reads`, `erasure.speaker_preview`, `memory.chain`                                                                                                                                                                                                                                                              | Never cut, and refused over its budget: a page's `next` resumes after its last row, a confirmation erases what a preview lists, and a chain's edges name its nodes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Any other read is cut as `items` in its largest top-level list, or as `ranges` in its
 longest top-level text when that is larger, each measured on the uncut answer; the
@@ -505,8 +573,22 @@ page. The refusal carries:
 Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut
 or refused reply records no read receipt for an item it leaves out, and the ledger row of
 the call records the budget (`args.reply_chars`), the cut (`args.cut`, as
-`<reason>:<dropped>:<clipped>`) and, for a call that continues a cut, its position
+`<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when the cut left out
+live hits: how many, and whether a live handle holds them) and, for a call that continues a cut, its position
 (`args.reply_offset`), which `skill.usage` and `knowledge.reads` count no call by.
+
+On a `?toolset=context` connection a fetch of several documents takes `reply_chars`, an
+option the `context` listing of `loom_fetch` leaves out and serves when sent; the
+documents past the budget come back `deferred`, and its `cut.next` reads them:
+
+<!-- example: tool=loom_fetch toolset=context hidden=reply_chars -->
+
+```json
+{
+  "items": [{ "source_uri": "docs/runbook.md" }, { "source_uri": "docs/oncall.md" }],
+  "reply_chars": 8000
+}
+```
 
 ### Parked continuation
 
@@ -524,7 +606,8 @@ with the check's reading of it (its relation, confidence, reasons, linked fixes 
 and release), which a page cannot compute again. A memory hit is parked as a
 `memory.search` page parks it: the row with its identity, its version and its text. A
 catalogue hit is parked by its card (its namespace, card type, index key and item key)
-with how it matched, and holds no text. An answer at another time (`as_of` or
+with how it matched, and holds no text. A live hit is not parked: `cut.next_live` names the
+live handle that holds it. An answer at another time (`as_of` or
 `known_as_of`) parks nothing, since a page reads today's rows: its cut names no `next`.
 Neither does a `conversation.search` cut under a token scoped below the namespace: a page
 reads a turn under the caller's reach, which cannot keep it to the token's user. The list
@@ -593,8 +676,71 @@ until a page names none, then the first answer's `next_page`. An answer at anoth
 row as it is now, so it cannot serve a version of another time. Narrow it by `top_k` or
 `bodies`.
 
+A `decision.precedents`, `memory.demonstrate` or `procedure.match` reply cut by its budget
+parks the memory search hit of each item it left out as a `memory.search` page parks it,
+marked as the op's own, and names the call that reads it in `cut.next`: the call as sent
+with that `page`. A page runs no search and asks no model. Each hit passes the checks of a
+`memory.search` page and is built into its item again as the op builds one: a precedent
+from its decision record and its writer's live row, an example from its labels, a
+procedure from its row, with the goal similarity the first call measured. A precedent of a
+namespace the first call named is read while the caller may still read that namespace. A
+hit the caller no longer reads, or one written again since the cut, is left out and counted
+in `degraded` (`<op>: changed_since_page (…)`), and so is an item the op would no longer
+serve, such as a decision without an outcome under `with_outcome_only`, though uncounted. A
+`memory.demonstrate` page serves its examples and their `few_shot_block` with no vote: the
+first answer's vote counted them. A page that is unknown, not yet stored, expired or another
+op's answers no items and says so, so an empty page is not read as the end of the list:
+`memory.demonstrate` abstains with `abstain_reason: "page_expired"`, and
+`decision.precedents` and `procedure.match` note `<op>: page_expired (…)` in `degraded`.
+Run the call again without `page`. A `memory.search` or `search.query` sent such a page
+answers `page_expired`.
+
+A `code.bisect_candidates` reply cut by its budget parks each candidate it left out by its
+PR number, with the place the bisect read it from (the tracker bound to the code
+namespace, a linked tracker, or the repository's own PR ledger) and the candidate as it
+was served, whose score, matches and marks a page cannot compute again. Its `cut.next`
+names the op with `page`, `org`, `namespace` and `reply_chars`. A page runs no scan,
+rerank or model call: it reads each PR again by number where the bisect read it, a
+tracker's while the caller still reaches that tracker through the code namespace, and
+serves the candidate as parked with its title as read now. The later PRs that name a
+candidate as the cause (`named_cause_by`) were read in the tracker bound to the code
+namespace, and a page serves them only while the caller still reaches that tracker. A
+candidate whose PR is not found, or whose tracker the caller no longer reaches, is left out
+under the cause `changed_since_page`; a tracker that does not answer adds
+`tracker_unavailable`. A page that serves no candidate answers `verdict: "unknown"`, since
+what it left out is not known to be clear of the bug, and a page that is unknown, expired
+or made by another caller answers `verdict: "unknown"` with the cause `page_expired`.
+
 The memory section of `search.query` carries its own `cut`, with `reason: "limit"`, when
 `memory.search` ranked more hits than it served. Its `next` reads the section's next page.
+
+On a `?toolset=context` connection a search bounds its reply and reads on with the page
+its `cut.next` names:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "export failures", "reply_chars": 6000 }
+```
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "page": "page/3f2a47067122d1c0e5b4@8", "query": "export failures", "reply_chars": 6000 }
+```
+
+### A code search cut
+
+A `code.search` reply cut by its budget names the call as sent in `cut.next`, with the
+`cursor` of the first result it left out in the ranked pool its results came from, and
+leaves out the answer's own `next_cursor` and `has_more`, which that page's continuation
+reads past. A pool that held no more than the page names no cursor of its own, and the cut
+stores it then. The page is read as any cursor page of the search is: the pool's units by
+their keys, with no leg run and no model asked, and its own `next_cursor` reads on. A
+cursor whose pool expired runs the search again, as any cursor does, and says so in
+`as_of.page_fallback`. A symbol route ranks no pool, a search of several namespaces keeps
+none and a deployment with cursors off stores none: the cut of such an answer names no
+`next`.
 
 ### Continuing a cut answer
 
@@ -605,14 +751,15 @@ what it left out in its own fields, and a connection that cannot call the op get
 stored is cut with no `next` too, and its `degraded` says so
 (`<op>: cut_next_dropped (<error kind>)`): no page reads the hits it left out, so run the
 search again. A `search.query` listed by date then keeps `knowledge.cut`, whose `next`
-still lists the documents after the page. The cut of an op that is never replayed names
-no `next` either: narrow the call instead.
+still lists the documents after the page. A cut whose live handle cannot be stored names
+no `next_live`, and its `degraded` says so (`<op>: live_handle_unstored`). The cut of an
+op that is never replayed names no `next` either: narrow the call instead.
 
-| Never replayed                                                                                                                                                                                                                                      | Why                                                                                                                                                                                                               |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.ask`, `memory.brief`, `code.ask`, `code.search`, `code.context_pack`, `code.bisect_candidates`, `tracker.duplicate_check`, `namespace.tune`, `decision.precedents`, `memory.demonstrate`, `context.pack`, `procedure.match`, `memory.stack` | Each call may ask a model, to answer, to expand a query, to rank or to draft, and `memory.ask` credits the memories it cites: a replay would pay, credit and answer again, and a ranking can differ on each page. |
-| `code.repo.remote_branches`, `tracker.source.inspect`                                                                                                                                                                                               | The call carries a credential, which a `next` would send back.                                                                                                                                                    |
-| `skill.check`, `memory.instructions_plan`                                                                                                                                                                                                           | The call is the content it checks, a skill's folder or a repository's instruction files, which a `next` would repeat on every page.                                                                               |
+| Never replayed                                                                                                                             | Why                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.ask`, `memory.brief`, `code.ask`, `code.context_pack`, `tracker.duplicate_check`, `namespace.tune`, `context.pack`, `memory.stack` | Each call may ask a model, to answer, to expand a query, to rank or to draft, and `memory.ask` credits the memories it cites: a replay would pay, credit and answer again, and a ranking can differ on each page. |
+| `code.repo.remote_branches`, `tracker.source.inspect`                                                                                      | The call carries a credential, which a `next` would send back.                                                                                                                                                    |
+| `skill.check`, `memory.instructions_plan`                                                                                                  | The call is the content it checks, a skill's folder or a repository's instruction files, which a `next` would repeat on every page.                                                                               |
 
 Follow `next` as given until a reply carries none: every item is served once, and each
 character of a text once. A replay (below) reads on inside a clipped item, so each of its
@@ -644,8 +791,8 @@ cut page and reads the page after the uncut answer: follow `cut.next` first, the
 cursor. For `memory.search` that is the first page's `next_page`: the parked pages its
 `cut.next` reads answer `next_page: ""`. A cut with no `next` leaves the cursor past the
 items it left out, so paging by the cursor skips them: read them by narrowing the call.
-Every cut of `code.search` is one, since the op is never replayed: its `next_cursor` reads
-the hits after the uncut answer.
+A `code.search` cut that names a `next` leaves its `next_cursor` and `has_more` out
+([a code search cut](#a-code-search-cut)).
 
 ## Continuation
 

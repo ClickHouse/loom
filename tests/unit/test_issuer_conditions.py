@@ -18,7 +18,11 @@ from pydantic import ValidationError
 from server.auth import bearer, revocation
 from server.auth.jwt import TokenError, verify_token
 from server.core import claim_conditions, pg
-from server.identity.api.models_org_issuers import OrgIssuersSetInput
+from server.identity.api.models_org_issuers import (
+    OrgIssuer,
+    OrgIssuersOutput,
+    OrgIssuersSetInput,
+)
 from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import EndUserIssuer, settings
@@ -215,8 +219,24 @@ def test_the_audit_row_names_the_claims_never_their_values() -> None:
     op = OPERATIONS_BY_NAME["org.issuers.set"]
     assert op.audit and op.audit_subject is not None
     named = OrgIssuersSetInput(org="acme", issuer=ISSUER, required_claims={"azp": _MARKER})
-    subject = op.audit_subject(named, None)
+    # The row the set wrote, which its handler keeps for the subject, holds the values.
+    written = OrgIssuer(
+        issuer=ISSUER,
+        jwks_url=f"{ISSUER}/jwks.json",
+        audiences=[],
+        enabled=True,
+        version=1,
+        required_claims={"azp": _MARKER},
+    )
+    named._written = written
+    # So does the answer as the transport dumps it.
+    answer = OrgIssuersOutput(org="acme", issuers=[written], takes_effect_within_s=30.0).model_dump(
+        mode="json"
+    )
+    subject = op.audit_subject(named, answer)
     assert subject["required_claims"] == ["azp"] and subject["org"] == "acme"
+    assert subject["issuer"] == ISSUER and subject["version"] == 1
     assert _MARKER not in json.dumps(subject)
-    left_out = op.audit_subject(OrgIssuersSetInput(org="acme", issuer=ISSUER), None)
-    assert left_out["required_claims"] is None
+    left_out = OrgIssuersSetInput(org="acme", issuer=ISSUER)
+    left_out._written = written
+    assert op.audit_subject(left_out, answer)["required_claims"] is None

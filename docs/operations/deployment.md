@@ -11,8 +11,8 @@ Under the
 [Postgres memory authority](../architecture/storage-authority.md#why-two-stores),
 Postgres holds live memory and knowledge state. The code index keeps bare git mirrors on
 disk, a cache of the remotes ClickHouse records. A deployment moves with ClickHouse (and
-Postgres, under that authority), its env config, `LOOM_JWT_SECRET` and, while rows name
-objects in it, the document bucket
+Postgres, under that authority), its env config, `LOOM_JWT_SECRET`, the sealing root and,
+while rows name objects in it, the document bucket
 ([moving a deployment](./backup-and-recovery.md#moving-a-deployment)). The compose files
 under `dev/` are the supported production files. Every setting named here is in the
 generated [configuration reference](../reference/configuration.md).
@@ -131,8 +131,9 @@ version against Loom's floor as `clickhouse_version`.
 ### Local stack from a clone
 
 `loom up` (or `make dev`) creates `.env` from `.env.example` (or gives an existing one
-without an extractor token one) and `deploy/clickhouse-config/named_collections.xml` from
-its template, then runs:
+without an extractor token one and, with auth off, an existing one without a sealing root
+its `LOOM_JWT_SECRET` as one, which keeps what the stack stored opening) and
+`deploy/clickhouse-config/named_collections.xml` from its template, then runs:
 
 ```bash
 docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml --profile bundled up -d --build
@@ -270,6 +271,7 @@ LOOM_CH_PASSWORD=...
 LOOM_AUTH_REQUIRED=true
 LOOM_IDENTITY_PROVIDER=trust-network        # or gateway
 LOOM_JWT_SECRET=<32+ random bytes>          # python -c 'import secrets; print(secrets.token_urlsafe(32))'
+LOOM_SEALING_SECRET=<32+ random bytes>      # another draw: never the LOOM_JWT_SECRET value
 LOOM_PLATFORM_ADMINS=alice                  # SSO emails, or login handles once their account exists
 LOOM_REQUIRE_REAL_PROVIDERS=true            # a fake or keyless provider makes /v1/health degraded
 # providers: see below
@@ -315,46 +317,71 @@ back.
 | `LOOM_SELF_SIGNUP_ORG`   | `dev`                                  | You want signed-up accounts in your own org.                                                                            |
 | `LOOM_DEFAULT_NAMESPACE` | `local`                                | Choosing where a `single-user` call naming no namespace lands and the dashboard opens. Ignored when auth is required.   |
 | `LOOM_JWT_SECRET`        | the checked-in development secret      | Always, when auth is on.                                                                                                |
+| `LOOM_SEALING_SECRET`    | empty                                  | Always, when auth is on: at least 32 bytes, different from `LOOM_JWT_SECRET`.                                           |
 | `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. With SSO, `LOOM_OIDC_PLATFORM_ADMIN_GROUP` also confers `platform_admin`.                         |
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
 
-- **`LOOM_JWT_SECRET`** is the root secret: it signs tokens as kid `default` (HS256)
-  and seals every stored credential and every signing key in `loom.signing_keys`. It is
-  the one secret to carry when the deployment moves. A deployment
-  (`LOOM_DEPLOYMENT=1`, set by the compose files) with auth on refuses to start with the
-  checked-in value. Only the local stack (`LOOM_INSTANCE_LABEL=deploy:dev`) may use it;
-  other processes are flagged by `/v1/health` (`dev_jwt_secret`) and `loom doctor`.
+- **`LOOM_JWT_SECRET`** is the signing root: it signs tokens as kid `default` (HS256)
+  and seals the cookies and cursors a caller hands back; it opens no stored value. A
+  deployment (`LOOM_DEPLOYMENT=1`, set by the compose files) with auth on refuses to
+  start with the checked-in value. Only the local stack (`LOOM_INSTANCE_LABEL=deploy:dev`)
+  may use it; other processes are flagged by `/v1/health` (`dev_jwt_secret`) and
+  `loom doctor`.
+- **`LOOM_SEALING_SECRET`** is the sealing root: stored credentials, signing keys and the
+  audit key are sealed under it and open under it alone, so a leaked signing root opens
+  none of them, and replacing `LOOM_JWT_SECRET` leaves every stored value opening
+  ([the sealing root](../architecture/security.md#the-sealing-root)). At least 32 bytes,
+  different from `LOOM_JWT_SECRET`; a server with auth on does not start without one. With
+  auth off and none set, nothing sealed can be stored, and each write that would store it
+  answers 422 `NO_ROOT_SECRET`: a credential, the model settings, a document whose
+  screening holds a span. The insights analyst's secrets cannot be drawn either, so
+  insights queries are unavailable. The installer draws one into a new `.env`. A root
+  held by an external key manager is `LOOM_SEALING_KMS_KEY`, unwrapped by
+  `LOOM_SEALING_KMS_COMMAND`, in its place. Carry both roots when the deployment moves.
 - **Rotating the signing key.** `loom signing-key rotate [--algorithm HS256|RS256]`
   writes a new key to ClickHouse; it starts signing `--activate-in` seconds (300) later,
   once every process has loaded it. Old tokens verify by
   the `kid` in their header until `loom signing-key retire <kid>`. No env change or
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
-  Replacing `LOOM_JWT_SECRET` itself re-keys everything. Tokens it signed (kid
-  `default`) stop verifying: mint new ones. The keyring keys and stored credentials
-  (repository tokens, tracker-source and query-history passwords, document-source
-  credentials, provider keys) sealed under it keep opening only while the old value is
-  set as `LOOM_JWT_SECRET_PREVIOUS`, which never verifies a token. The order: put the new root
-  in `LOOM_JWT_SECRET` and the old one in `LOOM_JWT_SECRET_PREVIOUS` in `.env`; in a
-  container with that env run
-  `loom secrets reseal --dry-run && loom signing-key record-root && loom deployment publish --yes`
-  (the dry run checks the previous root while the old one is still recorded); recreate
-  the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
-  `loom secrets reseal --check` exits 0, since a value still sealed under the old root
-  stops opening without it (under the Postgres authority up to 30 days later: the SSO
-  sessions signed in before the rotation are not resealed, and lapse). The reseal and its
-  check do not reach a tracker feed's token or API key, which is kept in the team's own
-  record database: a successful `loom tracker-feed sync` turn seals it again, so let one
-  finish for every feed repository with a sealed credential before removing the previous
-  root ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)). Each
-  `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
-  retry or discard a failed one in Admin › Models first. Under the Postgres authority it
-  also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
-  `loom migrate` has copied the signing keys, the sessions' refresh grants and the model
-  provider configurations into Postgres, so the upgrade that copies them publishes no root
-  change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
+  Replacing `LOOM_JWT_SECRET` itself re-keys the tokens it signed (kid `default`), which
+  stop verifying: mint new ones. No stored value is under it, so nothing else changes.
+  The order: put the new root in `LOOM_JWT_SECRET` in `.env`; in a container with that env
+  run `loom signing-key record-root && loom deployment publish --yes`; and recreate the
+  containers.
+- **Replacing the sealing root.** Put the new root in `LOOM_SEALING_SECRET_PREVIOUS` beside
+  the current `LOOM_SEALING_SECRET` and recreate the containers; swap the two and recreate
+  them again; run `loom secrets reseal`; and remove `LOOM_SEALING_SECRET_PREVIOUS` once
+  `loom secrets reseal --check` exits 0. Each replica then holds the new root before any
+  replica seals under it. The check also fails while a value opens under neither root,
+  naming it: a previous root that is not the one replaced opens none of the values under
+  that one. Keep the previous root until each named value is entered again, or until the
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+- **Before removing a previous root,** the operator who runs the tracker feed syncs it:
+  the reseal and its check do not reach a feed's token, which is kept in the team's own
+  record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
+  so in one line. For each tracker source a feed writes, run
+  `loom tracker-feed sync --repo <repo>` once for every repository
+  `loom tracker-feed documents --source <source>` lists (a record written before issue
+  documents is brought up first with `loom tracker-feed init`, as that command's refusal
+  says). A run reseals only the token of the repository it writes, so each repository's own successful run is the evidence; the tracker
+  source's row on Users › Credentials shows only the last run of any of its
+  repositories. A repository on an application key reseals nothing, and its run does no
+  harm; an allowlisted repository the feed does not configure, and a tracker source no
+  feed writes, need no run. This release opens no token sealed under `LOOM_JWT_SECRET`,
+  so run the same syncs on the previous release, once its sealing root is set, before
+  upgrading ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+- **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
+  pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
+  Admin › Models first. It refuses with exit 2 while no sealing root is set or the key
+  manager has not unwrapped it. Under the Postgres authority it also refuses, `--dry-run`
+  and `--check` included, until the upgrade's first boot or
+  `loom migrate` has copied the signing keys, the sessions' refresh grants, the model
+  provider configurations, the repository fetch tokens and the audit keys into Postgres,
+  so the upgrade that copies them publishes no root change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
   commands and `loom mint-token` refuse to run with any other root secret than the one
-  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and
-  `loom doctor` (`signing_keyring`) flag a process that holds another.
+  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`,
+  `sealing_root`) and `loom doctor` (`signing_keyring`, `sealing_root`) flag a process
+  that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
@@ -1798,19 +1825,19 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 
 ## Production checklist
 
-| Step            | Do                                                                                                                                                                                                                                                                                                                                                                            |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                        |
-| Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                             |
-| Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                              |
-| Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                         |
-| Proxy           | TLS terminator in front; container port not reachable directly; the nginx choices above; CORS off or listed. `LOOM_TRUSTED_PROXIES` set to the proxy or load balancer.                                                                                                                                                                                                        |
-| Replicas        | Identical replicas with `LOOM_BACKGROUND_WORKERS=auto`; startup, liveness and readiness probes as in [N identical replicas](#n-identical-replicas); 75 s stop grace. `.env` validated with `docker compose … config`.                                                                                                                                                         |
-| Deploys         | A pinned image or commit. With the pair, keep the stopped colour. Read the [upgrade procedure](./upgrades.md#upgrade-procedure) once before the first cut.                                                                                                                                                                                                                    |
-| Host            | For the pair, an AppArmor host with `deploy/apparmor/loom-repo-sandbox` loaded and its throwaway-container check passed ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)).                                                                                                                                                                        |
-| Backups         | Cloud's native backups, or `BACKUP DATABASE` / a backup tool on OSS ([choosing a backup](./backup-and-recovery.md#choosing-a-backup)). Rehearse with `./scripts/ops/backup_drill.sh`, and with `--postgres` on a restored copy or point-in-time clone of a cell's Postgres (`LOOM_PG_DRILL_DSN`) to time its restore; after a restore run `python dev/verify_audit_chain.py`. |
-| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health` ([watch](./monitoring.md#watch)); run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                             |
-| Size            | Scale web replicas and `LOOM_WEB_WORKERS` by signal. The live `loom.instances` rows count the replicas the rate limits divide by; `LOOM_REPLICA_COUNT` is only their floor ([failure and recovery](../architecture/failure-and-recovery.md), [performance tuning](../guides/performance-tuning.md)).                                                                          |
+| Step            | Do                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                    |
+| Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                         |
+| Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                          |
+| Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                     |
+| Proxy           | TLS terminator in front; container port not reachable directly; the nginx choices above; CORS off or listed. `LOOM_TRUSTED_PROXIES` set to the proxy or load balancer.                                                                                                                                                                                                    |
+| Replicas        | Identical replicas with `LOOM_BACKGROUND_WORKERS=auto`; startup, liveness and readiness probes as in [N identical replicas](#n-identical-replicas); 75 s stop grace. `.env` validated with `docker compose … config`.                                                                                                                                                     |
+| Deploys         | A pinned image or commit. With the pair, keep the stopped colour. Read the [upgrade procedure](./upgrades.md#upgrade-procedure) once before the first cut.                                                                                                                                                                                                                |
+| Host            | For the pair, an AppArmor host with `deploy/apparmor/loom-repo-sandbox` loaded and its throwaway-container check passed ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)).                                                                                                                                                                    |
+| Backups         | Cloud's native backups, or `BACKUP DATABASE` / a backup tool on OSS ([choosing a backup](./backup-and-recovery.md#choosing-a-backup)). Rehearse with `./scripts/ops/backup_drill.sh`, and with `--postgres` on a restored copy or point-in-time clone of a cell's Postgres (`LOOM_PG_DRILL_DSN`) to time its restore; after a restore run `loom compliance verify-chain`. |
+| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health` ([watch](./monitoring.md#watch)); run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                         |
+| Size            | Scale web replicas and `LOOM_WEB_WORKERS` by signal. The live `loom.instances` rows count the replicas the rate limits divide by; `LOOM_REPLICA_COUNT` is only their floor ([failure and recovery](../architecture/failure-and-recovery.md), [performance tuning](../guides/performance-tuning.md)).                                                                      |
 
 ## Related
 

@@ -5,11 +5,14 @@ operator's config; the worker clones and builds the first index."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import hashlib
 import json
 import os
 import pwd
 import re
+from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +39,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.operations.base import Role
+from tests.unit import single_user
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
@@ -156,9 +160,9 @@ def test_token_round_trips_and_is_not_plaintext(monkeypatch: pytest.MonkeyPatch)
 def test_rotated_secret_makes_the_token_unusable_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "one")
+    monkeypatch.setattr(settings, "sealing_secret", "one")
     enc = reg.encrypt_token("ghp_abc123")
-    monkeypatch.setattr(settings, "jwt_secret", "two")
+    monkeypatch.setattr(settings, "sealing_secret", "two")
     assert reg.decrypt_token(enc) == ""
 
 
@@ -957,8 +961,15 @@ async def test_with_auth_off_the_waiver_path_reaches_the_remote_a_request_names(
     asked: list[str] = []
 
     async def _remote(
-        repo: str, branch: str, token: str, *, git_remote: str = "", proxy_identity: str = ""
+        repo: str,
+        branch: str,
+        token: str,
+        *,
+        git_remote: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> str:
+        assert not by_path
         asked.append(git_remote)
         return "abc123def456" + "0" * 28
 
@@ -1018,7 +1029,7 @@ def _asked(
 async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refused(
     plane, monkeypatch
 ) -> None:
-    """Fails when a branch is registered from an entry whose sealed token the root secret
+    """Fails when a branch is registered from an entry whose sealed token the sealing root
     no longer opens (its row would hold no token), or the remote is asked first."""
     from server.settings import settings
 
@@ -1026,8 +1037,8 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
 
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -1036,7 +1047,7 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 
     refused = ei.value.to_detail()
     assert refused["code"] == "CREDENTIAL_REFUSED"
-    assert "ask the operator to set LOOM_JWT_SECRET_PREVIOUS" in refused["message"]
+    assert "ask the operator to set the previous root" in refused["message"]
     # The other way on names what `code.repo.add` does not inherit from the entry.
     assert "classification, join_policy and path filters" in refused["message"]
     assert "for a closed entry: approval, then code.repo.set_access" in refused["message"]
@@ -1048,16 +1059,16 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sealed_under_the_root(
     plane, monkeypatch
 ) -> None:
-    """Fails when, during a rotation of the root secret, a branch is refused or its row's
-    token does not open with the root secret alone."""
+    """Fails when, during a rotation of the sealing root, a branch is refused or its row's
+    token does not open with the sealing root alone."""
     from server.settings import settings
 
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "unit-test-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
 
     await admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
@@ -1065,7 +1076,7 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
 
     branch = _registered(plane)[-1]
     assert asked == [("acme/widgets", "ghp_one")] and branch["git_branch"] == "release/1.2"
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
 
 
@@ -1118,7 +1129,9 @@ async def test_a_branch_is_added_from_its_entry_s_row_where_the_snapshot_lags(
 
     branch = _registered(plane)[-1]
     assert asked == [(repo, "ghp_again")]
-    assert where == [{"git_remote": remote or reg.remote_for(repo), "proxy_identity": ""}]
+    assert where == [
+        {"git_remote": remote or reg.remote_for(repo), "proxy_identity": "", "by_path": False}
+    ]
     assert (out.classification, out.join_policy) == ("restricted", "approval")
     assert {k: branch[k] for k in added_again} == {
         **added_again,
@@ -1223,6 +1236,47 @@ async def test_a_branch_of_an_operator_entry_takes_the_access_rule_its_row_holds
     assert asked == [("ClickHouse/ClickHouse", "ghp_configured")]
     assert (out.join_policy, branch["join_policy"]) == ("approval", "approval")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_configured"
+
+
+@pytest.mark.asyncio
+async def test_an_add_branch_while_the_token_waits_for_the_sealing_root_writes_nothing(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that read the entry before the key manager unwrapped the sealing root holds
+    its token unopened: the branch's entry, which inherits the token, is refused (503)
+    rather than written without it."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG, repo="acme/widgets", branch="main", join_policy="open", access_token="t"
+        )
+    )
+
+    def waits(*_: Any, **__: Any) -> str:
+        raise SealingUnavailable()
+
+    monkeypatch.setattr(reg, "unseal", waits)
+    with pytest.raises(SealingUnavailable):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    (entry,) = repos.registry_repos()
+    assert entry.github_token == "" and entry.github_token_unopened
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["git_branch"] for r in rows] == ["main"]
+    # Nor does any clone or fetch of it run without the token: the pass, the mirrors, a
+    # history read and every caller of the mirror's clone and fetch leave it until the
+    # registry is read again.
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    result = CodeIngestResult()
+    assert ingest_pass._without_unsandboxed([entry], result) == []
+    assert result.note == f"code-widgets: {repos.TOKEN_UNOPENED}"
+    assert bootstrap.network_refusal(entry) == repos.TOKEN_UNOPENED
+    assert await bootstrap.clone_mirror(entry) == repos.TOKEN_UNOPENED
+    assert await bootstrap.fetch_mirror(entry) == repos.TOKEN_UNOPENED
 
 
 def _erasing(plane: Any, namespace: str) -> None:
@@ -2168,7 +2222,10 @@ async def test_a_remote_check_runs_in_the_sandbox_without_the_servers_ssh_identi
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
     monkeypatch.setattr(sandbox, "_result", _result)
     remote = "ssh://git@github.com/acme/widget.git"
-    assert await reg.remote_has_branch("acme/widget", "main", "", git_remote=remote) == "abc123"
+    assert (
+        await reg.remote_has_branch("acme/widget", "main", "", git_remote=remote, by_path=False)
+        == "abc123"
+    )
     argv, env = seen["argv"], seen["env"]
     assert "ls-remote" in argv and remote in argv
     assert env["HOME"] == "/tmp/home"
@@ -3115,7 +3172,7 @@ async def test_a_full_org_is_refused_before_the_entry_s_remote_is_checked(
     assert started == [] and _registered(plane) == []
 
 
-# --- no caller names a path ---------------------------------------------------------------
+# --- no caller but the one user of a single-user server names a path ---------------------
 
 _PATHS = {"absolute": "/srv/repo", "relative": "./repo", "file-url": "file:///srv/repo"}
 _NO_PATH = b"repository must use HTTPS or SSH; local and file remotes are not allowed"
@@ -3146,8 +3203,9 @@ async def test_code_repo_add_refuses_a_path_before_any_job(
     plane, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     """A read of a path on the server is one `code.repo.add_branch` starts, on the path
-    an operator configured. `code.repo.add` takes a caller's own text, and refuses a
-    path in the parse's words, with a branch named or left for the remote's
+    an operator configured, or one the one user of a single-user server names under a
+    listed directory. From a caller with a token `code.repo.add` takes a remote, and
+    refuses a path in the parse's words, with a branch named or left for the remote's
     default: no job starts and nothing is stored."""
     started = _a_repository_wherever_a_read_looks(monkeypatch)
     for branch in ("main", ""):
@@ -3166,7 +3224,7 @@ async def test_code_repo_remote_branches_refuses_a_path_before_any_job(
 ) -> None:
     """`code.repo.remote_branches` lists what a remote shows for a caller's own text: it
     refuses a path in the same words, so no op lists the branches at a path on the
-    server."""
+    server for a caller with a token."""
     started = _a_repository_wherever_a_read_looks(monkeypatch)
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remote_branches(
@@ -3310,3 +3368,1326 @@ def test_the_registry_read_names_the_stem_column() -> None:
     assert WHOLE_SQL in seen[0]
     assert reg.row_to_config(_row(name_stem="api-b")).name_stem == "api-b"
     assert reg.row_to_config(_row()).name_stem == ""
+
+
+# --- the one user of a single-user server names a path -----------------------------------
+
+_HINT = (
+    "; to add a path on this machine, list its directory in LOOM_CODE_LOCAL_ROOTS and "
+    "restart the server"
+)
+
+
+def _the_one_user(
+    monkeypatch: pytest.MonkeyPatch, *listed: Path
+) -> list[tuple[list[str], dict[str, Any]]]:
+    """A single-user server only this machine reaches that lists `listed` in
+    LOOM_CODE_LOCAL_ROOTS, called with no token. Returns the repository jobs it starts,
+    each run by git as a plain process: the unit suite has no sandbox, and what a job
+    would mount is in its options. A call is the one user's inside
+    `single_user.from_peer()`."""
+    from server.code.app.index import sandbox
+    from server.settings import settings
+
+    single_user.serve(monkeypatch)
+    set_current_auth(None)
+    monkeypatch.setattr(settings, "code_local_roots", ",".join(map(str, listed)))
+    run_plain = sandbox._run_plain
+    started: list[tuple[list[str], dict[str, Any]]] = []
+
+    async def _run(argv: Any, **options: Any) -> Any:
+        started.append((list(argv), options))
+        return await run_plain(argv, **options)
+
+    monkeypatch.setattr(sandbox, "run_job", _run)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
+    return started
+
+
+@contextlib.contextmanager
+def _no_path_is_read(monkeypatch: pytest.MonkeyPatch, under: Path | None = None) -> Iterator[None]:
+    """Inside the block, admitting a path, and every call that resolves, stats or opens
+    one, fails the test. With `under`, a call that names a path outside that directory
+    runs: an op that lists the operator's entries resolves their mirror directories.
+    The block ends it: the report of a failure reads source files."""
+    from server.code.app.index import local_paths
+
+    def _refusing(real: Any) -> Any:
+        def _read(*args: Any, **kwargs: Any) -> Any:
+            named = args[0] if args else ""
+            inside = under is None or "dir_fd" in kwargs or not isinstance(named, (str, Path))
+            if inside or Path(named).is_relative_to(under):
+                raise AssertionError(f"a path was read: {args}")
+            return real(*args, **kwargs)
+
+        return _read
+
+    with monkeypatch.context() as patched:
+        patched.setattr(local_paths, "admit", _refusing(local_paths.admit))
+        patched.setattr(os.path, "realpath", _refusing(os.path.realpath))
+        for name in ("stat", "lstat", "open"):
+            patched.setattr(os, name, _refusing(getattr(os, name)))
+        yield
+
+
+def _listed_repository(tmp_path: Path) -> tuple[Path, Path, str, str]:
+    """A repository under a directory to list: (the directory, the repository, the head
+    of its `main`, the head of its `release/1.2`). Both paths have their links
+    resolved."""
+    from tests.unit.git_repo import git
+
+    listed = Path(os.path.realpath(tmp_path)) / "src"
+    source, release = _repository(listed)
+    return listed, source, git(source, "rev-parse", "main").strip(), release
+
+
+@pytest.mark.asyncio
+async def test_the_one_user_adds_a_repository_by_its_path(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the one user of a single-user server cannot add a repository under a
+    listed directory by its path, or when the entry is not what the design says: named
+    `local/<hash>/<slug>` for the path with a repeated or trailing `/` dropped, stored
+    with that path (never the spelling sent), provider `git`, `approval` though the
+    request said `open`, queued,
+    and read by a job that mounts the listed directory, with no network and no token."""
+    from server.code.app.index import gitrepo, local_paths
+    from server.code.domain.index.remote import path_repo_name
+
+    listed, source, main, _release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+    written = f" {listed}//mirrors/{source.name}/ "
+    request = CodeRepoAddInput(org=ORG, repo=written, branch="main", join_policy="open")
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add(request)
+    name = path_repo_name(str(source))
+    assert name.startswith("local/") and name.endswith("/widgets")
+    assert out.model_dump() == {
+        "org": ORG,
+        "namespace": "code-widgets",
+        "repo": name,
+        "remote": str(source),
+        "provider": "git",
+        "branch": "main",
+        "join_policy": "approval",
+        "classification": "standard",
+        "index_stage": "queued",
+        "my_role": "admin",
+        "remote_head": main,
+        "also": [],
+        "skipped": [],
+    }
+    (row,) = _registered(plane)
+    stamps = {"created_at", "updated_at", "version"}
+    assert {k: v for k, v in row.items() if k not in stamps} == {
+        "org": ORG,
+        "namespace": "code-widgets",
+        "repo": name,
+        "git_remote": str(source),
+        "git_branch": "main",
+        "path_prefixes": [],
+        "exclude": [],
+        "exclude_generated": True,
+        "scip_producer": "",
+        "row_kind": "page",
+        "classification": "standard",
+        "join_policy": "approval",
+        "github_token_enc": "",
+        "git_proxy_identity": "",
+        "base_namespace": "",
+        "indexer": "local",
+        "name_stem": "",
+        # undecided, as every add stores it: the refresher decides a branch
+        "inherits_trunk_access": 2,
+        "embed_exclude": [],
+        "include_contrib": 0,
+        "include_contrib_paths": [],
+        "created_by": "you",
+        "active": True,
+    }
+    assert (ORG, "code-widgets", "bootstrap_stage", "queued") in plane.states
+    assert [(g["subject"], g["role"], g["namespace"]) for g in plane.grants] == [
+        ("you", "admin", "code-widgets")
+    ]
+    # read back: an entry added by path, which no member of the org joins at once
+    cfg = repos.repo_for_namespace(ORG, "code-widgets")
+    assert cfg is not None and (cfg.source, cfg.repo, cfg.git_remote) == (
+        "registry",
+        name,
+        str(source),
+    )
+    assert gitrepo.is_path_entry(cfg) and not cfg.public and cfg.provider == "git"
+    assert local_paths.path_entry_skip(cfg) == ""
+    # the one read: git on the stored path, the listed directory mounted read-only
+    ((argv, options),) = started
+    assert argv == [
+        "git",
+        "ls-remote",
+        *gitrepo.upload_pack_args(str(source)),
+        "--heads",
+        str(source),
+        "refs/heads/main",
+    ]
+    assert options["readonly"] == [listed]
+    assert "network" not in options and "network_git" not in options
+    assert options["env"]["GIT_NO_LAZY_FETCH"] == "1"
+    # the audit row names what was registered: the entry's name, with no token
+    subject = admin.repo_add_audit_subject(request, out.model_dump())
+    assert (subject["repo"], subject["namespace"], subject["join_policy"]) == (
+        name,
+        "code-widgets",
+        "approval",
+    )
+    assert subject["authenticated"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", ["path", "file-url", "repeated-slash", "upper-case-scheme"])
+async def test_a_path_already_added_is_refused_in_every_spelling(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelling: str
+) -> None:
+    """Fails when a directory added once can be added again as its `file` URL, with a
+    repeated `/` or with a trailing one: each spelling is the one path the entry is
+    named for."""
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    _the_one_user(monkeypatch, listed)
+    again = {
+        "path": f"{source}/",
+        "file-url": f"file://{source}",
+        "repeated-slash": f"{listed}//mirrors//{source.name}",
+        "upper-case-scheme": f"FILE://{source}/",
+    }[spelling]
+    with single_user.from_peer():
+        first = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(source), branch="main")
+        )
+        with pytest.raises(ValidationError) as ei:
+            await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=again, branch="main"))
+    detail = ei.value.to_detail()
+    assert detail["code"] == "REPO_EXISTS"
+    assert detail["message"] == f"{first.repo} @ main is already indexed here; join it instead"
+    assert len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_other_branches_of_a_path_are_added_as_approval_too(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a branch chosen beside the first at add time is registered `open`,
+    under another name or over another remote than the first: each is an entry added by
+    path."""
+    from server.code.app.index import gitrepo
+
+    listed, source, main, release = _listed_repository(tmp_path)
+    _the_one_user(monkeypatch, listed)
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo=str(source), branch="main", join_policy="open",
+                branches=["release/1.2", "absent"],
+            )
+        )  # fmt: skip
+    assert (out.remote_head, out.join_policy) == (main, "approval")
+    assert out.also == [
+        {"branch": "release/1.2", "namespace": "code-widgets-release-1-2", "remote_head": release}
+    ]
+    assert out.skipped == [
+        {"branch": "absent", "reason": f"{out.repo} has no branch named 'absent'"}
+    ]
+    first, second = _registered(plane)
+    assert (second["repo"], second["git_remote"], second["join_policy"]) == (
+        first["repo"],
+        str(source),
+        "approval",
+    )
+    for namespace in ("code-widgets", "code-widgets-release-1-2"):
+        cfg = repos.repo_for_namespace(ORG, namespace)
+        assert cfg is not None and gitrepo.is_path_entry(cfg) and not cfg.public
+
+
+@pytest.mark.asyncio
+async def test_a_blank_branch_is_the_branch_the_checkout_is_on(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an add by path with no branch does not take the branch the checkout
+    is on, or when a repository whose HEAD names a commit and no branch, or a branch with
+    no commit beside the branches that have one, a checkout or a bare repository, is
+    answered the sentence for a remote or one that is not true of it, or is registered.
+    The case rests on what this host's `git ls-remote --symref` prints for such a HEAD:
+    no default branch."""
+    from tests.unit.git_repo import git
+
+    listed, source, main, release = _listed_repository(tmp_path)
+    git(listed, "clone", "-q", "--bare", str(source), "bare.git")
+    _the_one_user(monkeypatch, listed)
+    with single_user.from_peer():
+        for path, head in (
+            (source, ("checkout", "-q", "--detach", "main")),
+            (source, ("symbolic-ref", "HEAD", "refs/heads/not-yet")),
+            (listed / "bare.git", ("symbolic-ref", "HEAD", "refs/heads/not-yet")),
+        ):
+            git(path, *head)
+            with pytest.raises(ValidationError) as ei:
+                await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=str(path)))
+            detail = ei.value.to_detail()
+            assert detail["code"] == "BAD_BRANCH", (path, head)
+            assert detail["message"] == (
+                "the repository's HEAD names no branch that has a commit; name a branch"
+            ), (path, head)
+            assert _registered(plane) == []
+        git(source, "checkout", "-q", "-f", "release/1.2")
+        out = await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=str(source)))
+    assert (out.branch, out.remote_head, out.namespace) == (
+        "release/1.2",
+        release,
+        "code-widgets-release-1-2",
+    )
+    assert release != main and len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_remote_that_names_no_default_branch_keeps_its_sentence(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the sentence for a repository whose HEAD names no branch is answered
+    for a remote that advertises no default, or when the add decides by the name
+    whether a repository was named by its path: with a parse that lets a remote through
+    under the name of an entry added by path, the add is still a remote's, with its
+    sentence and the join policy the call sent."""
+    from server.code.app.index import sandbox
+
+    async def _run(argv: Any, **_options: Any) -> Any:
+        return sandbox.JobResult(0, f"{'a' * 40}\trefs/heads/main\n".encode(), b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _run)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets"))
+    detail = ei.value.to_detail()
+    assert detail["code"] == "BAD_BRANCH"
+    assert detail["message"] == "the remote did not advertise a default branch"
+    named = ("local/0123456789/widgets", "https://git.example/acme/widgets.git", "git")
+    monkeypatch.setattr(reg, "normalize_remote", lambda _repo: named)
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets"))
+    assert ei.value.to_detail()["message"] == "the remote did not advertise a default branch"
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    assert (out.repo, out.remote, out.join_policy) == (named[0], named[1], "open")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _PATHS.values(), ids=_PATHS)
+async def test_with_no_directory_listed_the_one_user_is_told_to_list_one(
+    plane, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the one user's path is read while LOOM_CODE_LOCAL_ROOTS is empty, or
+    when the refusal does not say what to set: the parse's sentence, then the setting.
+    Nothing is resolved, no job starts and nothing is stored. A value that is no path,
+    and one written as a path the op takes with no list either (`./repo`), get the
+    parse's sentence alone: listing a directory would not make the op take them."""
+    started = _the_one_user(monkeypatch)
+    hint = _HINT if path.startswith(("/", "file:///")) else ""
+    with _no_path_is_read(monkeypatch), single_user.from_peer():
+        for call, request in (
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=path, branch="main")),
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=path)),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=path),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert detail["code"] == "BAD_REPO"
+            assert detail["message"] == _NO_PATH.decode() + hint
+        with pytest.raises(ValidationError) as other:
+            await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="not-a-repo"))
+    assert other.value.to_detail()["code"] == "BAD_REPO"
+    assert "LOOM_CODE_LOCAL_ROOTS" not in other.value.to_detail()["message"]
+    assert started == []
+    assert (plane.ch.inserted, plane.grants, plane.states) == ([], [], [])
+
+
+# Every caller that is not the one user of a single-user server only this machine
+# reaches: the settings that differ from that server's, the HTTP peer of the call, and
+# whether the call carries a token.
+_NOT_THE_ONE_USER: dict[str, tuple[dict[str, Any], str, bool]] = {
+    **{name: (over, "127.0.0.1", False) for name, over in single_user.NOT_LOCAL.items()},
+    **{name: ({}, peer, False) for name, peer in single_user.NOT_THE_USER.items()},
+    "a token": ({}, "127.0.0.1", True),
+    "sign-in on, a token": (single_user.NOT_LOCAL["sign-in on"], "127.0.0.1", True),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", _NOT_THE_ONE_USER)
+async def test_any_other_caller_gets_the_refusal_of_a_path_before_anything_is_read(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, who: str
+) -> None:
+    """Fails when a path reaches a read of the disk for a caller that is not the one
+    user: with sign-in on, on a server bound, published or proxied beyond this machine,
+    from another host, over a transport with no HTTP peer, or with a token. A directory
+    is listed and holds a repository; the answer is the one sentence every server gives
+    a path, for the repository, for its `file` URL and for a path that is not there, so
+    it tells no caller what the disk holds or that this server takes paths."""
+    from server.settings import settings
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    over, peer, token = _NOT_THE_ONE_USER[who]
+    caller = None if not token else AuthInfo(
+        subject="alice@x", org=ORG, namespaces=("personal",), roles=(Role.VIEWER,),
+        is_service_account=False,
+    )  # fmt: skip
+    started = _a_repository_wherever_a_read_looks(monkeypatch)
+    single_user.serve(monkeypatch, **over)
+    monkeypatch.setattr(settings, "code_local_roots", str(listed))
+    assert settings.code_local_root_dirs() == (str(listed),)
+    set_current_auth(caller)
+    with _no_path_is_read(monkeypatch), single_user.from_peer(peer):
+        for path in (str(source), f"file://{source}", f"{listed}/absent", "/srv/repo"):
+            for call, request in (
+                (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=path, branch="main")),
+                (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=path)),
+                (
+                    admin.handle_code_repo_remote_branches,
+                    CodeRepoRemoteBranchesInput(org=ORG, repo=path),
+                ),
+            ):
+                with pytest.raises(ValidationError) as ei:
+                    await call(request)
+                detail = ei.value.to_detail()
+                assert detail["code"] == "BAD_REPO", path
+                assert detail["message"].encode() == _NO_PATH, path
+    assert started == []
+    assert (plane.ch.inserted, plane.grants, plane.states) == ([], [], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "credential", [{"access_token": "ghp_zzz"}, {"git_proxy_identity": IDENTITY}], ids=str
+)
+async def test_a_path_takes_no_token_and_no_proxy_identity(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, credential: dict[str, str]
+) -> None:
+    """Fails when an add or a branch listing by path takes a token or a git proxy
+    identity: a path holds no credential and reaches no proxy, and the row would store
+    one it never uses. Refused before the path is admitted."""
+    from server.code.app.index import local_paths
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+
+    def _admitted(path: str) -> Any:
+        raise AssertionError(f"the path was admitted: {path}")
+
+    monkeypatch.setattr(local_paths, "admit", _admitted)
+    with single_user.from_peer():
+        for call, request in (
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(source), branch="main", **credential),
+            ),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=str(source), **credential),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert detail["code"] == "BAD_REPO"
+            assert detail["message"] == (
+                "a repository added by path takes no access_token and no git_proxy_identity"
+            )
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["the one user", "a token"])
+async def test_an_entry_another_instance_indexes_is_not_added_by_path(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, who: str
+) -> None:
+    """Fails when `code.repo.add` with `indexer: external`, which reads no remote and
+    asks for no sandbox, takes a path: the row would hold a path that no admission
+    walked. The one user and a caller with a token, with the directory listed, get the
+    sentence every server gives a path, for the repository and for its `file` URL,
+    with nothing read, no job and nothing stored."""
+    from server.settings import settings
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+    if who == "a token":
+        set_current_auth(
+            AuthInfo(
+                subject="alice@x", org=ORG, namespaces=("personal",), roles=(Role.ADMIN,),
+                is_service_account=False,
+            )
+        )  # fmt: skip
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
+    assert settings.code_local_root_dirs() == (str(listed),)
+    with single_user.from_peer(), _no_path_is_read(monkeypatch):
+        for spelling in (str(source), f"file://{source}"):
+            with pytest.raises(ValidationError) as ei:
+                await admin.handle_code_repo_add(
+                    CodeRepoAddInput(org=ORG, repo=spelling, branch="main", indexer="external")
+                )
+            detail = ei.value.to_detail()
+            assert detail["code"] == "BAD_REPO", spelling
+            assert detail["message"].encode() == _NO_PATH, spelling
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waived", [False, True], ids=["no-waiver", "git-waiver"])
+async def test_without_the_sandbox_a_path_is_refused_before_it_is_looked_at(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, waived: bool
+) -> None:
+    """Fails when a host without the sandbox admits or reads a path, with
+    LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED on too: under that setting a remote is read
+    by a plain process, which no mount confines, so a path is refused with its own
+    sentence before anything of it is resolved."""
+    from server.code.app.index import sandbox
+    from server.settings import settings
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+    assert settings.code_local_root_dirs() == (str(listed),)
+    monkeypatch.setattr(sandbox, "_available", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", waived)
+    with _no_path_is_read(monkeypatch), single_user.from_peer():
+        for call, request in (
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=str(source))),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=f"file://{source}"),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert detail["code"] == "SANDBOX_UNAVAILABLE"
+            assert ("adding a repository by path needs" in detail["message"]) is waived
+    if waived:
+        assert detail["message"] == (
+            "adding a repository by path needs the repository-job sandbox, which this host "
+            "cannot run (`loom doctor` says why)"
+        )
+    assert started == [] and _registered(plane) == []
+
+
+_REFUSED_PATHS = {
+    "relative": ("./repo", "a path on the server is written as an absolute path"),
+    "home": ("~/src/repo", "a path on the server is written as an absolute path"),
+    "file-url-localhost": ("file://localhost{source}", "a file URL names a path on the server as"),
+    "file-url-query": ("file://{source}?ref=main", "a file URL names a path on the server as"),
+    "control-character": ("{source}\x1b[2J", "a path on the server holds no control character"),
+    # each names the repository outside the list, or the listed one, through a dot segment
+    "dot-dot": ("{listed}/../elsewhere/mirrors/widgets", "a path on the server holds no `.` or"),
+    "dot": ("{source}/.", "a path on the server holds no `.` or"),
+    "file-url-dot-dot": ("file://{source}/%2e%2e/widgets", "a path on the server holds no `.` or"),
+    "outside-the-list": ("{outside}", "the path is not under a directory LOOM_CODE_LOCAL_ROOTS"),
+    "absent": ("{listed}/absent", "{listed}/absent does not exist"),
+    "no-repository": ("{listed}", "{listed} is not a git repository"),
+    "a-link-to-itself": ("{listed}/loop", "{listed}/loop is or passes through a symlink"),
+    # a link to the repository itself, under the listed directory
+    "a-link": ("{listed}/link", "{listed}/link is or passes through a symlink, which is not"),
+    "through-a-link": ("{listed}/up/mirrors/widgets", "{listed}/up/mirrors/widgets is or passes"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", _REFUSED_PATHS)
+async def test_a_path_the_one_user_cannot_add_is_refused_with_its_reason(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+) -> None:
+    """Fails when a path that is not written as one the server takes, or one `admit`
+    refuses, is read by a job or registered, or is answered another code than
+    `BAD_REPO` with its reason."""
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    outside, _head = _repository(listed.parent / "elsewhere")
+    (listed / "loop").symlink_to(listed / "loop")
+    (listed / "link").symlink_to(source)
+    (listed / "up").symlink_to(listed)
+    started = _the_one_user(monkeypatch, listed)
+    written, why = (
+        text.format(source=source, listed=listed, outside=outside) for text in _REFUSED_PATHS[case]
+    )
+    with single_user.from_peer():
+        for call, request in (
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=written, branch="main")),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=written),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert detail["code"] == "BAD_REPO"
+            assert detail["message"].startswith(why), detail["message"]
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["", "main"])
+async def test_a_job_of_an_add_by_path_never_mounts_the_path(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, branch: str
+) -> None:
+    """Fails when a job of an add by path mounts the path itself. The admission passed,
+    and by the time the job starts no job mounts a listed directory to read the path,
+    as when a link is put at a place every job hides: mounted by itself, the path would
+    be read wherever it leads by then. The add, with its branch looked up and with it
+    named, and the branch listing answer `REMOTE_REFUSED` with the sentence of an entry
+    no job reads, no job starts and nothing is stored."""
+    from server.code.app.index import gitrepo
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+    monkeypatch.setattr(gitrepo, "mounted_root", lambda _path: "")
+    with single_user.from_peer():
+        for call, request in (
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(source), branch=branch),
+            ),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=str(source)),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert (detail["code"], detail["message"]) == (
+                "REMOTE_REFUSED",
+                "repository added by path, no clone or fetch: no repository job reads its "
+                "path under a directory LOOM_CODE_LOCAL_ROOTS lists",
+            )
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_the_one_user_lists_the_branches_of_a_path(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `code.repo.remote_branches` does not list the branches of a
+    repository under a listed directory for the one user, with the branch the checkout
+    is on as the default, the entry's name and its path, read by one job that mounts
+    the listed directory."""
+    from server.code.domain.index.remote import path_repo_name
+
+    listed, source, main, release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(org=ORG, repo=f"file://{source}")
+        )
+    assert (out.repo, out.remote, out.provider) == (path_repo_name(str(source)), str(source), "git")
+    assert out.default_branch == "main"
+    assert out.branches == [
+        {"name": "main", "sha": main},
+        {"name": "release/1.2", "sha": release},
+    ]
+    assert out.indexed == []
+    ((argv, options),) = started
+    assert argv[:2] == ["git", "ls-remote"] and str(source) in argv
+    assert options["readonly"] == [listed] and "network" not in options
+    assert _registered(plane) == []
+
+
+# --- a branch of an entry added by path ---------------------------------------------------
+
+
+async def _added_by_path(
+    plane: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[list[tuple[list[str], dict[str, Any]]], Path, Any, str]:
+    """The one user's entry `code-widgets`, added by path and indexed once: (the jobs
+    started since, the listed directory, the add's answer, the head of `release/1.2`)."""
+    listed, source, _main, release = _listed_repository(tmp_path)
+    started = _the_one_user(monkeypatch, listed)
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(source), branch="main")
+        )
+    plane.ch.heads[out.namespace] = "c" * 40
+    started.clear()
+    return started, listed, out, release
+
+
+@pytest.mark.asyncio
+async def test_the_one_user_adds_a_branch_of_an_entry_added_by_path(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the one user cannot add another branch of an entry added by path, or
+    when the branch is not an entry added by path itself: the same name and path,
+    `approval`, read by a job that mounts the listed directory. The entry stores no
+    token, so the branch is added from its row with none opened and none missed: the
+    secret that opens a stored token is not asked for."""
+    from server.code.app.index import gitrepo
+    from server.core import secrets_at_rest
+
+    started, listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
+    opened: list[str] = []
+    opener = secrets_at_rest._opener
+
+    def _opened(purpose: str, secrets: Any) -> Any:
+        opened.append(purpose)
+        return opener(purpose, secrets)
+
+    monkeypatch.setattr(secrets_at_rest, "_opener", _opened)
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+    assert opened == []
+    assert out.model_dump() == {
+        **added.model_dump(),
+        "namespace": "code-widgets-release-1-2",
+        "branch": "release/1.2",
+        "remote_head": release,
+    }
+    assert out.join_policy == "approval"
+    ((argv, options),) = started
+    assert argv[-2:] == [added.remote, "refs/heads/release/1.2"]
+    assert options["readonly"] == [listed] and "network" not in options
+    cfg = repos.repo_for_namespace(ORG, out.namespace)
+    assert cfg is not None and gitrepo.is_path_entry(cfg) and not cfg.public
+    assert (cfg.repo, cfg.git_remote) == (added.repo, added.remote)
+    assert cfg.github_token == ""
+    assert [r["github_token_enc"] for r in _registered(plane)] == ["", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_added_by_path_takes_readers_only_from_its_checkout_s_trunk(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a branch of an entry added by path can take the readers of an entry
+    any member of the org joins, or of an entry that is not of its checkout. The branch
+    is stored taking its trunk's readers, as every branch is. That trunk is the entry
+    added by path on `main`: `approval` though the add said `open`, as the branch is, so
+    whoever reads either was admitted by an admin. An operator's entry over the same
+    directory under a name of its own is another repository, and a trunk that is `open`
+    while the branch is not is looser than the branch, which then keeps its own readers."""
+    import dataclasses
+
+    from server.code.app.index import gitrepo
+    from server.code.domain import inheritance
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    _the_one_user(monkeypatch, listed)
+    with single_user.from_peer():
+        added = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(source), branch="main", join_policy="open")
+        )
+        plane.ch.heads[added.namespace] = "c" * 40
+        out = await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+    rows = _registered(plane)
+    assert [
+        (r["namespace"], r["classification"], r["join_policy"], r["inherits_trunk_access"])
+        for r in rows
+    ] == [
+        ("code-widgets", "standard", "approval", inheritance.UNDECIDED),
+        ("code-widgets-release-1-2", "standard", "approval", inheritance.YES),
+    ]
+    branch = repos.repo_for_namespace(ORG, out.namespace)
+    assert branch is not None and gitrepo.is_path_entry(branch)
+    # the operator's entry over the same directory, on `main` and open to the org
+    operator = dataclasses.replace(
+        branch, repo="acme/widgets", namespace="code-acme", git_branch="main",
+        source="config", public=True,
+    )  # fmt: skip
+    trunk = repos.repository_trunk(branch, [operator, *repos.configured_repos()])
+    assert trunk is not None and trunk.namespace == "code-widgets"
+    assert gitrepo.is_path_entry(trunk) and not trunk.public
+    assert repos.repository_trunk(operator, [operator, *repos.configured_repos()]) is operator
+
+    def access(row: dict[str, Any], join_policy: str = "") -> inheritance.BranchAccess:
+        return inheritance.BranchAccess(
+            field=inheritance.field_of(row["inherits_trunk_access"]),
+            classification=row["classification"],
+            join_policy=join_policy or row["join_policy"],
+            configured=False,
+        )
+
+    stored_trunk, stored_branch = rows
+    assert inheritance.blocked_by(access(stored_branch), access(stored_trunk)) == ""
+    assert inheritance.blocked_by(access(stored_branch), access(stored_trunk, "open")) == (
+        "join_policy"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_branch_added_to_an_entry_added_by_path_takes_the_rule_its_source_holds(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `code.repo.add_branch` on an entry added by path writes or answers
+    another join rule than its source holds. The add wrote the source `approval`; once
+    its registry row holds `open`, as `code.repo.set_access` by an admin leaves it, the
+    branch added to it is stored and answered `open`, as a branch of any other entry
+    is."""
+    from server.code.app.index import gitrepo
+
+    _started, _listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
+    (source,) = _registered(plane)
+    assert (added.join_policy, source["join_policy"]) == ("approval", "approval")
+    source["join_policy"] = "open"
+    with single_user.from_peer():
+        out = await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+    assert out.model_dump() == {
+        **added.model_dump(),
+        "namespace": "code-widgets-release-1-2",
+        "branch": "release/1.2",
+        "remote_head": release,
+        "join_policy": "open",
+    }
+    assert [(r["namespace"], r["join_policy"]) for r in _registered(plane)] == [
+        ("code-widgets", "open"),
+        ("code-widgets-release-1-2", "open"),
+    ]
+    cfg = repos.repo_for_namespace(ORG, out.namespace)
+    assert cfg is not None and gitrepo.is_path_entry(cfg) and cfg.public
+
+
+# What an add answers for a path that gets the name another entry holds.
+_NAME_HELD = "another entry already holds the name this checkout gets; rename the checkout's folder"
+_ONE_NAME = "local/0123456789/widgets"
+
+
+def _two_paths_of_one_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[Path, Path, list[str]]:
+    """Two repositories under one listed directory whose paths get one name, as two
+    whose digests agree in ten hex digits and whose last folders are named alike do:
+    (the first, the second, the claims an add takes, in order)."""
+    from server.code.app.index import local_paths
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    other, _ = _repository(listed / "elsewhere")
+    assert other != source and other.name == source.name
+    monkeypatch.setattr(local_paths, "path_repo_name", lambda _path: _ONE_NAME)
+    _the_one_user(monkeypatch, listed)
+    claims: list[str] = []
+    claim = admin.account_change
+
+    def _claimed(org: str, name: str, **options: Any) -> Any:
+        claims.append(name)
+        return claim(org, name, **options)
+
+    monkeypatch.setattr(admin, "account_change", _claimed)
+    return source, other, claims
+
+
+@pytest.mark.asyncio
+async def test_a_path_that_gets_the_name_another_path_s_entry_holds_is_not_added(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a second path that gets the name of an entry added by path is added
+    on the entry's branch, on another, with a `name` of its own or with no branch named,
+    or is listed with the entry's branches as indexed: the two would be one repository to
+    the mirror, the trunk a branch takes its readers from and the maintainers. Fails too
+    when the refusal is the sentence of a branch already indexed or holds a path, when a
+    row is written, or when the first path on another branch is refused."""
+    source, other, _claims = _two_paths_of_one_name(monkeypatch, tmp_path)
+    with single_user.from_peer():
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=str(source), branch="main"))
+        rows = copy.deepcopy(_registered(plane))
+        assert [(r["repo"], r["git_remote"]) for r in rows] == [(_ONE_NAME, str(source))]
+        for call, request in (
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=str(other), branch="main")),
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(other), branch="release/1.2"),
+            ),
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(other), branch="release/1.2", name="second"),
+            ),
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=str(other))),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=str(other)),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD), request
+        assert _registered(plane) == rows
+        again = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(source), branch="release/1.2")
+        )
+    assert again.namespace == "code-widgets-release-1-2"
+    assert [(r["namespace"], r["git_remote"]) for r in _registered(plane)] == [
+        ("code-widgets", str(source)),
+        ("code-widgets-release-1-2", str(source)),
+    ]
+    assert _registered(plane)[0] == rows[0]
+
+
+async def _operator_holds(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, branch: str
+) -> None:
+    """The operator's entry `code-ops` named `name` over `remote` on `branch`, put in the
+    configuration now and read as the server reads it."""
+    from server.settings import settings
+
+    entry = {
+        "org": ORG, "namespace": "code-ops", "repo": name, "git_remote": remote,
+        "git_branch": branch,
+    }  # fmt: skip
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    await reg.refresh_db_repos(force=True)
+    (operator,) = [c for c in repos.configured_repos() if c.namespace == "code-ops"]
+    assert (operator.repo, operator.git_remote, operator.source) == (name, remote, "config")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over", ["another path", "a network remote"])
+async def test_a_path_whose_name_an_operator_s_entry_holds_is_not_added(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, over: str
+) -> None:
+    """Fails when a path is added, or its branches are listed, where an operator's entry
+    holds the name the path gets: over another local path, where the two have one key,
+    or over a network remote on another host, where the keys differ and the maintainers
+    still group the two by the name as written. `BAD_REPO` on the operator's branch and
+    on another, and no row."""
+    from server.code.domain.index.remote import path_repo_name, repo_key
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    _the_one_user(monkeypatch, listed)
+    name = path_repo_name(str(source))
+    remote = {
+        "another path": str(tmp_path / "mirrors" / "widgets.git"),
+        "a network remote": "https://git.example/acme/widgets.git",
+    }[over]
+    await _operator_holds(monkeypatch, name, remote, "main")
+    one_key = repo_key(name, remote) == repo_key(name, str(source))
+    assert one_key == (over == "another path")
+    with single_user.from_peer():
+        for call, request in (
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(source), branch="main"),
+            ),
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(source), branch="release/1.2"),
+            ),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=str(source)),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD), request
+    assert _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_whose_name_another_entry_holds_is_not_added(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `code.repo.add_branch` on an entry added by path adds a branch, reads
+    the remote, or answers that the branch is already indexed, once an operator's entry
+    holds the entry's name over another path: that answer names the index of another
+    checkout. `BAD_REPO` for the branch the operator's entry indexes and for one it
+    does not, no job and no row."""
+    started, _listed, added, _release = await _added_by_path(plane, monkeypatch, tmp_path)
+    rows = copy.deepcopy(_registered(plane))
+    await _operator_holds(monkeypatch, added.repo, str(tmp_path / "mirrors" / "widgets.git"), "dev")
+    with single_user.from_peer():
+        for branch in ("dev", "release/1.2"):
+            with pytest.raises(ValidationError) as ei:
+                await admin.handle_code_repo_add_branch(
+                    CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch=branch)
+                )
+            detail = ei.value.to_detail()
+            assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD), branch
+    assert started == [] and _registered(plane) == rows
+
+
+@pytest.mark.asyncio
+async def test_of_two_adds_at_once_of_paths_that_get_one_name_one_lands(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when two adds at once of two paths that get one name, on two branches, both
+    land: each passed the check before its claims while neither was stored. A claim
+    here is a lock per name, and the first add to hold one goes on only once the other
+    add has reached a claim, so the other asks again under the claim after the first
+    landed: one row, and `BAD_REPO` for the other."""
+    source, other, _claims = _two_paths_of_one_name(monkeypatch, tmp_path)
+    locks: dict[str, asyncio.Lock] = {}
+    reached: set[Any] = set()
+    both = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def _claim(_org: str, name: str, **_options: Any) -> AsyncIterator[None]:
+        reached.add(asyncio.current_task())
+        if len(reached) == 2:
+            both.set()
+        async with locks.setdefault(name, asyncio.Lock()):
+            await asyncio.wait_for(both.wait(), 10)
+            await asyncio.sleep(0)
+            yield
+
+    monkeypatch.setattr(admin, "account_change", _claim)
+    with single_user.from_peer():
+        answers = await asyncio.gather(
+            admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=str(source), branch="main")),
+            admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo=str(other), branch="release/1.2")
+            ),
+            return_exceptions=True,
+        )
+    refused = [answer for answer in answers if isinstance(answer, BaseException)]
+    assert len(refused) == 1 and isinstance(refused[0], ValidationError), answers
+    detail = refused[0].to_detail()
+    assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD)
+    assert len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_add_by_path_claims_the_name_then_its_branch_and_asks_the_name_under_them(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the name of a path is checked only before the add's claim, or when an
+    add by path claims its branch alone: two adds at once of two paths that get one
+    name, on two branches, would hold two claims and both find the name free. Here the
+    second add's check before the claim is patched to see nothing, as when the first
+    lands after it. Every add by path, and a branch added to its entry, claims the name
+    with no branch first, then the branch as every add does."""
+    source, other, claims = _two_paths_of_one_name(monkeypatch, tmp_path)
+    name_claim = admin._branch_claim_key(_ONE_NAME, str(source), "")
+    assert name_claim == admin._branch_claim_key(_ONE_NAME, str(other), "")
+    with single_user.from_peer():
+        added = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(source), branch="main")
+        )
+        rows = copy.deepcopy(_registered(plane))
+
+        async def _saw_nothing(*_: Any, **__: Any) -> None:
+            return None
+
+        with monkeypatch.context() as before_the_claim:
+            before_the_claim.setattr(admin, "_require_unindexed", _saw_nothing)
+            with pytest.raises(ValidationError) as ei:
+                await admin.handle_code_repo_add(
+                    CodeRepoAddInput(org=ORG, repo=str(other), branch="release/1.2")
+                )
+        detail = ei.value.to_detail()
+        assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD)
+        assert _registered(plane) == rows
+        plane.ch.heads[added.namespace] = "c" * 40
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+    assert len(_registered(plane)) == 2
+    # one add, one refused add and one added branch: the name's claim, then the branch's
+    assert [c for c in claims if c.startswith("branch:")] == [
+        name_claim,
+        admin._branch_claim_key(_ONE_NAME, str(source), "main"),
+        name_claim,
+        admin._branch_claim_key(_ONE_NAME, str(other), "release/1.2"),
+        name_claim,
+        admin._branch_claim_key(_ONE_NAME, str(source), "release/1.2"),
+    ]
+    assert claims[0] == name_claim
+
+
+# What stops a branch of an entry added by path, as the change made to the server the
+# entry was added on, and the sentence the caller reads.
+_BRANCH_STOPPED = {
+    "sign-in on": "single-user",
+    "bound beyond loopback": "single-user",
+    "a public address": "single-user",
+    "a proxy beyond loopback": "single-user",
+    "another host": "caller",
+    "no HTTP peer": "caller",
+    "a token": "caller",
+    "the directory off the list": "root",
+    "a listed directory no job mounts": "root",
+    "no sandbox": "sandbox",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", _BRANCH_STOPPED)
+async def test_a_branch_of_an_entry_added_by_path_is_refused_once_its_rule_fails(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    """Fails when `code.repo.add_branch` reads the path of an entry added by path after
+    sign-in is turned on, after the server is opened to another machine, for a caller
+    that is not the one user, with its directory off the list or under one no job
+    mounts, or without the sandbox. The caller may be an admin of the namespace who
+    never named the path: the sentence is fixed, shows no path, and no job starts. On a
+    server where the entry's rule holds, a caller that is not the one user reads that,
+    and not that the server is no single-user one."""
+    from server.code.app.index import gitrepo, local_paths, sandbox
+    from server.settings import settings
+
+    started, listed, added, _release = await _added_by_path(plane, monkeypatch, tmp_path)
+    peer = single_user.NOT_THE_USER.get(change, "127.0.0.1")
+    if change in single_user.NOT_LOCAL:
+        single_user.serve(monkeypatch, **single_user.NOT_LOCAL[change])
+    if change in ("sign-in on", "a token"):
+        set_current_auth(
+            AuthInfo(
+                subject="alice@x", org=ORG, namespaces=(added.namespace,), roles=(Role.ADMIN,),
+                is_service_account=False,
+            )
+        )  # fmt: skip
+    if change == "the directory off the list":
+        monkeypatch.setattr(settings, "code_local_roots", str(listed / "mirrors" / "other"))
+    if change == "a listed directory no job mounts":
+        monkeypatch.setattr(settings, "code_local_roots", "/")
+    if change == "no sandbox":
+        monkeypatch.setattr(sandbox, "_available", False)
+        monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", True)
+    reason = {
+        "single-user": local_paths.SINGLE_USER_SKIP,
+        "caller": local_paths.NOT_THE_USER,
+        "root": gitrepo.PATH_NOT_MOUNTED,
+        "sandbox": local_paths.SANDBOX_SKIP,
+    }[_BRANCH_STOPPED[change]]
+    assert local_paths.NOT_THE_USER == (
+        "repository added by path, a branch of it is added only by a call without a token "
+        "over HTTP from this machine"
+    )
+    registered = len(_registered(plane))
+    with single_user.from_peer(peer), pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "REMOTE_REFUSED"
+    assert detail["message"] == (
+        f"{reason}; add the repository by its remote to index another branch"
+    )
+    assert added.remote not in detail["message"] and str(listed) not in detail["message"]
+    assert started == [] and len(_registered(plane)) == registered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["another host", "no HTTP peer", "a token"])
+@pytest.mark.parametrize(
+    "disk",
+    ["as added", "the directory off the list", "a listed directory no job mounts", "no sandbox"],
+)
+async def test_a_branch_of_an_entry_added_by_path_reads_nothing_for_another_caller(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, who: str, disk: str
+) -> None:
+    """Fails when `code.repo.add_branch` asks the disk rule of an entry added by path
+    for a caller that is not the one user: the answer would tell that caller whether a
+    job mounts the listed directory. Whatever the disk and the sandbox are by then, the
+    answer is the one sentence for such a caller, with nothing under the listed
+    directory resolved, stat-ed or opened, and the sandbox not probed."""
+    from server.code.app.index import local_paths, sandbox
+    from server.settings import settings
+
+    started, listed, added, _release = await _added_by_path(plane, monkeypatch, tmp_path)
+    if disk == "the directory off the list":
+        monkeypatch.setattr(settings, "code_local_roots", str(listed / "mirrors" / "other"))
+    if disk == "a listed directory no job mounts":
+        monkeypatch.setattr(settings, "code_local_roots", "/")
+    if disk == "no sandbox":
+        monkeypatch.setattr(sandbox, "_available", False)
+    if who == "a token":
+        set_current_auth(
+            AuthInfo(
+                subject="alice@x", org=ORG, namespaces=(added.namespace,), roles=(Role.ADMIN,),
+                is_service_account=False,
+            )
+        )  # fmt: skip
+
+    def _probed() -> bool:
+        raise AssertionError("the sandbox was asked")
+
+    monkeypatch.setattr(sandbox, "sandbox_available", _probed)
+    registered = len(_registered(plane))
+    peer = single_user.NOT_THE_USER.get(who, "127.0.0.1")
+    with single_user.from_peer(peer), _no_path_is_read(monkeypatch, under=listed):
+        with pytest.raises(ValidationError) as ei:
+            await admin.handle_code_repo_add_branch(
+                CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
+            )
+    detail = ei.value.to_detail()
+    assert (detail["code"], detail["message"]) == (
+        "REMOTE_REFUSED",
+        f"{local_paths.NOT_THE_USER}; add the repository by its remote to index another branch",
+    )
+    assert started == [] and len(_registered(plane)) == registered
+
+
+@pytest.mark.asyncio
+async def test_an_operator_entry_named_as_one_added_by_path_takes_no_added_branch(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `code.repo.add_branch` reads, or registers a branch of, an operator's
+    entry over a path whose name has the form kept for an entry added by path: the
+    branch's row would read as one added by path, which a server that is not
+    single-user never reads. `REMOTE_REFUSED` before any job, in a sentence that is
+    true of an operator's entry and holds no path."""
+    mirror = str(tmp_path / "mirrors" / "widgets.git")
+    started = _operator_entry(monkeypatch, plane, mirror, "local/0123456789/widgets")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    detail = ei.value.to_detail()
+    assert (detail["code"], detail["message"]) == (
+        "REMOTE_REFUSED",
+        "the name form local/<10 hex>/<name> is kept for repositories added by path, so an "
+        "operator entry named so takes no added branch; rename it in LOOM_CODE_REPOS_JSON",
+    )
+    assert started == [] and _registered(plane) == []
+
+
+# --- what else an add by path answers ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", ["https://local/{id}/widgets", "git@local:{id}/widgets.git"])
+async def test_a_remote_that_reads_as_an_entry_added_by_path_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelling: str
+) -> None:
+    """Fails when `code.repo.add` or `code.repo.remote_branches` takes a remote whose
+    name is that of an entry added by path, here one that is registered: the two would
+    share a name, a mirror and an id. Refused for the one user and for a caller with a
+    token, with `BAD_REPO`, no job and nothing stored. The path itself was added under
+    that name."""
+    from server.code.domain.index.remote import is_path_repo
+
+    started, _listed, added, _release = await _added_by_path(plane, monkeypatch, tmp_path)
+    assert is_path_repo(added.repo) and added.repo.endswith("/widgets")
+    remote = spelling.format(id=added.repo.split("/")[1])
+    token = AuthInfo(
+        subject="alice@x", org=ORG, namespaces=("personal",), roles=(Role.VIEWER,),
+        is_service_account=False,
+    )  # fmt: skip
+    for caller in (None, token):
+        set_current_auth(caller)
+        with single_user.from_peer():
+            for call, request in (
+                (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=remote, branch="main")),
+                (
+                    admin.handle_code_repo_remote_branches,
+                    CodeRepoRemoteBranchesInput(org=ORG, repo=remote),
+                ),
+            ):
+                with pytest.raises(ValidationError) as ei:
+                    await call(request)
+                detail = ei.value.to_detail()
+                assert detail["code"] == "BAD_REPO"
+                assert detail["message"] == (
+                    "repository remote must not read as local/<10 hex>/<name>, the name of "
+                    "a repository added by path"
+                )
+    assert started == [] and len(_registered(plane)) == 1
+
+
+def _listed_repository_with_no_commit(tmp_path: Path) -> tuple[Path, Path]:
+    """(a directory to list, a repository under it that `git init` made and nothing
+    was committed to), both with their links resolved."""
+    from tests.unit.git_repo import git
+
+    listed = Path(os.path.realpath(tmp_path)) / "src"
+    empty = listed / "empty"
+    empty.mkdir(parents=True)
+    git(empty, "init", "-q", "-b", "main")
+    return listed, empty
+
+
+@pytest.mark.asyncio
+async def test_a_repository_with_no_commit_has_no_branch_to_add(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an add by path of a repository that holds no commit is registered, or
+    is answered as a repository whose HEAD names no branch: the read lists no branch
+    (what this host's `git ls-remote --symref` prints for a repository with no commit),
+    so the add with no branch named and the branch listing answer `REMOTE_REFUSED` that
+    it has none, and the add of a named branch that it has no such branch."""
+    from server.code.domain.index.remote import path_repo_name
+
+    listed, empty = _listed_repository_with_no_commit(tmp_path)
+    name = path_repo_name(str(empty))
+    _the_one_user(monkeypatch, listed)
+    answers = []
+    with single_user.from_peer():
+        for call, request in (
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=str(empty))),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=str(empty)),
+            ),
+            (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo=str(empty), branch="main")),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            answers.append((detail["code"], detail["message"]))
+    assert answers == [
+        ("REMOTE_REFUSED", f"{name} has no branches"),
+        ("REMOTE_REFUSED", f"{name} has no branches"),
+        ("REMOTE_REFUSED", f"{name} has no branch named 'main'"),
+    ]
+    assert _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_second_checkout_of_one_directory_name_asks_for_the_namespace_of_the_first(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when two checkouts whose directories share a name, under different
+    folders, are one repository, or when the second is registered on the branch whose
+    namespace the first holds: the namespace is made of the directory's name and the
+    branch, so the second add answers `REPO_EXISTS` for the namespace. On another
+    branch it is added, under its own name, and on the same branch with a `name` for
+    its namespace, as a repository added by its remote is."""
+    from server.code.domain.index.remote import path_repo_name
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    other, other_release = _repository(listed / "team")
+    assert (source.name, other.name) == ("widgets", "widgets") and source != other
+    _the_one_user(monkeypatch, listed)
+    with single_user.from_peer():
+        first = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(source), branch="main")
+        )
+        with pytest.raises(ValidationError) as ei:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo=str(other), branch="main")
+            )
+        second = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(other), branch="release/1.2")
+        )
+        named = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=str(other), branch="main", name="team-widgets")
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "REPO_EXISTS"
+    assert detail["message"] == (
+        f"the namespace code-widgets that {path_repo_name(str(other))} @ main would get is "
+        "taken in this org; give the index another name"
+    )
+    assert (first.repo, first.namespace) == (path_repo_name(str(source)), "code-widgets")
+    assert (second.repo, second.namespace, second.remote_head) == (
+        path_repo_name(str(other)),
+        "code-widgets-release-1-2",
+        other_release,
+    )
+    assert (named.repo, named.namespace, named.join_policy) == (
+        second.repo,
+        "code-team-widgets",
+        "approval",
+    )
+    stems = [row["name_stem"] for row in _registered(plane)]
+    assert first.repo != second.repo and stems == ["", "", "team-widgets"]

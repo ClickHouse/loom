@@ -27,8 +27,12 @@ search = Operation(
             "conversations.results",
             "tracker.results",
             "catalog.results",
+            "live.results",
         ),
-        narrow=("top_k", "sections", "bodies"),
+        narrow=("top_k", "sections", "bodies", "fields", "snippet_chars"),
+        # The connected sources' hits come last, and a cut names the live handle that pages
+        # the ones it left out (`cut.next_live`).
+        live_paths=("live.results",),
         # The memory section's reader block repeats its hits' excerpts, and the knowledge
         # section's fold count counts the copies of every hit it held: a page of the cut
         # counts those of the hits it serves.

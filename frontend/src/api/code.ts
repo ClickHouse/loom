@@ -207,6 +207,8 @@ export interface CodeRepoAddResult {
   /** Other branches registered in the same call, and per-branch refusals. */
   also?: { branch: string; namespace: string; remote_head: string }[];
   skipped?: { branch: string; reason: string }[];
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 /** Any signed-in person adds a repository index and becomes its first maintainer (through a delegated token,
@@ -226,6 +228,9 @@ export async function addCodeRepo(
     scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
     /** More branches chosen at add time, each its own index. */
     branches?: string[];
+    /** What the namespace of each index is made of in place of the repository's own name:
+     *  `code-<name>`, or `code-<name>-<branch>` off `main` and `master`. */
+    name?: string;
   },
 ): Promise<CodeRepoAddResult> {
   return post<CodeRepoAddResult>("/v1/code.repo.add", { org, ...body });

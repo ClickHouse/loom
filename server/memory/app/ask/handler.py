@@ -37,9 +37,8 @@ def _body_kwargs(input: MemoryAskInput) -> dict[str, Any]:
     `source_span_chars` when set. The pool read pins bodies="none" after this and is
     unaffected.
 
-    An unset `bodies` pins "full" on the leg — the reader synthesizes from whole bodies at
-    every k, never from the excerpt tier memory.search serves an unpinned caller above
-    memory_search_excerpt_bodies_k."""
+    An unset `bodies` pins "full" on the leg: the reader synthesizes from the write-time
+    clip, whatever `bodies` the namespace's retrieval defaults set for memory.search."""
     out: dict[str, Any] = {"bodies": input.bodies or "full"}
     if input.body_budget_tokens is not None:
         out["body_budget_tokens"] = int(input.body_budget_tokens)

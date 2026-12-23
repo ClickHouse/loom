@@ -553,11 +553,12 @@ def postgres_admins(journal: Journal, monkeypatch: pytest.MonkeyPatch) -> Any:
     return use
 
 
+@pytest.mark.parametrize("keep_one", [False, True])
 async def test_a_revocation_is_recorded_in_its_transaction(
-    journal: Journal, postgres_admins: Any
+    journal: Journal, postgres_admins: Any, keep_one: bool
 ) -> None:
     conn = postgres_admins(["user:ada", "user:bo"])
-    assert await org_admins.revoke("acme", "user:ada", keep_one=True) == NOW
+    assert await org_admins.revoke("acme", "user:ada", keep_one=keep_one) == NOW
     assert journal.reads == [conn] and journal.conns == [conn]
     (change,) = journal.changes("restrictive")
     assert _entry(change)["fields"] == {"revoked_at": {"set": True}}

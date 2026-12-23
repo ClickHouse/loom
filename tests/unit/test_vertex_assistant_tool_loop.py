@@ -125,6 +125,7 @@ async def test_vertex_assistant_replays_parallel_and_sequential_calls(
                     "viewer",
                     [{"role": "user", "content": question}],
                     state,
+                    reader_digest="reader",
                 )
             ]
 
@@ -134,7 +135,8 @@ async def test_vertex_assistant_replays_parallel_and_sequential_calls(
     assert "memory_key" in memory_get["parametersJsonSchema"]["properties"]
     [user_content] = first["contents"]
     assert user_content["role"] == "user"
-    assert user_content["parts"][0] == {"text": f"Caller context: viewer\n\n{question}"}
+    asked, now = user_content["parts"][0]["text"].rsplit("\n\n", 1)
+    assert asked == f"Caller context: viewer\n\n{question}" and now.startswith("Current time: ")
     host_parts = user_content["parts"][1:]
     assert len(host_parts) == 2 and all(
         p["text"].startswith("Loom retrieved context:") for p in host_parts

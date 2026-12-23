@@ -11,15 +11,15 @@ The row is written by the op, over what its answer carries, so a hit the op trim
 transcript row a context pack drops, an item past a section budget) is never counted. The
 op's handler is wrapped where the op is declared; a handler another op calls directly
 records nothing of its own. Not written: a `memory.search` sent with `auto_touch: false`
-or a `memory.ask` with `reinforce: false` (evaluation reads), a call that continues a cut
-answer (it names a position earlier pages served, `read_envelope.continues`, or it is a
-`memory.search` page of the hits a reply budget cut: the first page wrote every key of
-the answer), a key lookup (`memory.get`, `memory.bulk_get`, `memory.list`: the agent
-names the key it reads), a read by the dashboard or the assistant (a person inspecting),
-and a measurement read (a bench label, or the `*` / `-` agent with no named consumer
-behind it, as `recall_credit.is_measurement_read` says). The code plane's reads that
-annotate code with the memories naming it (code.review_brief, lesson notes) are not memory
-recalls.
+or a `memory.ask` with `reinforce: false` (evaluation reads), a `search.query` through the
+assistant toolset, a call that continues a cut answer (it names a position earlier pages
+served, `read_envelope.continues`, or it is a `memory.search` page of the hits a reply
+budget cut: the first page wrote every key of the answer), a key lookup (`memory.get`,
+`memory.bulk_get`, `memory.list`: the agent names the key it reads), a read by the
+dashboard or the assistant (a person inspecting), and a measurement read (a bench label,
+or the `*` / `-` agent with no named consumer behind it, as
+`recall_credit.is_measurement_read` says). The code plane's reads that annotate code with
+the memories naming it (code.review_brief, lesson notes) are not memory recalls.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from server.memory.domain.context_layout import STACK_ROW_LAYERS
 from server.memory.domain.search_types import hit_row
 from server.memory.store import served
 from server.observability import degradations
+from server.observability.assistant_call import assistant_call
 from server.observability.consumer import INSPECTOR_CONSUMERS
 
 log = logging.getLogger(__name__)
@@ -159,7 +160,10 @@ def ask_keys(input: Any, out: Any) -> Keys:
 
 
 def procedure_keys(input: Any, out: Any) -> Keys:
-    """procedure.match: the procedures matched."""
+    """procedure.match: the procedures matched; none on a page of a cut answer, whose
+    call wrote every key of it."""
+    if getattr(input, "page", ""):
+        return []
     return [(str(m.namespace or input.namespace), str(m.memory_key)) for m in out.matches]
 
 
@@ -186,7 +190,10 @@ def stack_keys(input: Any, out: Any) -> Keys:
 
 
 def search_query_keys(input: Any, out: Any) -> Keys:
-    """search.query: the memory section's hits it kept."""
+    """search.query: the memory section's hits it kept, unless the call came through the
+    assistant toolset, whose memory section records no usage (`fanout._memory_input`)."""
+    if assistant_call():
+        return []
     memory = out.memory or {}
     return [
         hit_row(h, input.namespace)

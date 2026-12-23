@@ -3,10 +3,13 @@
 A leg's read fails as a `TrackerUnavailable`; the exception chain says what
 happened (our own timeout, a connection error, a ClickHouse code, an upstream
 HTTP status, an open breaker, a refused statement). The vector leg's model call can also
-be held for its endpoint (`ModelEndpointInsecure`). `classify` turns it into a
-short reason code, a fixed message (never the upstream text, which may carry
-SQL or a URL) and whether the failure is transient. The deadline is the op's
-latency budget, started when the call arrives; a retry runs only inside it.
+be held for its endpoint (`ModelEndpointInsecure`) or refused for the deployment's
+configuration: a Loom error of category `configuration`, such as `GATEWAY_REQUIRED`, or
+the embedder's refused key or unknown model, which the transports answer as
+`PROVIDER_REFUSED`. `classify` turns the failure into a short reason code, a fixed message
+(never the upstream text, which may carry SQL or a URL) and whether the failure is
+transient. The deadline is the op's latency budget, started when the call arrives; a
+retry runs only inside it.
 Pure half: the handler runs the reads (`server.tracker.app.dupcheck`).
 """
 
@@ -18,7 +21,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.errors import ModelEndpointInsecure
+from server.clients._http_errors import ConfigurationRefused, provider_refusal
+from server.core.errors import LoomServerError, ModelEndpointInsecure, classified
 from server.observability import degradations
 
 # The legs a check reports, in answer order.
@@ -56,9 +60,18 @@ MESSAGES: dict[str, str] = {
     "model_endpoint_insecure": (
         "the model endpoint is plain HTTP or keyless and the scope restricted: nothing was sent"
     ),
+    "configuration": (
+        "the call was refused for the deployment's configuration; only an operator's change ends it"
+    ),
     "retry_skipped_budget": "not retried: too little of the call's time budget was left",
 }
 _MESSAGE_MAX = 160
+# The reasons only an operator's change ends: every later read fails the same way.
+CONFIGURATION_REASONS: frozenset[str] = frozenset({"model_endpoint_insecure", "configuration"})
+# A provider's statuses only an operator's change ends: a refused key (401) or a model it
+# does not serve (404). Not a 403, which a proxy in front of the provider can answer for
+# one text's content (`server.clients._http_errors.refused_key`).
+_PROVIDER_CONFIGURATION_STATUS: frozenset[int] = frozenset({401, 404})
 
 
 @dataclass(frozen=True)
@@ -97,6 +110,23 @@ def _http_status(x: BaseException) -> int:
     return int(m.group(1) or m.group(2)) if m else 0
 
 
+def _configuration_code(x: BaseException) -> str:
+    """The code of an error only an operator's change ends, else '': a Loom error that says
+    it is category `configuration` and not retryable (the class the errors reference
+    prints, or the error's own), or a provider's 401 or 404 as the embedder raises it
+    (`ConfigurationRefused`), which the transports answer as `PROVIDER_REFUSED`."""
+    if isinstance(x, ConfigurationRefused):
+        if x.response.status_code not in _PROVIDER_CONFIGURATION_STATUS:
+            return ""
+        x = provider_refusal(x)
+    if not isinstance(x, LoomServerError):
+        return ""
+    said = classified(x.to_detail(), int(x.status_code))
+    if said["category"] == "configuration" and not said["retryable"]:
+        return str(x.code)
+    return ""
+
+
 def _fail(reason: str, transient: bool, detail: str = "") -> Failure:
     msg = MESSAGES[reason] + (f" ({detail})" if detail else "")
     return Failure(reason, msg[:_MESSAGE_MAX], transient)
@@ -104,8 +134,8 @@ def _fail(reason: str, transient: bool, detail: str = "") -> Failure:
 
 def classify(e: BaseException) -> Failure:
     """The reason code of a failed leg read and whether a retry may help. The
-    message is built from fixed text and a number (a code, a status), never
-    from the upstream's own words."""
+    message is built from fixed text and a ClickHouse code, an HTTP status or a Loom
+    error code, never from the upstream's own words."""
     from server.tracker.store.source import qa_intel
 
     chain = _chain(e)
@@ -113,6 +143,10 @@ def classify(e: BaseException) -> Failure:
         if isinstance(x, ModelEndpointInsecure):
             # its 503 is a setting to fix, not an upstream's: a second try is held again
             return _fail("model_endpoint_insecure", False)
+        refused = _configuration_code(x)
+        if refused:
+            # the configuration to fix, not an outage: a retry is refused the same way
+            return _fail("configuration", False, refused)
         if isinstance(x, TimeoutError):
             return _fail("timeout", True)
         if isinstance(x, ConnectionError) or type(x).__name__ in (

@@ -558,6 +558,158 @@ async def test_a_user_erasure_drops_a_purge_cursor_holding_its_documents_target_
     )
 
 
+def _stored(*cursors: dict[str, Any]) -> RecordingCH:
+    """A store whose cursor read answers the `cursors` its own parameters reach: a key it
+    names, one under a prefix it binds, or the links cursor of its org."""
+
+    def reached(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        named = {params["rec"], *params["purge"]}
+        prefixes = (params["seen"], params["retry"], params["focus"])
+        return [
+            c
+            for c in cursors
+            if c["state_key"] in named
+            or c["state_key"].startswith(prefixes)
+            or c["state_key"] == params["links"]
+            and json.loads(c["state_value"]).get("org") == params["org"]
+        ]
+
+    return RecordingCH().on("FROM loom.code_index_state", reached)
+
+
+def _rewritten(ch: RecordingCH) -> dict[str, Any]:
+    """key -> value of each cursor the scrub wrote."""
+    return {
+        r["state_key"]: json.loads(r["state_value"]) for r in ch.inserted("loom.code_index_state")
+    }
+
+
+def _older_dropped(ch: RecordingCH) -> list[tuple[str, int]]:
+    """(key, version) of each cursor whose versions below that one the scrub deleted, in
+    key order."""
+    deletes = ch.statements("DELETE FROM loom.code_index_state")
+    return sorted((s.params["key"], s.params["v"]) for s in deletes)
+
+
+@pytest.mark.parametrize(
+    ("org", "written"), [("a/b", "a%2Fb"), ("50%", "50%25"), ("a%2Fb", "a%252Fb")]
+)
+async def test_the_cursors_under_either_spelling_of_the_org_stop_naming_an_erased_document(
+    org: str, written: str
+) -> None:
+    """Fails when the scrub reads the `seen/` and `retry/` cursors under one spelling of
+    the org alone: a build that writes names as they are keeps them under the org's name,
+    and `state_keys.scope_key` writes them under the name's written form."""
+    erased = ("docs", "doc://gone.md")
+    seen = [f"seen/{org}/repo", f"seen/{written}/repo"]
+    retry = [f"retry/{org}/repo", f"retry/{written}/repo"]
+    ch = _stored(
+        *[_cursor(k, {"after": ["src/a.py", "f", *erased, "k"]}) for k in seen],
+        *[_cursor(k, {"docs": [list(erased), ["docs", "doc://b.md"]]}) for k in retry],
+    )
+    await living_steps.scrub_anchor_cursors(org, set(), {erased}, ch=ch)
+    assert _rewritten(ch) == {
+        **{k: {"after": ["src/a.py", "f", "docs", "", ""]} for k in seen},
+        **{k: {"docs": [["docs", "doc://b.md"]]} for k in retry},
+    }
+    assert _older_dropped(ch) == sorted((k, 4) for k in seen + retry)
+
+
+async def test_an_erasure_leaves_the_focus_items_of_an_org_whose_name_continues_its_own() -> None:
+    """`focus/a/b/n/2` is an item of org `a/b` and starts with `focus/a/`, under which
+    org `a` keeps its own: an erasure in `a` takes the items of `a` alone, and one in
+    `a/b` the items of `a/b`."""
+    items = [
+        _cursor("focus/a/n/1", {"namespace": "docs"}),
+        _cursor("focus/a/b/n/2", {"namespace": "docs"}),
+        _cursor("focus/a/b/d/3", {"docs": [["docs", "doc://gone.md"]]}),
+    ]
+    ch = _stored(*items)
+    await living_steps.scrub_anchor_cursors("a", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {}
+    assert _older_dropped(ch) == [("focus/a/n/1", 4)]
+    ch = _stored(*items)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {}
+    assert _older_dropped(ch) == [("focus/a/b/d/3", 4), ("focus/a/b/n/2", 4)]
+
+
+async def test_an_org_named_as_anothers_written_form_reaches_the_other_orgs_cursors() -> None:
+    """`retry/a%2Fb/repo` is the cursor of (`a/b`, `repo`) and starts with the name of
+    org `a%2Fb`, whose own is `retry/a%252Fb/repo`. A cursor holds namespaces and
+    addresses and no org, so an erasure in `a%2Fb` takes the erased namespace's documents
+    from both, and one in `a/b` does not read the cursor of `a%2Fb`."""
+    kept = ["kb", "doc://b.md"]
+    cursors = [
+        _cursor(key, value)
+        for part in ("a%2Fb", "a%252Fb")
+        for key, value in (
+            (f"seen/{part}/repo", {"after": ["src/a.py", "f", "docs", "doc://gone.md", "k"]}),
+            (f"retry/{part}/repo", {"docs": [["docs", "doc://gone.md"], kept]}),
+        )
+    ]
+    ch = _stored(*cursors)
+    await living_steps.scrub_anchor_cursors("a%2Fb", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {
+        "seen/a%2Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "seen/a%252Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "retry/a%2Fb/repo": {"docs": [kept]},
+        "retry/a%252Fb/repo": {"docs": [kept]},
+    }
+    ch = _stored(*cursors)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {
+        "seen/a%2Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "retry/a%2Fb/repo": {"docs": [kept]},
+    }
+    assert _older_dropped(ch) == [("retry/a%2Fb/repo", 4), ("seen/a%2Fb/repo", 4)]
+
+
+@pytest.mark.parametrize("newer_first", [True, False])
+async def test_a_cursor_both_reads_return_is_judged_by_its_newer_version(
+    newer_first: bool,
+) -> None:
+    """Fails when the scrub judges the version the last read returned. The read is sent
+    once for each spelling of the org and each returns `reconcile/{org}`; one of them
+    can be answered from an older version, which here names another document while the
+    newer one names the erased namespace."""
+    newer = _cursor("reconcile/a/b", {"after": ["docs", "doc://gone.md"]}, version=6)
+    older = _cursor("reconcile/a/b", {"after": ["kb", "doc://b.md"]}, version=5)
+    ch = RecordingCH()
+    for answer in (newer, older) if newer_first else (older, newer):
+        ch.on("FROM loom.code_index_state", [answer], times=1)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert ch.unused_routes() == []  # one read for each spelling
+    assert _rewritten(ch) == {"reconcile/a/b": {"after": ["docs", ""]}}
+    assert [r["version"] for r in ch.inserted("loom.code_index_state")] == [7]
+    assert _older_dropped(ch) == [("reconcile/a/b", 7)]
+
+
+async def test_a_plain_orgs_cursor_read_binds_its_name_once() -> None:
+    """An org whose name holds neither `/` nor `%` has one spelling: the scrub sends one
+    read, with the org's name as it is in every key and prefix."""
+    ch = _stored()
+    await living_steps.scrub_anchor_cursors("acme", {"docs"}, set(), ch=ch)
+    (read,) = ch.calls
+    assert read.kind == "query_all"
+    assert read.params == {
+        "ns": "code_doc_anchors",
+        "rec": "reconcile/acme",
+        "seen": "seen/acme/",
+        "retry": "retry/acme/",
+        "focus": "focus/acme/",
+        "purge": [
+            "purge/loom.document_parses/acme",
+            "purge/loom.document_anchors/acme",
+            "purge/loom.document_open_marks/acme",
+            "purge/loom.document_links/acme",
+            "purge/loom.document_link_targets/acme",
+        ],
+        "links": "links",
+        "org": "acme",
+    }
+
+
 async def test_a_namespaces_rows_and_the_edges_naming_its_documents_go(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

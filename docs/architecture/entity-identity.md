@@ -221,15 +221,15 @@ label for person keys and match keys, so a value never hashes alike under the tw
   so a person erasure can find the person's records by key; its match key is `<name>:<person key>`.
 
 The key is 32 random bytes. The first boot, or the first write that needs it, draws it under the
-`entity.hash_key` cluster lease and stores it sealed under the root secret in
+`entity.hash_key` cluster lease and stores it sealed under the current seal root in
 `loom.entity_hash_key`, one row (`server/memory/app/entity_key.py`). Every process loads it at boot,
 and every caller that hashes loads it first, so a boot that could not load it is retried by the
 next write. A replica that finds the lease held answers 503 with a retry hint. A stored key that opens
-under neither `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` is refused, never replaced: a new
-key would orphan every stored hash. `loom secrets reseal` reseals the row under a new root secret,
-under the same lease, and never changes the key. A leaked key exposes only what an unkeyed hash
-would: each stored hash becomes as strong as an org-salted hash of its value, the strength of the
-person keep-out entries, so a reader of the tables can test a guessed value but still reads none.
+under none of the roots the process holds is refused, never replaced: a new key would orphan every
+stored hash. `loom secrets reseal` reseals the row under the seal target, under the same lease, and
+never changes the key. A leaked key exposes only what an unkeyed hash would: each stored hash
+becomes as strong as an org-salted hash of its value, the strength of the person keep-out entries,
+so a reader of the tables can test a guessed value but still reads none.
 
 ## Resolving an entity address
 

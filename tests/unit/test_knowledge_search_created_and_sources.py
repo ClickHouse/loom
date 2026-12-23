@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.fanout import AudienceCut, Split
 from server.core.errors import PastTimeUnsupportedError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -239,8 +240,8 @@ async def test_a_selected_source_past_the_namespace_limit_is_read(
         *(_source(f"wiki-{n}", namespace=f"ns-{n}") for n in range(3)),
     ]
 
-    async def fan_out(_input: Any) -> tuple[list[str], list[str]]:
-        return ["team", "ns-0", "ns-1"], ["ns-2", "ops"]
+    async def fan_out(_input: Any) -> tuple[Split, AudienceCut]:
+        return Split(["team", "ns-0", "ns-1"], ["ns-2", "ops"]), AudienceCut()
 
     _registered(monkeypatch, registry)
     monkeypatch.setattr(ks, "_search_scope", fan_out)
@@ -252,6 +253,24 @@ async def test_a_selected_source_past_the_namespace_limit_is_read(
     assert kinds.sources is not None
     assert [s.name for s in kinds.sources.sources] == ["wiki-0", "wiki-1", "wiki-2"]
     assert [ns for ns, _tag in kinds.sources.homes] == ["ns-0", "ns-1", "ns-2"]
+
+
+async def test_a_source_filter_counts_nothing_the_audience_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selection holds no source of a namespace the audience cut, so no read can count
+    what it cut there: the cut is read by none and marked uncounted. Fails when a filtered
+    search under an audience reads as complete while it lost a namespace."""
+
+    async def fan_out(_input: Any) -> tuple[Split, AudienceCut]:
+        return Split(["team", "ops"], []), AudienceCut(("cut",))
+
+    _registered(monkeypatch, [_source("ops-wiki", namespace="ops")])
+    monkeypatch.setattr(ks, "_search_scope", fan_out)
+    filtered = await ks.resolve_scope(_input(sources=["ops-wiki"]))
+    assert filtered.namespaces == ("ops",)
+    assert filtered.audience_cut == AudienceCut(uncounted=True)
+    assert (await ks.resolve_scope(_input())).audience_cut == AudienceCut(("cut",))
 
 
 async def test_a_selected_source_alone_judges_the_coverage(

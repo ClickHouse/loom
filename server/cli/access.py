@@ -18,6 +18,7 @@ from typing import Any
 from server.cli._ch import OrgFree, reads, revokes, run_connected, writes
 from server.cli._client import token_path
 from server.core import principals
+from server.core.errors import LoomServerError
 from server.core.mode_steps import StepOpen
 from server.core.naming import NO_NAMESPACE_NAMED, names_no_namespace
 from server.core.pg import AuthorityMismatch
@@ -724,8 +725,19 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
     except Exception as e:  # a revocation that did not land must say so
         if unfinished(e):
             raise  # `_dispatch` prints it
-        print(f"  ✗ revocation not recorded: {type(e).__name__}: {e}", file=sys.stderr)
+        left = _left_by(e, "not recorded")
+        print(f"  ✗ revocation {left}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
+
+
+def _left_by(e: Exception, otherwise: str) -> str:
+    """What the revocation write that raised `e` left, for the operator: `otherwise`,
+    unless the error says the write may be in force (`outcome_unknown`: its commit's
+    answer was lost, or its claim's bound cut the commit). A rerun then finds the
+    revocation or writes it again in place."""
+    if isinstance(e, LoomServerError) and e.extra.get("outcome_unknown"):
+        return "may be recorded, run it again"
+    return otherwise
 
 
 def _revoke_token_times(args: argparse.Namespace) -> tuple[Any, Any]:
@@ -759,11 +771,9 @@ async def _revoke_for_good(subject: str, *, by: str, org: str, reason: str) -> A
 
     try:
         row, kept = await subject_revocation.record(subject, by=by, reason=reason)
-    except Exception as e:  # noqa: BLE001 — nothing was written, and it must say so
-        print(
-            f"  ✗ revocation not recorded, nothing was written: {type(e).__name__}: {e}",
-            file=sys.stderr,
-        )
+    except Exception as e:  # noqa: BLE001 — it must say whether anything was written
+        left = _left_by(e, "not recorded, nothing was written")
+        print(f"  ✗ revocation {left}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     try:
         return await subject_revocation.finish(subject, row, kept, by=by, org=org)

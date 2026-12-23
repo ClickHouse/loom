@@ -790,6 +790,16 @@ def test_off_a_terminal_the_preview_prints_no_list_line(
         ),
         ({"rule_matched": 1}, 1, "This document matches an exclusion rule. The hold keeps it"),
         ({"past_retention": 0, "rule_matched": 0}, 3, None),
+        (
+            {"past_retention": 0, "revocation_purge": 2},
+            31,
+            "2 of these documents wait for a credential revocation's purge. The hold keeps them",
+        ),
+        (
+            {"revocation_purge": 1},
+            1,
+            "This document waits for a credential revocation's purge. The hold keeps it",
+        ),
     ],
 )
 def test_a_hold_warns_of_what_it_keeps_past_retention_or_matched_by_a_rule(
@@ -845,6 +855,29 @@ def test_place_a_repository_sends_its_kind_and_prints_its_count(
         "loom holds place --namespace legal --reason 'Matter 2026-14' --source drive "
         f"--repository {REMOTE_NAMED}"
     )
+
+
+def test_place_and_update_print_the_warnings_of_a_rolling_source(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the warning that a hold covers a rolling source is left unprinted on a
+    dry run, on a placement or on an update that adds targets."""
+    warning = (
+        "Hold H-7 covers rolling source 'notes'. Its copies stay past the terms bound, and "
+        "a credential revocation's purge waits until the hold is released."
+    )
+    placed = {"placed": True, "hold": HOLD, "warnings": [warning]}
+    previewed = {"changed": False, "would_run": WAITING, "hold": HOLD, "warnings": [warning]}
+    updated = {"changed": True, "would_run": NOTHING, "hold": HOLD, "warnings": [warning]}
+    wired((200, placed), (200, placed), (200, previewed), (200, updated))
+    argv = ["place", "--namespace", "legal", "--reason", "Matter 2026-14", "--source", "notes"]
+    for extra in (["--dry-run"], []):
+        code, out, _ = _run(capsys, *argv, *extra)
+        assert code == 0 and warning in out.splitlines()
+    update = ["update", "H-7", "--namespace", "legal", "--add-source", "notes"]
+    for extra in (["--dry-run"], []):
+        code, out, _ = _run(capsys, *update, *extra)
+        assert code == 0 and warning in out.splitlines()
 
 
 def test_show_words_a_repository_target_and_a_mirrored_source(

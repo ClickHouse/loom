@@ -24,7 +24,9 @@ CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 
 def render(overlay: str, *sets: str) -> list[dict[str, Any]]:
     args = ["helm", "template", "loom", str(CHART), "-f", str(CHART / overlay)]
-    for s in ("secrets.jwtSecret=" + "j" * 40, "extractor.enabled=true", *sets):
+    # The EKS overlay's Secret is the operator's, and holds the sealing root.
+    sealing = () if overlay == "values-eks.yaml" else ("secrets.sealingSecret=" + "s" * 40,)
+    for s in ("secrets.jwtSecret=" + "j" * 40, *sealing, "extractor.enabled=true", *sets):
         args += ["--set", s]
     out = subprocess.run(args, check=True, capture_output=True, text=True).stdout
     return [d for d in yaml.safe_load_all(out) if d]

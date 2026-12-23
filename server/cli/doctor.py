@@ -252,7 +252,7 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     from datetime import datetime
 
     from server.auth import keyring, pg_keyring
-    from server.core import pg
+    from server.core import pg, secrets_at_rest
 
     if pg.enabled():
         try:
@@ -273,7 +273,11 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     if st["root_row"] == "other":
         problems.append("LOOM_JWT_SECRET here is not the root the keyring was recorded under")
     if st["unsealable"]:
-        problems.append(f"{', '.join(st['unsealable'])} do not unseal with this LOOM_JWT_SECRET")
+        kids = ", ".join(st["unsealable"])
+        if secrets_at_rest.sealing_state() == "unavailable":
+            problems.append(f"{kids} open once the key manager unwraps the sealing root")
+        else:
+            problems.append(f"{kids} do not unseal with {secrets_at_rest.root_names()}")
     if not st["signing_kid"]:
         why = (
             "'default' is retired"
@@ -284,6 +288,95 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     if problems:
         return ("signing_keyring", WARN, "; ".join(problems))
     return ("signing_keyring", PASS, f"signs as {st['signing_kid']}; {len(rows)} row(s)")
+
+
+# not a setting: a bound on one diagnostic read, which may run the key manager's command
+_SEALING_READ_S = 60.0
+
+
+def _sealing_line(grade: str, detail: str) -> tuple[str, str, str]:
+    """A `sealing_root` line, which ends with the line saying tracker feed credentials are
+    not checked."""
+    from server.core.sealed_columns import FEED_NOT_CHECKED
+
+    return ("sealing_root", grade, f"{detail}. {FEED_NOT_CHECKED}")
+
+
+def _doctor_sealing_config_check() -> tuple[str, str, str] | None:
+    """The `sealing_root` outcomes that need no ClickHouse: a configuration readiness refuses
+    fails (an auth-on server with no root among them) and an unset root with auth off warns;
+    None for a root readiness accepts."""
+    from server.auth import sealing
+    from server.core import secrets_at_rest
+
+    if refusal := sealing.configuration_refusal():
+        return _sealing_line(FAIL, refusal)
+    if not secrets_at_rest.configured():
+        return _sealing_line(WARN, secrets_at_rest.NO_ROOT_TEXT)
+    return None
+
+
+def _doctor_sealing_check() -> tuple[str, str, str]:
+    """The `sealing_root` doctor line: a configuration readiness refuses (an auth-on server
+    with no root among them) or a key manager that does not unwrap the root fails; stored
+    values still under the previous root or under none (counted by root, at most
+    `_SCAN_MAX` of them) warn. With auth off and no root, nothing is stored. Every outcome
+    ends with the line saying tracker feed credentials are not checked."""
+    import asyncio
+
+    from server.auth import sealing
+    from server.cli import secrets as secrets_cli
+    from server.core import secrets_at_rest
+    from server.core.ch import get_client
+
+    if config := _doctor_sealing_config_check():
+        return config
+
+    async def read() -> tuple[Any, bool] | None:
+        client = get_client()
+        try:
+            await connect_declared(
+                client, org_free=reads("loom doctor counts sealed values"), check_authority=True
+            )
+            await sealing.unwrap_once()
+            if secrets_at_rest.sealing_state() != "ready":
+                return None
+            return await secrets_cli.stored_roots(client)
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        found = asyncio.run(asyncio.wait_for(read(), timeout=_SEALING_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        reason = str(e) or f"no answer within {_SEALING_READ_S:g} s"
+        return _sealing_line(WARN, f"not checked: {type(e).__name__}: {reason}")
+    if found is None:
+        refusal = sealing.configuration_refusal() or secrets_cli.NOT_UNWRAPPED
+        return _sealing_line(
+            FAIL, f"{refusal}: stored credentials under the sealing root do not open"
+        )
+    counts, capped = found
+    total = sum(counts.values())
+    cut = f" (the first {total} read)" if capped else ""
+    older = [(root, n) for root, n in sorted(counts.items()) if root not in ("sealing", "none")]
+    behind = []
+    if older:
+        named = ", ".join(f"{n} under {secrets_at_rest.root_name(root)}" for root, n in older)
+        behind.append(f"{named} of {total} value(s){cut}: run `loom secrets reseal`")
+    if lost := counts.get("none", 0):
+        # No reseal rewrites a value no root opens: `--dry-run` names each to enter again.
+        behind.append(
+            f"{lost} of {total} value(s){cut} open under no root: enter them again, as "
+            "`loom secrets reseal --dry-run` names them"
+        )
+    if behind:
+        return _sealing_line(WARN, "; ".join(behind))
+    return _sealing_line(PASS, f"sealed under the sealing root; {total} value(s){cut}")
 
 
 def _doctor_bucket_lifecycle_check(settings: Any) -> tuple[str, str, str]:
@@ -674,6 +767,98 @@ def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
+    """The `repo_audience_config` doctor line, graded on every stored row of the operator
+    entries that set `audience_grants` as the configuration step grades it
+    (`config_decision`): WARN naming the entries whose value differs from a row stored at
+    this deployment's configuration generation, a maintainer's included (only what both
+    values allow is served), those whose value differs from a row stored at a newer
+    generation (never applied), and those that serve less than their value from a row of
+    that value at this generation (a restriction, or another value at the generation,
+    dropped the rest, which only a newer generation stores again); or, at generation 0,
+    that a later change applies only its narrowing. PASS otherwise."""
+    from server.code.app.index.audience_config import local_value, owning_entries
+    from server.code.domain.audience import config_decision
+    from server.code.domain.index import repos
+    from server.code.store.index.code_repo_audience import stored
+
+    name = "repo_audience_config"
+    try:
+        if not owning_entries():
+            return (name, PASS, "no operator entry sets audience_grants")
+        _read_code_registry()  # the entries as a maintainer's restriction leaves them
+        keyed = owning_entries()
+        rows = _doctor_ch_query(
+            settings,
+            "SELECT org, namespace, audience_grants, source, config_generation, config_digest "
+            "FROM loom.code_repo_audience FINAL "
+            "WHERE org IN {orgs:Array(String)} AND namespace IN {ns:Array(String)} "
+            "FORMAT JSONEachRow",
+            {"orgs": sorted({e.org for e in keyed}), "ns": sorted({e.namespace for e in keyed})},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (name, WARN, f"could not read loom.code_repo_audience: {type(e).__name__}: {e}")
+    generation = int(settings.config_generation)
+    held = {(r["org"], r["namespace"]): stored(r) for r in rows}
+    configured = repos.configured_audience_grants()
+    # Until the registry is read, an entry a maintainer restricted still names `public`,
+    # which its stored row no longer holds: no row is graded narrower then.
+    restrictions_read = not repos.registry_unread()
+    drifted: list[str] = []
+    behind: list[str] = []
+    short: list[str] = []
+    newest = 0
+    for entry in keyed:
+        row = held.get((entry.org, entry.namespace))
+        if row is None:
+            continue
+        local = local_value(entry, generation, configured)
+        if config_decision(local, row).drift:
+            drifted.append(entry.label)
+        elif row.generation > generation and row.digest != local.digest:
+            behind.append(entry.label)
+            newest = max(newest, row.generation)
+        elif (
+            restrictions_read
+            and row.generation == generation
+            and not set(local.grants or ()) <= set(row.grants)
+        ):
+            short.append(entry.label)
+    found = []
+    if drifted:
+        found.append(
+            f"configuration changed without a new generation: {', '.join(drifted)} serve "
+            "only what both values allow; raise configGeneration (Helm) or "
+            "LOOM_CONFIG_GENERATION, then roll out"
+        )
+    if behind:
+        found.append(
+            f"configuration older than the stored one: {', '.join(behind)} keep the stored "
+            f"value; raise configGeneration (Helm) or LOOM_CONFIG_GENERATION above {newest}, "
+            "then roll out"
+        )
+    if short:
+        found.append(
+            f"stored narrower than the configuration: {', '.join(short)} serve only what "
+            "a restriction, or another value at this generation, left stored; raise "
+            "configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out"
+        )
+    if found:
+        return (name, WARN, "; ".join(found))
+    if generation == 0:
+        return (
+            name,
+            WARN,
+            "config_generation is 0: a later change to audience_grants applies only its "
+            "narrowing; set configGeneration (Helm) or LOOM_CONFIG_GENERATION",
+        )
+    return (
+        name,
+        PASS,
+        f"the operator entries' audience grants are applied at generation {generation}",
+    )
+
+
 # An `ops.health` check's status as a doctor grade. A probe that cannot read the parts
 # (`fail`) is a WARN, as every other ClickHouse read of the doctor is: session search
 # still answers, and a FAIL makes the doctor's exit code fail a deployment.
@@ -849,29 +1034,38 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
     if settings is None:
+        skipped = "skipped (ClickHouse not reachable)"
         return [
-            (name, PASS, "skipped (ClickHouse not reachable)")
-            for name in (
-                "otel_erasure_index",
-                "signing_keyring",
-                "trusted_proxies",
-                "keeper",
-                "replica_consistency",
-                "block_number_columns",
-                "restore_backlog",
-                "session_search",
-                "sources_capped",
-                "settings_notices",
-            )
+            ("otel_erasure_index", PASS, skipped),
+            # Its configuration needs no ClickHouse, and readiness refuses a start on it.
+            _doctor_sealing_config_check() or _sealing_line(PASS, skipped),
+            *(
+                (name, PASS, skipped)
+                for name in (
+                    "signing_keyring",
+                    "trusted_proxies",
+                    "keeper",
+                    "replica_consistency",
+                    "block_number_columns",
+                    "restore_backlog",
+                    "repo_audience_config",
+                    "session_search",
+                    "sources_capped",
+                    "settings_notices",
+                )
+            ),
         ]
     return [
         _doctor_otel_erasure_index_check(settings),
+        # Before the keyring's: a key-manager root it unwraps opens the signing keys.
+        _doctor_sealing_check(),
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
+        _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),

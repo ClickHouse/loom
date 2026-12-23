@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, request_work
@@ -36,6 +36,9 @@ type Covered = Callable[[str, str], bool]
 class Listing:
     rows: list[DocumentListRow]
     proofs: ListProofs
+    # Where the mirror was read down to when its rechecks left the page short (`select`):
+    # the list's page ends there, and its next page starts there.
+    stop: Position | None = None
 
 
 def _family(item: Admitted) -> Family:
@@ -84,22 +87,33 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
 
 @dataclass
 class _Selection:
+    """One pass of the mirror's stream: the first `size` families after `cursor`. Each
+    family is held with whether another admitted copy lost to the one it serves."""
+
     plan: ReadPlan
     input: KnowledgeListInput
     cursor: Position | None
     sources: dict[tuple[str, str], str]
+    size: int
     source_id: str | None = None
     covered: Covered | None = None
-    heap: list[tuple[Position, Admitted]] = field(default_factory=list)
-    pending: list[Admitted] = field(default_factory=list)
+    heap: list[tuple[Position, Admitted, bool]] = field(default_factory=list)
+    pending: list[tuple[Admitted, bool]] = field(default_factory=list)
     family: Family | None = None
     winner: Admitted | None = None
+    rival: bool = False  # another admitted copy of `family` lost to `winner`
     previous: tuple[str, ...] = ()
 
-    async def stage(self, item: Admitted | None) -> None:
+    @property
+    def contested(self) -> set[Family]:
+        """The families selected with more than one admitted copy: when a recheck drops
+        the copy one serves, a second pass serves its next (`select`)."""
+        return {_family(item) for _, item, rival in self.heap if rival}
+
+    async def stage(self, item: Admitted | None, rival: bool = False) -> None:
         try:
             if item is not None and _matches(item, self.input, self.cursor) and self._covers(item):
-                self.pending.append(item)
+                self.pending.append((item, rival))
         except Exception:  # noqa: BLE001 — invalid admitted metadata is a conditional leg failure
             self.plan.failed = True
         if len(self.pending) == 64:
@@ -113,20 +127,22 @@ class _Selection:
         if not batch or self.plan.failed or self.plan.unread:
             return
         try:
-            batch = await self._matching_property_filter(batch)
+            rivals = {_stored(item): rival for item, rival in batch}
+            matching = await self._matching_property_filter([item for item, _ in batch])
             shadows = (
                 await store.ordinary_families(
                     self.plan.org,
-                    [_family(item) for item in batch],
+                    [_family(item) for item in matching],
                     include_superseded=self.input.include_superseded,
                 )
                 if self.source_id is None
                 else set()
             )
-            for item in batch:
+            for item in matching:
                 if _family(item) not in shadows:
-                    heapq.heappush(self.heap, (_position(item, self.input.order), item))
-                    if len(self.heap) > self.input.limit + 1:
+                    position = _position(item, self.input.order)
+                    heapq.heappush(self.heap, (position, item, rivals[_stored(item)]))
+                    if len(self.heap) > self.size:
                         heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
             self.plan.failed = True
@@ -148,8 +164,12 @@ class _Selection:
         if not self.plan.failed and not self.plan.unread:
             try:
                 # A copy search and listing leave out is never staged; a fetch by address
-                # still serves it.
-                selected = [p for p in await self.plan.check(batch) if self.plan.discoverable(p)]
+                # still serves it. A copy no source can answer a recheck for, or one its
+                # source dropped on an earlier pass, is settled before an address picks its
+                # copy, as a fetch confirms before it does; the sources of the copies picked
+                # are asked once the stream is closed (`select`).
+                checked = await self.plan.check(batch, live=False)
+                selected = await self.plan.settle([p for p in checked if self.plan.discoverable(p)])
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
                 for proof in selected:
                     key = (proof.candidate["namespace"], proof.candidate["source_uri"])
@@ -172,16 +192,17 @@ class _Selection:
                 raise ValueError("invalid list discovery family order")
             self.previous = position
             if family != self.family:
-                await self.stage(self.winner)
-                self.family, self.winner = family, None
+                await self.stage(self.winner, self.rival)
+                self.family, self.winner, self.rival = family, None, False
             item = admitted.get((namespace, uri))
             try:
-                if item is not None:
-                    if _family(item) != family:
-                        self.plan.failed = True
+                if item is not None and _family(item) != family:
+                    self.plan.failed = True
+                elif item is not None:
                     # The copy an address serves is its last written one in either
                     # order; the order places the address by that copy.
-                    elif self.winner is None or (_position(item), namespace, uri) > (
+                    self.rival |= self.winner is not None
+                    if self.winner is None or (_position(item), namespace, uri) > (
                         _position(self.winner),
                         self.winner.candidate["namespace"],
                         self.winner.candidate["source_uri"],
@@ -189,6 +210,32 @@ class _Selection:
                         self.winner = item
             except Exception:  # noqa: BLE001 — invalid admitted metadata cannot affect unread status
                 self.plan.failed = True
+
+    async def read(self, coarse: list[str] | None) -> list[Admitted]:
+        """The winning copies of the first `size` families after `cursor`, in the list's
+        order, from one pass of the stream; none when the pass fails, which fails the
+        plan."""
+        # Set on every pass: each batch's check tags the task `knowledge.mirror.check`.
+        set_query_tag("knowledge.mirror.select")
+        try:
+            async with store.list_candidates(self.plan.org, self.sources, coarse) as stream:
+                batch = []
+                async for row in stream:
+                    batch.append(row)
+                    if len(batch) == 64:
+                        await self.take(batch)
+                        batch = []
+                if batch:
+                    await self.take(batch)
+            await self.stage(self.winner, self.rival)
+            await self.flush()
+        except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
+            degradations.partial("knowledge", "mirror_unread")
+            self.plan.failed = self.plan.unread = True
+            request_work.mark_mirrored()
+        if self.plan.failed or self.plan.unread:
+            return []
+        return [item for _, item, _ in sorted(self.heap, reverse=True)]
 
 
 async def select(
@@ -199,40 +246,48 @@ async def select(
     namespaces: list[str],
     source_id: str | None = None,
     covered: Covered | None = None,
-) -> list[Admitted]:
-    """Select metadata families; a source inspection selects only its own copies, and
-    `covered`, when given, keeps a copy by its served address."""
-    set_query_tag("knowledge.mirror.select")
+) -> tuple[list[Admitted], Position | None]:
+    """Select metadata families, and the position the mirror was read down to when the
+    page ends short of copies it did not read; a source inspection selects only its own
+    copies, and `covered`, when given, keeps a copy by its served address. The copies
+    picked are confirmed once the pass's stream is closed (`ReadPlan.confirm`). When the
+    sources drop copies of a full pass, or a copy of an address another source holds,
+    one more pass from the same place leaves the dropped copies out: an address is then
+    placed by and served from its next copy, as a fetch serves it, and the pass reads
+    twice the copies the page lacks, so the stream is read at most twice."""
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
     }
     if source_id is not None:
         sources = {key: value for key, value in sources.items() if key[1] == source_id}
     if not sources:
-        return []
-    selected = _Selection(plan, input, cursor, sources, source_id=source_id, covered=covered)
+        return [], None
     coarse = None if pg.enabled() else plan.discovery_keys()
-    try:
-        async with store.list_candidates(plan.org, sources, coarse) as stream:
-            batch = []
-            async for row in stream:
-                batch.append(row)
-                if len(batch) == 64:
-                    await selected.take(batch)
-                    batch = []
-            if batch:
-                await selected.take(batch)
-        await selected.stage(selected.winner)
-        await selected.flush()
-    except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
-        degradations.partial("knowledge", "mirror_unread")
-        plan.failed = plan.unread = True
-        request_work.mark_mirrored()
-    return (
-        []
-        if plan.failed or plan.unread
-        else [item for _, item in sorted(selected.heap, reverse=True)]
-    )
+
+    def selection(size: int) -> _Selection:
+        return _Selection(plan, input, cursor, sources, size, source_id=source_id, covered=covered)
+
+    # The page and the copy past it, which tells whether a next page exists.
+    want = input.limit + 1
+    first = selection(want)
+    picked = await first.read(coarse)
+    kept, stop = await plan.confirm(picked), None
+    if plan.failed or plan.unread:
+        return [], None
+    lost = {_family(item) for item in picked} - {_family(item) for item in kept}
+    if lost and (len(picked) == want or lost & first.contested):
+        # The sources dropped copies of a full pass, or a copy of an address another
+        # source holds: a second pass from the same place, which leaves the dropped
+        # copies out, for the copies kept and twice the copies the page lacks.
+        size = 2 * want - len(kept)
+        second = await selection(size).read(coarse)
+        kept = await plan.confirm(second)
+        if len(second) == size and len(kept) < want:
+            # Still short, with copies below it unread: the page ends at its last copy.
+            stop = _position(second[-1], input.order)
+    if plan.failed or plan.unread:
+        return [], None
+    return kept[:want], stop
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:
@@ -313,6 +368,7 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "namespace": item.namespace,
         "source_uri": _family(item)[1],
         "title": row["title"] or "",
+        "source_class": row["source_class"],
         "description": row.get("description") or "",
         "tags": public_tags(row["tags"]),
         "ingested_at": row["ingested_at"],
@@ -365,11 +421,11 @@ async def collect(
     """Return at most limit+1 complete admitted families, or an empty mirror leg."""
     set_query_tag("knowledge.mirror.list")
     with private_work(), sequential_reads():
-        items = await select(plan, input, cursor, namespaces=namespaces, covered=covered)
+        items, stop = await select(plan, input, cursor, namespaces=namespaces, covered=covered)
         if not items or plan.failed or plan.unread:
-            return Listing([], ListProofs(plan, input.include_superseded, ()))
+            return Listing([], ListProofs(plan, input.include_superseded, ()), stop)
         try:
-            return await _materialize(plan, items, input)
+            return replace(await _materialize(plan, items, input), stop=stop)
         except LostCorpus:
             pass
         except Exception:  # noqa: BLE001 — selected fields, counts and final proofs fail closed together

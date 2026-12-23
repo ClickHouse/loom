@@ -11,6 +11,7 @@ from typing import Any, ClassVar, Final, Protocol
 
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError
+from server.core.quotes import quote_in
 from server.llm import traits
 from server.settings import settings
 
@@ -57,6 +58,14 @@ class SearchResult:
     blocks: tuple[str, ...]  # the read text, split: "".join(blocks) is the text read
     marker: str  # the caller's citation of this document, written where a span cites it
 
+    def quoted(self, start: int, end: int, quote: str) -> str | None:
+        """The text of blocks `start` to `end` (exclusive) when they exist and hold `quote`
+        (`quote_in`); else None."""
+        if not 0 <= start < end <= len(self.blocks):
+            return None
+        text = "".join(self.blocks[start:end])
+        return text if quote_in(quote, text) else None
+
 
 @dataclass(frozen=True)
 class CitationSpan:
@@ -81,6 +90,19 @@ class Turn:
     usage_complete: bool = False
     vertex_parts: list[dict[str, Any]] | None = None
     citations: list[CitationSpan] = field(default_factory=list)
+    # Ask the provider for text alone this turn: the tool list is still sent unchanged,
+    # so its cached prefix holds. A route with no such choice sends the request as it is.
+    tools_off: bool = False
+    # The reasoning effort to ask for ('' for none), and the one the request carried ('' when
+    # the route sends none or the model refused the field).
+    effort: str = ""
+    effort_sent: str = ""
+    # Ask the provider to clear old tool results from its context (`CLEARING_PROVIDERS`).
+    clear_tool_results: bool = False
+    # A turn that reasoned: its reasoning blocks as the provider sent them and the place of
+    # each tool call among them (`{"type": "tool_use", "id": ...}`), in order, which the
+    # next request sends back with the reasoning unchanged. Never shown, stored or logged.
+    provider_blocks: list[dict[str, Any]] | None = field(default=None, repr=False)
     # Called once, when the provider begins this turn's response (`streaming`).
     on_stream: Callable[[], None] | None = field(default=None, repr=False)
 
@@ -143,6 +165,17 @@ CACHE_MARKER_PROVIDERS: Final = frozenset({"anthropic", "bedrock"})
 # blocks with citations enabled, and fills `Turn.citations`. Every other route sends each
 # tool result as text, and its tool messages carry no `search_results`.
 SEARCH_RESULT_PROVIDERS: Final = frozenset({"anthropic"})
+
+
+# The providers whose route asks the provider to clear old tool results when
+# `Turn.clear_tool_results` is set. Every other route sends its requests as they are.
+CLEARING_PROVIDERS: Final = frozenset({"anthropic"})
+
+
+# The providers whose route sends `Turn.effort` in the provider's own field and sets
+# `Turn.effort_sent`. Every other route sends no effort, and a deployment default effort
+# on one refuses the assistant (`effort_unsupported`).
+EFFORT_PROVIDERS: Final = frozenset({"anthropic", "openai"})
 
 
 class AgentModel(Protocol):

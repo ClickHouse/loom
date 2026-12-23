@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, service, tools
-from server.assistant.domain import context
+from server.assistant.domain import context, corpus_context
 from server.core import request_work, ttl_cache
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
@@ -236,6 +236,7 @@ async def _answer(question: str = QUESTION, *, asker: str = "viewer") -> agent.S
         asker,
         [{"role": "user", "content": question}],
         state,
+        reader_digest="reader",
     ):
         pass
     return state
@@ -386,9 +387,12 @@ def test_the_asker_line_opens_the_question_and_leaves_the_system_block(
     _answers(monkeypatch, admin, QUESTION, asker="Loom: a token whose role is admin.")
     ((v,), (a,)) = (viewer.bodies, admin.bodies)
     assert v["system"] == a["system"]
-    assert v["system"][0]["text"] == service.current_definition().instructions
-    question = v["messages"][0]["content"][0]["text"]
+    # No catalogue is served here, so the block says it could not be read.
+    instructed = service.current_definition().instructions
+    assert v["system"][0]["text"] == f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}"
+    question, now = v["messages"][0]["content"][0]["text"].rsplit("\n\n", 1)
     assert question == f"Caller context: Loom: a token whose role is viewer.\n\n{QUESTION}"
+    assert now.startswith("Current time: ")
 
 
 # ---- the provider's cache, read again

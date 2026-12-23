@@ -380,6 +380,34 @@ Rows that support field projection use optional fields throughout: omitted
 fields remain `None`, and nullable fields retain omission, null and value.
 Fields marked `repr=False` by the server are excluded from Rust `Debug` output.
 
+## Cursor pagination
+
+Use `knowledge_list_pages`, `conversation_list_pages`, or `audit_list_pages`
+to fetch one typed page at a time. Each call to `next_page` keeps the request's
+filters and uses the preceding page's cursor. The paginator does not prefetch.
+
+```rust
+use clickhouse_loom::{KnowledgeListInput, KnowledgeListInputDelimiter};
+
+let request = KnowledgeListInput::new()
+    .delimiter(KnowledgeListInputDelimiter::Solidus)
+    .limit(50);
+let mut pages = bot.knowledge_list_pages(request);
+while let Some(page) = pages.next_page().await? {
+    for prefix in page.prefixes {
+        println!("{}", prefix.prefix);
+    }
+}
+```
+
+An empty page can have a continuation cursor. A complete page with no cursor,
+an empty cursor, or one already used ends the walk. A truncated page can
+continue only if `cut.next` confirms the operation and its `next_cursor`.
+Otherwise, `next_page` returns `Error::TruncatedPage` instead of ending the walk.
+Start a new paginator with a smaller `limit` or a larger `reply_chars` and
+the cursor returned by the last successful page (or the original starting
+cursor if no page succeeded). Errors do not advance the cursor.
+
 ## Generated contracts
 
 Every registered operation has generated request and response types,

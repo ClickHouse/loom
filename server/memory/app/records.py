@@ -13,7 +13,7 @@ from typing import Any, Final, Literal
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_lease
+from server.core import label_scope, pg, pg_lease
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import ValidationError
@@ -58,6 +58,7 @@ from server.memory.store import (
     active_record,
     next_version,
     pg_records,
+    record_query,
     record_rewrites,
     record_schemas,
     supersede_active_record,
@@ -467,8 +468,12 @@ def _record_field_rows(
     record_id: str,
     version: int,
     now: datetime,
+    record: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """One typed memory_record_fields row per incoming field."""
+    """One typed memory_record_fields row per incoming field, with the label set and
+    removals of `record`, the stored record row they are written again for (none for a new
+    record: the defaults)."""
+    label = label_scope.carried(record, label_scope.DEPENDENT_COLUMNS) if record else {}
     rows: list[dict[str, Any]] = []
     for field_name, field in input.fields.items():
         field_def = field_map[field_name]
@@ -499,6 +504,7 @@ def _record_field_rows(
                 "version": version,
                 "created_at": now,
                 "tombstoned_at": None,
+                **label,
             }
         )
     return rows
@@ -1079,7 +1085,9 @@ async def restamp_records(
     read_versions = {rid: stored[rid].version for rid in values}
     version = max([next_version(), *(v + 1 for v in read_versions.values())])
     field_rows = {
-        rid: _record_field_rows(put, field_map, record_id=rid, version=version, now=now)
+        rid: _record_field_rows(
+            put, field_map, record_id=rid, version=version, now=now, record=stored[rid].row
+        )
         for rid, put in inputs.items()
     }
     if values and pg.enabled():
@@ -1358,3 +1366,8 @@ async def handle_memory_record_conflicts(
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
     """How many active records the namespace holds, and the newest write."""
     return await active_record_tally(org, namespace)
+
+
+async def shared_record_count(org: str, namespace: str) -> int:
+    """How many active records of the namespace are written for no one user."""
+    return await record_query.shared_record_count(org, namespace)

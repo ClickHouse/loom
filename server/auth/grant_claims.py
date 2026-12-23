@@ -17,8 +17,9 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace), or a
-person's consent to the bot (`consent_change`), inside which nothing is claimed.
+admins, or the trusts; then a bot; then a grant (several sorted by namespace), a
+person's consent to the bot (`consent_change`) or a group's (`group_consent_change`),
+inside which nothing is claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -37,7 +39,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core import pg
-from server.core.ch import own_write_reads, statement_timeout
+from server.core.ch import own_write_reads, statement_timeout, timeout_cut_a_write
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import Lease, LeaseUnavailable, release_shielded, take, work_left
 from server.core.listed_names import quoted_name
@@ -180,6 +182,16 @@ def consent_change(org: str, bot: str, person: str) -> AbstractAsyncContextManag
     )
 
 
+def group_consent_change(org: str, bot: str, group: str) -> AbstractAsyncContextManager[None]:
+    """Hold an org admin's group consent of the bot for one group from the read that finds
+    the live one to the version written: two sets at once must not each start a consent,
+    nor a set write a live version over a revoke."""
+    return _claimed(
+        "group_consent:" + json.dumps([org, bot, group]),
+        f"the group consent of {group!r} to bot {bot!r}",
+    )
+
+
 def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's model-call switch from its read to its write: an org
     admin's change must not write back the lock a platform admin set since."""
@@ -269,8 +281,11 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
     """The change itself: cut off at `change_s`, each statement at `statement_s`
     server-side, so it ends well before its claim may be taken over. Its reads
     are sequentially consistent: the last holder may have written on another
-    replica. A change cut off from a Postgres COMMIT on answers `outcome_unknown`: the
-    commit stays on the primary, and nobody heard its answer."""
+    replica. A change cut off from a Postgres COMMIT on, or at a ClickHouse write
+    or DDL statement whose attempt had started, answers `outcome_unknown`: the write may
+    be with its store, and nobody heard its answer. After a cut statement the retry hint
+    is `statement_s`, the longest the server runs a statement it waits on; a mutation the
+    statement queued is applied after that."""
     try:
         if change_s <= 0:
             raise TimeoutError
@@ -278,14 +293,15 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
             with own_write_reads(), statement_timeout(statement_s):
                 yield
     except TimeoutError as e:
-        # The timeout's cause is the cancel that cut the change, which `pg.transaction`
-        # marks from its COMMIT on.
-        if e.__cause__ is not None and pg.may_have_committed(e.__cause__):
+        cut_a_statement = timeout_cut_a_write(e)
+        if pg.timeout_cut_a_commit(e) or cut_a_statement:
             raise BackendUnavailableError(
-                f"the change to {what} was cut off at a commit and may be in force; "
+                f"the change to {what} was cut off at a write and may be in force; "
                 "read it before sending it again",
                 operation="grant_change",
                 outcome_unknown=True,
+                # A cut statement can run for its bound; a commit that was sent is there.
+                retry_after_s=math.ceil(statement_s) if cut_a_statement else 1,
             ) from e
         raise BackendUnavailableError(
             f"the change to {what} did not finish in time; retry shortly", operation="grant_change"

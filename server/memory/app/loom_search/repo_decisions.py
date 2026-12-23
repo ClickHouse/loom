@@ -19,6 +19,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.domain import code_change
+from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.observability import degradations
 from server.settings import settings
 
@@ -38,6 +39,9 @@ async def search_repo_decisions(
     # The base search already reads its own namespace.
     if repo_namespace == mem_input.namespace or not mem_input.query.strip():
         return None
+    # Off where the base search is sent `auto_touch: false` (the assistant toolset);
+    # elsewhere the repository namespace's own retrieval defaults decide.
+    usage: dict[str, Any] = {} if mem_input.auto_touch else {"auto_touch": False}
     decision_input = MemorySearchInput(
         org=mem_input.org,
         namespace=repo_namespace,
@@ -60,6 +64,7 @@ async def search_repo_decisions(
         since=mem_input.since,
         until=mem_input.until,
         exclude_keys=list(mem_input.exclude_keys),
+        **usage,
         # Pinned to the stored clip, so a `unit` request spends no body budget on this
         # leg; an excerpt would serve a decision as stored too. bodies="none" still serves
         # keys only.
@@ -159,15 +164,14 @@ async def memory_with_repo_decisions(
     """`loom_search`'s memory leg: the memory search, and — when the code
     scope names a repository the caller may read (`repo_namespace`) — its
     decisions, merged into the one section. Base failures and typed input
-    refusals from either read propagate. It marks `mem_input` as taking no
-    `body_budget_tokens` (`_no_larger_budget`), so a shared row the body budget
-    cut is named no larger budget: the leg is what every page of loom_search
-    runs, and loom_search takes none."""
+    refusals from either read propagate. A shared row the body budget cut names
+    search.query with a larger budget (`_larger_budget_next`): the leg is what
+    every page of loom_search runs."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.request import apply_explain_default
     from server.memory.app.search.telemetry import credit_merged_hits
 
-    mem_input._no_larger_budget = True
+    mem_input._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
     if not repo_namespace:
         return await handle_memory_search(mem_input)
     extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace))

@@ -1886,7 +1886,10 @@ repository the call names. A repository the caller cannot read answers as an unk
 namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
 the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read.
+handler's own answer, and no rule is read. A `knowledge.get` of several documents (`items`) is judged by the rules of
+the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
+is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
+as a missing document, and no rule is read for it.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether

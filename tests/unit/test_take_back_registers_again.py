@@ -116,6 +116,13 @@ def test_a_live_restricted_row_keeps_no_join_rule() -> None:
     assert kept_join_rule(_deleted(classification="restricted", active=True)) == ""
 
 
+def test_a_soft_deleted_standard_row_keeps_no_join_rule() -> None:
+    """Only a restriction keeps a rule: a standard row that was closed keeps none."""
+    from server.identity.domain.take_back import kept_join_rule
+
+    assert kept_join_rule(_deleted(join_policy="closed")) == ""
+
+
 def _stub_rows(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> _Client:
     """The directory answers `row`; returns the client every write goes to."""
     from contextlib import asynccontextmanager

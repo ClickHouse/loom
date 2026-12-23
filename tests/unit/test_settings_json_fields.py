@@ -60,7 +60,7 @@ _COMPANIONS = {
     "inference_identity_headers_json": {"inference_gateway_hosts": "gateway.example"},
     "document_extractor_tokens_json": {"document_extractor_url": "http://extractor:8790"},
 }
-_ARRAYS = ["code_repos_json", "code_test_gate_run_templates"]
+_ARRAYS = ["code_repos_json", "code_test_gate_run_templates", "sealing_kms_command"]
 _CANARY = "s3cr3t-canary"
 
 

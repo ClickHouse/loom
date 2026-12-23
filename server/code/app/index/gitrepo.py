@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import signal
+import stat
 import struct
 import tempfile
 import time
@@ -24,9 +25,10 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
 from server.settings import settings
 
@@ -56,6 +58,22 @@ class PathsTooLong(ArgumentsTooLong):
 class GitTimedOut(GitError):
     """A git call that ran past its time limit; whether that is a limit or a failed read
     is the caller's to say."""
+
+
+# Why no job reads an entry added by path: none mounts a listed directory over its path.
+# A fixed sentence that holds no path (`local_paths.path_entry_skip` answers it too).
+PATH_NOT_MOUNTED = (
+    "repository added by path, no clone or fetch: no repository job reads its path under "
+    "a directory LOOM_CODE_LOCAL_ROOTS lists"
+)
+
+
+class PathNotMounted(GitError):
+    """A job of an entry added by path that does not start, since it would mount the
+    path itself (`remote_access`)."""
+
+    def __init__(self) -> None:
+        super().__init__(PATH_NOT_MOUNTED)
 
 
 class GrepTimedOut(GitTimedOut):
@@ -127,6 +145,15 @@ def job_remote(remote: str) -> str:
     return remote
 
 
+def local_path(remote: str) -> str:
+    """The path the local remote `remote` names: `job_remote` without `file://`. The
+    one spelling for what a job mounts (`remote_access`), what the rule after an add
+    asks about (`local_paths.path_entry_skip`), what a stored text is cleared of
+    (`failed_read`) and what tells two checkouts of one name apart
+    (`repo_admin._require_name_of_one_checkout`), so each decides about one path."""
+    return job_remote(remote).removeprefix("file://")
+
+
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
     from the server but PATH, HOME, LANG and TMPDIR; git's messages are English
@@ -134,7 +161,8 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     is read; only the https and ssh transports are allowed (plus local paths when
     `remote` itself is one), so `ext::`, `file://` and the rest are refused for
     submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a missing credential a
-    failure, not a hang.
+    failure, not a hang. With a local path as `remote`, GIT_NO_LAZY_FETCH=1 asks git
+    to fetch no object the repository there lacks.
 
     `token` rides an `http.<url>.extraheader` keyed to the remote's owner
     (`https://host/owner/`; the whole host for a remote with no owner path), so
@@ -156,6 +184,9 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     add_git_config(env, "protocol.ssh.allow", "always")
     if is_local_remote(remote):
         add_git_config(env, "protocol.file.allow", "always")
+        # The repository at the path has a config of its own, which can name a remote
+        # to fetch its missing objects from: a read of a path asks git to fetch none.
+        env["GIT_NO_LAZY_FETCH"] = "1"
     if settings.code_git_ca_file:
         # The system config this replaces is where a host trusts a private authority;
         # the proxy's bundle, appended later, wins (git keeps a key's last value).
@@ -191,18 +222,195 @@ class RemoteAccess(TypedDict, total=False):
     network_git: NetworkGit
 
 
-def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
-    """`sandbox.run_job` arguments for a git job talking to `remote`: a local mirror is
-    mounted read-only, any other remote is reached through the egress proxy, or, with
-    LOOM_CODE_GIT_PROXY_URL, through that proxy as `proxy_identity` (the entry's
-    `git_proxy_identity`; '' is the deployment's default)."""
+def is_path_entry(cfg: Any) -> bool:
+    """Whether `cfg` is an entry added by path: a registry entry with a local remote
+    whose name is one `path_repo_name` gives. The name tells it from the other registry
+    entries with a local remote, which no caller named a path for: a branch added to an
+    operator entry over a path keeps that entry's name. A branch of an entry added by
+    path copies its name and its remote, so it is one too. Every git job asks, most of
+    them for a network remote, of which nothing else is read."""
+    return is_local_remote(cfg.git_remote) and cfg.source == "registry" and is_path_repo(cfg.repo)
+
+
+def shown_remote(cfg: Any) -> str:
+    """The remote of the entry `cfg` as a text names it that is stored for, or returned
+    to, whoever reads its namespace (the state `code.index_status` and `code.repos`
+    show, a tier's health record, a pass's errors): the remote, unless the entry was
+    added by path. That entry's remote is a path on the one user's machine, and once
+    sign-in is on its namespace is read by whoever an admin admits: its name stands
+    for it. The registry row alone holds the path."""
+    return str(cfg.repo if is_path_entry(cfg) else cfg.git_remote)
+
+
+def failed_read(cfg: Any, error: object) -> tuple[str, str]:
+    """(the remote, the error) of a failed clone or fetch of the entry `cfg`, as such a
+    text names them (`shown_remote`): the remote and the error's text, as with no
+    directory listed, unless the entry was added by path. Of a git failure of that
+    entry the text keeps the exit and none of git's words, which name the path and can
+    quote a line of a file there: they go to the server log."""
+    text = str(error)
+    if not is_path_entry(cfg):
+        return cfg.git_remote, text
+    if isinstance(error, GitError) and error.returncode is not None:
+        logger.warning("git read of the entry %s failed: %s", cfg.repo, text)
+        text = f"git exited {error.returncode} (the server log has its words)"
+    return cfg.repo, text.replace(local_path(cfg.git_remote), cfg.repo)
+
+
+def listed_root(path: str) -> str:
+    """The directory LOOM_CODE_LOCAL_ROOTS lists that `path` is or sits under, '' for
+    none: no listed directory is under another (`Settings.code_local_root_dirs`), so at
+    most one holds a path. A comparison of text, after `..` and repeated `/` are
+    folded: nothing is read from the disk, so a caller on the event loop may ask. A
+    link in `path` is not followed: `local_paths.admit` takes a path only where none of
+    its parts below the directory is a link. What a job mounts for the path is this
+    directory where a job mounts it at all (`mounted_root`)."""
+    path = os.path.normpath(path)
+    for root in settings.code_local_root_dirs():
+        if path == root or path.startswith(root.rstrip("/") + "/"):
+            return root
+    return ""
+
+
+# Whether this platform opens and stats a name inside a directory without following a
+# link, which is what the walk does (`descend`). Windows does not: no walk runs there
+# and no job mounts a listed directory (`mount_fault`).
+_WALKS = (
+    {os.open, os.stat} <= os.supports_dir_fd
+    and os.stat in os.supports_follow_symlinks
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+)
+# How a directory of a walk is opened: by its name alone where the platform can (the
+# server then needs no permission to list it, only to search the one that holds it).
+_DIRECTORY = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) if _WALKS else 0
+
+
+def descend(root: str, parts: Sequence[str]) -> int:
+    """A descriptor of the directory that `parts` lead to below the directory `root`,
+    for the caller to close. Each part is opened inside the one before it and is never
+    followed as a link, so whatever a part is, or becomes while the walk runs, nothing
+    outside `root` is looked at. OSError where a part is no directory: ELOOP for a link
+    on every platform, ENOENT for a part that is not there or that follows a file,
+    ENOTDIR for a last part of any other kind. ENOTSUP, with nothing opened, on a
+    platform that cannot walk so (`_WALKS`)."""
+    if not _WALKS:
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+    fd = os.open(root, _DIRECTORY)
+    for count, part in enumerate(parts, 1):
+        try:
+            below = os.open(part, _DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError as e:
+            if e.errno not in (errno.ELOOP, errno.ENOTDIR):
+                raise
+            # A link answers ENOTDIR on Linux and ELOOP on macOS: its mode tells it
+            # from a file.
+            link = stat.S_ISLNK(os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode)
+            last = count == len(parts)
+            kind = errno.ELOOP if link else errno.ENOTDIR if last else errno.ENOENT
+            raise OSError(kind, os.strerror(kind)) from None
+        finally:
+            os.close(fd)
+        fd = below
+    return fd
+
+
+def _linked(root: str, places: Sequence[str]) -> str:
+    """The first of `places`, each a path under the directory `root` as text, that is a
+    link or passes through one below `root`, '' for none. The walk follows no link
+    (`descend`), so the answer does not depend on where one leads; a part that is not
+    there, or that the server may not look at, is no link."""
+    for place in places:
+        try:
+            os.close(descend(root, [part for part in place[len(root) :].split("/") if part]))
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return place
+    return ""
+
+
+def mount_fault(path: str, root: str) -> tuple[str, str]:
+    """(why, where) no job mounts the listed directory `root` to read `path` under it,
+    ('', '') when one does. With the directory: `missing` where it is not there or is
+    no directory, `unreadable` where the server cannot look at it or resolve it (a link
+    of it leads back to itself, a directory above it is not searchable) and on a
+    platform where no walk runs (`_WALKS`), `home` or `system` as
+    `sandbox.mount_refusal` answers, `data` where it is inside Loom's data. `link` with
+    a place a job hides under the directory (`sandbox.hidden_places`) that is a link or
+    passes through one: the job hides such a place where the link leads, which no
+    answer here may depend on, so it is asked before Loom's own directories are
+    resolved. `hidden` with the place that `path` is in.
+
+    The directory, the server's home and Loom's own directories are resolved and looked
+    at; under the directory the hidden places are walked, through no link; `path` is
+    compared as text and never read."""
+    from server.code.app.index import sandbox
+
+    if not _WALKS:
+        return "unreadable", root
+    mount = Path(root)
+    try:
+        if not stat.S_ISDIR(os.stat(root).st_mode):
+            return "missing", root
+        if why := sandbox.mount_refusal(mount):
+            return why, root
+        places = sandbox.hidden_places(mount)
+        if linked := _linked(root, places):
+            return "link", linked
+        if sandbox.in_data(mount):
+            return "data", root
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing", root
+    except (OSError, RuntimeError):
+        # some interpreters' pathlib raises RuntimeError for a link that leads back to
+        # itself, among the directories resolved here
+        return "unreadable", root
+    hidden = sandbox.hidden_by(mount, Path(os.path.normpath(path)), places)
+    return ("hidden", hidden) if hidden else ("", "")
+
+
+def mounted_root(path: str) -> str:
+    """The listed directory (`listed_root`) a job mounts to read `path`, '' where none
+    holds it or where a job that mounted the one that does could not read `path`
+    (`mount_fault`)."""
+    root = listed_root(path)
+    return root if root and not mount_fault(path, root)[0] else ""
+
+
+def remote_access(remote: str, proxy_identity: str = "", *, by_path: bool = False) -> RemoteAccess:
+    """`sandbox.run_job` arguments for a git job talking to `remote`. A path on this
+    host is mounted read-only: the listed directory that holds it where a job reads it
+    under that directory (`mounted_root`), so a link that leaves it leads, inside the
+    job, only to what every job mounts. Where no job does (no listed directory holds
+    the path, no job mounts the one that does, or a job hides the path under it), an
+    operator's entry is read with the path itself mounted, as with no directory listed.
+    `by_path` says the job is for an entry added by path, which is never read so, nor
+    outside the sandbox, where no mount confines a job: PathNotMounted, whatever a rule
+    asked earlier answered, since the disk can change between the two. Any other
+    remote is reached through the egress proxy, or, with LOOM_CODE_GIT_PROXY_URL,
+    through that proxy as `proxy_identity` (the entry's `git_proxy_identity`; '' is the
+    deployment's default)."""
+    from server.code.app.index import sandbox
+
     if is_local_remote(remote):
-        return {"readonly": [Path(job_remote(remote).removeprefix("file://"))]}
+        path = local_path(remote)
+        mount = mounted_root(path)
+        if by_path and not (mount and sandbox.sandbox_available()):
+            raise PathNotMounted
+        return {"readonly": [Path(mount or path)]}
     return {
         "network": True,
         "allow_remote_port": remote_port(remote),
         "network_git": NetworkGit(remote, proxy_identity),
     }
+
+
+async def job_access(
+    remote: str, proxy_identity: str = "", *, by_path: bool = False
+) -> RemoteAccess:
+    """`remote_access`, asked off the event loop: for a path under a listed directory
+    it looks at the disk (`mount_fault`), for as long as the filesystem there takes."""
+    return await asyncio.to_thread(remote_access, remote, proxy_identity, by_path=by_path)
 
 
 # A local fetch, ls-remote or clone starts upload-pack in the source repository with
@@ -218,16 +426,18 @@ def upload_pack_args(remote: str) -> list[str]:
 
 
 def remote_port(remote: str) -> int | None:
-    """The port a network remote is reached on: an explicit `:port`, else 443
-    for https and 22 for ssh. None for a local path."""
+    """The port a network remote is reached on: an explicit `:port` of ASCII digits,
+    else 443 for https and 22 for ssh. None for a local path. A port written any other
+    way is one `parse_remote` refuses, so no job starts for its remote."""
     if is_local_remote(remote):
         return None
     if "://" not in remote:
         return 22  # scp-style user@host:path
     scheme, rest = remote.split("://", 1)
     authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
-    if authority.rsplit(":", 1)[-1].isdigit() and not authority.endswith("]"):
-        return int(authority.rsplit(":", 1)[-1])
+    port = authority.rsplit(":", 1)[-1]
+    if port.isascii() and port.isdigit() and not authority.endswith("]"):
+        return int(port)
     return 22 if scheme == "ssh" else 443
 
 
@@ -289,13 +499,15 @@ async def _git(
     stdin: bytes | None = None,
     index_file: str = "",
     proxy_identity: str = "",
+    by_path: bool = False,
 ) -> str:
     """A git command on the bare clone. With `remote` it talks to that remote, so it
     runs as a repository job (sandbox.run_job): the network only through the egress
     proxy, the clone the one writable path, `token` for the remote's owner
-    (`auth_env`), `proxy_identity` for an operator's git proxy (`remote_access`). A
-    local command reads and writes `index_file` as its index when given. `timeout_s`
-    defaults to `code_git_timeout_s`."""
+    (`auth_env`), `proxy_identity` for an operator's git proxy and `by_path` for an
+    entry added by path (`job_access`). A local command reads and writes
+    `index_file` as its index when given. `timeout_s` defaults to
+    `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     if remote:
@@ -311,7 +523,7 @@ async def _git(
     returncode: int | None
     if remote:
         returncode, out, err = await _network_git(
-            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity
+            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity, by_path
         )
     else:
         env = auth_env()
@@ -344,6 +556,7 @@ async def _network_git(
     stdin: bytes | None,
     timeout_s: float,
     proxy_identity: str,
+    by_path: bool,
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job
 
@@ -351,6 +564,7 @@ async def _network_git(
     # A fetch of fewer than `fetch.unpackLimit` objects (100 by default) is stored as
     # loose objects, and a checkout shares only the mirror's packs.
     add_git_config(env, "fetch.unpackLimit", "1")
+    access = await job_access(remote, proxy_identity, by_path=by_path)
     try:
         done = await run_job(
             argv,
@@ -359,7 +573,7 @@ async def _network_git(
             writable=[Path(git_dir)],
             stdin=stdin,
             keep_stdout=True,
-            **remote_access(remote, proxy_identity),
+            **access,
         )
     except TimeoutError:
         raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
@@ -367,7 +581,7 @@ async def _network_git(
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
     except EgressRefused as e:
-        raise GitError(e.message) from None  # fixed too: Health names the host
+        raise GitError(e.message) from None  # fixed too: no host, no part of the remote
     return done.returncode, done.stdout, done.stderr
 
 
@@ -609,7 +823,13 @@ async def branches_containing(git_dir: str, sha: str, *, timeout_s: float = 20.0
 
 
 async def fetch(
-    git_dir: str, remote: str, branch: str, *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    branch: str,
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> None:
     """Fetch one branch into the bare clone. `token` (the entry's github_token)
     authenticates a private remote through the environment, never the URL;
@@ -624,11 +844,18 @@ async def fetch(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
 
 
 async def fetch_many(
-    git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    branches: list[str],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> None:
     """Fetch several configured branches of one mirror in ONE negotiation, rather than
     each configured entry running its own `fetch` of its own branch every pass. Same
@@ -646,6 +873,7 @@ async def fetch_many(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
 
 
@@ -684,7 +912,7 @@ def parse_ls_remote_heads(text: str) -> dict[str, str]:
 
 
 async def remote_branches(
-    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = ""
+    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = "", by_path: bool = False
 ) -> dict[str, str]:
     """Every branch the remote advertises with its tip (one `ls-remote
     --heads`; ~1 MB for a repository with 16k heads, 0.3 s)."""
@@ -697,6 +925,7 @@ async def remote_branches(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     return parse_ls_remote_heads(out)
 
@@ -725,7 +954,13 @@ def branches_to_fetch(
 
 
 async def fetch_branches(
-    git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    branches: list[str],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> int:
     """Fetch `branches` into the bare clone under their own names, in one
     `git fetch --stdin` (thousands of refspecs never touch argv), WITHOUT
@@ -744,6 +979,7 @@ async def fetch_branches(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
         stdin=refspecs,
     )
     return len(names)
@@ -753,7 +989,13 @@ MERGE_REF_PREFIX = "refs/loom/merges/"
 
 
 async def fetch_shas(
-    git_dir: str, remote: str, shas: list[str], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    shas: list[str],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> int:
     """Fetch commits by sha and pin each under `refs/loom/merges/<sha>`. The backport
     bot's cherry-pick step merges into a staging branch it then rebases, so the merge
@@ -773,6 +1015,7 @@ async def fetch_shas(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
         stdin=refspecs,
     )
     return len(wanted)
@@ -811,7 +1054,7 @@ def parse_ls_remote_pull_heads(text: str) -> dict[int, str]:
 
 
 async def remote_pull_heads(
-    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = ""
+    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = "", by_path: bool = False
 ) -> dict[int, str]:
     """Every PR head upstream: PR number → tip sha. One `ls-remote` (5.5 MB / 87,904
     refs in ~1 s on ClickHouse/ClickHouse)."""
@@ -824,6 +1067,7 @@ async def remote_pull_heads(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     return parse_ls_remote_pull_heads(out)
 
@@ -859,7 +1103,13 @@ def pull_heads_to_fetch(
 
 
 async def fetch_pull_heads(
-    git_dir: str, remote: str, numbers: list[int], *, token: str = "", proxy_identity: str = ""
+    git_dir: str,
+    remote: str,
+    numbers: list[int],
+    *,
+    token: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
 ) -> int:
     """Fetch `refs/pull/N/head` for each PR number into the clone under the
     same ref, one `git fetch --stdin`, no `--prune`. Returns the number of
@@ -877,6 +1127,7 @@ async def fetch_pull_heads(
         remote=remote,
         token=token,
         proxy_identity=proxy_identity,
+        by_path=by_path,
         stdin=refspecs,
     )
     return len(wanted)

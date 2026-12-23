@@ -232,6 +232,29 @@ export interface CostView {
   window_days: number;
 }
 
+/** A move of a data set's mode the catalogue advises from its reads, live legs and spend.
+ *  `to` is the value an admin sends unchanged as the data set's `modes` entry on
+ *  `knowledge.source.update`. */
+export interface ModeMove {
+  data_set: string;
+  current: RungView;
+  to: RungView;
+  /** Codes: `reads_high`, `latency_over_share`, `rate_limited`, `repeats`, `reads_low`,
+   *  `cost_high`, `capped_by_terms`, `capped_by_capability`. */
+  reasons: string[];
+  /** The figures read, by name; null for anyone but a namespace or platform admin. */
+  signals: Record<string, number> | null;
+  /** Whether the reader may set the data set's mode. */
+  applicable: boolean;
+}
+
+/** The moves that apply now, from the figures of the `window_days` before `computed_at`. */
+export interface ModeAdvice {
+  computed_at: string;
+  window_days: number;
+  moves: ModeMove[];
+}
+
 /** A lint finding on a card's text: `refuse` keeps it from being saved or served, `advise`
  *  does not. */
 export interface CardLintFinding {
@@ -313,7 +336,9 @@ export interface CatalogCard {
   engine: string;
   authority: string;
   owner: string;
-  /** How current its copies are: `current`, `behind`, `not_syncing`, `paused`, `unknown`. */
+  /** How current its copies are: `current`, `behind`, `not_syncing`, `paused`, `unknown`; or
+   *  `failed` for a live registration one of whose operations failed its scheduled probe three
+   *  times in a row. */
   state: string;
   description: string | null;
   tags: string[];
@@ -337,6 +362,8 @@ export interface CatalogCard {
    *  server sent and computes none of them. */
   rate: KnowledgeSourceRate | null;
   cost_30d: CostView | null;
+  /** Null when no move applies; absent from an older server's card. */
+  mode_advice?: ModeAdvice | null;
   /** The contract `mode`, `capabilities` and `data_sets` are read from; null unless
    *  `fields` names `contract`, on a repository set's card, and when the source's card
    *  could not be read. */
@@ -433,22 +460,17 @@ export async function readRepositorySetCard(
   return read.pages.flatMap((p) => p.repository_sets).find((c) => c.name === tag) ?? null;
 }
 
-/** One source's clocks and mode (which carries its tier), for its Overview; null when the
- *  server sends no card of it. */
-export async function readCardClocks(
+/** One source's card holding only `fields`: its Overview's clocks and mode (which carries
+ *  its tier), its Contract's mode advice. Null when the server sends no card of it. */
+export async function readSourceCard(
   scope: Scope,
   name: string,
+  fields: readonly string[],
   opts: { signal?: AbortSignal } = {},
 ): Promise<CatalogCard | null> {
   const page = await post<KnowledgeCatalogOutput>(
     "/v1/knowledge.catalog",
-    {
-      org: scope.org,
-      namespace: scope.namespace,
-      sources: [name],
-      fields: ["clocks", "mode"],
-      include_items: false,
-    },
+    { org: scope.org, namespace: scope.namespace, sources: [name], fields, include_items: false },
     opts.signal,
   );
   return page.sources.find((c) => c.name === name && !c.continued) ?? null;

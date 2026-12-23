@@ -164,6 +164,85 @@ exactly as it authorizes a namespace named directly, and a branch the repository
 index, or the caller cannot read, answers `UNKNOWN_BRANCH` naming the branches the caller
 can read.
 
+### An entry added by path
+
+On a single-user server only this machine reaches, `code.repo.add` takes a path under a
+directory `LOOM_CODE_LOCAL_ROOTS` lists
+([adding a checkout](../features/code-index/repositories.md#a-checkout-on-a-single-user-server),
+[why and what bounds it](security.md#a-path-the-one-user-names)). The pieces:
+
+- `remote.server_path` reads the value: an absolute path, or a `file` URL with an empty
+  authority, percent-decoded once, with no `.` or `..` segment. The path, never the
+  URL, is what Loom then walks, stores, mounts and gives git, so the value is read
+  in one place.
+- `local_paths.admit` checks the path in a thread and follows no link under a listed
+  directory. The path is under a listed directory as text; a job mounts that directory
+  and shows the path under it (`gitrepo.mount_fault`, which resolves the server's home
+  and Loom's own directories and nothing else outside the list); each part below the
+  directory is opened inside the one before it, with `O_NOFOLLOW`, and is a directory;
+  the directory reached holds a repository of its own, looked at through its
+  descriptor. So the walk looks at nothing outside the listed directories, and its
+  answer describes the directory it walked whatever stands at the path by then. It
+  answers the entry's name and the path with a repeated or trailing `/` dropped, which
+  is the registry row's `git_remote`.
+- `remote.path_repo_name` names the entry `local/<10 hex>/<slug>`: the hex is the start
+  of the SHA-256 of the stored path, so two paths whose last folders are named alike
+  get two names unless their hashes agree in those ten digits, and the entry's id
+  (`entry_tag`) follows from the name alone. An entry's name is one path: the add, the
+  branch listing and a branch added to the entry are refused where another entry of
+  the org holds the name over another path or remote
+  (`repo_admin._require_name_of_one_checkout`), and an add by path claims the name
+  with no branch before its branch's claim, so of two such adds at once one lands.
+  `parse_remote` refuses a network remote whose name, registry key or id text has that
+  form, such as `https://local/<10 hex>/<slug>` and `git@local:<10 hex>/<slug>`, so no
+  remote a caller adds shares the name, the mirror or the id of a path's entry: the
+  refusal reaches `code.repo.add`, `code.repo.remote_branches` and the check
+  `code.repo.add_branch` makes of an operator entry's remote. An entry is one added by
+  path (`gitrepo.is_path_entry`) when it is a registry entry, its remote is a path
+  and its name has that form; a branch added to an operator entry over a path keeps
+  that entry's name, which the operator wrote, and is not one. `code.repo.add` reads
+  whether a repository was named by its path from the route its value took
+  (`repo_admin._named_remote`), not from the name.
+- `gitrepo.remote_access` mounts, for a remote that is a path, the listed directory that
+  holds it where a job reads the path under that directory (`gitrepo.mounted_root`).
+  Otherwise it mounts the path itself for an operator's entry and raises
+  `PathNotMounted` for an entry added by path, so no job of such an entry starts with
+  its path as the mount, and none starts where the sandbox is not available. Each call
+  that reads a remote says which it is: it passes `by_path`, `gitrepo.is_path_entry` of
+  its entry, or the route the value took in `code.repo.add` and
+  `code.repo.remote_branches`. The registry's reads (`repo_registry.remote_branches`,
+  `remote_has_branch`) take it with no default; the reads of `gitrepo` read it as off
+  unless passed, and `tests/unit/test_code_local_paths.py` reads every call of them in
+  `server/`.
+  `gitrepo.mount_fault` is the one test of the mount, for the add, the job and the
+  rule below: `listed_root`, a comparison of text, then whether the directory is there
+  and the server can look at it, `sandbox.mount_refusal` of it (the server's home or
+  above it, a system path), a walk of the places a job hides under it
+  (`sandbox.hidden_places`: the directory's `var`, the `var` of the server's working
+  directory and install root, Loom's mirrors and checkouts), which finds one that is
+  a link or passes through one, whether the directory is inside Loom's data, and
+  `sandbox.hidden_by`, which names the place at or above the path. The places are
+  compared as written and walked with `gitrepo.descend`, the walk `admit` makes, which
+  follows no link; a job hides each where it leads, so a link at one is a fault of
+  the mount and not something to follow. On a platform that cannot open a name inside
+  a directory without following a link (Windows), the walk does not run and
+  `mount_fault` answers for every listed directory as for one the server cannot look
+  at, so no job mounts one there. `gitrepo.auth_env` sets
+  `GIT_NO_LAZY_FETCH=1` for such a remote.
+- `local_paths.path_entry_skip` is the rule every later clone and fetch asks: the
+  sandbox, a single-user server only this machine reaches, a listed directory under
+  which a job reads the path. It reads the settings, the launch environment, the
+  listed directory, the server's home and Loom's own directories, and never the
+  entry's path. A job asks `mount_fault` again when it starts
+  (`gitrepo.remote_access`), since the disk can change after the rule answered.
+  `compiler_tier.unsandboxed_skip`
+  asks it first, which covers the ingest pass, a host's mirror round, a history read's
+  clone and fetch, and the compiler tiers; `code.repo.add_branch` and the `loom code`
+  commands that clone or fetch ask it themselves.
+
+The mirror and the checkout of such an entry are named as for any repository added with
+`code.repo.add` ([below](#git-mirrors-on-every-replica)).
+
 ## Git mirrors on every replica
 
 Every serving process can answer a history read (blame, bisect, citations, PR
@@ -2200,15 +2279,16 @@ A link or anchor that follows a definition compares prints of it taken at two co
 tree-sitter parse where its language has a grammar (`declaration.has_grammar`: Python,
 TypeScript, JavaScript, Go, Java, Rust, C and C++):
 
-| Print            | What it covers                                             | What leaves it                                       |
-| ---------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
-| `body_hash`      | every token, overloads and `#if` branches joined           | a comment, a reformat                                |
-| `sig_hash`       | the head: the tokens before the body, the name written `_` | a body edit, a rename                                |
-| `doc_blind_hash` | every token, docstrings left empty                         | a docstring edit                                     |
-| `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
-| `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
-| `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
-| `head_hash`      | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods |
+| Print              | What it covers                                             | What leaves it                                                                             |
+| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `body_hash`        | every token, overloads and `#if` branches joined           | a comment, a reformat                                                                      |
+| `sig_hash`         | the head: the tokens before the body, the name written `_` | a body edit, a rename                                                                      |
+| `doc_blind_hash`   | every token, docstrings left empty                         | a docstring edit                                                                           |
+| `own_hash`         | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member                                       |
+| `member_prints`    | each member's name and fingerprint                         | an edit to another member                                                                  |
+| `members_sig`      | each direct member's name and head, in source order        | a member's body edit                                                                       |
+| `head_hash`        | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods                                       |
+| `docless_own_hash` | `own_hash`, a Python class's string statements left out    | a docstring added, removed or edited, a member's body edit, a rename or retype of a member |
 
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
@@ -2223,13 +2303,21 @@ TypeScript enum member, a Go embedded field or type set) has every token as its 
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig`, `member_lines` or `head_hash`, so those change no
-stored link or anchor. A Go struct or interface has no body, so its `sig_hash` covers the
-fields, methods and type sets its type lists; `head_hash` stops before them, so a follower
-that compares it with `members_sig` reads a field renamed as a change of the members, not
-of the head. `members_sig` tells a container whose member was renamed, retyped or given
-other parameters from one whose member bodies changed, which the own print cannot: it
-writes every member as the same placeholder.
+names. They do not read `members_sig`, `member_lines`, `head_hash` or `docless_own_hash`,
+so those change no stored link or anchor. A Go struct or interface has no body, so its
+`sig_hash` covers the fields, methods and type sets its type lists; `head_hash` stops
+before them, so a follower that compares it with `members_sig` reads a field renamed as a
+change of the members, not of the head. An edit of a class docstring's text moves
+`own_hash` and leaves `doc_blind_hash`, and a member's body edit does the reverse, so a
+follower that reads a container as changed when both moved compares `docless_own_hash`,
+which neither moves. It leaves out each string statement of a Python class, quotes and
+all, such as its docstring, an attribute docstring after a field or a string after a
+method. Such a statement does nothing, so one added or removed, which moves both of the
+others, leaves it too, as does an edit of a string after the first statement, whose text
+`doc_blind_hash` keeps. An f-string that interpolates runs code and stays in it.
+`members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
 
 A language without a grammar has no parse to print from. Memory links and document anchors
 print a definition there by its whole text, so any edit to it, a comment included, changes
@@ -2247,25 +2335,25 @@ every print but the text drops it outside strings, so `id : ID!` prints as `id:I
 keeps a space between two operator characters that can join one operator (`i++ + j` is not
 `i + ++j`): not one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as
 `x=-1`. PostgreSQL joins a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`,
-`^`, `&`, `|`, `?` or a backtick (such as `!=`, `@>` or `~=`), into one operator it has not
-got, so a statement edited between `!= -1` and `!=-1` reads unchanged, and so does HCL's
-`<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so the text of a
-heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a multi-line
-string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML and markup
-keep them, as a space there can separate arguments
-or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head
-runs from the definition's first line through the attribute and annotation lines before
-the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
-stays open over, and stops at the body: `{`, `=>`, or `=` after the parameter list
-(`fun total() = a + b`). Where it names, nests and ends is read outside strings, so
-`@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the line naming it.
-A SQL function's or procedure's head runs through its parameters and what it returns, to
-`AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters follow its `AS`
-(`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head and a Markdown
-head is its first line, as a SQL table's `(` opens its columns. A proto or Prisma field, a
-C# auto-property and a GraphQL field other than a root operation type's are not
-definitions in the index, so they stay in the container's own text. A language with no
-comment syntax there (Markdown, plain text) only has its whitespace folded.
+`^`, `&`, `|`, `?` or a backtick (such as `!=`, `@>` or `~=`), into one operator it has
+not got, so a statement edited between `!= -1` and `!=-1` reads unchanged, and so does
+HCL's `<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so the text
+of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a
+multi-line string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML
+and markup keep them, as a space there can separate arguments or tokens
+(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the
+definition's first line through the attribute and annotation lines before the line naming
+it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list stays open over,
+and stops at the body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`).
+Where it names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 
@@ -2669,6 +2757,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |
 | `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py`           | Background workers.                                                                           |
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`                      | Entries, mirrors, namespaces.                                                                 |
+| `server/code/app/index/local_paths.py`; `server/code/domain/index/remote.py`                                                                 | A repository added by its path: what is admitted, its name, the rule its later reads ask.     |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                              | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                                        | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                               | Per-commit caches, the head-stable build, the graph stamp.                                    |

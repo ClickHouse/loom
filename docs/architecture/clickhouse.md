@@ -77,9 +77,10 @@ the supervisor lease are in ClickHouse too, so a new Loom pointed at this ClickH
 its Postgres, under the Postgres memory authority), and the document bucket while rows name
 objects in it, gets every feature back. On the filesystem: the code plane's git mirrors
 under `var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in [system
-overview](system-overview.md#deployment-topology).
+re-clones. The root secrets are in the env: `LOOM_SEALING_SECRET` (or a key manager's
+`LOOM_SEALING_KMS_KEY`), which seals the signing keys, the audit key and stored
+credentials, and `LOOM_JWT_SECRET`, which signs tokens. Process caches and file locks are
+listed in [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
 
@@ -2409,8 +2410,9 @@ carried). It is visible to the next `FINAL` read, keeps prior versions in `memor
 Only automatic retirement without permanent refusal has a restore window. Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
-chunk versions of imported documents, and an instance transfer's stored bundle and older
-versions.
+chunk versions of imported documents, an instance transfer's stored bundle and older
+versions, and the audit chain's markers of removed receipts once expiry covers their
+windows.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2648,6 +2650,16 @@ versions.
   it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
   stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
   part is up to 4 MiB, so the bundle is never rewritten in place.
+
+- **The audit verifier** deletes the `erased` and `revoked` markers of
+  `loom.audit_removal_markers` in the windows the receipt stream's expiry coverage has
+  reached, as it advances that coverage (`drop_covered_removed` in
+  `server/insights/store/audit_markers.py`): a recount
+  there reads fewer receipts as lawful without them. It counts them first by the table's
+  key and sends a lightweight `DELETE FROM` only when there is one, not waited for
+  (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
+  retention the setting accepts, removes them when the verifier does not
+  ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
@@ -3038,6 +3050,19 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+A caller's own bound can end the wait for a statement before its deadline does: the bound
+of a claim (`leases.holding`, `leases.holding_all`) or of a grant change. The client cannot
+tell whether a `write` or `ddl` statement whose attempt had started reached the server, and
+the server runs one it was sent even when nobody waits for the answer. Such a cut answers
+503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true` (`timeout_cut_a_write`), and so
+does a cut after an attempt that failed: during the reconnect, the retry's wait for its
+slot or an insert's re-describe. Its `retry_after_s` is the statement's bound under that
+claim, the longest the server runs a statement it waits on; a mutation the statement
+queued is applied after that. Three cuts answer `outcome_unknown: false`: at a statement
+of the `read` class, which holds `GRANT` and `REVOKE` too; at a statement still waiting
+for its first pool slot; and at the take of a lease, which releases the key it may have
+written.
+
 The request pool is one of five gates in the client. The pool's share stands in front of it
 for work that fans out wider than the pool. Each of the other three keeps one kind of work
 from waiting behind requests, and requests from waiting behind it:
@@ -3367,7 +3392,11 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census and its read
 of the copies below the head of a passage gone since the preview, the org deletion's
 residue count, the residue count of a released hold's documents and the whole speaker
-release runner, the directory read of a person's spellings, the revocation
+release runner, the reads of the legal holds an erasure works beside, which say what its
+steps keep, its record of held documents writes and a release erases
+(`server/erasure/store/steps_held.py`), a document purge's read of the originals the
+stored versions of held documents name, the directory read of a person's spellings, the
+revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the

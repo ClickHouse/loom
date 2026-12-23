@@ -42,7 +42,7 @@ from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
-from server.core import governance_journal, leases, org_registry, pg, pg_registry
+from server.core import leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -62,7 +62,7 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeIngestResult()
-    with record_pass("code_ingest") as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
@@ -508,15 +508,17 @@ async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:
 
 
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:
-    """`repos` less the self-registered entries a host without the sandbox must
-    not clone or fetch (`compiler_tier.unsandboxed_skip`); each one skipped is
-    named on the pass note. The pass runs git and the parser on an entry, never
-    its build or a dependency install, so it asks as a `git_only` caller."""
+    """`repos` less the entries this host must not clone or fetch now: one whose stored
+    token has not opened (`repos.token_refusal`), and a self-registered one a host
+    without the sandbox must not reach (`compiler_tier.unsandboxed_skip`); each one
+    skipped is named on the pass note. The pass runs git and the parser on an entry,
+    never its build or a dependency install, so it asks as a `git_only` caller."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
+    from server.code.domain.index.repos import token_refusal
 
     kept: list[Any] = []
     for cfg in repos:
-        if reason := unsandboxed_skip(cfg, "code_ingest", git_only=True):
+        if reason := token_refusal(cfg) or unsandboxed_skip(cfg, "code_ingest", git_only=True):
             result.note = f"{cfg.namespace}: {reason}"
         else:
             kept.append(cfg)
@@ -580,8 +582,9 @@ async def _run_repo(
 
         present, failed = await clone_in_background(cfg, repo)
         if failed:
-            result.errors.append(f"{cfg.label}: clone failed (retrying): {failed}")
-            result.tier_failed(cfg, "fetch", f"clone {cfg.git_remote}: {failed}")
+            remote, why = gitrepo.failed_read(cfg, failed)
+            result.errors.append(f"{cfg.label}: clone failed (retrying): {why}")
+            result.fetch_failed(cfg, "clone", remote, why)
         if not present:
             result.note = f"{cfg.label}: cloning into {git_dir}"
             return None

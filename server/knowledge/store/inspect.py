@@ -290,17 +290,17 @@ async def newest_documents(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live documents, at most `limit`, ties broken by source_uri, with their
-    revision and the ingestion that published them ('' for a text write). `exclude` sets
-    its values in the statement's parameters and returns a term over `namespace` and
-    `source_uri` for the rows the listing leaves out, which take no place of the
-    `limit`; '' leaves out none."""
+    source class, revision and the ingestion that published them ('' for a text write).
+    `exclude` sets its values in the statement's parameters and returns a term over
+    `namespace` and `source_uri` for the rows the listing leaves out, which take no place
+    of the `limit`; '' leaves out none."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
     left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
-               {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
-               {_COVERAGE_COLUMNS}
+        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
+               ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
+               {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {_DOCS} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
         LIMIT {{lim:UInt32}}
@@ -316,9 +316,9 @@ async def one_document(
     with `superseded_at`; empty when the namespace has none there."""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
-               superseded_at, {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
-               {_COVERAGE_COLUMNS}
+        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
+               ingestion_id, ingested_at, superseded_at, {FORMAT_SQL} AS doc_format,
+               {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {_DOCS} AND source_uri = {{uri:String}}
         LIMIT 1
         """,
@@ -547,8 +547,9 @@ def _per_source(where: str, cancels: Sequence[str] | None) -> str:
     whether it has a live document; and whether a write replaced its jobs (`replaced`: none
     is open, and the source's document row was written or deleted after the newest ended).
     A text write and a delete write no job row, so only the document row tells a failure a
-    later write made moot. A metadata edit without reindex keeps `ingested_at` and replaces
-    nothing; a reindex rewrites the document and counts as a write.
+    later write made moot. A metadata edit, with or without reindex, and a write of the
+    text the document holds with no new original keep `ingested_at` and replace nothing;
+    a draft's publish stores its own time, whatever its text.
     `ingested_at` and `superseded_at` count seconds: a write in the second the job ended
     does not replace it."""
     latest = ", ".join(f"argMax({e}, {_JOB_KEY}) AS latest_{n}" for n, e in _JOB_FIELDS.items())

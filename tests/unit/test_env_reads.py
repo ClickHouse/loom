@@ -28,6 +28,8 @@ ALLOWED: dict[str, str] = {
     "which the launchers hand uvicorn",
     "server/core/webhooks.py": "webhook secrets, each named by its registration or inbox row",
     "server/workers/child.py": "the environment handed to the workers child process",
+    "server/auth/sealing.py": "the environment handed to the key manager command, without "
+    "Loom's settings and provider keys",
     "server/code/app/index/gitrepo.py": "the environment handed to git",
     "server/code/app/index/sandbox.py": "macOS's DEVELOPER_DIR, which picks the Xcode a job "
     "runs, and the environment handed to xcode-select without it",

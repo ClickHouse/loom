@@ -112,7 +112,9 @@ async def test_an_unanswered_source_write_keeps_the_lock_until_its_send_bound(
         with rmt_carry.claim_writes(time.monotonic() + ttl_s) as pending:
             yield True
         if pending:
-            raise sources.leases.LeaseUnavailable("claim has unanswered writes")
+            raise sources.leases.LeaseUnavailable(
+                "a write under this claim was sent and not answered", outcome_unknown=True
+            )
 
     Opens(monkeypatch, conn)
     monkeypatch.setattr(sources.pg, "enabled", lambda: True)

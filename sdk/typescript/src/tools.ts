@@ -113,10 +113,11 @@ export interface JsonSchema {
   readonly additionalProperties?: false;
 }
 
-export interface ToolSpec<N extends string = string> {
+/** A tool in the generic shape: its name, description and the JSON Schema of its arguments. */
+export interface ToolSpec<N extends string = string, S = JsonSchema> {
   readonly name: N;
   readonly description: string;
-  readonly parameters: JsonSchema;
+  readonly parameters: S;
 }
 
 const SPECS = [
@@ -240,23 +241,38 @@ export type ToolName = (typeof SPECS)[number]["name"] | typeof CODE_TOOL_SPEC.na
 
 export const LOOM_TOOL_SPECS: readonly ToolSpec<ToolName>[] = Object.freeze(SPECS);
 
-export interface AnthropicToolDefinition {
-  name: ToolName;
+export interface AnthropicToolDefinition<N extends string = ToolName, S = JsonSchema> {
+  name: N;
   description: string;
-  input_schema: JsonSchema;
+  input_schema: S;
 }
 
-export interface OpenAIToolDefinition {
+export interface OpenAIToolDefinition<N extends string = ToolName, S = JsonSchema> {
   type: "function";
-  function: { name: ToolName; description: string; parameters: JsonSchema; strict: false };
+  function: { name: N; description: string; parameters: S; strict: false };
 }
 
-/** A tool definition in the shape `format` names. */
-export type ToolDefinition<F extends ToolFormat = ToolFormat> = F extends "anthropic"
-  ? AnthropicToolDefinition
+/** A tool definition in the shape `format` names; `N` and `S` type its name and schema. */
+export type ToolDefinition<
+  F extends ToolFormat = ToolFormat,
+  N extends string = ToolName,
+  S = JsonSchema,
+> = F extends "anthropic"
+  ? AnthropicToolDefinition<N, S>
   : F extends "openai"
-    ? OpenAIToolDefinition
-    : ToolSpec<ToolName>;
+    ? OpenAIToolDefinition<N, S>
+    : ToolSpec<N, S>;
+
+/**
+ * What a framework integration reads tools from: `AgentTools`, or a loaded `ToolsetTools`
+ * that lists a server's MCP toolset.
+ */
+export interface ToolSource {
+  definitions<F extends ToolFormat = "generic">(format?: F): ToolDefinition<F, string, object>[];
+  has(name: string): boolean;
+  /** Run one tool call; the string is what the model reads. */
+  execute(name: string, args: unknown): Promise<string>;
+}
 
 /** Tool definitions in a provider's shape. */
 export function toolDefinitions<F extends ToolFormat = "generic">(
@@ -264,11 +280,21 @@ export function toolDefinitions<F extends ToolFormat = "generic">(
   only?: readonly ToolName[],
 ): ToolDefinition<F>[] {
   const available = only ? [CODE_TOOL_SPEC, UPDATE_TOOL_SPEC, ...LOOM_TOOL_SPECS] : LOOM_TOOL_SPECS;
-  const specs = available.filter((s) => !only || only.includes(s.name));
-  return specs.map((s) => definition(format ?? "generic", s)) as ToolDefinition<F>[];
+  return shaped<F, ToolName, JsonSchema>(
+    format,
+    available.filter((s) => !only || only.includes(s.name)),
+  );
 }
 
-function definition(format: ToolFormat, s: ToolSpec<ToolName>): ToolDefinition {
+/** Generic `specs` in the shape `format` names, each part passed through as it is. */
+export function shaped<F extends ToolFormat, N extends string, S>(
+  format: F | undefined,
+  specs: readonly ToolSpec<N, S>[],
+): ToolDefinition<F, N, S>[] {
+  return specs.map((s) => definition(format ?? "generic", s)) as ToolDefinition<F, N, S>[];
+}
+
+function definition<N extends string, S>(format: ToolFormat, s: ToolSpec<N, S>): ToolDefinition<ToolFormat, N, S> {
   switch (format) {
     case "anthropic":
       return { name: s.name, description: s.description, input_schema: s.parameters };
@@ -290,8 +316,18 @@ export interface AgentToolsOptions {
   maxResultChars?: number;
 }
 
+/** A framework integration's `loomTools` options: Loom's verbs, or `tools` in their place. */
+export interface LoomToolsOptions extends AgentToolsOptions {
+  /**
+   * Tools built elsewhere in place of Loom's verbs, such as a loaded
+   * `agent.tools(scope, { toolset: "context" })`, which carries its own scope and limits:
+   * a scope, `only`, `maxResultChars` or `codeNamespace` beside it throws.
+   */
+  tools?: ToolSource;
+}
+
 /** The tools bound to one Agent and scope. */
-export class AgentTools {
+export class AgentTools implements ToolSource {
   private readonly names: ReadonlySet<ToolName>;
   private readonly maxResultChars: number;
   private readonly codeNamespace: string | undefined;
@@ -352,7 +388,11 @@ export class AgentTools {
       });
       const input = { ...this.agent.identity(this.scope), ...body, namespace: this.codeNamespace } as OpInput<CodeOp>;
       // A code op's input declares no run_id: the header is what names the scope's run.
-      const response = await this.agent.client.callWithResponse(op, input, { runId: this.scope.runId });
+      const response = await this.agent.client.callWithResponse(
+        op,
+        input,
+        this.agent.callOptions({ runId: this.scope.runId }),
+      );
       return fitCodeResult(
         {
           op,
@@ -422,7 +462,7 @@ export class AgentTools {
             value: text(a, "value"),
             ...(expected ? { if_match_sha256: expected } : {}),
           },
-          { runId: this.scope.runId },
+          this.agent.callOptions({ runId: this.scope.runId }),
         );
       }
       case "loom_recall": {
@@ -430,7 +470,7 @@ export class AgentTools {
         const r = await this.agent.recall(text(a, "query"), {
           ...this.scope,
           ...(topK !== undefined ? { top_k: topK } : {}),
-          // Unpinned, a large top_k serves excerpts (above 15 by default) and drops each hit's explanation.
+          // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
           bodies: "full",
           explain: false,
         });
@@ -474,6 +514,21 @@ export class AgentTools {
       }
     }
   }
+}
+
+/**
+ * The tools a framework integration serves: `opts.tools` as given, else Loom's verbs bound
+ * to `scope`. `opts.tools` carries its own scope and limits, so naming one beside it throws
+ * rather than being dropped.
+ */
+export function frameworkTools(agent: Agent, scope: Scope, opts: LoomToolsOptions): ToolSource {
+  const { tools, ...verbs } = opts;
+  if (!tools) return new AgentTools(agent, scope, verbs);
+  if ([...Object.values(scope), ...Object.values(verbs)].some((v) => v !== undefined))
+    throw new LoomError(
+      "a scope, only, maxResultChars and codeNamespace apply to Loom's verbs; tools carries its own scope and limits",
+    );
+  return tools;
 }
 
 function namedCorrectionUserId(value: unknown): string {
@@ -521,7 +576,8 @@ function checkArgs(spec: ToolSpec, raw: unknown): Args {
   return out;
 }
 
-function parseArgs(args: unknown): Record<string, unknown> {
+/** Tool call arguments as an object: a JSON string parsed, none as `{}`. */
+export function parseArgs(args: unknown): Record<string, unknown> {
   let v = args;
   if (typeof args === "string") {
     try {

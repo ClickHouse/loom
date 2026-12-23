@@ -896,12 +896,13 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
-    from server.auth import bot_flags
+    from server.auth import bot_flags, namespace_labels, reach
     from server.knowledge.app import assigned_sources, extractors
     from server.observability import egress
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
+    from server.settings import settings
 
     snap = capability_snapshot()
     routes = extractors.hidden_text_routes() or ()
@@ -937,6 +938,9 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         egress=await egress.egress_state(),
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
         bot_flags=await bot_flags.state(),
+        audience=await reach.state(),
+        write_labels=await namespace_labels.capability(),
+        audit_reads_required=settings.audit_reads_required,
     )
 
 

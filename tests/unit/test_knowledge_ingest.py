@@ -43,13 +43,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
 )
 from server.knowledge.app import dependency_checks, dependency_holds, extractors, ingest, ingest_run
-from server.knowledge.store import datasets as datasets_store
+from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
 
 # The store's own delete of a version's datasets, which `world` replaces.
-_FORGET = datasets_store.forget
+_FORGET = datasets_repo.forget
 
 SQL = b"-- raw events\nCREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id;\nSELECT 1;\n"
 
@@ -151,7 +151,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     from server.core.vectors import codes_state
     from server.knowledge.store import blobs
     from server.knowledge.store import chunks as chunks_repo
-    from server.knowledge.store import datasets as datasets_repo
     from server.knowledge.store import documents as documents_repo
 
     async def insert_ingestion(row: dict[str, Any], **_: Any) -> None:
@@ -2469,7 +2468,6 @@ def test_a_delete_during_a_first_ingest_leaves_the_running_jobs_datasets_whole(
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
     from server.knowledge.app import datasets
     from server.knowledge.app.writes import handle_knowledge_delete
-    from server.knowledge.store import datasets as datasets_repo
 
     monkeypatch.setattr(datasets, "_BATCH", 1)
     retired: list[dict[str, int]] = []
@@ -2517,8 +2515,6 @@ def test_a_delete_of_a_deleted_source_clears_a_snapshot_left_behind(world: World
 
 
 def test_forget_takes_one_version_bound() -> None:
-    from server.knowledge.store import datasets as datasets_repo
-
     for bounds in ({}, {"before": 2, "only": 1}):
         with pytest.raises(ValueError, match="before or only"):
             asyncio.run(datasets_repo.forget("o", "ns", ["u"], **bounds))
@@ -2554,8 +2550,8 @@ def test_a_publish_forgets_the_earlier_datasets_inside_their_journal_path(
 
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(datasets_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(datasets_store, "forget", _FORGET)
+    monkeypatch.setattr(datasets_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(datasets_repo, "forget", _FORGET)
 
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "ready"

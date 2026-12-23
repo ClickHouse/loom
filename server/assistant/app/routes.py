@@ -5,10 +5,12 @@ question about the namespace `X-Loom-Namespace` names (the token's default names
 when absent), with the earlier turns in `messages`; Loom stores no conversation. The
 answer streams as chat-completion chunks (`stream: true`) or comes back whole, and
 leaves one ledger row (`operation = assistant.ask`) carrying its model spend and the
-answer's id as `run_id`, the id its tool calls are ledgered under. The route is admitted
-as an op is: `assistant.ask`'s org and credential buckets once the token is verified and
-the body parsed, its namespace bucket once the caller is authorized, then one of the
-org's held slots, held until the response ends.
+answer's id as `run_id`, the id its tool calls are ledgered under. A trusted caller
+acting as itself that names an upstream person in `X-Loom-Unmapped-Person` gets the row
+filed under `user_id` `unmapped:<id>`, as an op call naming no user is. The route is
+admitted as an op is: `assistant.ask`'s org and credential buckets once the token is
+verified and the body parsed, its namespace bucket once the caller is authorized, then
+one of the org's held slots, held until the response ends.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime
-from server.auth import agents
+from server.auth import agents, reach, unmapped_person
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -128,11 +130,13 @@ def _internal(e: Exception, request_id: str) -> LoomServerError:
 async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
+    # `route`: an audience-bound token is refused in `runtime.authorize`, with its outcome.
     auth = await verify_bearer_header(
         request.headers.get("Authorization"),
         acts_for_end_users=True,
         surface="op",
         serves_delegation=True,
+        audience="route",
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
@@ -154,20 +158,28 @@ async def _identified(request: Request) -> tuple[AuthInfo, str]:
 class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
-    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
+    def __init__(
+        self, auth: AuthInfo, org: str, namespace: str, request_id: str, audience: str = ""
+    ) -> None:
         self.auth, self.org = auth, org
+        self.audience = audience  # the request's X-Loom-Audience
         # `sent` is the header as it arrived. The row is filed under it only within the
         # bound a call may send, so the row of no refusal holds a name past it.
         self.sent = namespace
         self.namespace = "" if sent_name_refusal("namespace", namespace) else namespace
         self.request_id = request_id
+        self.user_id = "-"  # `unmapped:<id>` for the upstream person the caller answers
         self.started = request_work.request_began()
         self.written = False
         self.work = request_work.begin()
         cost_accumulator.begin_op()  # the answer's spend lands on this row
 
     def write(self, error: BaseException | None) -> None:
-        with request_work.bind(self.work):
+        # The route reads for the caller alone. Its reach names the bot behind the call
+        # on the row (`turn_identity`), so the answer's spend counts toward the bot's
+        # daily cost bound. Bound here because a streamed answer writes the row once the
+        # route has returned.
+        with request_work.bind(self.work), reach.bound(reach.for_token(self.auth, self.org)):
             self._write(error)
 
     def bind_identity(self, auth: AuthInfo, org: str, namespace: str) -> None:
@@ -181,7 +193,7 @@ class _Row:
         )
 
     async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
-        await runtime.authorize(auth, org, namespace)
+        await runtime.authorize(auth, org, namespace, audience_header=self.audience)
         # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
         # answer that ends, once, under this org.
         self.work.admitted = (org, namespace)
@@ -208,7 +220,7 @@ class _Row:
                     "org": self.org,
                     "namespace": self.namespace or "-",
                     "agent": "-",
-                    "user_id": "-",
+                    "user_id": self.user_id,
                     "session_id": "-",
                 },
                 request_id=self.request_id,
@@ -405,6 +417,26 @@ def _sent_namespace(row: _Row) -> str:
     return row.sent
 
 
+def _effective_caller(request: Request, bearer: AuthInfo, row: _Row) -> AuthInfo:
+    """Who the answer is for: the token's principal, acting for the person
+    `X-Loom-On-Behalf-Of` names when it names one, bound to the request and to `row`,
+    and refused when the token is org-wide. A refusal is `_refusal`'s."""
+    try:
+        auth = effective_auth(bearer, request.headers.get("X-Loom-On-Behalf-Of") or "")
+    except PermissionError as e:
+        raise _refusal(e) from e
+    set_current_auth(auth)
+    bind_claimed_class(auth)  # a refusal's row carries the token's class claim
+    row.auth = auth
+    runtime.refuse_org_wide(auth)  # before anything reads under the org
+    # The upstream person a trusted caller acting as itself answers, who has no Loom
+    # account, is the row's user on every later exit, so a user erasure of the id finds
+    # it. Not before: an org-wide token's row is under no org, which no erasure reaches.
+    if unmapped := unmapped_person.named(auth, request.headers.get(unmapped_person.HEADER)):
+        row.user_id = unmapped
+    return auth
+
+
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
@@ -415,17 +447,16 @@ async def chat_completions(request: Request) -> Any:
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
+    row = _Row(
+        bearer,
+        org_seen,
+        request.headers.get("X-Loom-Namespace") or "",
+        request_id,
+        request.headers.get(reach.AUDIENCE_HEADER) or "",
+    )
     slots = contextlib.ExitStack()
     try:
-        try:
-            auth = effective_auth(bearer, request.headers.get("X-Loom-On-Behalf-Of") or "")
-        except PermissionError as e:
-            raise _refusal(e) from e
-        set_current_auth(auth)
-        bind_claimed_class(auth)  # a refusal's row carries the token's class claim
-        row.auth = auth
-        runtime.refuse_org_wide(auth)  # before anything reads under the org
+        auth = _effective_caller(request, bearer, row)
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         # Refused before anything is spent on the answer.
@@ -550,6 +581,9 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "unknown_names": answer.unknown_names,
             "searched": answer.searched,
             "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
+            "wrapped_up": answer.wrapped_up,
+            "not_checked": [n.model_dump() for n in answer.not_checked],
+            "history_used": answer.history_used.model_dump(),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

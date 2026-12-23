@@ -14,14 +14,16 @@ update that adds channels, reads one again (`--read-again`), confirms the notice
 channel the follow item waits on (`--confirm-channel`) or widens the backfill window
 (`--backfill-days`, 0 to 3,650) needs `--members-notified`: without it the command prints
 the notice to post in each channel and the command that confirms it, and writes nothing.
-An add of a follow item alone needs none, since nothing of a followed channel is read
-before its notice is confirmed. `add --private-channels members|namespace` reads private
-channels on a restricted namespace, and `namespace` access needs `--audience-attested`;
-both are set when the source is added. A field an older server did not apply ends the command
-with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
-with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
-source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
-the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
+An add of follow and propose items alone needs none, since nothing of a followed or
+offered channel is read before its notice is confirmed, and an offered one is read once
+a person adds the app; Loom never joins a channel. `add --private-channels
+members|namespace` reads private channels on a restricted namespace, and `namespace`
+access needs `--audience-attested`; both are set when the source is added. A field an
+older server did not apply ends the command with 1. `add --retention-days` and
+`--retention-scope` set the retention a source starts with, `add --rule-json` the
+exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
+read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
+retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a worker source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
@@ -311,8 +313,8 @@ def _register_add(ssub: Any) -> None:
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
     p_add.add_argument(
         "--kind",
-        help="The source kind: gdrive, linear, notion, recording or slack; recording when "
-        "--config is given and --kind is not",
+        help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
+        "when --config is given and --kind is not",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -344,11 +346,12 @@ def _register_add(ssub: Any) -> None:
         action="store_false",
         help="Citations carry no Zoom link (the default)",
     )
-    p_add.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the source's read-only credential (slack: the app's xoxb- bot "
-        "token, bare or as JSON); - reads it from stdin",
+    _credential(
+        p_add,
+        "The file holding the source's read-only credential (slack: the app's xoxb- bot "
+        'token, bare or as JSON; github: {"app_id", "installation_id", "private_key"} as '
+        'JSON, or the App flags instead; linear: the API key, or an app\'s {"client_id", '
+        '"client_secret"} as JSON); - reads it from stdin',
     )
     p_add.add_argument(
         "--retention-days",
@@ -414,20 +417,77 @@ def _private_channels(p: argparse.ArgumentParser) -> None:
 
 
 def _private_options(args: argparse.Namespace) -> dict[str, Any]:
-    """The `kind_options` the private-channel flags give."""
+    """The `kind_options` the private-channel and private-repository flags give."""
     out: dict[str, Any] = {}
     if access := getattr(args, "private_channels", None):
         out["private_channels"] = {"access": access}
     if getattr(args, "audience_attested", False):
         out["audience_attested"] = True
+    if getattr(args, "private_repositories_attested", None):
+        out["private_repositories_attested"] = True
     return out
 
 
 def _private_flags(args: argparse.Namespace) -> list[str]:
-    """The run's private-channel flags, for a command that runs it again."""
+    """The run's private-channel and private-repository flags, for a command that runs it
+    again."""
     access = getattr(args, "private_channels", None)
     flags = option("--private-channels", access) if access else []
-    return [*flags, "--audience-attested"] if getattr(args, "audience_attested", False) else flags
+    if getattr(args, "audience_attested", False):
+        flags.append("--audience-attested")
+    if getattr(args, "private_repositories_attested", None):
+        flags.append("--private-repositories-attested")
+    return flags
+
+
+def _credential(p: argparse.ArgumentParser, help: str) -> None:
+    """`--credential-file`, or a GitHub App's key file with its id and installation, one of
+    the two required."""
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--credential-file", help=help)
+    given.add_argument(
+        "--app-key-file",
+        help="github: the file that holds the GitHub App's private key; with --app-id and "
+        "--installation-id it makes the credential; - reads it from stdin",
+    )
+    p.add_argument("--app-id", help="github, with --app-key-file: the GitHub App's id or client id")
+    p.add_argument(
+        "--installation-id",
+        type=int,
+        help="github, with --app-key-file: the id of the App's installation that holds the "
+        "repositories",
+    )
+
+
+def _credential_text(args: argparse.Namespace) -> str | None:
+    """The credential a run gives: `--credential-file`'s text, or the JSON the GitHub App
+    flags make; None with the reason printed."""
+    app = (args.app_id, args.installation_id)
+    if args.app_key_file is None:
+        if app != (None, None):
+            print("--app-id and --installation-id go with --app-key-file", file=sys.stderr)
+            return None
+        return _text_file(args.credential_file, "--credential-file")
+    if None in app:
+        print("--app-key-file: give --app-id and --installation-id with it", file=sys.stderr)
+        return None
+    key = _text_file(args.app_key_file, "--app-key-file")
+    if key is None:
+        return None
+    return json.dumps(
+        {"app_id": args.app_id, "installation_id": args.installation_id, "private_key": key}
+    )
+
+
+def _credential_flags(args: argparse.Namespace) -> list[str]:
+    """The run's credential flags, for a command that runs it again."""
+    if args.app_key_file is None:
+        return ["--credential-file", args.credential_file]
+    return [
+        *option("--app-id", args.app_id),
+        *option("--installation-id", str(args.installation_id)),
+        *option("--app-key-file", args.app_key_file),
+    ]
 
 
 def _register_rotate(ssub: Any) -> None:
@@ -438,11 +498,10 @@ def _register_rotate(ssub: Any) -> None:
     )
     _common(p_rotate)
     p_rotate.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_rotate.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the replacement credential, of the same form as add's; - reads "
-        "it from stdin",
+    _credential(
+        p_rotate,
+        "The file holding the replacement credential, of the same form as add's; - reads it "
+        "from stdin",
     )
     p_rotate.set_defaults(func=_cmd_rotate)
 
@@ -453,8 +512,9 @@ def _register_update(ssub: Any) -> None:
         help="Add and remove a source's items, read a Slack channel again, confirm the notice "
         "of its followed channels or change its backfill window, change its file kinds or "
         "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; or declare its "
-        "upstream rate (knowledge.source.update).",
+        "credential; pause or resume a worker source; set a source's card; declare its "
+        "upstream rate; or set the age past which its copies are rechecked live "
+        "(knowledge.source.update).",
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -513,7 +573,23 @@ def _register_update(ssub: Any) -> None:
         "is N days old (kind_options.rolling_days)",
     )
     _rating(p_update, clears=True)
+    p_update.add_argument(
+        "--recheck-after-s",
+        type=_recheck_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="A shared or connected source whose copies are read per item: once a copy's "
+        "access list is older than this, a read asks the source before serving it and "
+        "withholds it when the source gives no answer; 0 turns it off. Given alone.",
+    )
     p_update.set_defaults(func=_cmd_update)
+
+
+def _recheck_seconds(value: str) -> int:
+    """`--recheck-after-s`: a whole number of seconds; the server holds it to its bound."""
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("the recheck age is a whole number of seconds")
+    return int(value)
 
 
 def _backfill_days(value: str) -> int:
@@ -758,7 +834,7 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         action="append",
         default=[],
         metavar="TYPE[:VALUE]",
-        help=f"An item to {verb} as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+        help=f"An item to {verb} as TYPE[:VALUE], e.g. team:ENG or folder:<id>; repeatable",
     )
     p.add_argument(
         f"--{prefix}item-json",
@@ -786,7 +862,9 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
         action="append",
         default=None,
         help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
-        f"txt, csv, html), {then}; repeatable",
+        f"txt, csv, html), {then}; linear: the data sets of the team and workspace items "
+        "given beside it (issues, projects, project_updates, documents, customer_requests), "
+        "comma-separated; repeatable",
     )
 
 
@@ -823,6 +901,13 @@ def _attesting(p: argparse.ArgumentParser) -> None:
         help="recording: say you told the people whose meetings the source reads that Loom "
         "copies them; without it a config that reads named people prints the notice and "
         "writes nothing, and a dry run prints it either way",
+    )
+    p.add_argument(
+        "--private-repositories-attested",
+        action="store_true",
+        default=None,
+        help="github: state that the namespace's readers are the intended audience of the "
+        "source's private repositories, which are read only with it; only a person gives it",
     )
 
 
@@ -1120,6 +1205,8 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
     with no value), or None (with the reason printed) for one that is not one. A value
     that starts with `{` is JSON, which argparse read as an abbreviation of `{flag}-json`
     before this flag existed."""
+    from server.knowledge.domain.sources import TRACKER_ID_RE
+
     out = []
     for value in values:
         if value.lstrip().startswith("{"):
@@ -1129,8 +1216,26 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
         if not kind:
             print(f"{flag}: expected TYPE[:VALUE], got {value[:80]!r}", file=sys.stderr)
             return None
-        out.append({"type": kind, "id": ident} if ident else {"type": kind})
+        if kind == "team" and ident and not TRACKER_ID_RE.fullmatch(ident.lower()):
+            out.append({"type": kind, "key": ident})  # the server resolves a key to its id
+        else:
+            out.append({"type": kind, "id": ident} if ident else {"type": kind})
     return out
+
+
+_TRACKER_ITEMS = ("team", "workspace")
+
+
+def _included(
+    items: list[dict[str, Any]], include: list[str] | None
+) -> tuple[list[dict[str, Any]], list[str] | None]:
+    """The call's items and its own `include`: given beside team or workspace items, the
+    data sets go into each of them (a tracker source's are each item's), comma-separated
+    values split; else `include` stays the call's."""
+    if not include or not any(i.get("type") in _TRACKER_ITEMS for i in items):
+        return items, include
+    sets = [d.strip() for value in include for d in value.split(",") if d.strip()]
+    return [{**i, "include": sets} if i.get("type") in _TRACKER_ITEMS else i for i in items], None
 
 
 def _all_items(args: argparse.Namespace, prefix: str = "") -> list[dict[str, Any]] | None:
@@ -1510,6 +1615,25 @@ def _waiting_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -
     return [f"{_one_line(name)}: {said}; see: {inspect}"]
 
 
+def _proposed_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -> list[str]:
+    """One line for a source whose propose item has offers: how many wait for a
+    confirmation, how many for the app and, the app in them, how many for a place under
+    the follow limit, and the `inspect` command that lists them and prints the command
+    that confirms them. A caller below admin is answered no count."""
+    propose = source.get("propose")
+    if not isinstance(propose, dict):
+        return []
+    counts = [propose.get(key) for key in ("proposed", "awaiting", "awaiting_place")]
+    proposed, awaiting, for_place = (n if isinstance(n, int) and n > 0 else 0 for n in counts)
+    if not proposed and not awaiting and not for_place:
+        return []
+    inspect = _again(args, "inspect", ["--name", name], notified=False)
+    said = f"{proposed} channel{'' if proposed == 1 else 's'} proposed, {awaiting} awaiting the app"
+    if for_place:
+        said += f", {for_place} awaiting a place under the follow limit"
+    return [f"{_one_line(name)}: {said}; see: {inspect}"]
+
+
 def _source_lines(
     out: dict[str, Any], lines_of: Callable[[dict[str, Any], dict[str, Any]], list[str]]
 ) -> list[str]:
@@ -1535,7 +1659,12 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         name = str(source.get("name") or "")
         follow = _follow_line(_one_line(name), sync, now)
         lines = [follow] if follow else []
-        return lines + _channel_lines(args, name, source) + _waiting_line(args, name, source)
+        return (
+            lines
+            + _channel_lines(args, name, source)
+            + _waiting_line(args, name, source)
+            + _proposed_line(args, name, source)
+        )
 
     return _source_lines(out, lines_of)
 
@@ -1931,7 +2060,12 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     items = _all_items(args)
     if items is None:
         return None
-    return {**({"items": items} if items else {}), **({"links": args.link} if args.link else {})}
+    items, include = _included(items, args.include)
+    return {
+        **({"items": items} if items else {}),
+        **({"links": args.link} if args.link else {}),
+        **({"include": include} if include else {}),
+    }
 
 
 def _recording_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -1972,7 +2106,7 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     fields = _add_items(args)
     if fields is None:
         return None
-    credential = _text_file(args.credential_file, "--credential-file")
+    credential = _credential_text(args)
     if credential is None:
         return None
     body: dict[str, Any] = {
@@ -1982,8 +2116,6 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "dry_run": args.dry_run,
         **fields,
     }
-    if args.include:
-        body["include"] = args.include
     if args.no_mining:
         body["mine_decisions"] = False
     # Off is the default, so it is never sent.
@@ -2073,7 +2205,7 @@ def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) ->
 
 # Slack items that read nothing until each channel's notice is confirmed, so an add that
 # holds only these asks for no attestation.
-_NOTICE_FREE_ITEMS = frozenset({"follow"})
+_NOTICE_FREE_ITEMS = frozenset({"follow", "propose"})
 _WAITS_FOR_NOTICE = "Nothing is read until each channel's notice is confirmed."
 
 
@@ -2106,7 +2238,7 @@ def _notice_free_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 
 def _cmd_rotate(args: argparse.Namespace) -> int:
-    credential = _text_file(args.credential_file, "--credential-file")
+    credential = _credential_text(args)
     if credential is None:
         return 2
     body = {"name": args.name, "credential": credential}
@@ -2238,7 +2370,7 @@ def _replayed_flags(
     if args.config is not None:
         flags += option("--config", "<file>" if args.config == "-" else args.config)
     flags += [*_option_flags(args), *_private_flags(args)]
-    flags += ["--credential-file", args.credential_file]
+    flags += _credential_flags(args)
     for kind in args.include or []:
         flags += option("--include", kind)
     if args.no_mining:
@@ -2655,10 +2787,12 @@ _UPDATE_CHANGES = (
     "notice_sha256",
     "mining",
     "members_notified",
+    "private_repositories_attested",
     "kind_option",
     "rolling_days",
     "config",
     "participants_notified",
+    "recheck_after_s",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -2904,9 +3038,22 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _recheck_update(args: argparse.Namespace) -> int:
+    """`update --recheck-after-s`: the flag alone, as the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if _card_asked(args):
         return _card_update(args)
+    if args.recheck_after_s is not None:
+        return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
@@ -2918,6 +3065,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     removed = _all_items(args, "remove-")
     if removed is None:
         return 2
+    added, include = _included(added, args.include)
     body: dict[str, Any] = {
         "name": args.name,
         "add_items": added,
@@ -2925,8 +3073,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         "remove_items": removed,
         "remove_links": args.remove_link,
     }
-    if args.include:
-        body["include"] = args.include
+    if include:
+        body["include"] = include
     if args.mining is not None:
         body["mine_decisions"] = args.mining
     if args.read_again:
@@ -2959,6 +3107,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
         if config is None:
             return 2
         body["config"] = config
+    if args.private_repositories_attested:
+        body["kind_options"] = {
+            **body.get("kind_options", {}),
+            "private_repositories_attested": True,
+        }
     check = _AppliedCheck(body)
     code = _call(
         args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True

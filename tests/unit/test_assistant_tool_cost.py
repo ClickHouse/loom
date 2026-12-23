@@ -48,18 +48,21 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     return sent
 
 
+async def _search(state: agent.State, origin: str) -> list[tools.CallRecord]:
+    """One memory search, checked and sent as an answer's calls are."""
+    native = tools.Tools("org", "ns", "t", "r")
+    checked = native.prepare(
+        "c1", "loom_memory_search", {"query": "policy"}, origin=origin, wrapped=False
+    )
+    return await agent._send_checked(native, state, [checked])
+
+
 @pytest.mark.parametrize("origin", ["host_context", "model_tool"])
 def test_tool_refuses_unaffordable_embedding_before_dispatch(boundary: list, origin: str) -> None:
     async def check() -> None:
         state = agent.State()
         with pytest.raises(AssistantUpstreamError, match="cost budget"):
-            await agent._call(
-                tools.Tools("org", "ns", "t", "r"),
-                "loom_memory_search",
-                {"query": "policy"},
-                origin=origin,
-                state=state,
-            )
+            await _search(state, origin)
         assert boundary == []
         assert state.spent == 0
 
@@ -118,13 +121,7 @@ def test_allowed_work_accounts_once_and_missing_usage_holds_reservation(
 
         monkeypatch.setattr(tools.Tools, "_request", request)
         try:
-            await agent._call(
-                tools.Tools("org", "ns", "t", "r"),
-                "loom_memory_search",
-                {"query": "policy"},
-                origin="model_tool",
-                state=state,
-            )
+            await _search(state, "model_tool")
         except (ValueError, asyncio.CancelledError):
             assert failure
         assert state.spent > 0
@@ -203,13 +200,7 @@ def test_fail_open_tool_cannot_swallow_a_refused_provider_send(
 
     async def check() -> None:
         with pytest.raises(AssistantUpstreamError, match="cost budget"):
-            await agent._call(
-                tools.Tools("org", "ns", "t", "r"),
-                "loom_memory_search",
-                {"query": "policy"},
-                origin="host_context",
-                state=agent.State(),
-            )
+            await _search(agent.State(), "host_context")
 
     asyncio.run(check())
 
@@ -323,6 +314,7 @@ def test_host_plan_refuses_paid_context_before_first_model_turn(
                     "viewer",
                     [{"role": "user", "content": "our deployment policy"}],
                     state,
+                    reader_digest="reader",
                 )
             ]
         assert state.turns == 0 and state.receipts == [] and state.spent == 0

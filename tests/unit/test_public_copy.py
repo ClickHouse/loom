@@ -145,6 +145,7 @@ COMPARISON_COPY = (
     "docs/guides/index.md",
     "docs/use-cases/multi-agent.md",
     "docs/use-cases/self-hosted-clickhouse.md",
+    "docs/use-cases/memory-linked-to-code.md",
     "docs/faq.md",
 )
 

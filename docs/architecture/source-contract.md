@@ -535,6 +535,93 @@ inspect answer no `contract` and note the answer partial (`contract_unread`) rat
 show a mode without the admin's choice. The clocks on a card are judged against the
 deployment's bounds.
 
+## Mode advice
+
+Once a day for each namespace, the governance pass's advice leg
+(`server/knowledge/app/mode_advice.py`) reads three figures of each source over the last
+`knowledge_mode_advice_window_days` days, one namespace-wide statement each, all at once
+and each with a 60-second deadline:
+
+- the requests that read the source's indexed copies, from both receipt tables, a live
+  leg's receipts aside (`mode_signals.source_reads`). While answers write no receipt
+  (`read_receipts_enabled` off, or a live replica older than the receipts' migration), a
+  missing receipt is no missing read, so a source's reads are counted only once answers
+  have written receipts for the whole window, as the daily runs saw it: each generation
+  keeps the time a run first saw them written (`receipts_since`), and a run that sees
+  them off clears it. Until then the statement does not ask for the source;
+- its embedding and extraction spend, the card's ledger read over the window
+  (`catalog.source_costs`);
+- its `live.leg` audit rows (`audit_reads.leg_signals`): legs a day, the p95 of a leg's
+  time over the deadline a leg gets when its request names none
+  (`knowledge_live_search_timeout_s`; a leg cut off at its deadline counts as the whole),
+  the share rate limited, the legs skipped for want of an identity, and the share that
+  repeat a call (its operation's and parameters' digests) within one bucket of the
+  source's permission lag bound. A private run's row, which holds no outcome, is left
+  out.
+
+The settings named `knowledge_mode_advice_*` turn the figures into at most one move per
+data set, the first rule that holds and gives one:
+
+| Rule            | Read at               | Holds when                                                                                                                                                | Moves to                                                                                                                                                                                              |
+| --------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `promote_index` | `live`                | legs a day reach `promote_reads_per_day`, and the p95 share passes `latency_share` or the rate-limited share passes `rate_limited_share`                  | `index`, or the ceiling below it when that keeps copies by listing: `rolling(N)` under terms bounded to `N` days (`capped_by_terms`), `rolling(28)` when `index` is unproven (`capped_by_capability`) |
+| `promote_cache` | `live`                | the repeat share reaches `cache_repeat_share`                                                                                                             | `cache` kept for the permission lag bound, at most 86,400 seconds; none under 60                                                                                                                      |
+| `demote_live`   | `index`, `rolling(N)` | the source's first full listing ended before the window began, reads a week are under `demote_reads_per_week` and the spend reaches `demote_min_cost_usd` | `live`                                                                                                                                                                                                |
+
+A move's target is one the admin could set: its words proven, at most the lower of the
+capability and terms ceilings (`check_choice`), a cache within the permission bound, and
+above (a promotion) or below (a demotion) the rung the data set is read at now. Every
+move starts or ends at `live`, and `live` and `cache` need `live_ops` proven: no native
+kind's release proves it yet, so today only a source whose worker's qualification report
+proves its live operations is given a move. A figure left unread gives no rule that
+needs it a move. A failed read of the cards, sync states or figures cancels the
+namespace's other reads and writes a generation that carries each source's stored
+moves, with the time their figures were read, while those figures stand as a catalogue
+count does (six days, a day short of the stats table's TTL), and none after that. No
+move is counted dismissed, the failure is noted on the pass, and the namespace waits a
+day like any other, so one whose read keeps failing never goes first in every pass. A
+leg, a receipt and a ledger row name no data set, so the figures are a source's, and a
+source that declares more than one data set gets no move. A mirrored source's copies are
+read and paid for in its mirror, which the leg does not read, so it is never advised to
+drop them. A rolling Drive source's mode is its window, which only a rolling rung can
+change.
+
+Each run writes one generation of one `advice` row per source to
+`loom.knowledge_source_stats`, a generation with no move included, in one insert per
+namespace under the lease `mode-advice:<org>:<namespace>`, which another replica holding
+it leaves to a later pass, and in the org's context, so its statements count as the
+org's usage. Just before the write, the namespace's active sources are read again: a
+source removed or replaced since the pass read it gets no row, nor does any source of a
+namespace being erased, whose erasure retires its sources before it deletes the
+namespace's stats. A namespace is due when one of its active sources has no generation
+from the last day, the oldest first. The leg runs after every other leg of the pass and
+starts no namespace in its last 300 seconds: a namespace's reads take four steps of up
+to 60 seconds each (its newest advice, its cards and sync states, its signals, its
+registrations read again), then the write. The leg reads and writes nothing until every
+live replica runs the stats table's migration, so every build that erases a namespace
+deletes its advice. Only the leg and an admin's mode change write advice; a card read
+never does.
+
+The card's `mode_advice` holds the newest generation's moves that still apply, with
+`computed_at` the time their figures were read: a move shows while its data set is read
+at the move's `current` rung and its `to` is a rung the admin may set now. A move's `signals` go to a namespace or platform admin alone, since
+they include spend, and `applicable` is true for a caller with the namespace's admin
+grant, the check `knowledge.source.update` makes. An admin applies a move by sending its
+`to` unchanged, which `RungChoice` takes as it is:
+
+```bash
+loom call knowledge.source.update namespace=support name=team-wiki \
+  modes:='{"documents": {"name": "rolling", "days": 28}}'
+```
+
+On a rolling Drive source the same move is `kind_options:='{"rolling_days": 28}'`. After
+either call commits, the source's advice is written again without the moves of the data
+sets it set, one millisecond after the generation it replaces so the daily clock stays.
+The counter `loom.mode_advice` counts each move `issued` by a run, `applied` when the rung
+set is the move's target and `dismissed` when the admin set another rung or a later run
+no longer gives it. Each run logs `mode advice computed` with the namespace, its sources
+and moves, and a failed read is logged by name with the org and namespace.
+
 ## The four clocks
 
 Each clock compares the time of its evidence with its bound, in seconds. `default_bounds`
@@ -629,16 +716,18 @@ that the answer says nothing of what matched, and the probe reads it as any read
 `no_hit`.
 
 A source's fields come from the server, not from its worker. At the end of a full
-listing that completed (a worker's `done` commit of a whole listing, or a native turn
-that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
-the distinct tag prefixes of the source's live copies and keeps them in its fields row,
-so neither the commit's answer nor the sync turn waits for the read. After such a
-listing those copies are the documents it listed, the unchanged ones a worker did not
-send included, so a field only unchanged documents carry is never flagged as missing.
-An example field outside that set is missing. When it changes the verdict, or the last
-probe flags the card, the examples run again, so a card flagged before its source's
-first listing clears once that listing ends. A mirrored source's fields are not read:
-the governance figures are public and nothing of a mirror leaves it.
+listing that completed (a worker's `done` commit of a whole listing, a native turn that
+was full, complete and `ok`, or a complete and `ok` `github` turn that ended a
+repository's full listing once every repository has had one: `TurnResult.listed_whole`),
+`catalog_probe.record_fields` starts a task that reads the distinct tag prefixes of the
+source's live copies and keeps them in its fields row, so neither the commit's answer
+nor the sync turn waits for the read. After such a listing those copies are the
+documents it listed, the unchanged ones a worker did not send included, so a field only
+unchanged documents carry is never flagged as missing. An example field outside that set
+is missing. When it changes the verdict, or the last probe flags the card, the examples
+run again, so a card flagged before its source's first listing clears once that listing
+ends. A mirrored source's fields are not read: the governance figures are public and
+nothing of a mirror leaves it.
 
 A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
 with reason `card_probe_failing`, in the same statement as `deletion_lag`
@@ -653,14 +742,15 @@ part is proven with reason `partial`. The freshness target is the p95 time from 
 upstream change to a searchable copy that the kind aims for: a reporting target, apart
 from the content clock's bound.
 
-| Kind         | Declares                                                                                                                                                              | In part      | Freshness target |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------- |
-| `slack`      | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops`                  | —            | 30 minutes       |
-| `linear`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | `identities` | 30 minutes       |
-| `notion`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `service_auth`, `live_ops`                                                               | `listing`    | 1 hour           |
-| `gdrive`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | —            | 30 minutes       |
-| `recording`  | none                                                                                                                                                                  | —            | —                |
-| `repository` | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `service_auth`                                                                    | —            | 1 day            |
+| Kind         | Declares                                                                                                                                                              | In part         | Freshness target |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ---------------- |
+| `slack`      | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops`                  | —               | 30 minutes       |
+| `linear`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | `identities`    | 30 minutes       |
+| `github`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `service_auth`, `live_ops`                                       | `subscriptions` | 30 minutes       |
+| `notion`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `service_auth`, `live_ops`                                                               | `listing`       | 1 hour           |
+| `gdrive`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | —               | 30 minutes       |
+| `recording`  | none                                                                                                                                                                  | —               | —                |
+| `repository` | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `service_auth`                                                                    | —               | 1 day            |
 
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
 it needs no `document_permissions`.
@@ -911,6 +1001,8 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 - The computed mode ranks at or below each of the three ceilings and sits on a provable
   rung.
 - An admin tightens terms and bounds and never loosens them.
+- Mode advice never goes above the lower of the capability and terms ceilings, and a
+  mode moves only by an admin's update.
 - A clock whose evidence cannot be read is past its bound.
 - A person listing result comes from `judge` over recorded walks against a ground truth
   written apart from any listing, and a transient answer or a missing recording never

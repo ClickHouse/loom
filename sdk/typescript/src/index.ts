@@ -8,7 +8,7 @@ export type {
   TokenRevoked,
   TokenRow,
 } from "./account.js";
-export type { Body, Scope } from "./agent.js";
+export type { AgentOptions, Body, Scope } from "./agent.js";
 export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
@@ -18,12 +18,24 @@ export type {
   AssistantCitationDocSet,
   AssistantCompletion,
   AssistantEvent,
+  AssistantHistoryUsed,
+  AssistantNotChecked,
   AssistantStep,
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
 } from "./assistant.js";
 export { ASSISTANT_ROUTE } from "./assistant.js";
+export {
+  askerNote,
+  chooseAudience,
+  DEFAULT_MEMBERSHIP_CACHE_S,
+  MAX_MEMBERSHIP_CACHE_S,
+  MembershipCheck,
+  WITHHELD_FOR_AUDIENCE,
+} from "./audience.js";
+export { auditReads, auditReadsPage } from "./audit-reads.js";
+export { canonicalJson } from "./canonical-json.js";
 export type { ProbeResult } from "./capabilities.js";
 export { Capabilities, capabilities, probe } from "./capabilities.js";
 export type {
@@ -68,7 +80,7 @@ export type { FileData, IngestFileInput, KnowledgeFiles, Upload, UploadOptions, 
 export { INGEST_DONE } from "./files.js";
 export type * from "./generated/ops.js";
 export type { OpMap, OpName, OpSpec } from "./generated/ops.js";
-export { GENERATED_OP_COUNT, OP_BY_NAME, OPS } from "./generated/ops.js";
+export { GENERATED_OP_COUNT, MCP_TOOL_OPS, OP_BY_NAME, OPS } from "./generated/ops.js";
 export type { Logger, LogLevel } from "./logging.js";
 export {
   consoleLogger,
@@ -108,13 +120,17 @@ export type {
   AgentToolsOptions,
   AnthropicToolDefinition,
   JsonSchema,
+  LoomToolsOptions,
   OpenAIToolDefinition,
   ToolDefinition,
   ToolFormat,
   ToolName,
+  ToolSource,
   ToolSpec,
 } from "./tools.js";
 export { AgentTools, LOOM_TOOL_SPECS, toolDefinitions } from "./tools.js";
+export type { ListedSchema, ToolCallOptions, ToolsetToolsOptions } from "./toolset-tools.js";
+export { ToolsetTools } from "./toolset-tools.js";
 export type { CallOptions, CallResult, FetchLike, RateState, TransportOptions } from "./transport.js";
 export { randomId, Transport } from "./transport.js";
 export { SDK_IDENT, SDK_NAME, SDK_VERSION } from "./version.js";

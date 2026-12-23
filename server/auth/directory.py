@@ -16,7 +16,7 @@ on an unreadable directory denies on it too.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
@@ -98,6 +98,13 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entries of `org` classified restricted. No I/O."""
         ...
 
+    async def org_readable_code_namespaces(self, org: str) -> set[str]:
+        """The configured code-plane entries of `org` that anyone in the org reads:
+        org-readable (`authz.is_org_readable_code_namespace`) and restricted by neither the
+        entry nor its directory row (`is_restricted`, which the gate asks first). Raises
+        `ClassificationUnavailable` like `is_restricted`."""
+        ...
+
     async def trunk_of(self, org: str, namespace: str) -> str:
         """The trunk whose readers read the repository branch `namespace`; '' when it
         does not take them, and while some live process runs a build that applies no
@@ -108,6 +115,13 @@ class NamespaceDirectory(Protocol):
         """Each of `trunks` whose branches take its readers, with those branches, as
         `trunk_of` would answer from the org's cached snapshot: none without one. One read
         of the repository entries for all of them, and no store read."""
+        ...
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        """The repository namespaces of `org` whose own audience grants (`group:<id>`,
+        `public`) name one of `grants`, each trunk without the branches that take its
+        readers. Kept per org until a change in it; raises `ClassificationUnavailable` like
+        `is_restricted`, also when the grants cannot be read."""
         ...
 
     async def fanout_namespaces(

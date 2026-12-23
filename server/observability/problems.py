@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.core import pg
+from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
@@ -87,6 +87,12 @@ class HealthState:
     revocation_age_s: float | None = None
     # `server.auth.keyring.status()`; None = not a server process.
     keyring: Mapping[str, Any] | None = None
+    # The sealing root's state in this process (`secrets_at_rest.sealing_state()`): `ready`,
+    # `unavailable` (the key manager has not unwrapped it) or `none`; None = not read.
+    sealing_state: str | None = None
+    # Why this process refuses its sealing configuration (`sealing.configuration_refusal()`),
+    # a root the key manager unwrapped after the startup gate passed included; '' = none.
+    sealing_refusal: str = ""
     # Whether repository jobs run inside the sandbox (code/app/index/sandbox.py):
     # None = not probed yet in this process.
     repo_sandbox: bool | None = None
@@ -152,6 +158,9 @@ class HealthState:
     # here, or linking is off.
     memory_links_behind: int | None = None
     document_anchors_behind: int | None = None
+    # Repositories whose operator entry differs from their stored audience grants at the
+    # same configuration generation (`audience_config.drift`). None = not read here.
+    code_audience_drift: int | None = None
     # `<setting> (<formats>)` of each extractor route that takes a checked format and does
     # not detect hidden text (`extractors.hidden_text_missing`). None = not read here.
     extractor_hidden_text_missing: tuple[str, ...] | None = None
@@ -492,15 +501,28 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
                 source="runtime",
             )
         )
-    if k.get("unsealable"):
+    if k.get("unsealable") and state.sealing_state == "unavailable":
         out.append(
             Problem(
                 "signing_keys_unsealable",
                 "warn",
-                f"Signing key(s) {', '.join(k['unsealable'])} do not unseal with this "
-                "LOOM_JWT_SECRET: their tokens are refused here.",
-                "Run this process with the LOOM_JWT_SECRET the keys were sealed under, or "
-                "retire a key nothing signs with (`loom signing-key retire <kid>`).",
+                f"Signing key(s) {', '.join(k['unsealable'])} open here once the key manager "
+                "unwraps the sealing root: until then their HS256 tokens answer 503.",
+                "Fix the `sealing_root` problem; the keyring is read again once the key "
+                "manager answers.",
+                source="runtime",
+            )
+        )
+    elif k.get("unsealable"):
+        roots = secrets_at_rest.root_names()
+        out.append(
+            Problem(
+                "signing_keys_unsealable",
+                "warn",
+                f"Signing key(s) {', '.join(k['unsealable'])} do not unseal with {roots} "
+                "here: their tokens are refused, and none of them signs here.",
+                f"Run this process with the {roots} the keys were sealed under, or retire a "
+                "key nothing signs with (`loom signing-key retire <kid>`).",
                 source="runtime",
             )
         )
@@ -517,6 +539,33 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
             )
         )
     return out
+
+
+def _sealing_problems(state: HealthState) -> list[Problem]:
+    """A sealing configuration this process refuses (with auth on, no sealing root among
+    them), and a sealing root the key manager has not unwrapped."""
+    if state.sealing_refusal:
+        return [
+            Problem(
+                "sealing_root",
+                "error",
+                f"The sealing configuration is refused: {state.sealing_refusal}.",
+                "Correct the sealing settings it names, then restart the replicas.",
+            )
+        ]
+    if state.sealing_state != "unavailable":
+        return []
+    return [
+        Problem(
+            "sealing_root",
+            "error",
+            "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
+            "credential answers 503 sealing_unavailable.",
+            "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do "
+            "not open until it answers.",
+            source="runtime",
+        )
+    ]
 
 
 def _auth_problems(settings: Any) -> list[Problem]:
@@ -1125,7 +1174,9 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "LOOM_ASSISTANT_PRICE_MODEL for a route alias (model_price_unknown); a "
             "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required); the provider's "
             "credentials, and for Bedrock LOOM_BEDROCK_REGION and botocore "
-            "(provider_key_missing, bedrock_configuration_missing). Bedrock and Vertex are "
+            "(provider_key_missing, bedrock_configuration_missing); "
+            "LOOM_ASSISTANT_REASONING_EFFORT, which only the anthropic and openai providers "
+            "take: unset it for any other (effort_unsupported). Bedrock and Vertex are "
             "refused while LOOM_INFERENCE_GATEWAY_REQUIRED, LOOM_INFERENCE_TOKEN_URL or "
             "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer routes model calls through the gateway "
             "(bedrock_requires_direct_route, vertex_requires_direct_route): to use Bedrock or "
@@ -1374,6 +1425,27 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "not on the worker's host and why, and a pass cut at its deadline needs a "
             "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS.",
             source="workers",
+        )
+    ]
+
+
+def _code_audience_problems(st: HealthState) -> list[Problem]:
+    """One `code_audience_config_unversioned` warning when an operator entry's audience
+    grants changed without a new configuration generation: only the narrowing applies.
+    A count, since `/v1/health` answers anyone."""
+    count = st.code_audience_drift
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "code_audience_config_unversioned",
+            "warn",
+            f"configuration changed without a new generation: the audience grants of {count} "
+            f"{noun} differ from the stored ones at the same generation, and only what both "
+            "allow is served.",
+            "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out",
+            source="runtime",
         )
     ]
 
@@ -1713,6 +1785,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _llm_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
+        + _sealing_problems(st)
         + _exposure_problems(settings)
         + _revocation_problems(settings, st)
         + _keyring_problems(st)
@@ -1731,6 +1804,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _code_audience_problems(st)
         + _document_anchor_problems(st)
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)

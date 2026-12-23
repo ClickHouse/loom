@@ -2099,10 +2099,21 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. With no source it names
-  `knowledge.source.add`; past 20 pages of cards it says more exist and names
-  `loom sources catalog`; a failed read shows the error with its request id, and a
-  server without the catalogue has no Catalogue tab.
+  sees what the API answers them. With no source it names `knowledge.source.add`; past
+  20 pages of cards it says more exist and names `loom sources catalog`; a failed read
+  shows the error with its request id, and a server without the catalogue has no
+  Catalogue tab. A card with
+  [mode advice](../architecture/source-contract.md#mode-advice) shows it under
+  **Mode advice** to every reader: the window and when it was computed, then one row per
+  move with its data set, its rung now and the rung advised, and its reasons in words,
+  with their figures only on an admin's card. **Apply** shows on a move the server marks
+  applicable, which is a namespace admin's: it asks "Change `<data set>` from `<rung>` to
+  `<rung>`? This is audited." and sends the advised rung unchanged in one
+  `knowledge.source.update`, as the data set's mode, or, for a move to a rolling window
+  on a Drive source whose mode is its window (one Loom syncs, not a worker's), as the
+  window's days. The focus moves to the card's name, the tab and the Sources list read
+  again and the move is gone. A refusal, or a server a release behind that ignores or
+  refuses the field, shows as a failure in the open step and changes nothing.
 - **Live**: the namespace's [live sources](../guides/live-clickhouse-registration.md#from-the-dashboard),
   read when the tab opens and every 30 seconds while it is shown, each row with its name,
   engine, state (ready, pending, refused, or stale with when its check expired) and when
@@ -2111,13 +2122,14 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   at once across the deployment. A name opens the source's details under its row: its
   connection, its checklist with each failing item's sentence and the statement that fixes
   it, its active and pending spec, and the operations the reader's audience admits with
-  their probe state. A namespace admin adds a source, edits it (a save sends only the
-  fields changed), rotates its credential, runs its checklist with **Check**, sets a spec,
-  approves a pending one by the digest the dialog shows after reading what approving it
-  changes and the hosts it lets the source reach, and removes a source after reading the
-  server's summary and typing its name; a source removed since the list was read shows
-  the summary that nothing was removed, with nothing to confirm. A server that does not
-  serve live sources reads so, and the tab reads nothing more.
+  their probe state. A namespace admin adds a source, of ClickHouse or
+  [Postgres](../guides/live-postgres-registration.md#from-the-dashboard), edits it (a save
+  sends only the fields changed), rotates its credential, runs its checklist with
+  **Check**, sets a spec, approves a pending one by the digest the dialog shows after
+  reading what approving it changes and the hosts it lets the source reach, and removes a
+  source after reading the server's summary and typing its name; a source removed since
+  the list was read shows the summary that nothing was removed, with nothing to confirm. A
+  server that does not serve live sources reads so, and the tab reads nothing more.
 
 All documents, **My files** and a repository's trunk have no document sources of their
 own: opened there, the panel says so.
@@ -2129,12 +2141,18 @@ last sync, the opt-out line of a Slack source and the documents it wrote) and **
 archive, and the four clocks and the quality tier from one catalogue read of the source,
 the details' only clocks; a failed read says "Clocks could not be read" with its request
 id. The place's administrator also sees **Contract**, **Access** (who reads
-its copies, its legal holds, its retention and the **Excluded** list), **Content** (the
+its copies, the principals its bot mapping reads them as under **Bots read as**, with a
+person target, and one Loom could not check, marked as admitting nothing, its legal
+holds, its retention and the **Excluded** list), **Content** (the
 files a required regression suite holds) and **Jobs**, and in **Coverage** a Slack
 source's channels with **Read again…** and **Remove from this source**. **Access** also
 shows to a reader who may change an assigned source's **Excluded** list: the subject that
 assigned it and a platform administrator. A section a
-reader does not see is not drawn, and one with nothing in it yet says so.
+reader does not see is not drawn, and one with nothing in it yet says so. **Contract**
+reads the source's mode advice when the details open and shows the Catalogue's
+**Mode advice** panel, with **Apply**, when the card holds any; an applied move moves the
+focus to the **Contract** heading, reads the advice, the details with the Overview's tier
+and the Sources list again.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
 source's card in the Catalogue, opens one dialog for every text field of the card: the
@@ -2439,7 +2457,10 @@ in), a help citation found in the build's
 docs linking its section on the docs site, and any citation not found reading "not
 confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. An abstention lists, before any sources, what it
+such as a greeting or an abstention. An answer that wrapped up before a hard budget says
+so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+"I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
+before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
@@ -2982,9 +3003,11 @@ shows the same namespace.
 
 Admins of the current namespace get a drawer with the Rules and Observe groups; org and
 platform admins also get Access, and platform admins Deployment. A viewer never sees an
-entry that would answer 403. Guardrails is listed for an org admin, and Policies while the
-deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or `enforce`, which
-`/v1/health` reports as `policy_mode`).
+entry that would answer 403, except while the caller's roles cannot be read (the membership
+list has not answered or failed, or a scoped or delegated token's roles were not read): the
+drawer then stays and the server decides each call. Guardrails is listed for an org admin,
+and Policies while the deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or
+`enforce`, which `/v1/health` reports as `policy_mode`).
 
 | Group      | Page                    | URL                  | What it is for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ----------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2992,10 +3015,10 @@ deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or `enforce`,
 | Rules      | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger. With policies off, the page says so and how an operator turns them on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Rules      | **Holds and erasures**  | `/admin/legal-holds` | Two tabs. **Legal holds**: the namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them. **Erasures** (`?tab=erasures`): erasures with each one's details and, by role, erases or exports one namespace or what is filed under one user id; with no namespace selected only the org-wide scope is offered.                                                                                                                                                                                                                                                                                                                                                                            |
 | Rules      | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's last sync, last error and rate, and each live source with its breaker and outcomes; for an org or platform admin also each source's state and bound ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                                                                                                                               |
-| Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's state, last sync, success age against its bound, last error, rate, failed items and last probe, with the totals of the sources the admin may see, and each live source with its breaker and outcomes; for an org or platform admin also a State filter ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                            |
+| Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Exposure tab shows which readers read the namespace's memories and one user's owner report, and the Reads tab lists the read receipts of the namespaces the reader administers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Observe    | **Usage**               | `/admin/usage`       | Two tabs. **Spend**: LLM and embedding cost by day, operation, agent, user or model (by model, each row is that model's own cost, and an op of two models counts in both rows), or by turn, run or session (its **Cache read** column counts the prompt tokens read from the provider's cache; an assistant answer's run counts the answer's own model turns, the figure its completion reports, and not its tool calls'), the namespace's daily cap, and on **Coding agents** the coding agents' own model spend. **Clients** (`?tab=clients`): which clients connected in a window (`agents.connected`), with the namespaces each wrote to, its primary namespace and when it was last seen; confirms a new MCP connection works. A namespace admin can forget every memory one client holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Access     | **Users**               | `/admin/users`       | Org and platform admins only: every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, which accounts are org admins, last activity, and releasing a namespace whose owner lost their password. A platform admin, or an org admin of the org, makes an account an org admin or removes one (**Make org admin**, **Remove org admin**), after a confirmation that says what the role reaches; the org's last org admin cannot be removed there ([org admins](../guides/tokens-and-grants.md#org-admins)). When Loom cannot check which namespaces the admin can read, the page lists nobody, says so and offers **Retry**; **Load more accounts** answered that way adds nothing and says so; an answer that left something else out shows the "Part of this answer is missing:" notice of the Memories search above the list.                                                                                                                                                                                                                                                                                                                        |
+| Access     | **Users**               | `/admin/users`       | Org and platform admins only. **People** lists every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, which accounts are org admins, last activity, and releasing a namespace whose owner lost their password. A platform admin, or an org admin of the org, makes an account an org admin or removes one (**Make org admin**, **Remove org admin**), after a confirmation that says what the role reaches; the org's last org admin cannot be removed there ([org admins](../guides/tokens-and-grants.md#org-admins)). When Loom cannot check which namespaces the admin can read, the page lists nobody, says so and offers **Retry**; **Load more accounts** answered that way adds nothing and says so; an answer that left something else out shows the "Part of this answer is missing:" notice of the Memories search above the list. **Credentials** (`?tab=credentials`) lists the stored credentials the admin answers for, within its view. **Bots** (`?tab=bots`) lists the registered bots ([the Bots tab](#the-bots-tab)).                                                                                                           |
 | Deployment | **Orgs**                | `/admin/orgs`        | Platform admins on a deployment that requires sign-in: every org in the directory, with its state, origin, cell (with a router) and owner claim, filtered by state and origin, and with no router the orgs that hold data with no directory row, each with **Register**, which opens Create on its name and warns that the org already holds data; create an org, edit its display name, issue a new owner claim (shown once), suspend or reactivate it, and delete a suspended one after typing its name. A **Limits** column shows each org's memories, documents and repository limits beside its usage, with "near limit" from 80% and "at limit" at the limit, and **Set limit…** sets or clears an org's own limit; on a ClickHouse-only deployment only the repository limit holds, and the page says so ([org limits](../architecture/org-quotas.md#orgs-page)). **Open in dashboard** makes an active org the one every page of this browser tab reads and changes, starting at its **Users**; the account menu names it and goes **Back to org** the token's own. A Postgres deployment with no router, and a router cell other than the first, have no org directory, and the page says so ([the org directory](../architecture/cells.md#the-org-directory)). |
 | Deployment | **Deployment settings** | `/admin/settings`    | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Deployment | **Instance transfers**  | `/admin/transfers`   | Platform admins only: exports of whole orgs, each stored bundle's download, an upload of a bundle exported elsewhere, and its import, planned first and applied as reviewed ([consolidation](../operations/consolidation.md#from-the-dashboard-the-api-or-the-sdk)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -3031,20 +3054,38 @@ tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it
 good**. It holds two tables. **Synced sources** lists each document source with its
-namespace, kind, state, last sync, bound (the age its copies may reach before it reads as
-behind) and, in a namespace you administer, upstream rate, with the last error under the
-state. **Live sources** lists live sources with their engine, breaker and outcomes of the
-last 24 hours, the three largest first.
+namespace, name, kind, state, last sync, **Success age / bound** (the time since its last
+successful sync against the age its copies may reach before it reads as behind:
+"2h 0m / 3h 0m"; a failing source keeps ageing), upstream rate in a namespace you
+administer, **Failures** (its failed items by class: "3 failed (item) · 5 queued", or
+"none") and **Probe** (how its last probe ended, why, and when: "Failed ×3: credential
+refused"), with the last error under the state. A line above the table totals the sources
+and the failing ones among them ("7 sources · 2 failing"). **Live sources** lists live
+sources with their engine, breaker and outcomes of the last 24 hours, the three largest
+first. For an org or platform admin a line above the
+synced table says how many sync turns each pod that runs them runs at once
+(`knowledge_source_sync_concurrency`), read again with the rows.
 
 An org or platform admin reads the org's sources a page at a time with **Previous** and
-**Next**, and the live table lists each live source that ran in the last 24 hours or
-changed its breaker in the last 7 days. A namespace admin reads the namespaces they
-administer five at a time, with **Show more**, from each namespace's own lists: those
-carry no state or bound, so those cells read "—", and the live table lists the live
-sources registered in those namespaces, up to 1,000 of each: a line above the table names
-a namespace that answered 1,000. The tab reads the rows shown again every
-30 seconds, only the first five namespaces on a namespace admin's tab, and a failed refresh
-keeps the rows with a line that names when they were read and **Retry**.
+**Next**. The totals line comes with the first page and stays while paging; it counts every
+page of the sources the admin may see, so a restricted namespace enters it only with a
+grant on it. The **State** filter lists the sources of one state, from the first page, and
+**All states** lists every one again from the first page. A page under the filter reads a
+bounded number of sources, so it may hold fewer rows than a full page: with no match it
+reads "No matching sources among the sources this page read", and **Next** reads on, or
+"No matching sources" once nothing is left to read. A server that does not filter yet shows
+every state's rows under the line "This server does not filter by state yet." The live
+table lists each live source that ran in the last 24 hours or changed its breaker in the
+last 7 days.
+
+A namespace admin reads the namespaces they administer five at a time, with **Show more**,
+from each namespace's own lists, and the totals line counts the rows loaded. Those lists
+give a source's state, success age and bound only when it is shown to every reader of its
+namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. The
+live table lists the live sources registered in those namespaces, up to 1,000 of each: a
+line above the table names a namespace that answered 1,000. The tab reads the rows shown
+again every 30 seconds, only the first five namespaces on a namespace admin's tab, and a
+failed refresh keeps the rows with a line that names when they were read and **Retry**.
 
 Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
@@ -3095,6 +3136,61 @@ p_9f2c41d07a3e."), then lists each matching row. A Zoom link names no stored tra
 so on a namespace with a recording source **Meeting date** takes the source and the
 meeting's UTC day instead and answers one sentence per transcript of that day
 ([checking whether a document was deleted](memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+
+The **Reads** tab (`?tab=reads`) lists the [read receipts](observability/audit.md#read-receipts)
+of the namespaces the reader administers, newest first, 50 a page. It shows to an org admin and
+to an admin of any namespace of the org, whichever namespace is picked, and to nobody else. The
+filters are labelled by what they match: **Namespace** (every namespace the reader administers
+by default), **Reader (exact principal)**, **Person (as reader, person read for or audience)**,
+**Bot**, **Source**, **Item kind** with **Item key**, and **Request id**; **Apply filters** sends
+them. The window is the page's **Time window**. The table always shows the time, namespace,
+operation and item, and of the source, leg, credential, bot, reader, person read for and
+audience columns only those that hold a value on the query's first page; the choice holds
+across **Next** and **Previous** until a filter or the window changes. A row's **Open request**
+opens a dialog that lists every receipt of that request the reader can see over the same
+window, with none of the tab's other filters, 50 a page on pages of its own ("Receipts 1–50
+and more"); closing it leaves the table on its page. A page that expired says "This page
+expired. Start again from the first page." with a button that does, a reader who
+administers no namespace is told so, one who picked a namespace it does not administer is told
+that of the namespace, and while the servers finish an upgrade the tab says that instead of
+retrying.
+
+### The Bots tab
+
+**Users → Bots** (`/admin/users?tab=bots`) lists the registered bots: an org admin's own
+org's, and those of every org that admits a platform admin, whose rows also name the org.
+Each row shows the bot's ceiling, the namespaces and roles it is registered with; its
+flags in the words `loom bot list` uses, with a line for each flag this build does not
+know; its use within your view, the requests and spend the ledger counts for it over the
+last 24 hours in the namespaces you can read; and whether it is active or disabled. A
+bot whose `assistant.ask` answers (the op or the chat route) over the last 30 days, in the
+namespaces you can read, went to people it could not match to a Loom account carries
+**Answers unmapped people**, with a link to what that means
+([chat app identity](../architecture/security.md#chat-app-identity)).
+**Details** opens what the bot acts as, its audience groups, its key or issuer, its quota
+as set, **Reads as**, and its delegations, read when the detail first opens: **Find**
+filters them by a person, **Show more** reads the next page, and **Revoke** ends one after
+a confirmation. **Reads as** lists each identity label the bot declares with the sources
+that map it. A platform admin also has **Count items** there, which runs the dry run of
+`loom bot create --reads-as … --dry-run`: each source then shows each principal its
+mapping names, with how many of the source's copies hold a list naming it. A person
+target, and one Loom could not check, is marked as admitting nothing, and a source whose
+mirror is past what one dry run reads shows its targets as not counted. If the
+count fails, the list stays, with the error under it, and **Count items** runs it again.
+
+Every per-namespace field keeps to the reader's view. An org admin who cannot read a
+restricted namespace sees none of the bot's role there, of the sources there that map its
+labels, of its use there, of its unmapped answers there, or of a consent that names that
+namespace alone, and nothing on the page marks what was left out. A platform admin sees
+every role a bot is registered with: a role on a restricted namespace admits no bot without
+a live direct grant. The mappings, use, unmapped answers and delegations follow a platform
+admin's view too. Only a platform admin sets or clears a quota there, disables a bot
+(**Disable**, after a confirmation: its tokens are revoked and its next request is
+refused), and sees the `loom bot create` command, which offers `--read-only`,
+`--grants-only` and `--acting-for` once every replica enforces them. While a replica of the
+release before answers, an org admin's listing is refused, and the tab says bots are listed
+once every replica runs this release; any other refusal, such as an org that refuses the
+subject the token acts for, shows the server's reason.
 
 ### The Review queue
 
@@ -4093,12 +4189,13 @@ routes serve the dashboard; they are not an integration surface.
   dialog saves with it, and its **Apply to child collections** calls it once per child
   the person administers that lacks a rule ([document rules](#document-rules-and-protection)).
 - `knowledge.catalog`: the Document sources' **Catalogue** tab reads its pages, up to
-  20, each time the tab opens, at **Refresh** and when an Edit card dialog it opened
-  closes, with the viewer role on the namespace and, for a namespace admin, the card
-  lint. A source's details read its card's clocks and tier with it when they open, and
-  the Edit card dialog its items, both for that one source. A repository's **Markdown
-  files as documents** reads its document set's card when **Description and tags…**
-  opens.
+  20, each time the tab opens, at **Refresh**, when an Edit card dialog it opened
+  closes and after a move of a card's mode advice is applied, with the viewer role on
+  the namespace and, for a namespace admin, the card lint. A source's details read its
+  card's clocks and tier with it when they open and each time they read the source
+  again, their **Contract** section its mode advice, and the Edit card dialog its items,
+  each for that one source. A repository's **Markdown files as documents** reads its
+  document set's card when **Description and tags…** opens.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

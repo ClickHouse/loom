@@ -253,7 +253,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     await boot.warn_newer_schema()
     await boot.warn_collection_named_namespaces()
-    await boot.load_entity_key()
     # Nothing here writes a column a migration just added while another process
     # still carries its version writes by the older column lists.
     from server.core import rmt_carry
@@ -277,9 +276,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.core.background import register_buffer_drainer
 
     register_buffer_drainer("boot-writes", boot.drain_writes)
-    from server.insights.app.provider_runtime import load_active_configuration, refresh_loop
+    from server.insights.app.provider_runtime import refresh_loop
 
-    await load_active_configuration()
+    await boot.open_sealed_values()
+    await boot.load_entity_key()
 
     emitter = get_emitter()
     await emitter.start()
@@ -647,9 +647,13 @@ app.include_router(_org_admin_router)
 app.include_router(_cell_admin_router)
 app.include_router(_provider_router)
 
+from server.identity.app.admin_account_routes import (  # noqa: E402
+    org_router as _account_org_router,
+)
 from server.identity.app.admin_account_routes import router as _account_admin_router  # noqa: E402
 
 app.include_router(_account_admin_router)
+app.include_router(_account_org_router)
 
 # The caller API (/v1/me/*); the dashboard page itself attaches last, below.
 from server.identity.app import me_routes as _me_handlers  # noqa: E402

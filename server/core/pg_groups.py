@@ -183,6 +183,21 @@ async def member_groups(org: str, member: str) -> list[str]:
     return [str(r["group_id"]) for r in found]
 
 
+async def listed(org: str, group_id: str, members: Sequence[str]) -> list[str]:
+    """Those of `members` the live group `group_id` of `org` lists, on the group's key: one
+    statement for them all. A member Postgres cannot store is listed by no group."""
+    found = await pg.fetch_rows(
+        "SELECT m.member FROM loom.principal_group_members m"
+        " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
+        " WHERE m.org = $1 AND m.group_id = $2 AND m.member = ANY($3::text[])"
+        " AND NOT g.deleted",
+        org,
+        group_id,
+        pg.storable(members),
+    )
+    return [str(r["member"]) for r in found]
+
+
 async def groups_with_members(org: str) -> list[str]:
     """The ids of the live groups of `org` that list a member, one row a group."""
     found = await pg.fetch_rows(

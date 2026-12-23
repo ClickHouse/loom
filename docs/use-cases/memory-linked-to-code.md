@@ -57,13 +57,15 @@ What a document mark shows, and what an unreadable repository hides:
 
 ## How stale lessons are handled after a refactor
 
-An instruction file and a store that only keeps text both still say what they said. ClickHouse Loom reports the link state on the next read of the indexed trunk.
+An instruction file and a store that only keeps text both still say what they said. ClickHouse Loom is the context plane for coding agents: the lesson sits with the indexed code, and the next read of the indexed trunk reports the link state.
 
-| After the indexed trunk changes | `CLAUDE.md` / `AGENTS.md`                                    | A vector store or MCP memory server that keeps the text          | ClickHouse Loom                                                                                                                                                                                                                 |
-| ------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A function body is edited       | The file is unchanged until a person edits it.               | The saved text comes back unchanged. The read has no code state. | The lesson reads `code_state: "changed"`. `changed_since` is that commit. `use_guidance.next_step` is `recheck_source`.                                                                                                         |
-| A symbol or file is renamed     | The file still uses the old name until a person edits it.    | The saved text still uses the old name.                          | A pure move reads `moved` and names the new place. A rename with an edit, or a renamed class, reads `changed`. In the repository's code namespace the link pass can swap the old name in the lesson text.                       |
-| A symbol is deleted             | The file still describes the symbol until a person edits it. | The saved text still describes the symbol.                       | The link reads `missing`. With `retire_removed` (the default), search leaves out a memory whose links are all `missing`, unless a person pinned, locked or verified it. `namespace.validate` lists it under `code_links_stale`. |
+| After the indexed trunk changes      | `CLAUDE.md` / `AGENTS.md`                                    | Plain vector or MCP memory servers (Mem0, Supermemory, claude-mem)                                     | ClickHouse Loom                                                                                                                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A function body is edited            | The file is unchanged until a person edits it.               | The saved text comes back unchanged. A read field for that commit is not described in their docs.      | The lesson reads `code_state: "changed"`. `changed_since` is that commit. `use_guidance.next_step` is `recheck_source`.                                                                                                         |
+| A symbol or file is renamed or moved | The file still uses the old name until a person edits it.    | The saved text still uses the old name. A followed rename is not described in their docs.              | A pure move reads `moved` and names the new place. A rename with an edit, or a renamed class, reads `changed`. In the repository's code namespace the link pass can swap the old name in the lesson text.                       |
+| A symbol is deleted                  | The file still describes the symbol until a person edits it. | The saved text still describes the symbol. A link that reads `missing` is not described in their docs. | The link reads `missing`. With `retire_removed` (the default), search leaves out a memory whose links are all `missing`, unless a person pinned, locked or verified it. `namespace.validate` lists it under `code_links_stale`. |
+
+The middle column is what those projects' docs describe, checked against [Mem0](https://github.com/mem0ai/mem0), [Supermemory](https://github.com/supermemoryai/supermemory) and [claude-mem](https://github.com/thedotmack/claude-mem).
 
 `flag` only flags. `revise` also asks a model whether a changed claim still holds, and no policy rewrites the memory. The states and the policies are [above](#what-happens-when-linked-code-changes).
 
@@ -333,7 +335,16 @@ tool selection are not tested.
 For removal, held-memory exceptions and model-backed revision, see the
 [link policies](../concepts/memory.md#memories-linked-to-code).
 
-To list review work for the example memory, call the read-only integrity report:
+To list every `code_links_stale` finding in a namespace, call the read-only integrity report and omit `keys`. An empty `keys` list is the whole namespace, and the answer's `keys_scoped` is 0. Read the finding whose `check` is `code_links_stale`:
+
+```sh
+curl --fail-with-body -X POST "$LOOM_BASE_URL/v1/namespace.validate" \
+  -H "Authorization: Bearer $LOOM_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"org":"example","namespace":"team-context"}'
+```
+
+The same call with `keys` limits the report to those memories. For the example memory:
 
 ```sh
 curl --fail-with-body -X POST "$LOOM_BASE_URL/v1/namespace.validate" \

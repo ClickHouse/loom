@@ -1,6 +1,7 @@
-"""Stored credentials are sealed under a per-purpose key derived from the JWT
-secret; the derivation matches what the code and tracker planes stored before
-they shared it, so existing ciphertexts still open."""
+"""Stored credentials are sealed under a per-purpose key derived from the sealing root; the
+derivation matches what the code and tracker planes stored before they shared it, so a
+ciphertext opens under whichever root it was made with. The reseal command's refusals and
+the move to the sealing root are in tests/unit/test_secrets_reseal.py."""
 
 from __future__ import annotations
 
@@ -9,12 +10,13 @@ import asyncio
 import base64
 import hashlib
 import importlib
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
 
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import NoSealingRoot, seal, unseal
 from server.settings import settings
 
 
@@ -32,7 +34,7 @@ def _legacy(salt: bytes, secret: str) -> Fernet:
 def test_stored_ciphertexts_still_open(
     monkeypatch: pytest.MonkeyPatch, purpose: str, salt: bytes
 ) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "unit-test-secret")
     stored = _legacy(salt, "unit-test-secret").encrypt(b"s3cret").decode()
     assert unseal(purpose, stored) == "s3cret"
     assert unseal(purpose, seal(purpose, "s3cret")) == "s3cret"
@@ -41,12 +43,18 @@ def test_stored_ciphertexts_still_open(
 @pytest.fixture(autouse=True)
 def _no_analysis_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reseal holds the analysis, assistant, hold-key and entity-key leases over their
-    rows; these fakes model the sealed tables, not the lease store."""
+    rows; these fakes model the sealed tables, not the lease store. The audit key's reseal
+    takes its own lease: tests/unit/test_secrets_reseal.py runs it."""
     import contextlib
 
+    from server.core import audit_keys
     from server.insights.app import analysis
 
+    async def no_audit_key(*, dry_run: bool, ch: object) -> tuple[int, list[str]]:
+        return 0, []
+
     monkeypatch.setattr(analysis, "lease", lambda ch=None: contextlib.nullcontext())
+    monkeypatch.setattr(audit_keys, "reseal", no_audit_key)
     from server.cli import secrets
 
     monkeypatch.setitem(
@@ -74,7 +82,7 @@ def _no_crawl_registries(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_purposes_do_not_open_each_other_and_empty_stays_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "unit-test-secret")
     enc = seal("code_repos.token", "ghp_x")
     assert "ghp_x" not in enc
     assert unseal("qa_sources.password", enc) == ""
@@ -82,8 +90,8 @@ def test_purposes_do_not_open_each_other_and_empty_stays_empty(
 
 
 def test_no_secret_refuses_to_seal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "")
-    with pytest.raises(RuntimeError):
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    with pytest.raises(NoSealingRoot):
         seal("code_repos.token", "x")
 
 
@@ -95,19 +103,95 @@ def test_the_previous_root_still_opens_and_reseal_moves_values_to_the_new_one(
 ) -> None:
     from server.core.secrets_at_rest import resealed
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     old = seal("code_repos.token", "s3cret")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
     assert unseal("code_repos.token", old, warn=False) == ""  # without the previous root: lost
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     assert unseal("code_repos.token", old) == "s3cret"
     new = resealed("code_repos.token", old)
     assert new is not None and resealed("code_repos.token", new) is None
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal("code_repos.token", new) == "s3cret"  # opens with the new root alone
     assert resealed("code_repos.token", "") is None
     assert resealed("code_repos.token", _legacy(b"x", "another").encrypt(b"y").decode()) is None
+
+
+def test_a_values_seal_time_is_read_from_its_head_and_a_reseal_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the age reads the clock or a key instead of the token's own header, or
+    when a reseal restarts it."""
+    from server.core.secrets_at_rest import HEAD_CHARS, resealed, sealed_at
+
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    salt = b"loom.code_repos.token:"
+    made = _legacy(salt, "old-root-secret").encrypt_at_time(b"s3cret", 1_700_000_000).decode()
+    at = sealed_at(made[:HEAD_CHARS])
+    assert at is not None
+    assert at.timestamp() == _legacy(salt, "old-root-secret").extract_timestamp(made.encode())
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
+    moved = resealed("code_repos.token", made)
+    assert moved is not None and moved != made
+    assert sealed_at(moved) == at
+    assert sealed_at("") is None
+    assert sealed_at("not a token at all") is None
+    assert sealed_at(base64.urlsafe_b64encode(b"\x00" * 9).decode()) is None
+    # A token's version byte, then a time past what a datetime holds.
+    assert sealed_at(base64.urlsafe_b64encode(b"\x80" + b"\xff" * 8).decode()) is None
+
+
+def test_the_root_is_the_first_whose_key_verifies_and_nothing_is_decrypted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value under the previous root reads as the current one, a foreign value
+    reads as opening, or telling the root decrypts the value."""
+    from server.core.secrets_at_rest import root_keys, sealed_root
+
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    old = seal("code_repos.token", "s3cret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
+    new = seal("code_repos.token", "s3cret")
+
+    def refuse(*_: object, **__: object) -> bytes:
+        raise AssertionError("decrypted")
+
+    monkeypatch.setattr(Fernet, "decrypt", refuse)
+    assert sealed_root("code_repos.token", new) == "sealing"
+    assert sealed_root("code_repos.token", old) == "sealing_previous"
+    assert sealed_root("qa_sources.password", new) == "none"  # another purpose's key
+    # The keys derived once for many values answer the same.
+    keys = root_keys("code_repos.token")
+    assert [root for root, _ in keys] == ["sealing", "sealing_previous"]
+    assert (sealed_root("", new, keys), sealed_root("", old, keys)) == (
+        "sealing",
+        "sealing_previous",
+    )
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert sealed_root("code_repos.token", old) == "none"
+
+
+def test_a_value_that_does_not_open_is_told_from_one_never_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.secrets_at_rest import unseal_or_lost
+
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    old = seal("oidc refresh token", "idp-token")
+    assert unseal_or_lost("oidc refresh token", old) == ("idp-token", False)
+    assert unseal_or_lost("oidc refresh token", "") == ("", False)  # none was stored
+    assert unseal_or_lost("code_repos.token", old) == ("", True)  # another purpose's
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    assert unseal_or_lost("oidc refresh token", old) == ("", True)
+    assert unseal("oidc refresh token", old, warn=False) == ""  # which `unseal` cannot tell
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
+    assert unseal_or_lost("oidc refresh token", old) == ("idp-token", False)
 
 
 def _purpose(module: object, arg: ast.expr) -> object:
@@ -142,10 +226,7 @@ def _variable_purposes() -> dict[tuple[str, str], set[object]]:
     file and argument, each with the purposes it can take, read from the code."""
     from server.tracker.app import github_feed
 
-    sources = Path("server/knowledge/app/sources.py")
     return {
-        # `_sealed` seals under the purpose its caller passes.
-        (sources.as_posix(), "purpose"): set(_purposes_passed(sources, "_sealed").values()),
         # A sealed deployment key seals under the purpose its `SealedKey` names first.
         ("server/core/sealed_keys.py", "key.purpose"): {
             purpose
@@ -165,7 +246,7 @@ def test_every_sealing_purpose_is_resealed() -> None:
     purposes are read from the code: each `seal(...)` call's first argument, as
     its module holds it, or for an argument that names no such string, the
     purposes `_variable_purposes` reads for it."""
-    from server.cli.secrets import PG_SEALED, SEALED
+    from server.core.sealed_columns import STORED, STORED_PG
 
     found: set[object] = set()
     variable: set[tuple[str, str]] = set()
@@ -178,9 +259,24 @@ def test_every_sealing_purpose_is_resealed() -> None:
     purposes = _variable_purposes()
     assert variable == set(purposes), "read each in _variable_purposes"
     found |= set().union(*purposes.values())
-    listed = {purpose for *_, purpose, _ in SEALED} | {purpose for *_, purpose, _ in PG_SEALED}
+    listed = {c.purpose for c in (*STORED, *STORED_PG)}
     unlisted = found - listed - set(SHORT_LIVED) - set(UNREACHED)
     assert found and not unlisted, unlisted
+
+
+def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
+    """A `seal_handle` purpose stays under the signing root, which a reseal never moves off:
+    each is a value only its caller holds, refused after its short life, and no stored
+    column seals under it."""
+    from server.core.sealed_columns import STORED, STORED_PG
+
+    handles = {
+        purpose
+        for path in sorted(Path("server").rglob("*.py"))
+        for purpose in _purposes_passed(path, "seal_handle").values()
+    }
+    assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
+    assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
 
 
 def test_every_sealed_postgres_column_is_resealed() -> None:
@@ -189,7 +285,7 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
     previous root."""
     import re
 
-    from server.cli.secrets import PG_SEALED
+    from server.core.sealed_columns import STORED_PG, SealedColumn
 
     found = set()
     for path in Path("schemas/pg_migrations").glob("*.sql"):
@@ -203,21 +299,25 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
         ):
             found.add((table, column))
     named = {
-        (table, column)
-        for table, _, column, *_ in PG_SEALED
-        if column.endswith("_sealed") or column.startswith("sealed_")
+        (c.table, c.column)
+        for c in STORED_PG
+        if c.column.endswith("_sealed") or c.column.startswith("sealed_")
     }
     assert found == named
     # The repository registry's head keeps ClickHouse's column name.
-    repos = (
+    repos = SealedColumn(
         "loom.code_repos",
-        ("org", "namespace"),
         "github_token_enc",
-        (),
         "code_repos.token",
-        "",
+        ("org", "namespace"),
+        kind="repository",
+        owner_scope="namespace",
+        namespace="namespace",
+        name="repo",
+        owner="created_by",
+        scope_from="repo",
     )
-    assert repos in PG_SEALED
+    assert repos in STORED_PG
 
 
 async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone(
@@ -227,7 +327,7 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
     mirror, with no token) once the boot step has passed, and refuses before any
     statement until then: ClickHouse still holds the tokens the step copies."""
     from server.cli import secrets as cli
-    from server.core import mode_steps, pg, pg_code_repos
+    from server.core import audit_keys, mode_steps, pg, pg_code_repos
 
     sent: list[str] = []
 
@@ -243,21 +343,17 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
     async def unpassed(steps: list[str]) -> list[str]:
         return list(steps)
 
-    async def no_root(kid: str) -> str:
-        return ""
-
     async def no_pending(ch: object) -> None:
         return None
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr("server.auth.pg_keyring.root_record", no_root)
     monkeypatch.setattr(cli, "_refuse_pending_model_change", no_pending)
     monkeypatch.setattr(mode_steps, "_passed", set())
     monkeypatch.setattr(mode_steps, "open_steps", unpassed)
     with pytest.raises(mode_steps.StepOpen, match=pg_code_repos.STEP):
         await cli.reseal_all(Ch(), dry_run=True)
     assert sent == []
-    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP, audit_keys.STEP})
     monkeypatch.setattr("server.knowledge.app.crawl_reseal.approvals", _nothing_resealed)
     monkeypatch.setattr(
         "server.knowledge.app.connected_accounts.reseal_registry", _nothing_resealed
@@ -267,7 +363,7 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
         "server.knowledge.app.query_history_sources.reseal_registry", _nothing_resealed
     )
     monkeypatch.setattr(cli, "_reseal_pg_table", _nothing_resealed)  # the source registry
-    counts, _, _ = await cli.reseal_all(Ch(), dry_run=True)
+    counts, *_ = await cli.reseal_all(Ch(), dry_run=True)
     assert "loom.code_repos.github_token_enc" not in counts
     assert sent and not [s for s in sent if "code_repos" in s]
 
@@ -294,8 +390,8 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         {"org": "beta", "connection_id": "c-2", "client_secret_sealed": lost},
     ]
     repos = [{"org": "acme", "namespace": "code-a", "github_token_enc": old_token}]
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "replacement-root-sealing-secret-long-enough")
     current = {"org": "gamma", "connection_id": "c-3", "client_secret_sealed": seal(purpose, "x")}
     rows.append(current)
     written: dict[str, list[tuple[str, ...]]] = {}
@@ -310,6 +406,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
             if "FROM loom.provider_configuration" in sql:
                 assert args == ("",)
                 return []  # no model provider configuration here
+            if "FROM loom.audit_keys" in sql:
+                assert args == ("",)
+                return []  # no audit key here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
             if "FROM loom.code_repos" in sql:
@@ -344,6 +443,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         repo_key: 1,
         "loom.provider_configuration.envelope": 0,
         "loom.provider_configuration.progress": 0,
+        "loom.audit_keys.sealed_private": 0,
     }
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
     assert written == {} and marked == []
@@ -356,7 +456,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     assert (org, namespace, read_token) == ("acme", "code-a", old_token)
     # The one table whose readers need a mark to open a resealed value.
     assert marked == ["acme"]
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
     assert unseal("code_repos.token", new_token, warn=False) == "ghp"
     # With ClickHouse alone there is no table to read.
@@ -376,10 +476,11 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
 
     from server.cli import secrets
     from server.core import pg
+    from server.core.sealed_columns import STORED_PG
 
     previous = [seal("code_repos.token", t) for t in ("ghp_a", "ghp_b")]
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "replacement-root-sealing-secret-long-enough")
     rows = [
         {"org": "acme", "namespace": "code-a", "github_token_enc": previous[0]},
         {"org": "acme", "namespace": "code-b", "github_token_enc": previous[1]},
@@ -404,7 +505,8 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
         yield _Conn()
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    repos = next(row for row in secrets.PG_SEALED if row[0] == "loom.code_repos")
+    e = next(c for c in STORED_PG if c.table == "loom.code_repos")
+    repos = (e.table, e.key, e.column, e.path, e.purpose, e.where)
 
     assert await secrets._reseal_pg_table(*repos, dry_run=True) == (2, [])
     assert events == []
@@ -485,10 +587,10 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
 ) -> None:
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     stale = seal("qa_sources.password", "pw")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     current = seal("qa_sources.password", "pw2")
 
     class Ch:
@@ -512,13 +614,13 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
             return None
 
     ch = Ch()
-    counts, lost, _ = await cli.reseal_all(ch, dry_run=True)
+    counts, _, lost = await cli.reseal_all(ch, dry_run=True)
     assert counts["loom.qa_sources.password_enc"] == 1 and lost == {} and ch.inserted == []
     await cli.reseal_all(ch, dry_run=False)
     [(table, rows)] = ch.inserted
     assert table == "loom.qa_sources" and [r["name"] for r in rows] == ["a"]
     assert rows[0]["version"] == 5  # just above the row read: a later edit stays newer
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal("qa_sources.password", rows[0]["password_enc"]) == "pw"
 
 
@@ -535,17 +637,17 @@ async def test_reseal_clears_a_removed_registry_rows_credential_and_never_lists_
     monkeypatch: pytest.MonkeyPatch, table: str, key: str, column: str, purpose: str
 ) -> None:
     """No build reads a removed repository's fetch token or a removed tracker source's
-    password: one only the previous root opens is written empty, not sealed again, and one
-    neither root opens is not listed as a credential to enter again. An active row's value
-    is sealed again, or listed."""
+    password: it is written empty whichever root opens it, not sealed again, and one neither
+    root opens is not listed as a credential to enter again, and is counted apart from the
+    values still to move. An active row's value is sealed again, or listed."""
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "jwt_secret", "lost-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "lost-root-secret")
     unopenable = seal(purpose, "lost-credential")
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     stale = seal(purpose, "stale-credential")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     stored = [
         {"org": "acme", key: name, "active": active, column: enc, "version": 4}
         for name, active, enc in (
@@ -569,17 +671,19 @@ async def test_reseal_clears_a_removed_registry_rows_credential_and_never_lists_
             return None
 
     ch = Ch()
-    counts, lost, _ = await cli.reseal_all(ch, dry_run=True)
-    assert counts[f"{table}.{column}"] == 2 and ch.inserted == []
+    counts, cleared, lost = await cli.reseal_all(ch, dry_run=True)
+    assert counts[f"{table}.{column}"] == 2 and cleared == {f"{table}.{column}": 1}
+    assert ch.inserted == []
     # The publish hook's dry run fails on a value to enter again: the active row's alone.
     assert lost == {f"{table}.{column}": ["acme/live-lost"]}
     await cli.reseal_all(ch, dry_run=False)
     [(written_to, rows)] = ch.inserted
     written = {r[key]: r for r in rows}
-    assert written_to == table and set(written) == {"live", "removed"}
+    assert written_to == table and set(written) == {"live", "removed", "removed-lost"}
     assert written["removed"] == {**stored[1], column: "", "version": 5}
+    assert written["removed-lost"] == {**stored[3], column: "", "version": 5}
     assert written["live"]["version"] == 5
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, written["live"][column]) == "stale-credential"
 
 
@@ -596,10 +700,10 @@ async def test_reseal_push_registry_uses_the_supplied_client(
     from server.knowledge.app import source_push as push
     from server.knowledge.domain.source_push import PushRegistration, writer_lease_name
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     stale = seal(push.domain.SECRET_PURPOSE, "push-verification-secret")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     row = asdict(
         PushRegistration(
             org="o",
@@ -669,7 +773,7 @@ async def test_reseal_push_registry_uses_the_supplied_client(
     monkeypatch.setattr(push, "get_client", no_global_client)
     monkeypatch.setattr(push.leases, "holding", source_lease)
     monkeypatch.setattr(push, "fenced", writer_fence)
-    counts, lost, _ = await cli.reseal_all(client, dry_run=dry_run)
+    counts, _, lost = await cli.reseal_all(client, dry_run=dry_run)
     assert counts["loom.knowledge_source_push.secret_enc"] == 1 and lost == {}
     assert calls == ["scan", "lease", "erasure", "reread", "source"] + (
         [] if dry_run else ["fence", "fleet"]
@@ -686,7 +790,7 @@ async def test_reseal_push_registry_uses_the_supplied_client(
             "source_class": "derived",
         }
         assert uncertainties == [True, False]
-        monkeypatch.setattr(settings, "jwt_secret_previous", "")
+        monkeypatch.setattr(settings, "sealing_secret_previous", "")
         assert (
             unseal(push.domain.SECRET_PURPOSE, rewritten["secret_enc"])
             == "push-verification-secret"
@@ -701,10 +805,10 @@ async def test_reseal_reaches_a_rebuild_recipe_and_waits_out_a_running_rebuild(
 
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     progress = json.dumps({"recipe": {"views": seal("provider-rebuild-views", "[]")}, "n": 1})
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
 
     class Ch:
         inserted: list = []
@@ -724,37 +828,34 @@ async def test_reseal_reaches_a_rebuild_recipe_and_waits_out_a_running_rebuild(
             return None
 
     ch = Ch()
-    with pytest.raises(RuntimeError, match="reseal once it has finished"):
+    with pytest.raises(RuntimeError, match="once it has finished"):
         await cli.reseal_all(ch, dry_run=False)
     ch.rebuilding = []
     await cli.reseal_all(ch, dry_run=False)
     [(table, [row])] = ch.inserted
     views = json.loads(row["progress"])["recipe"]["views"]
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal("provider-rebuild-views", views) == "[]"
     assert json.loads(row["progress"])["n"] == 1
 
 
 @pytest.mark.asyncio
-async def test_a_wrong_previous_root_is_refused_and_unopened_values_are_counted(
+async def test_a_wrong_previous_root_reseals_nothing_and_unopened_values_are_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A mistyped LOOM_JWT_SECRET_PREVIOUS reseals nothing: refuse it against the
-    root the deployment recorded, and count what opens with neither root, so
-    the old root is never dropped with values only it opens."""
-    from server.auth import keyring
+    """A mistyped LOOM_SEALING_SECRET_PREVIOUS reseals nothing: what opens under neither
+    root is counted, so the previous root is never dropped with values only it opens."""
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     stale = seal("qa_sources.password", "pw")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    recorded = keyring._root_record("old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
 
     class Ch:
         inserted: list = []
 
         async def query_one(self, sql: str) -> dict | None:
-            return {"sealed_key": recorded}
+            return None
 
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
             if "qa_sources" in sql:
@@ -766,21 +867,13 @@ async def test_a_wrong_previous_root_is_refused_and_unopened_values_are_counted(
         async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
             self.inserted.append((table, rows))
 
-    monkeypatch.setattr(settings, "jwt_secret_previous", "typo-root-secret")
-    with pytest.raises(cli.NotTheRoot):
-        await cli.reseal_all(Ch(), dry_run=True)
-    recorded = keyring._root_record("new-root-secret")  # after the publish's record-root
-    _, lost, checked = await cli.reseal_all(Ch(), dry_run=True)
-    # Lost before this rotation: named so it can be entered again, not fatal,
-    # since the previous root was checked against the recorded one.
-    assert lost == {"loom.qa_sources.password_enc": ["o/a"]} and checked
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
-    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "typo-root-secret")
+    counts, _, lost = await cli.reseal_all(Ch(), dry_run=True)
+    assert lost == {"loom.qa_sources.password_enc": ["o/a"]}
+    assert not counts["loom.qa_sources.password_enc"]
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
+    counts, _, lost = await cli.reseal_all(Ch(), dry_run=True)
     assert counts["loom.qa_sources.password_enc"] == 1 and lost == {}
-    recorded = ""  # no recorded root: a value neither root opens may mean a wrong previous
-    monkeypatch.setattr(settings, "jwt_secret_previous", "typo-root-secret")
-    _, lost, checked = await cli.reseal_all(Ch(), dry_run=True)
-    assert lost and not checked
 
 
 def test_reseal_check_fails_while_values_need_the_previous_root(
@@ -790,8 +883,8 @@ def test_reseal_check_fails_while_values_need_the_previous_root(
 
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
-    results = iter([({"loom.qa_sources.password_enc": 2}, {}, True), ({}, {}, True)])
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
+    results = iter([({"loom.qa_sources.password_enc": 2}, {}, {}), ({}, {}, {})])
 
     async def fake(ch, *, dry_run):
         assert dry_run
@@ -803,8 +896,18 @@ def test_reseal_check_fails_while_values_need_the_previous_root(
     monkeypatch.setattr(cli, "reseal_all", fake)
     monkeypatch.setattr(cli, "in_flight", none_in_flight)
     monkeypatch.setattr(cli, "run_connected", lambda go, **_declared: asyncio.run(go(object())))
-    assert cli._cmd_reseal(argparse.Namespace(dry_run=False, check=True)) == 1
-    assert cli._cmd_reseal(argparse.Namespace(dry_run=False, check=True)) == 0
+    assert (
+        cli._cmd_reseal(
+            argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
+        )
+        == 1
+    )
+    assert (
+        cli._cmd_reseal(
+            argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
+        )
+        == 0
+    )
 
 
 def test_reseal_check_waits_for_sign_ins_in_flight_under_the_previous_root(
@@ -819,13 +922,13 @@ def test_reseal_check_waits_for_sign_ins_in_flight_under_the_previous_root(
 
     from server.cli import secrets as cli
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "o" * 40)
     sealed = seal("oidc refresh token", "rt")
     old = json.dumps({"data": {"kind": "connect", "upstream_refresh": sealed}, "exp": 1})
     # A code already redeemed: its sign-in is done, the record only marks it spent.
     spent = json.dumps({"upstream_refresh": sealed, "spent": True})
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "n" * 40)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "o" * 40)
     new = json.dumps({"kind": "connect", "upstream_refresh": seal("oidc refresh token", "rt")})
     keeper = [
         {"value": old, "expires_at": 1_900_000_000},
@@ -842,11 +945,21 @@ def test_reseal_check_waits_for_sign_ins_in_flight_under_the_previous_root(
             return list(keeper) if "oauth_signin_state" in sql else []
 
     monkeypatch.setattr(cli, "run_connected", lambda go, **_declared: asyncio.run(go(Ch())))
-    assert cli._cmd_reseal(argparse.Namespace(dry_run=False, check=True)) == 1
+    assert (
+        cli._cmd_reseal(
+            argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
+        )
+        == 1
+    )
     out = capsys.readouterr().out
     assert "1 sign-in in flight" in out and "2030-03-17T17:46:40Z" in out
     keeper.pop(0)  # expired and swept
-    assert cli._cmd_reseal(argparse.Namespace(dry_run=False, check=True)) == 0
+    assert (
+        cli._cmd_reseal(
+            argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
+        )
+        == 0
+    )
 
 
 def test_assistant_reseal_statements_are_bounded_inside_the_retained_lease(monkeypatch):
@@ -885,10 +998,10 @@ async def test_reseal_leaves_a_source_erased_since_its_scan_and_reseals_the_rest
     from server.cli import secrets as cli
     from server.knowledge.app import sources
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     stale = seal("knowledge_sources.secret", "source-credential")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
 
     def row(name: str, version: int) -> dict:
         return {
@@ -931,13 +1044,13 @@ async def test_reseal_leaves_a_source_erased_since_its_scan_and_reseals_the_rest
             held.pop()
 
     monkeypatch.setattr(sources, "sources_lease", lease)
-    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
+    counts, _, lost = await cli.reseal_all(Ch(), dry_run=dry_run)
     assert counts["loom.knowledge_sources.secret_enc"] == 2 and lost == {}
     if dry_run:
         assert inserted == []
     else:
         assert [(r["name"], r["version"]) for r in inserted] == [("kept", 2), ("rewritten", 3)]
-        monkeypatch.setattr(settings, "jwt_secret_previous", "")
+        monkeypatch.setattr(settings, "sealing_secret_previous", "")
         for written in inserted:
             assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"
 
@@ -953,7 +1066,7 @@ async def test_reseal_refuses_while_a_model_change_is_pending_read_in_order(
     from server.cli import secrets as cli
     from server.core.ch import sequential_reads_active
 
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     reads: list[bool] = []
 
     class Ch:
@@ -972,7 +1085,7 @@ async def test_reseal_refuses_while_a_model_change_is_pending_read_in_order(
             return None
 
     ch = Ch()
-    message = "retry or discard it" if state == "failed" else "reseal once it has finished"
+    message = "retry or discard it" if state == "failed" else "once it has finished"
     with pytest.raises(RuntimeError, match=message):
         await cli.reseal_all(ch, dry_run=False)
     assert reads == [True] and ch.inserted == []
@@ -997,10 +1110,10 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
     from server.knowledge.app import query_history_sources as sources
 
     purpose = "query_history_sources.password"
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     stale = seal(purpose, "pw")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
 
     def registration(namespace: str, name: str, password_enc: str) -> dict:
         return {
@@ -1033,7 +1146,9 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
         ("docs", "lost"): registration("docs", "lost", "gAAAA-not-a-token"),
         ("erased", "gone"): registration("erased", "gone", stale),
     }
-    scanned = sorted([*current, ("docs", "removed")])  # the scan's ORDER BY
+    # What the scan read: every row, and one removed since.
+    seen = current | {("docs", "removed"): registration("docs", "removed", stale)}
+    scanned = sorted(seen)  # the scan's ORDER BY
     held: list[str] = []
     fenced: list[str] = []
     inserted: list[tuple[str, dict]] = []
@@ -1041,7 +1156,11 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
     class Ch:
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
             if "loom.query_history_sources" in sql:
-                return [{"org": "acme", "namespace": ns, "name": name} for ns, name in scanned]
+                return [
+                    {"org": "acme", "namespace": ns, "name": name}
+                    | {"password_enc": seen[ns, name]["password_enc"]}
+                    for ns, name in scanned
+                ]
             return []
 
         async def query_one(self, sql: str, params: dict | None = None) -> dict | None:
@@ -1079,7 +1198,7 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
     monkeypatch.setattr(lease_writes, "fenced", fence)
     monkeypatch.setattr(sources, "erasure_since", erasure_since)
     if dry_run:
-        counts, lost, _ = await cli.reseal_all(Ch(), dry_run=True)
+        counts, _, lost = await cli.reseal_all(Ch(), dry_run=True)
         key = "loom.query_history_sources.password_enc"
         assert counts[key] == 2 and lost == {key: ["acme/docs/lost"]} and inserted == []
         return
@@ -1088,7 +1207,7 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
     [(table, written)] = inserted
     assert table == "loom.query_history_sources"
     assert written == {**kept, "password_enc": written["password_enc"], "version": 8}
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, written["password_enc"]) == "pw"
 
 
@@ -1103,10 +1222,10 @@ async def test_a_tracker_feed_write_seals_its_token_again_under_the_new_root(
     from server.tracker.app import github_feed as feed
 
     purpose = feed._PROVIDERS[provider].purpose
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret")
     row = {"org": "acme", "repository": "acme/widgets", "token_enc": seal(purpose, "read-only")}
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     written: list[dict] = []
 
     async def put_repository(ch: object, row: dict) -> None:
@@ -1115,5 +1234,163 @@ async def test_a_tracker_feed_write_seals_its_token_again_under_the_new_root(
     monkeypatch.setattr(feed.store, "put_repository", put_repository)
     await feed._put(object(), row, purpose)
     [stored] = written
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, stored["token_enc"]) == "read-only"
+
+
+# -- the sealing root -------------------------------------------------------------------
+
+SEALING = "s" * 40
+SEALING_NEXT = "n" * 40
+
+
+@pytest.fixture
+def sealing_reset() -> Iterator[None]:
+    """The sealing root's process state as a process starts it, before and after."""
+    from server.auth import sealing
+    from server.core import secrets_at_rest
+
+    secrets_at_rest._reset_for_tests()
+    sealing._reset_for_tests()
+    yield
+    secrets_at_rest._reset_for_tests()
+    sealing._reset_for_tests()
+
+
+def test_a_value_under_the_signing_root_opens_under_no_root(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    """Fails when the signing root opens a stored value, or seals one, so a leaked signing
+    root would open what is stored."""
+    from server.core.secrets_at_rest import sealed_root
+
+    monkeypatch.setattr(settings, "jwt_secret", "unit-test-signing-root")
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    salt = b"loom.code_repos.token:"
+    under_signing = _legacy(salt, "unit-test-signing-root").encrypt(b"ghp_x").decode()
+    assert sealed_root("code_repos.token", under_signing) == "none"
+    assert unseal("code_repos.token", under_signing, warn=False) == ""
+    enc = seal("code_repos.token", "ghp_x")
+    assert sealed_root("code_repos.token", enc) == "sealing"
+    assert _legacy(salt, SEALING).decrypt(enc.encode()) == b"ghp_x"
+    # Replacing the signing root leaves it opening.
+    monkeypatch.setattr(settings, "jwt_secret", "another-signing-root")
+    assert unseal("code_repos.token", enc) == "ghp_x"
+    # Purposes still do not open each other under the sealing root.
+    assert unseal("qa_sources.password", enc, warn=False) == ""
+
+
+def test_with_no_sealing_root_nothing_is_stored(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    """Fails when a value is sealed under the signing root for want of a sealing root."""
+    monkeypatch.setattr(settings, "jwt_secret", "unit-test-signing-root")
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    with pytest.raises(NoSealingRoot) as refused:
+        seal("code_repos.token", "ghp_x")
+    # A refusal an operator ends, never a 500: every write path answers it alike.
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (422, "NO_ROOT_SECRET")
+    assert "LOOM_SEALING_SECRET" in refused.value.message
+    assert seal("code_repos.token", "") == ""
+
+
+@pytest.mark.asyncio
+async def test_an_unwrapped_root_that_is_not_there_refuses_and_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    """Fails when a value is sealed under the signing root while the key manager has not
+    answered, or when a value under the missing root reads as lost."""
+    from server.auth import sealing
+    from server.core import secrets_at_rest
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    monkeypatch.setattr(settings, "jwt_secret", "unit-test-signing-root")
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
+    monkeypatch.setattr(settings, "sealing_kms_command", '["false"]')
+    await sealing.refresh()
+    assert secrets_at_rest.sealing_state() == "unavailable"
+    with pytest.raises(SealingUnavailable) as raised:
+        seal("code_repos.token", "ghp_x")
+    assert raised.value.extra["reason"] == "sealing_unavailable"
+    unknown = _legacy(b"loom.code_repos.token:", "somewhere-else").encrypt(b"y").decode()
+    with pytest.raises(SealingUnavailable):
+        unseal("code_repos.token", unknown)
+    # A handle still seals and opens under the signing root meanwhile.
+    handle = secrets_at_rest.seal_handle("cursor", "c")
+    assert secrets_at_rest.open_sealed("cursor", handle) == "c"
+
+
+def test_with_the_root_held_a_value_no_root_opens_is_counted_once_per_purpose(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    from server.core import secrets_at_rest
+
+    counted: list[str] = []
+    monkeypatch.setattr(secrets_at_rest, "_count_failed", counted.append)
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    unknown = _legacy(b"loom.code_repos.token:", "somewhere-else").encrypt(b"y").decode()
+    assert unseal("code_repos.token", unknown, warn=False) == ""
+    assert counted == ["code_repos.token"]
+
+
+def test_a_handle_opens_under_the_signing_root_alone(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    """Fails when a cookie or cursor sealed under a previous root is accepted, or when a
+    handle follows the sealing root: it would wait for the key manager, and replicas hold
+    different sealing roots while they roll."""
+    from server.core.secrets_at_rest import SealingUnavailable, open_sealed, seal_handle
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-signing-root")
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    with pytest.raises(SealingUnavailable):
+        seal("cursor", "c")  # a stored value waits for the key manager
+    under_old_signing = seal_handle("cursor", "c")  # a handle does not
+    assert open_sealed("cursor", under_old_signing) == "c"
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    stored = seal("cursor", "c")
+    handle = seal_handle("cursor", "c")
+    # The replica beside it holds the sealing root only as its previous one.
+    monkeypatch.setattr(settings, "sealing_secret", SEALING_NEXT)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING)
+    assert open_sealed("cursor", handle) == "c"
+    assert open_sealed("cursor", stored) is None  # a stored value is no handle
+    monkeypatch.setattr(settings, "jwt_secret", "new-signing-root")
+    assert open_sealed("cursor", under_old_signing) is None
+    assert open_sealed("cursor", seal_handle("cursor", "c")) == "c"
+    # A stored value still opens under the previous sealing root, and none under a signing root.
+    assert unseal("cursor", stored) == "c"
+    assert unseal("cursor", under_old_signing, warn=False) == ""
+
+
+def test_with_no_signing_root_no_handle_is_sealed_or_opened(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    """Fails when an empty signing root seals a handle, or opens one forged under the key it
+    derives, which anyone can compute."""
+    from server.core.secrets_at_rest import open_sealed, seal_handle
+
+    monkeypatch.setattr(settings, "jwt_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    with pytest.raises(RuntimeError, match="no root secret is set"):
+        seal_handle("cursor", "c")
+    forged = _legacy(b"loom.cursor:", "").encrypt(b"c").decode()
+    assert open_sealed("cursor", forged) is None
+
+
+def test_the_names_of_the_roots_follow_the_configuration(
+    monkeypatch: pytest.MonkeyPatch, sealing_reset
+) -> None:
+    from server.core import secrets_at_rest
+
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    assert secrets_at_rest.root_names() == "LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS"
+    assert secrets_at_rest.root_name("sealing") == "LOOM_SEALING_SECRET"
+    assert secrets_at_rest.root_name("none") == "no root"
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
+    assert secrets_at_rest.root_names() == "LOOM_SEALING_KMS_KEY or LOOM_SEALING_SECRET_PREVIOUS"
+    assert secrets_at_rest.root_name("sealing") == "the root LOOM_SEALING_KMS_KEY unwraps"

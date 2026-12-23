@@ -22,7 +22,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, NextCall, SourceState
+from server.core.read_envelope import AudienceEcho, AudienceInput, Envelope, NextCall
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -35,6 +35,7 @@ from server.knowledge.domain.catalog_card import (
     TAG_CHARS_MAX,
     TAGS_MAX,
     CardExample,
+    CardState,
     CardType,
     ProbeOutcome,
     SourceAuthority,
@@ -598,6 +599,35 @@ class LiveCardView(BaseModel):
     ad_hoc_sql: bool = False
 
 
+class ModeMove(BaseModel):
+    # The data set to move.
+    data_set: str
+    # The rung it is read at now.
+    current: RungView
+    # The rung advised: knowledge.source.update takes it unchanged as the data set's value
+    # in `modes`, or a rolling rung's days as `kind_options.rolling_days` on a source
+    # whose mode is its rolling window.
+    to: RungView
+    # Why, as codes: reads_high, latency_over_share, rate_limited, repeats, reads_low,
+    # cost_high, and capped_by_terms or capped_by_capability when a ceiling cut the move.
+    reasons: list[str] = Field(default_factory=list)
+    # The figures the advice read, by name, such as live_calls_per_day or sync_cost_usd;
+    # null for anyone but a namespace or platform admin.
+    signals: dict[str, float] | None = None
+    # Whether the caller holds the namespace's admin grant, the check knowledge.source.update
+    # makes.
+    applicable: bool = False
+
+
+class ModeAdvice(BaseModel):
+    # When the figures were read.
+    computed_at: datetime
+    # The days the figures cover.
+    window_days: int
+    # At most one move per data set.
+    moves: list[ModeMove] = Field(default_factory=list)
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: CardType = "source"
@@ -615,8 +645,9 @@ class CatalogCard(BaseModel):
     # What kind of owner the copies have: namespace, person or worker; never who.
     owner: Literal["namespace", "person", "worker"]
     # How current the source's copy is: current, behind, not_syncing, paused or unknown,
-    # as a read's coverage names it.
-    state: SourceState
+    # as a read's coverage names it; failed for a live registration that serves while one
+    # of its operations failed its scheduled probe three times in a row.
+    state: CardState
     # The admin's description; null when none is set or a refusing lint finding holds now.
     description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.
@@ -681,6 +712,10 @@ class CatalogCard(BaseModel):
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None
+    # Advice to move a data set's mode, computed each day from its reads, live legs and
+    # spend over a window; null when no move holds now or when `fields` leaves
+    # `mode_advice` out.
+    mode_advice: ModeAdvice | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.
@@ -694,7 +729,7 @@ class CatalogCard(BaseModel):
         return out
 
 
-class KnowledgeCatalogInput(ReplyChars, PerItemInput):
+class KnowledgeCatalogInput(ReplyChars, PerItemInput, AudienceInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is, then the repository and pushed document sets. A mirrored
     item shows only to readers its copies admit. A cut answer's `next` reads on."""
@@ -732,7 +767,7 @@ class PushedSet(BaseModel):
     newest_at: datetime
 
 
-class KnowledgeCatalogOutput(Envelope):
+class KnowledgeCatalogOutput(Envelope, AudienceEcho):
     # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
     # One card a repository's document set, in namespace and name order; [] when

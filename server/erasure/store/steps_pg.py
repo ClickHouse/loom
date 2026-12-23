@@ -135,6 +135,7 @@ from server.erasure.store.predicates import (
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
+from server.knowledge.domain.owed_originals import OWED_SHAS
 from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
@@ -1011,32 +1012,52 @@ async def held_unpublished_heads(
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
-    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, mine). A held
-    document committed here whose loom.documents row is not published yet is among them.
+    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, theirs,
+    users_delivery, mine). A held document committed here whose loom.documents row is
+    not published yet is among them.
     `mine` is true of every head with no `spellings`; with them, of the heads those users
     wrote or that name one of them in `PERSON_COLUMNS`, as a user's document steps
     reach them. With `before` (UTC), a replay's bound, of those only the heads its
     erasure covered: a head last committed before it; with `spellings` also a head the
     user wrote whose text was written before it, and another writer's head that names
     the user with a name set before it; with none also a head first committed in its
-    namespace before it whose text was written before it. A commit that stores no text
+    namespace before it whose text was written before it. A commit that stores no new
+    text, a save of the text the document holds with no new original among them,
     carries the writer and the times of the text and of each name it does not set from
-    the row it replaces, and no commit changes the time of the first commit. A text
-    stored again unchanged takes the time of that write, so a head the user wrote, or a
-    namespace's, whose text was stored again from the bound on is not among them. The
+    the row it replaces, and no commit changes the time of the first commit. A revision
+    published from a draft takes the time of its publish, so a head the user wrote, or a
+    namespace's, published from a draft from the bound on is not among them. The
     other heads are answered too, the other writers' and those the erasure did not
     cover: a hold keeps the originals they name whoever uploaded the same bytes,
-    whenever."""
+    whenever.
+
+    Each row also carries `theirs`: false with no `spellings`; with them, true of every
+    head those users did not write and that names none of them, whatever its times,
+    since `before` is no part of it. Such a head is a held document of a user's scope
+    where ClickHouse stores a row of the user's at its address, or where
+    `users_delivery` is true: a delivery not yet settled at the head's address is one
+    those users wrote or that names one of them in `PERSON_COLUMNS`, a version Postgres
+    may hold alone, which the user's Postgres steps delete by its writer and rewrite by
+    its names (`steps_held._unpublished`). `users_delivery` is false with no
+    `spellings`, and `before` is no part of it."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine, wrote = "true", "lower(h.user_id) = ANY($6::text[])"
+    mine, theirs, wrote = "true", "false", "lower(h.user_id) = ANY($6::text[])"
+    users_delivery = "false"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
         mine = f"COALESCE({wrote} OR {pg_document_person('$6')}, false)"
+        theirs = f"NOT {mine}"  # before the bound joins `mine`: the bound is in no part of it
+        named = " OR ".join(_pg_names_user(key, "$6", "u.row") for key in PERSON_COLUMNS)
+        users_delivery = (
+            "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
+            "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
+            f"AND (lower(u.user_id) = ANY($6::text[]) OR {named}))"
+        )
         args.append([s for s in spellings if not pg.unstorable(s)])
     if before is not None:
         # In the column, not a condition on the rows: a head the erasure did not cover is
@@ -1062,13 +1083,34 @@ async def held_unpublished_heads(
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
         "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
-        f"{mine} AS mine "
+        f"{theirs} AS theirs, {users_delivery} AS users_delivery, {mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
         "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p))) "
         "AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
         "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
         *args,
+    )
+    return [dict(r) for r in rows]
+
+
+async def unsettled_originals_at(
+    org: str, addresses: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """(namespace, sha) of the originals and artifacts that the deliveries not yet
+    settled at `addresses` (namespace, source_uri) name, any writer's: versions Postgres
+    holds that ClickHouse does not store yet. Beside a legal hold an erasure keeps them
+    at the address of a held head not yet published (`steps_held._stored_at`)."""
+    # No delivery holds an org, a namespace or an address Postgres cannot store.
+    pairs = _storable_pairs(addresses)
+    if not pg.enabled() or pg.unstorable(org) or not pairs[0]:
+        return []
+    rows = await pg.fetch(
+        f"SELECT DISTINCT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
+        "(SELECT * FROM unnest($2::text[], $3::text[]))",
+        org,
+        *pairs,
     )
     return [dict(r) for r in rows]
 
@@ -1491,7 +1533,13 @@ SELECT count(*) FROM gone
 
 
 async def _erase_in_pages(
-    org: str, delete: str, pred: str, values: Sequence[str], user_id: str | None
+    org: str,
+    delete: str,
+    pred: str,
+    values: Sequence[str],
+    user_id: str | None,
+    *,
+    marks: bool = True,
 ) -> int:
     """The scope's rows matching `pred` ($2) for each of `values` out of Postgres by the
     statement `delete` (`_DELETE_BLOCKS`, `_DELETE_PAIRS`), in pages of at most
@@ -1499,7 +1547,8 @@ async def _erase_in_pages(
     `lock_erasure`, and with no `user_id` (a namespace scope, `values` its namespaces) each
     namespace's own lock. So a write of the scope answers `RefusalLocked` while a page runs
     and none commits beside it. A page that deleted fewer than it asked for ends its value,
-    and only the last value's marks the step."""
+    and only the last value's marks the step; none with `marks` False, for a step that
+    erases another table after this one."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
@@ -1516,7 +1565,7 @@ async def _erase_in_pages(
                     if user_id is None:
                         await refusals.lock_namespaces(conn, org, [value])
                     deleted = int(await conn.fetchval(sql, org, value, limit))
-                    if deleted < limit and n == len(values) - 1:
+                    if marks and deleted < limit and n == len(values) - 1:
                         await _mark_step(conn, org)
                 removed += deleted
     return removed
@@ -1543,6 +1592,52 @@ async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[st
     if pg.unstorable(org) or not names:
         return 0
     return await _erase_in_pages(org, _DELETE_PAIRS, "namespace = $2", names, None)
+
+
+# The label state under the Postgres authority (docs/architecture/labels.md): a shadow's
+# label sets and a target's removal entries, as on ClickHouse (`steps_labels`). A user's
+# sets are those that hold the user's person entry; a removal entry names no person.
+_DELETE_LABEL_SETS = """
+WITH gone AS (
+    DELETE FROM loom.label_sets
+    WHERE (org, namespace, label_set_id) IN (
+        SELECT org, namespace, label_set_id FROM loom.label_sets WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+_DELETE_LABEL_REMOVALS = """
+WITH gone AS (
+    DELETE FROM loom.label_removals
+    WHERE (org, namespace, removed_namespace, incarnation, rule) IN (
+        SELECT org, namespace, removed_namespace, incarnation, rule
+        FROM loom.label_removals WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+_LABEL_SET_OF_USER = "('user:' || $2) = ANY(input_namespaces)"
+
+
+async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' removal entries, then their label sets. Only the last page of the
+    sets marks the step, so a copy restored between the two never skips the sets."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    removed = await _erase_in_pages(
+        org, _DELETE_LABEL_REMOVALS, "namespace = $2", names, None, marks=False
+    )
+    return removed + await _erase_in_pages(org, _DELETE_LABEL_SETS, "namespace = $2", names, None)
+
+
+async def delete_pg_label_sets_by_user(org: str, user_id: str) -> int:
+    """The label sets that hold the user's person entry, in every shadow of the org."""
+    if pg.unstorable((org, user_id)):
+        return 0  # no row holds what Postgres cannot store
+    return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, [user_id], user_id)
 
 
 # The document catalog under the Postgres authority (server/knowledge/store/pg_blobs.py):
@@ -4065,6 +4160,10 @@ PG_CENSUS: dict[str, str] = {
     # Likewise the corrections that name the user: the step deletes those that rest on the
     # user and clears the user from those they only decided.
     f"pg:{_CORRECTIONS}": "pg_corrections.delete",
+    # A shadow's label sets (a user scope counts those that hold the user's person entry)
+    # and a target's removal entries; namespace names, set ids and person entries.
+    "pg:loom.label_sets": "pg_label_state.delete",
+    "pg:loom.label_removals": "pg_label_state.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -4076,6 +4175,7 @@ PG_NAMESPACE_ONLY = frozenset(
         _CATALOG,
         "loom.conflict_allowlist",
         _PUSH,
+        "loom.label_removals",
     )
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head, its message heads
@@ -4158,7 +4258,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.oauth_state": (
         "registered OAuth clients, sessions' refresh grants (who signed in, to which "
-        "namespaces, an identity provider token sealed with the root secret, optional "
+        "namespaces, a sealed identity provider token, optional "
         "verified sign-in email metadata) and owed revocations; swept past expiry, no "
         "memory content."
     ),
@@ -4179,8 +4279,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "they are deleted with the org."
     ),
     "loom.signing_keys": (
-        "token signing keys sealed with the root secret, and the root secret's own record; "
-        "no tenant data."
+        "sealed token signing keys and the signing root's own record; no tenant data."
+    ),
+    "loom.audit_keys": (
+        "Ed25519 audit keys, the private part sealed; deployment-wide, no subject data."
     ),
     "loom.tenancy": (
         "the orgs this cell holds, by name and since when; no memory content, and kept "
@@ -5057,6 +5159,7 @@ async def pg_residue(
         else:
             tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
         out["pg:loom.tasks"] = int(tasks or 0)
+        out |= await _scope_label_state(conn, org, scope_type, arg)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts
@@ -5068,6 +5171,24 @@ async def pg_residue(
             )
             or 0
         )
+    return out
+
+
+async def _scope_label_state(conn: Any, org: str, scope_type: str, arg: Any) -> dict[str, int]:
+    """A scope's label sets and, in a namespace scope, its removal entries."""
+    if scope_type == "namespace":
+        pred = "namespace = ANY($2::text[])"
+        removals = await conn.fetchval(
+            f"SELECT count(*) FROM loom.label_removals WHERE org = $1 AND {pred}", org, arg
+        )
+    else:
+        pred, removals = _LABEL_SET_OF_USER, None
+    sets = await conn.fetchval(
+        f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {pred}", org, arg
+    )
+    out = {"pg:loom.label_sets": int(sets or 0)}
+    if removals is not None:
+        out["pg:loom.label_removals"] = int(removals or 0)
     return out
 
 
@@ -5109,6 +5230,8 @@ _WRITE_TIMES = {
     # Every write of a report or a correction sets it; the erasure's clear keeps it.
     _REPORTS: "updated_at",
     _CORRECTIONS: "updated_at",
+    "loom.label_sets": "first_at",
+    "loom.label_removals": "counted_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or migration 137
 # copied is stamped with the copy's now(). A revision with a journal row dated by the cut
@@ -5258,7 +5381,11 @@ async def pg_written_after(
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
     census = pg_census(scope_type)
-    of_scope = {} if scope_type == "namespace" else {"loom.conversation_states": _STATES_OF_USER}
+    of_scope = (
+        {}
+        if scope_type == "namespace"
+        else {"loom.conversation_states": _STATES_OF_USER, "loom.label_sets": _LABEL_SET_OF_USER}
+    )
     # A candidate has no user column: a user scope counts its curator drafts below.
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
     counted, named_tables = [], []

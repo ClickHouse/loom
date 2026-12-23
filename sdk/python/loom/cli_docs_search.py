@@ -20,6 +20,7 @@ first, with the stored session.
   loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>
   loom docs search 'refund policy' --machine-authored exclude
   loom docs search 'token validation' brute_force=true --explain
+  loom docs search 'token validation' snippet_chars=300 fields=title fields=content format=table
 
 A hit is a block of lines. The first is the document's address, its date (the source's
 date, else the time Loom wrote it) and its title, joined by tabs. The second, when the
@@ -46,6 +47,9 @@ could not run), or the search asked for a record time, what it did not cover and
 summary are printed on standard error, also with `--json`.
 `--machine-authored` places the passages bots and agents wrote: `demote` (the server's
 default) after the rest, `include` where they rank, `exclude` not at all.
+`snippet_chars=N` cuts each passage around the match, `fields=<name>` keeps those fields
+of each hit, and `format=table` has the server send the hits as a table, which prints as
+the hits it holds; `--json` prints the answer as it came.
 
 Every other field of the operation is a `name=value` token after the query, such as
 `match=all`, `search_mode=lexical`, `formats=sql formats=toml` or
@@ -243,7 +247,7 @@ async def run_search(args: argparse.Namespace, agent: Agent) -> int:
     answer = await agent.call(SEARCH_OP, body)
     if names := not_applied(answer, body):
         return refuse_not_applied(names, what="printed")
-    hits = answer.get("results") or []
+    hits = answer_hits(answer)
     covered = coverage_lines(answer, record_time="known_as_of" in body)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
@@ -261,6 +265,28 @@ async def run_search(args: argparse.Namespace, agent: Agent) -> int:
     for note in notes(answer):
         print(note, file=sys.stderr)
     return EXIT_OK if hits else EXIT_NEGATIVE
+
+
+def answer_hits(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The answer's hits: its `results`, or, for an answer sent as a table
+    (`format=table`), one object a row of `rows`, from its cells and the `constants`, a
+    `<field>.<key>` column folded back into its object and a null cell left out."""
+    if "rows" not in answer:
+        return list(answer.get("results") or [])
+    columns, constants = answer.get("columns") or [], answer.get("constants") or {}
+    hits: list[Mapping[str, Any]] = []
+    for row in answer["rows"]:
+        hit: dict[str, Any] = {}
+        for column, value in [*zip(columns, row, strict=True), *constants.items()]:
+            if value is None:
+                continue
+            name, dot, key = str(column).partition(".")
+            if dot:
+                hit.setdefault(name, {})[key] = value
+            else:
+                hit[name] = value
+        hits.append(hit)
+    return hits
 
 
 def hit_lines(hit: Mapping[str, Any], home: str, explain: bool) -> list[str]:

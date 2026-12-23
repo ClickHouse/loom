@@ -11,7 +11,8 @@ standbys' flush or at the client's command timeout, a cancel that leaves the com
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
 statement outside one reports it as not committed, which suits what a failover may
 lose: a lease, a claim, a counter. A setting, a credential, a grant or a record belongs
-in a `transaction`, one statement alone through `execute_in_transaction`.
+in a `transaction`, one statement alone through `execute_in_transaction`, or through
+`fetchrow_in_transaction` or `fetchval_in_transaction` when it returns its row.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.
@@ -1174,6 +1175,15 @@ def may_have_committed(e: BaseException) -> bool:
     return isinstance(e, PostgresUnavailableError) and bool(e.extra.get("outcome_unknown"))
 
 
+def timeout_cut_a_commit(e: TimeoutError) -> bool:
+    """Whether the bound that raised `e` cut a write from its commit on: `asyncio.timeout`
+    raises `e` from the cancel that cut its block, which carries the mark
+    (`mark_commit_in_flight`). A write awaited behind a shield, in a task group or in a
+    `gather` whose sibling ended first is not seen: the cancel that reaches the block is
+    then another one."""
+    return e.__cause__ is not None and may_have_committed(e.__cause__)
+
+
 async def connect_dedicated(
     *,
     statement_timeout_ms: int = 0,
@@ -1909,6 +1919,19 @@ async def execute_in_transaction(sql: str, *args: Any) -> str:
     `execute` reports as not committed."""
     async with transaction() as conn:
         return str(await conn.execute(sql, *args))
+
+
+async def fetchrow_in_transaction(sql: str, *args: Any) -> Any:
+    """`execute_in_transaction` for a statement that returns the row it wrote, or None
+    when it wrote none: the transaction commits either way."""
+    async with transaction() as conn:
+        return await conn.fetchrow(sql, *args)
+
+
+async def fetchval_in_transaction(sql: str, *args: Any) -> Any:
+    """`fetchrow_in_transaction`, answering the row's first column."""
+    async with transaction() as conn:
+        return await conn.fetchval(sql, *args)
 
 
 # Seconds a holder of a delivery `d` may still send: its lease, or the last moment one

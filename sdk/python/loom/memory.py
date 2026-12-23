@@ -2994,9 +2994,7 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
-        Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
-        carry no `explanation` / `score_components`; `bodies="full"` and/or
-        `explain=True` keep them, and `explain=False` drops them at any k.
+        Hits carry `explanation` / `score_components` only under `explain=True`.
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on

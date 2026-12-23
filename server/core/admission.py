@@ -413,6 +413,15 @@ def reserve_json(body: bytes) -> None:
         running.reserve(json_reservation(body))
 
 
+def reserve_inner_json(body: bytes) -> None:
+    """Reserve the parsed size of JSON that a parsed body carries inside a string (a
+    cursor's base64, in which the body's reservation counted no value), before it is
+    parsed, beside the body's own: the parsed body stays held while it is."""
+    running = current()
+    if running is not None:
+        running.reserve(running.reserved + json_reservation(body))
+
+
 def parse_json(body: bytes) -> Any:
     """`json.loads`, with a body nested too deeply to parse refused as not JSON."""
     try:

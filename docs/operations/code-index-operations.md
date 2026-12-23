@@ -158,6 +158,23 @@ LOOM_CODE_REPOS_JSON='[
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
 
+An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
+`code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
+password under `ssh://`, no query and no fragment. A token goes in `github_token` or
+`LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
+and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
+non-printing character in them, written or percent-encoded, and the URL is shown with
+them to the viewers of the entry's namespace. For any other remote that is no path and
+no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
+as `local/<10 hex>/<name>`, the name of a
+[repository added by path](#repositories-added-by-path), no clone and no fetch starts:
+`loom code init` prints
+`repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
+and exits 1. `loom doctor` and Health name an entry whose mirror the worker holds
+under `code_tier_failing` with the fix ([when a tier fails](#when-a-tier-fails)). An
+entry not indexed yet shows the reason as its stage, and an indexed entry on a worker
+without its mirror shows it in the worker log and the mirror counts.
+
 A git server under a private certificate authority needs `LOOM_CODE_GIT_CA_FILE`: a PEM
 bundle git verifies https remotes with in place of the image's default roots. The bundle
 applies to every git a repository job runs, the compiler tier's dependency fetches and
@@ -749,12 +766,13 @@ workers whose work is per entry and reads the entry's git mirror over the code e
 owns, whether or not it holds the workers lease: `code_ingest`, the compiler tiers and the
 per-repository code passes
 ([which process runs the workers](../reference/workers.md#which-process-runs-the-workers)).
-Every other worker runs on the leader alone. An entry's owner is the rendezvous-hash winner
-of its mirror among the member pods, so the branches of one repository share a pod, and a
-pod that joins or leaves moves only the entries it wins or won. Two pods whose reads of the
-members differ may both start one entry: each run takes the entry's or the repository's
-lease, or writes what a second run repeats harmlessly. An operator command run in a workers
-pod (`kubectl exec`) runs every entry it is asked to.
+Every workers pod also runs the document source sync, each turn under its source's turn
+lease; every other worker runs on the leader alone. An entry's owner is the rendezvous-hash
+winner of its mirror among the member pods, so the branches of one repository share a pod,
+and a pod that joins or leaves moves only the entries it wins or won. Two pods whose reads
+of the members differ may both start one entry: each run takes the entry's or the
+repository's lease, or writes what a second run repeats harmlessly. An operator command run
+in a workers pod (`kubectl exec`) runs every entry it is asked to.
 
 A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
 keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
@@ -802,6 +820,11 @@ entries on pods of their own, list them per group:
   the default group keeps `code_shard/<host>`.
 
 Changing the list and restarting moves an entry to the pods of its new group.
+
+Groups place code entries alone. Document sources sync on every workers pod of every group
+([document sources](../architecture/document-sources.md)), so a group's pods also run source
+turns, with their model, embedder and upstream calls: size a group for its share of those
+too.
 
 ## Compiler tier
 
@@ -2220,6 +2243,118 @@ Each Go entry has its own module cache under `LOOM_CODE_SCIP_GO_MODCACHE`
 (`<root>/<org>/<namespace>`, [tier cache directories](#tier-cache-directories)): `go`
 does not re-check the sums of modules already in its cache, so a cache one repository's
 job wrote is never another's.
+
+### Repositories added by path
+
+On a single-user server only this machine reaches, the user adds a checkout under a
+directory `LOOM_CODE_LOCAL_ROOTS` lists
+([adding a checkout](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+The setting is read at start: list a directory in the server's environment or env file
+and restart. Of two listed directories where one is under the other, the server keeps
+the outer one. The path is taken as written under a listed directory, in the spelling
+the server resolved the list to at start, and through no link. Its entry's name starts
+with `local/`, and its remote is the path. Every job that reads the path mounts the
+listed directory read-only and has no network.
+
+Such an entry is cloned and fetched only while its rule holds, which every worker, every
+serving process and the `loom code` commands ask before they read the path. Where it
+does not, the ingest pass skips the entry and names the reason on the pass note, as
+`workers.status` shows it, a host's mirror round does not fetch it, a history read does
+not clone it, and no compiler tier runs. The mirror and the index it has stay readable.
+The reasons, in the order they are asked:
+
+| Reason                                                                                                                        | What changed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | To resume                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `repository added by path, no clone or fetch without the sandbox`                                                             | this host cannot run the repository-job sandbox; `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` does not lift it                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | make the sandbox available (`loom doctor` says why it is not)                      |
+| `repository added by path, no clone or fetch unless the server is single-user and only this machine reaches it`               | sign-in is on, or the bind, listen or public address or a trusted proxy lets another machine reach the server                                                                                                                                                                                                                                                                                                                                                                                                                                                              | add the repository by its remote, or return the server to one user                 |
+| `repository added by path, no clone or fetch: no repository job reads its path under a directory LOOM_CODE_LOCAL_ROOTS lists` | the directory was taken off `LOOM_CODE_LOCAL_ROOTS`, the process runs without the setting, the listed directory is one no job mounts (the home of the account the process runs as or a directory above it, a system path, one inside Loom's data, one that is not there, one the process cannot resolve or look at, one under which a place every job hides is a link or passes through one), or the path is in a place every job hides under the listed directory (its `var`, the `var` of the process's working directory or install root, Loom's mirrors and checkouts) | list a directory under which a job reads the path and restart, or remove the entry |
+
+`loom code init`, when it would clone the mirror, and `loom code reconcile` and
+`loom code backfill`, when they would fetch, exit with `<org>/<namespace>: <reason>`.
+A `loom code` process reads the same settings and launch environment as the server, so
+it answers as the server does. `loom code reconcile --no-fetch`, a backfill pinned with
+`--commit` or run with `--no-fetch`, and the commands that read only the mirror
+(`loom code repack`) run. `loom code scip-full` on the entry prints
+`skip <namespace>: <reason>` and exits 0, and its span carries
+`loom.cli.skipped: path_entry`. `code.repo.add_branch` on the entry answers
+`REMOTE_REFUSED`: to the one user with the reason, and to any other caller from the
+settings alone, with nothing read from the disk and the sandbox not asked. On a
+single-user server only this machine reaches that caller reads
+`repository added by path, a branch of it is added only by a call without a token over HTTP from this machine`,
+and on any other server the second reason.
+
+The name form `local/<10 hex>/<name>` is kept for these entries. An entry of
+`LOOM_CODE_REPOS_JSON` over a path that is named so is indexed as any operator entry,
+and `code.repo.add_branch` on it answers `REMOTE_REFUSED` with
+`the name form local/<10 hex>/<name> is kept for repositories added by path, so an operator entry named so takes no added branch; rename it in LOOM_CODE_REPOS_JSON`.
+
+A failed clone or fetch of such an entry is recorded on the `fetch` tier's health as
+the step, the entry's name and git's exit code
+(`fetch local/<10 hex>/<name>: git exited 128 (the server log has its words)`), and the
+`repo_remote` state and the detail of the `cloning` stage hold the entry's name: the
+path is in the registry row and git's words are in the server log. The record stays
+while the entry is skipped.
+
+A local remote of any entry that a job reads under a listed directory is read with
+that directory mounted, not the path. So an operator entry whose remote is a link
+under a listed directory to a repository outside it is not read: write such an entry's
+remote as the repository's own path. An add by path refuses a path that is a link or
+passes through one. Under a listed directory no job mounts (the server's home or a
+directory above it, a system path, one inside Loom's data, one that is not there, one
+the server cannot resolve or look at), and in a place a job hides under the listed
+directory it mounts (the directory's `var`, the `var` of the server's working
+directory or install root, Loom's mirrors and checkouts), an operator entry is read
+with its own path mounted, as an entry under no listed directory is, and an entry
+added by path is not read. A job hides such a place where it leads, so a listed
+directory under which one of them is a link, or passes through one, is one no job
+mounts either: remove the link, or list another directory. A job of an entry added by
+path asks again when it starts. Where no listed directory is mounted over the path
+by then, the job does not start and the clone or fetch ends with the third reason of
+the table: the path of such an entry is never a job's mount. A listed directory the
+server cannot resolve or look at stops only the entries added by path under it: the
+pass goes on with the others.
+
+Two kinds of place a job hides are named by no answer. One is the `var` of each of
+its other read-only mounts that sits under a listed directory, a toolchain directory
+on the server's `PATH` and the prefix of the server's Python among them: a path there
+is taken, and its read finds an empty directory. The other is one of Loom's own
+directories written through a link that stands outside the listed directories and
+leads into one, such as a `LOOM_CODE_REPOS_ROOT` whose path passes through such a
+link: an answer compares each place as written, and the job hides it where it leads.
+Keep toolchains, the server's Python and Loom's own directories out of the listed
+directories.
+
+Keep a listed directory, and
+each directory above it, writable only by the account that runs the server: a job
+that mounts the listed directory still follows a link under it to what every job
+mounts, the host's system paths, the server's Python and the toolchains on its `PATH`.
+
+A checkout has a git config of its own, which can name programs. What bounds a read
+of a local remote:
+
+- On a host with the sandbox, each read runs git's `upload-pack` on the repository
+  inside a job that has no network and writes one directory at most: the clone's
+  target, or the mirror for a fetch. The job mounts the listed directory read-only
+  where it reads the path under one, which every read of an entry added by path
+  does. It mounts the path itself for an operator entry under no listed directory,
+  under one no job mounts, or in a place a job hides.
+- On a host without the sandbox an entry added by path is not read. An operator
+  entry's read runs there as a plain process, with the network and the disk of the
+  account that runs the server, unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which
+  refuses it.
+- The server's git reads a mirror outside any job, as a plain process. A program that
+  ran inside a clone or a fetch could leave configuration or a hook in the mirror,
+  which would run there.
+- What keeps the repository's config from starting a program inside the job is git's
+  own behaviour: the host's git must be a release whose `upload-pack` fetches no
+  object the repository lacks from a promisor remote. Each such job also sets
+  `GIT_NO_LAZY_FETCH=1`, which asks the same of a git that knows the variable. Loom
+  checks the host's git for neither.
+- So keep the host's git at such a release, and list only directories whose checkouts
+  the account that runs the server would run git in itself.
+
+[Why a path is taken from the one user only](../architecture/security.md#a-path-the-one-user-names)
+gives the reasons.
 
 ### Git through a forward proxy
 

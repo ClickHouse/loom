@@ -13,7 +13,6 @@ from server.assistant.app.tools import Receipt
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
 from server.assistant.domain.citations import Citation, parse, section_path, statement_ran
-from server.assistant.domain.quotes import quote_in
 from server.knowledge.api.models_docset import DocSetSpec
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
@@ -77,12 +76,59 @@ def _nodes(value: Any) -> Iterator[dict[str, Any]]:
             yield from _nodes(item)
 
 
+# The section of a `search.query` result whose hits a citation of each kind names.
+_SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
+
+
+def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
+    """Whether `node` is the memory version `citation` names: its key (`key` where the
+    node names none) and its version."""
+    key = node.get("memory_key", node.get("key")) or key
+    version = node.get("version_text") or node.get("version")
+    return key == citation.key and str(version) == citation.text.rsplit("@v", 1)[-1][:-1]
+
+
+def _doc_node(citation: Citation, node: dict[str, Any], result: dict[str, Any]) -> bool:
+    """Whether `node` is the passage `citation` names: its document (`result`'s where the
+    node names none), the revision and the section the citation names, if any."""
+    if node.get("source_uri", result.get("source_uri")) != citation.source_uri:
+        return False
+    if citation.revision and str(node.get("revision")) != citation.revision:
+        return False
+    section = node.get("section", node.get("heading_path", ""))
+    if isinstance(section, list):
+        section = " > ".join(map(str, section))
+    return not citation.section or section_path(str(section)) == citation.section
+
+
+def _search_hit(citation: Citation, result: dict[str, Any]) -> dict[str, Any] | None:
+    """The hit of a `search.query` result that `citation` names: a memory citation's in
+    its `memory` section, a document citation's in its `knowledge` section; None for one
+    of another kind. The section's hits themselves, never their text or nested
+    containers: a citation found only inside a hit's snippet or body names no hit of this
+    answer."""
+    section = result.get(_SEARCH_SECTION.get(citation.kind, ""))
+    hits = section.get("results") if isinstance(section, dict) else None
+    for hit in hits if isinstance(hits, list) else ():
+        if not isinstance(hit, dict):
+            continue
+        if (
+            _memory_node(citation, hit)
+            if citation.kind == "memory"
+            else _doc_node(citation, hit, {})
+        ):
+            return hit
+    return None
+
+
 def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
     """The item of `receipt`'s result that `citation` names, or None when it names none:
-    the `memory.history` row of its version, the document a `knowledge.get` read, else
-    the walked node (a memory, a search hit, a grep line, a code unit). A statement is
-    bound across every receipt (`_sql_match`)."""
+    the `memory.history` row of its version, a `search.query` section's hit, the document
+    a `knowledge.get` read, else the walked node (a memory, a search hit, a grep line, a
+    code unit). A statement is bound across every receipt (`_sql_match`)."""
     result, op = receipt.result, receipt.op
+    if op == "search.query":
+        return _search_hit(citation, result)
     if citation.kind == "memory" and op == "memory.history":
         rows = result.get("rows")
         if receipt.arguments.get("memory_key") != citation.key or not isinstance(rows, list):
@@ -106,24 +152,17 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             "memory.list",
             "memory.inspect",
         ):
-            key = node.get("memory_key", node.get("key"))
+            key = None
             if op == "memory.get" and node is result and result.get("found"):
-                key = key or result.get("canonical_key") or receipt.arguments.get("memory_key")
-            version = node.get("version_text") or node.get("version")
-            if key == citation.key and str(version) == citation.text.rsplit("@v", 1)[-1][:-1]:
+                key = result.get("canonical_key") or receipt.arguments.get("memory_key")
+            if _memory_node(citation, node, key):
                 return node
         if citation.kind == "doc" and op in ("knowledge.search", "knowledge.get"):
             if op == "knowledge.get" and result.get("found") is not True:
                 continue
-            if node.get("source_uri", result.get("source_uri")) == citation.source_uri:
-                if citation.revision and str(node.get("revision")) != citation.revision:
-                    continue
-                section = node.get("section", node.get("heading_path", ""))
-                if isinstance(section, list):
-                    section = " > ".join(map(str, section))
-                if not citation.section or section_path(str(section)) == citation.section:
-                    # A read's sections carry no fields of their document: its result does.
-                    return result if op == "knowledge.get" else node
+            if _doc_node(citation, node, result):
+                # A read's sections carry no fields of their document: its result does.
+                return result if op == "knowledge.get" else node
         # A grep line carries no section and no revision: it verifies a citation of the
         # document alone.
         if citation.kind == "doc" and op == "knowledge.grep":
@@ -187,18 +226,18 @@ def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
 def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
     """The one `insights.query` receipt a sql citation binds to, or None and why not.
 
-    Only calls that ran count: a refused call read nothing. A citation whose text is a
-    statement a call returned binds to that call. Otherwise one whose text is the SQL a
-    call sent binds only when every call that sent it ran the same statement: the same SQL
-    run with different document sets is ambiguous. Texts compare exactly once their outer
-    whitespace is stripped, so a statement with a comment line reordered or rewritten, or
-    with only some of them dropped, matches nothing; with all of them dropped it is the
-    SQL the call sent."""
+    Only calls that ran count: a refused call read nothing and left no receipt. A citation
+    whose text is a statement a call returned binds to that call. Otherwise one whose text
+    is the SQL a call sent binds only when every call that sent it ran the same statement:
+    the same SQL run with different document sets is ambiguous. Texts compare exactly once
+    their outer whitespace is stripped, so a statement with a comment line reordered or
+    rewritten, or with only some of them dropped, matches nothing; with all of them dropped
+    it is the SQL the call sent."""
     text = citation.sql.strip()
     runs = [
         (receipt, statement_ran(receipt.arguments, receipt.result).strip())
         for receipt in receipts
-        if receipt.op == "insights.query" and not receipt.refused
+        if receipt.op == "insights.query"
     ]
     for receipt, statement in runs:
         if statement == text:
@@ -266,14 +305,9 @@ def _cited_text(span: CitationSpan) -> str | None:
     """The read text of the blocks the span cites, when it names the address of a result
     its request sent, a block range inside it, and text those blocks hold; else None."""
     result = span.result
-    if (
-        result is None
-        or span.source != result.source
-        or not 0 <= span.start_block < span.end_block <= len(result.blocks)
-    ):
+    if result is None or span.source != result.source:
         return None
-    cited = "".join(result.blocks[span.start_block : span.end_block])
-    return cited if quote_in(span.cited_text, cited) else None
+    return result.quoted(span.start_block, span.end_block, span.cited_text)
 
 
 def verify(

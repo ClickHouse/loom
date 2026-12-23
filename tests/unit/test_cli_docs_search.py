@@ -556,6 +556,37 @@ def test_explain_adds_each_hits_scores(wired: Wire, capsys: pytest.CaptureFixtur
     assert _sent(plain) == _sent(explained)
 
 
+def test_a_table_answer_prints_the_hits_it_holds(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`format=table` sends the hits as `columns`, `rows` and `constants`: fails when the
+    command prints no passage, or exits as if none matched, for hits a table holds, or
+    when `fields` and `snippet_chars` do not reach the request."""
+    from server.transport.reply_shaping import tabulate_items
+
+    hits = [
+        _hit("docs/adr/0001.md", "Tokens are validated.", title="Token validation", revision=3),
+        _hit("runbooks/rollback.md", "Roll back.", locator={"line_start": 4, "line_end": 9}),
+    ]
+    _, objects = _search(wired, capsys, _answer(*hits), "q")
+    table = tabulate_items(_answer(*hits), ["results"])
+    assert "results" not in table and "locator.line_start" in table["columns"]
+    tokens = ("format=table", "fields=title", "fields=content", "snippet_chars=300")
+    server, tabled = _search(wired, capsys, table, "q", *tokens)
+    assert tabled == objects and tabled[0] == 0
+    sent = _sent(server)
+    assert (sent["format"], sent["fields"], sent["snippet_chars"]) == (
+        "table",
+        ["title", "content"],
+        300,
+    )
+    # `--json` prints the answer as it came, and a table of hits is a match.
+    _, (code, out, _) = _search(wired, capsys, table, "q", "format=table", "--json")
+    assert code == 0 and json.loads(out)["rows"] == table["rows"]
+    _, result = _search(wired, capsys, _answer(), "q", "format=table")
+    assert result == (1, "", "")
+
+
 def test_a_page_ordered_by_date_names_its_cursor(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

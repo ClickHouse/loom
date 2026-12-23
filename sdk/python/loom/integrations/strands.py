@@ -136,8 +136,8 @@ class LoomMemoryStore:
                 top_k=top_k,
                 tags=self._tags or None,
                 memory_type=self._memory_type,
-                # Unpinned, a large top_k serves excerpts (above 15 by default)
-                # and drops each hit's explanation.
+                # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                # search defaults, and from a server a release behind too.
                 bodies="full",
                 explain=False,
             )

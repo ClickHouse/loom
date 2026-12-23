@@ -511,9 +511,9 @@ async def passages_as_served(
 def check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
     order by date (its page reads today's rows), live sources, the glossary (it reads
-    today's definitions), and a filter by source or by creation date, which its legs do
-    not apply. `search.query` runs it before any of its sections reads, so a refusal
-    answers the whole request."""
+    today's definitions), a filter by source or by creation date, which its legs do not
+    apply, and a recheck of access (it asks the source now). `search.query` runs it
+    before any of its sections reads, so a refusal answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -529,6 +529,8 @@ def check_search(input: KnowledgeSearchInput) -> None:
         refused = "sources or kinds"
     elif input.date == "created":
         refused = 'date "created"'
+    elif input.recheck_permissions:
+        refused = "recheck_permissions"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -597,11 +599,21 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)
+            # Before the discussion, which then describes the part a snippet serves.
+            hit_evidence.place_snippets(
+                top,
+                chars=input.snippet_chars,
+                contains=input.contains,
+                whole=input.contains_whole,
+                terms=live.query_words(input),
+            )
             await discussion_hits.attach_discussion(
                 org, top, include_turns=input.include_turns, narrow=input.narrow_spans
             )
             for hit in top:
                 hit.next = hit_evidence.default_next(hit, input.known_as_of)
+            # No place is known at a record time: a cut hit keeps the read of its document.
+            hit_evidence.snip(top)
             undone = sorted(restores.in_second)
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone

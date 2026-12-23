@@ -7,8 +7,11 @@ their bytes), the token signing keys (`loom.signing_keys`) and the admin runtime
 (`loom.runtime_overrides`), both in Postgres under the Postgres authority. These sit outside
 ClickHouse:
 
-- `LOOM_JWT_SECRET`, the root secret. It seals the stored credentials and the signing
-  keys, so a backup restored without it opens neither. Keep it with the env config.
+- `LOOM_SEALING_SECRET` (or the key manager's `LOOM_SEALING_KMS_KEY`), the sealing root.
+  It seals the stored credentials, the signing keys and the audit key, so a backup
+  restored without it opens none of them. Keep it with the env config.
+- `LOOM_JWT_SECRET`, the signing root. Without it no token signed as kid `default`
+  verifies.
 - the code index's git mirrors under `var/code_repos`, a cache of the remotes recorded in
   ClickHouse. A host without a mirror clones it again.
 - `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of the originals written while
@@ -342,13 +345,15 @@ workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
-`python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
-every `audit_log` row's content hash and exits 1 on a mismatch, 2 when it could not
-verify (bad arguments, no target, a failed query), 0 otherwise (zero rows is a pass). A
-mismatch report names the row by partition, timestamp and request id, never its actor,
-subject or namespace. The `audit_verifier` worker runs the same per-row check on a
-schedule. The check is per-row tamper detection, not a hash chain over rows; the hourly
-checkpoints are chained separately ([audit](../features/observability/audit.md)).
+`loom compliance verify-chain [--from DATE] [--to DATE] [--all] [--json]` recounts every
+audit checkpoint window of the range (the audit rows and the read receipts), checks each
+signed note and link, and recomputes every `audit_log` row's content hash. It exits 1 on
+a break, 2 when it could not read the chain (bad arguments, no database, a failed query,
+an unreadable key history), 0 otherwise. It prints one state per window, never a count,
+digest, org, namespace or person. The `audit_verifier` worker runs the same checks on a
+schedule ([verifying offline](../features/observability/audit.md#verifying-offline)).
+The notes verify after a reseal restore: a reseal moves the audit key's private part and
+keeps every public part, retired keys included.
 
 ## Undoing changes inside a namespace
 
@@ -713,20 +718,25 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   whose text was written up to that second, and another writer's head that names the
   user with a name set up to that second; for a namespace's also a head first committed
   in the namespace up to that second whose text was written up to it. A commit that
-  stores no text (a metadata edit without `reindex`, a protection, a retag) moves the
+  stores no new text (a metadata edit with or without `reindex`, a write that sends the
+  text the document holds with no new original, `loom rechunk`, a protection, a retag)
+  moves the
   head's last commit: the writer, the text's time, the first commit and the time of
   every name it does not set stay, so
   a kept document the user wrote, or any of a namespace's, is recorded however often such
   a commit followed. A document whose text was written after that second gets no row,
   at an address the erasure kept too: one first written after the erasure, a text the
   user wrote after it over their own document or another writer's, whatever name of the
-  user it carries from before, and a text stored again unchanged after it (a metadata
-  edit with `reindex`, an unguarded write that sends the same text), which takes the
-  time of that write. A document that names the user only since after that second gets
+  user it carries from before, and a revision published from a draft after it, which
+  takes the time of its publish. A document that names the user only since after that second gets
   none, nor does one moved into an erased namespace after its erasure. Such a document
   stays once its hold is released, until an erasure requested after the release reaches
   it. Another writer's document that names the user since before is recorded whenever
-  its text was written: the release leg replaces the name and leaves the text. The
+  its text was written: the release leg replaces the name and leaves the text. Another
+  writer's document that does not name the user is recorded, whatever its times, where
+  ClickHouse stores a row of the user's at its address, or Postgres a delivery not yet
+  settled that the user wrote or that names the user: the release erases the user's
+  rows there and leaves the document. The
   cases with no row are for addresses the restored ClickHouse does not list. A document
   it lists is recorded whatever its head's times, and the release then erases at that
   address what the release of the scope erases there, a text written after the erasure
@@ -737,6 +747,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   committed up to the erasure's second. With the holds brought up first, the replay
   keeps the documents of a hold placed after the point and erases those of a hold
   released after it.
+  After a ClickHouse restore an erasure's document step (`documents.tombstone`) runs on
+  the restored ClickHouse rows alone: it deletes the restored `loom.document_blobs` rows
+  of a namespace's scope and, for a user's scope, those of the originals that the user's
+  restored documents and upload records name and no other writer shares, deletes the
+  scope's restored upload records and stamps the restored documents, and it deletes no
+  object of the bucket and no Postgres catalog row or upload record, since neither store
+  was restored. A restored `loom.document_blobs` row that holds the bytes of an original
+  the user uploaded and that no restored document or upload record names stays until the
+  originals sweep frees it: once its catalog row is gone or names an object, the row is
+  older than `document_blob_min_age_seconds` and its namespace has no active legal hold.
+  An original uploaded after the erasure completed keeps its object, its catalog row and
+  its upload record.
   After a Postgres restore the replay reads the holds
   ClickHouse has, and its two Postgres document steps leave out, by address, the held
   documents of the erasure's scope that the erasure waits on (a `waiting` row of the
@@ -1234,8 +1256,8 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   dump restored into a ClickHouse that `loom migrate` prepared;
 - Postgres, under `LOOM_STORAGE_AUTHORITY=postgres`: the same service, or a copy;
 - the env config (`.env` or the container environment);
-- `LOOM_JWT_SECRET`. Without it no token verifies, and the stored credentials and
-  signing keys do not open;
+- `LOOM_JWT_SECRET`. Without it no token signed as kid `default` verifies;
+- the sealing root. Without it the stored credentials and signing keys do not open;
 - while any catalog row names an object in it, `LOOM_DOCUMENT_S3_BUCKET` under the same
   name and prefix: the same bucket reached from the new host, or a bucket of that name on
   another endpoint (`LOOM_DOCUMENT_S3_ENDPOINT_URL` is not part of a row's location).
@@ -1265,18 +1287,19 @@ Bounded exceptions:
 Loom Lite keeps everything in one data directory (`--path`, else `LOOM_CHDB_PATH`, else
 `~/.loom/lite`): the engine's tables with its Keeper's log and snapshots, the document
 originals while `LOOM_DOCUMENT_OBJECT_STORE` keeps its default, and `loom.key`, the root
-secret that signs Lite's tokens and seals the provider keys saved in the dashboard. A
-backup is a copy of the whole directory taken with Lite stopped: the tables alone lose
-the Keeper's rows, and a directory without its key opens none of the saved keys.
+secret that signs Lite's tokens and, with auth off, seals the provider keys saved in the
+dashboard. A backup is a copy of the whole directory taken with Lite stopped: the tables
+alone lose the Keeper's rows, and a directory without its key opens none of the saved keys.
 
 The settings Lite starts with belong to the backup when they live outside the directory:
 the settings file it reads (`<dir>/loom.env`, or the file `LOOM_ENV_FILE` names in its
 place) and the `LOOM_*` variables of the shell or application that starts it. A set
-`LOOM_JWT_SECRET` is the root secret, and Lite then writes no `loom.key`. A restore
-needs the embedding model and width of the stored vectors, the document store that holds
-the originals and the root secret that sealed the keys. With
-`LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the backup as on a server. The
-local embedding model in `~/.loom/models` does not: a start fetches it again.
+`LOOM_JWT_SECRET` is the root secret, and Lite then writes no `loom.key`; a set
+`LOOM_SEALING_SECRET` seals the keys in its place. A restore needs the embedding model and
+width of the stored vectors, the document store that holds the originals and the root
+that sealed the keys. With `LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the
+backup as on a server. The local embedding model in `~/.loom/models` does not: a start
+fetches it again.
 
 ### Backing up Lite
 
@@ -1417,8 +1440,9 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. It needs the root secret: when the settings set no `LOOM_JWT_SECRET`,
-   pass `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the
+   verifies again. It needs the roots: when the settings set no `LOOM_JWT_SECRET`, pass
+   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, and the same value as
+   `LOOM_SEALING_SECRET` when they set no sealing root. A retire that would leave the
    copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
    the new key signs (after `--activate-in`, five minutes by default). A key rotated in
    after the backup is not in the copy: the tokens it signed stop verifying, and their

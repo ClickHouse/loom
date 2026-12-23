@@ -246,6 +246,8 @@ CHUNK_COLUMNS = {
     "hidden_passage": "''",
     "hidden": "0",
     "embed_last_error": "''",
+    "label_set_id": "0",
+    "reach_removed": "CAST([] AS Array(String))",
 }
 
 

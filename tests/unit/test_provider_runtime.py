@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from server.core import secrets_at_rest
 from server.core.background import TaskSet
 from server.core.embedding_space import fingerprint as embedding_space_fingerprint
 from server.core.model_work_gate import ModelWorkGate
@@ -378,6 +379,37 @@ async def test_committed_embedding_change_waits_for_local_requests_before_applyi
 
 
 @pytest.mark.asyncio
+async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_at_start(
+    monkeypatch,
+):
+    """A serving process that starts while the key manager has not unwrapped the sealing
+    root holds model work rather than stopping; the refresh pass after the unwrap applies
+    the configuration and resumes. A command is refused instead."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    row = {"config_id": "sealed", "state": "active", "version": 125, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unwrapped = False
+
+    def open_configuration(envelope: str) -> ProviderSetupInput:
+        if not unwrapped:
+            raise SealingUnavailable()
+        return setup_input()
+
+    monkeypatch.setattr(runtime, "open_configuration", open_configuration)
+    gate = runtime.get_model_work_gate()
+    with pytest.raises(SealingUnavailable):
+        await runtime.load_active_configuration()
+    assert not gate.closed
+    await runtime.load_active_configuration(hold_sealed=True)
+    assert gate.closed and runtime._applied_version == ""
+    unwrapped = True
+    await runtime.load_active_configuration()
+    assert runtime.settings.embedding_model == "text-embedding-test"
+    assert runtime._applied_version == "125" and not gate.closed
+
+
+@pytest.mark.asyncio
 async def test_committed_embedding_change_waits_for_registered_deferred_write(monkeypatch):
     row = {"config_id": "new", "state": "active", "version": 123, "envelope": "saved"}
     monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
@@ -498,6 +530,9 @@ async def test_unrelated_commit_cannot_reopen_an_unfinished_transition(monkeypat
 
 @pytest.mark.asyncio
 async def test_unreadable_configuration_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the refusal leaks the envelope's detail, or sends the operator to the
+    signing root, which opens no stored value, in place of the sealing root."""
+    monkeypatch.setattr(secrets_at_rest.settings, "sealing_kms_key", "")
     monkeypatch.setattr(
         runtime,
         "configurations",
@@ -508,7 +543,10 @@ async def test_unreadable_configuration_fails_closed(monkeypatch: pytest.MonkeyP
     )
     with pytest.raises(RuntimeError) as error:
         await runtime.load_active_configuration()
-    assert "secret detail" not in str(error.value)
+    message = str(error.value)
+    assert "secret detail" not in message and "signing" not in message
+    assert "as LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in message
+    assert "run `loom secrets reseal` on the release that saved them" in message
 
 
 def _behind_the_gateway(settings) -> None:

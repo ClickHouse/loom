@@ -274,7 +274,11 @@ async def test_a_mirrored_copy_is_kept_by_its_own_record(monkeypatch: pytest.Mon
     plan: Any = SimpleNamespace(org="acme")
     batch = [_copy("adr/7", 4), _copy("adr/8", 5), _copy("adr/9", 6)]
     filtered = source_listing._Selection(
-        plan, KnowledgeListInput(org="acme", namespace="docs", property_equals=ACCEPTED), None, {}
+        plan,
+        KnowledgeListInput(org="acme", namespace="docs", property_equals=ACCEPTED),
+        None,
+        {},
+        size=11,
     )
     assert await filtered._matching_property_filter(batch) == batch[:1]
     assert asked == [
@@ -285,7 +289,7 @@ async def test_a_mirrored_copy_is_kept_by_its_own_record(monkeypatch: pytest.Mon
         }
     ]
     unfiltered = source_listing._Selection(
-        plan, KnowledgeListInput(org="acme", namespace="docs"), None, {}
+        plan, KnowledgeListInput(org="acme", namespace="docs"), None, {}, size=11
     )
     assert await unfiltered._matching_property_filter(batch) == batch
     assert len(asked) == 1

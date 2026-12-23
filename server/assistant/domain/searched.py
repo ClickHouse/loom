@@ -5,8 +5,9 @@ Both come from the receipts of calls the answer made and the server accepted, ne
 from the answer's text. A source a search names is one its source filter matched by
 name among the sources the caller reads, which refuses any other (`unknown_source`), so
 a name in `searched` is the source's own name as the catalogue lists it. A page of a
-search's hits (`page`) runs no search and resolves no source, so it names nothing. Pure:
-the receipts are the app layer's (`server.assistant.app.tools.Receipt`).
+search's hits (`page`) runs no search and resolves no source, so it names nothing, and
+neither does a `search.query` whose `sections` leave the documents out. Pure: the
+receipts are the app layer's (`server.assistant.app.tools.Receipt`).
 """
 
 from __future__ import annotations
@@ -38,8 +39,8 @@ from server.core.read_envelope import (
 # What `searched` says for a search that names no source.
 ALL_SOURCES: Final = "all sources"
 # The search ops and the inputs of each that narrow what it reads: a search is named in
-# `searched` by them, and an answer's repeat of a search is one with the same query and
-# the same filters (`server.assistant.app.tools`).
+# `searched` by them, and a call's repeat key takes them as the search applies them
+# (`server.assistant.domain.repeat.repeat_key`).
 SEARCH_FILTERS: Final[Mapping[str, tuple[str, ...]]] = {
     "knowledge.search": ("sources", "kinds", "tags", "uri_prefix", "since", "until", "date"),
     "knowledge.grep": ("uri_prefix",),
@@ -117,18 +118,33 @@ def page_handle(arguments: Mapping[str, Any]) -> str:
     return page.strip() if isinstance(page, str) else ""
 
 
+def skips_documents(op: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether a call runs a `search.query` whose `sections` leave the documents
+    (`knowledge`) out: it reads no source. A page of a search's hits runs no search."""
+    sections = arguments.get("sections")
+    return (
+        op == "search.query"
+        and not page_handle(arguments)
+        and isinstance(sections, list)
+        and "knowledge" not in sections
+    )
+
+
 def searched(receipts: Iterable[ReceiptView]) -> list[str]:
     """One entry per search receipt, each distinct entry once, in first-seen order: its
     `sources` joined by ", ", else `ALL_SOURCES`, then its other filters inside one pair
     of parentheses, joined by "; ": "kind <k>" per kind, "tag <t>" per tag, "under <p>"
     per prefix, then its window, "<date> <since> to <until>", "<date> since <since>" or
     "<date> until <until>", with each instant as its UTC date and <date> `modified` or
-    `created`. A page of a search's hits is no entry: the search it continues is one."""
+    `created`. A page of a search's hits is no entry: the search it continues is one. A
+    search that leaves the documents out (`skips_documents`) is none either."""
     return list(
         dict.fromkeys(
             _entry(search_filters(r.op, r.arguments))
             for r in receipts
-            if r.op in SEARCH_FILTERS and not page_handle(r.arguments)
+            if r.op in SEARCH_FILTERS
+            and not page_handle(r.arguments)
+            and not skips_documents(r.op, r.arguments)
         )
     )
 
@@ -338,4 +354,5 @@ __all__ = [
     "page_handle",
     "search_filters",
     "searched",
+    "skips_documents",
 ]

@@ -22,6 +22,7 @@ from server.core.ch_params import (
     none_of,
     one_of,
     text,
+    text_tuple,
 )
 from server.core.errors import ValidationError
 from tests.unit import clickhouse_local
@@ -114,6 +115,23 @@ def test_a_long_text_is_bound_in_parts_that_each_fit_and_join_to_it(piece: str) 
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in params.values())
     assert sql == f"concat({', '.join(f'{{p_{i}:String}}' for i in range(len(params)))})"
     assert list(params) == [f"p_{i}" for i in range(len(params))]
+
+
+def test_a_tuple_binds_each_string_as_text_under_its_position() -> None:
+    """Fails when an element of a tuple is bound whole past one form field, or out of its
+    place: each is `text` under `{name}{i}`, a short one as one parameter and a longer one
+    in parts that join back to it."""
+    long = "\U0001f600" * FIELD_BYTES
+    sql, params = text_tuple(["org", long, ""], "a")
+    parts = [name for name in params if name.startswith("a1_")]
+    assert len(parts) > 1 and "".join(params[name] for name in parts) == long
+    assert (params["a0"], params["a2"]) == ("org", "") and "a1" not in params
+    terms = ", ".join(f"{{{name}:String}}" for name in parts)
+    assert sql == f"tuple({{a0:String}}, concat({terms}), {{a2:String}})"
+    assert text_tuple(["x", "y"], "c") == (
+        "tuple({c0:String}, {c1:String})",
+        {"c0": "x", "c1": "y"},
+    )
 
 
 @pytest.mark.parametrize(

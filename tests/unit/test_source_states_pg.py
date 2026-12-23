@@ -19,6 +19,7 @@ import pytest
 from server.core import pg, pg_cursors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import (
+    REMOVAL_MARK,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     KnowledgeSource,
@@ -262,6 +263,61 @@ async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors:
         "drive": {"slack_channels": {}, "follow_confirmed": {}, "slack_config": {}},
     }
     assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
+async def test_the_removal_marks_read_takes_the_member_of_each_source_asked_for(
+    cursors: Cursors,
+) -> None:
+    """The link repair's read of an org's removal marks across namespaces: the mark of
+    each source asked for whose state carries one, none for a state without it, with
+    another value under the key, or written for another source id, and no map by
+    document."""
+    mark = {"source_id": SID, "at": "2026-11-01T10:00:00+00:00"}
+    other = {"source_id": OTHER, "at": "2026-11-01T11:00:00+00:00"}
+    await _write("drive", _detail(3) | {REMOVAL_MARK: mark})
+    await _write("wiki", _detail(3) | {REMOVAL_MARK: other}, ns="team")
+    await _write("chat", _detail(3))
+    await _write("notes", _detail(3) | {REMOVAL_MARK: "removed"})
+    await _write("decks", _detail(3) | {REMOVAL_MARK: other}, source_id=OTHER)
+
+    read = await store.read_removal_marks(
+        ORG,
+        {
+            (NS, "drive"): SID,
+            ("team", "wiki"): SID,
+            (NS, "chat"): SID,
+            (NS, "notes"): SID,
+            (NS, "decks"): SID,
+        },
+    )
+
+    assert read == {(NS, "drive"): mark, ("team", "wiki"): other}
+    assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
+async def test_the_probe_read_takes_its_members_of_a_head_of_a_listed_status(
+    cursors: Cursors,
+) -> None:
+    probe = {"status": "failed", "at": "2026-11-01T10:00:00+00:00", "failures": 1}
+    config = {"backfill_days": 7, "team_id": "T0001"}
+    await _write("drive", _detail(3) | {"status": "failed", "probe": probe, "slack_config": config})
+    await _write("chat", _detail(3))
+    cursors.statements.clear()
+
+    read = await store.read_probe_states(
+        {(ORG, NS, "drive"): SID, (ORG, NS, "chat"): SID, (ORG, NS, "gone"): SID},
+        {"failed", "upstream_disabled"},
+    )
+
+    assert read == {
+        (ORG, NS, "drive"): {
+            "status": "failed",
+            "blocked": None,
+            "probe": probe,
+            "slack_config": config,
+        }
+    }
+    assert cursors.statements == ["get_many"]
 
 
 async def test_a_read_modify_write_keeps_the_maps(cursors: Cursors) -> None:

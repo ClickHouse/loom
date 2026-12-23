@@ -212,6 +212,7 @@ def _grep_line(f: Found) -> GrepLine:
         context_before=list(f.before),
         context_after=list(f.after),
         hidden=f.hidden,
+        source_class=f.source_class,
     )
 
 
@@ -414,13 +415,16 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False)
     if text is None or text[0] != row.revision:
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
+    cls = row.source_class
     if not row.hidden_json:
-        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
+        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True, source_class=cls)
     s = hidden_reads.served(
         text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
     )
     hidden = _passage_lines(s.text, s.passages)
-    return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
+    return DocText(
+        row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden, source_class=cls
+    )
 
 
 def _passage_lines(

@@ -93,9 +93,12 @@ TITLE_SEPARATOR = " · "
 # when the follow item first matched it (`followed_since`), when it began to wait for its
 # notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
 # notice's `notice_sha256`), and how many complete resolutions in a row missed it
-# (`absent_resolutions`, decimal). A private source's channel also holds when its members
-# were last read (`members_read_at`) and how many (`members_count`, decimal), and its
-# member list state (`acl_state`, one of ACL_STATES).
+# (`absent_resolutions`, decimal). A channel a propose item offered holds `origin`
+# "propose" ('' for any other), when it was offered (`proposed_since`) and, while nothing
+# of it is read, whether the app was in it at the last turn that listed the app's
+# channels (`in_channel` "1", else ''). A private source's channel also holds when its
+# members were last read (`members_read_at`) and how many (`members_count`, decimal), and
+# its member list state (`acl_state`, one of ACL_STATES).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -116,15 +119,27 @@ ENTRY_DEFAULTS = {
     "confirmed_at": "",
     "notice_sha256": "",
     "absent_resolutions": "0",
+    "origin": "",
+    "proposed_since": "",
+    "in_channel": "",
     "members_read_at": "",
     "members_count": "",
     "acl_state": "",
 }
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
-# (`knowledge_source_follow_max_channels`; nothing new read, its copies kept), and read by
-# an older source of the same workspace.
-FOLLOW_STATES = ("pending_notice", "reading", "stopped", "follow_capped", "overlap")
+# (`knowledge_source_follow_max_channels`; nothing new read, its copies kept), read by
+# an older source of the same workspace, and a channel a propose item offered: waiting
+# for an admin to confirm it, then confirmed and waiting for a person to add the app.
+FOLLOW_STATES = (
+    "pending_notice",
+    "reading",
+    "stopped",
+    "follow_capped",
+    "overlap",
+    "proposed",
+    "awaiting_member",
+)
 # The follow keys, and the keys a followed channel that holds no walk keeps in the sync
 # state (`stored_entry`).
 _FOLLOW_KEYS = frozenset(
@@ -135,10 +150,28 @@ _FOLLOW_KEYS = frozenset(
         "confirmed_at",
         "notice_sha256",
         "absent_resolutions",
+        "origin",
+        "proposed_since",
+        "in_channel",
     }
 )
 _WALKLESS_KEYS = frozenset(
-    {"name", "status", "removal", "follow", "followed_since", "pending_since", "absent_resolutions"}
+    {
+        "name",
+        "status",
+        "removal",
+        "follow",
+        "followed_since",
+        "pending_since",
+        "absent_resolutions",
+        "origin",
+        "proposed_since",
+        "in_channel",
+    }
+)
+# The follow states of a channel that holds no walk: nothing of it is read.
+_WALKLESS_STATES = frozenset(
+    {"pending_notice", "stopped", "overlap", "proposed", "awaiting_member"}
 )
 _ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -327,13 +360,13 @@ def stored_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     """A channel's entry as the sync state keeps it, `channel_entry` filling the defaults
     back when it is read. Every entry leaves out the follow keys at their defaults, so a
     channel item's stores none; a followed channel that holds no walk (waiting, stopped,
-    an older source's, or past the follow limit before it was read) keeps only its name,
-    status, removal and follow keys, and those only off their defaults, so thousands of
-    them stay small. The member list keys are left out at their defaults too. A key this
-    build does not know is kept."""
+    an older source's, offered by a propose item and not read yet, or past the follow
+    limit before it was read) keeps only its name, status, removal and follow keys, and
+    those only off their defaults, so thousands of them stay small. The member list keys
+    are left out at their defaults too. A key this build does not know is kept."""
     entry = {k: v for k, v in entry.items() if k not in _ACL_KEYS or v != ENTRY_DEFAULTS[k]}
     follow = entry.get("follow")
-    walkless = follow in ("pending_notice", "stopped", "overlap") or (
+    walkless = follow in _WALKLESS_STATES or (
         follow == "follow_capped" and not entry.get("confirmed_at")
     )
     if walkless:

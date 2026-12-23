@@ -434,8 +434,10 @@ Code 2.1.346 and Codex 0.177.4, then scrubbed of ids and paths.
 
 With `schema_profile=plugin`, the Claude Code plugin takes its mode from the
 endpoint's `mode` query parameter: `memory`, `code` or `both` (the default). The
-same endpoint selects the MCP listing. Codex and hand-wired clients use
-`LOOM_MODE` for their hooks without changing their MCP listings.
+same endpoint selects the MCP listing, and when it names a toolset every hook request
+names that listing in `x-loom-toolset` for the ledger. Codex and hand-wired clients use
+`LOOM_MODE` for their hooks without changing their MCP listings, and `LOOM_TOOLSET`, when
+set, for the listing their hook requests name.
 
 What a hook sends belongs to one of three planes. **memory** is what the
 session's memory is made of or read from: tool observations, the
@@ -446,11 +448,11 @@ code index: the shunt and the events it records, the prompt's code pointers,
 the blast radius, the test gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run, the code it changes and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists                                | Ops a session can send                                                                   |
-| -------- | -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `both`   | memory, code, ledger | `coding`, less four of its tools                            | every op in the events table                                                             |
-| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check | no `code.*`                                                                              |
-| `code`   | code, ledger         | the code tools alone, bound or unbound                      | `code.*`, `run.begin`, `run.progress`, `run.intent`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists                                                              | Ops a session can send                                                                   |
+| -------- | -------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `both`   | memory, code, ledger | `coding`, less four of its tools                                                          | every op in the events table                                                             |
+| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check                               | no `code.*`                                                                              |
+| `code`   | code, ledger         | the code tools alone, bound or unbound; on `coding+context` also the four `context` tools | `code.*`, `run.begin`, `run.progress`, `run.intent`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints
@@ -710,8 +712,9 @@ in.
   (`namespace_scope: "taken_up"`), whose matching rows print under
   `taken_up_memories` less each row the pinned rows of `other_namespaces`
   already show: a hit counts as shown when its citation is a pin's, or a
-  pin's followed by `#`, so a key `a#b` goes too when `a` is pinned
-  (`primerPackText`).
+  pin's followed by `#`, so a key `a#b` goes too when `a` is pinned; a
+  fenced section keeps its markers around what is left, and a fence with no
+  line left goes with its section (`primerPackText`).
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
@@ -738,7 +741,9 @@ in.
   Code shows a text past 10,000 characters only as a saved file and its first
   2,000) gives way to one sentence naming `loom_code_read` with `prefix=""`,
   and a primer still past it loses whole trailing lines of its pack text,
-  inside the recalled-data block, and one line after the block says
+  inside the recalled-data block (a fence keeps its closing marker while a
+  line of its text stays, and goes whole once none does), and one line after
+  the block says
   `loom_search` reaches the rest (a primer whose other lines leave no room for
   that cut is printed uncut);
   the task inbox line, which leaves out the question inboxes
@@ -965,8 +970,8 @@ in.
   capture review gap, the out-of-date gap) prints one line, its first item's; the others are counted and keep no
   marker, so a later start prints them. It counts
   inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer over the budget loses whole
-  trailing lines of the pack text, inside the recalled-data block, and
-  nothing else. A primer already over it without
+  trailing lines of the pack text, inside the recalled-data block, a fence
+  cut as above, and nothing else. A primer already over it without
   the section (the pack serves some sections on top of the budget) loses only
   the section's size. The first slot holds the startup pack's
   `out_of_date.items` (`lib/out-of-date.mjs`): the user's own memories of the
@@ -1177,8 +1182,11 @@ in.
   header is what says it holds for that file. In a block sent without some
   of its rows the header's count is still the server's, of the rows it
   printed and those its closing lines count, and the sentence on what was
-  compared goes when no row left says
-  a code state. Before an edit a line or a record counts as held for the
+  compared (told from a legend of labels by its words) goes when no row left
+  says a code state. A file's block, its memory rows and its documents
+  together, prints the sentence on the markers of copied text once, and none
+  when no line left fences copied text; edit lines that fence a copied
+  document's path lead with it. Before an edit a line or a record counts as held for the
   same 30 min as a file, and PreCompact forgets them with the files. A
   block from a server that names no rows is sent whole. After a read a
   file already asked about is
@@ -3775,6 +3783,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                                                                                                   | project name override (file memory is asked by repository); `namespace` makes it the namespace                                                                                                                                                                                                                                                                                       |
 | `LOOM_REPO_REMOTE`                                                                                                                            | every hook                                                                                                   | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone                                                                                                                                                                                                                                                                                                    |
 | `LOOM_MODE` (both)                                                                                                                            | every hook, headers helper, loom-client-status, loom-setup, loom-code-check, loom-instructions offer-refresh | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                                                                                                                                                                                                                                                                                      |
+| `LOOM_TOOLSET`                                                                                                                                | every hook                                                                                                   | The listing Codex's and hand-wired clients' hooks name in the ledger (`x-loom-toolset`), such as `coding+context`. A label only: the MCP entry's URL decides the listing. The Claude Code plugin names its endpoint's toolset, when the endpoint names one.                                                                                                                          |
 | `LOOM_CLIENT` (claude-code)                                                                                                                   | every hook                                                                                                   | the client name when no argument names it                                                                                                                                                                                                                                                                                                                                            |
 | `LOOM_HOOK_TIMEOUT_MS`, `LOOM_HOOK_EXIT_MS`                                                                                                   | every hook                                                                                                   | request bound and exit grace overrides                                                                                                                                                                                                                                                                                                                                               |
 | `LOOM_HOOK_DEBUG` (off)                                                                                                                       | hooks ending in `runHookMain`                                                                                | swallowed errors to stderr, redacted                                                                                                                                                                                                                                                                                                                                                 |

@@ -249,7 +249,7 @@ that moves it.
 | `loom.auth_attempts`                    | `(kind, key_sha256, bucket)`                               | the sign-in, sign-up and workload-token attempts of each kind and hashed key per 10 seconds, on the Postgres clock, copied from ClickHouse at the upgrade's boot; deleted once past the longest window the kind counts over ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                                           |
 | `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.oauth_signin_state`               | `claim_key`                                                | sign-in state spent or moved once (codes, device grants, each session's current refresh token), each key with its expiry, copied from the ClickHouse KeeperMap at the upgrade's boot; deleted once expired ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                                                            |
-| `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the root secret, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                                                                                                                                                                                                       |
+| `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the sealing root, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                                                                                                                                                                                                      |
 | `loom.service_accounts`                 | `(org, name)`                                              | service-account tokens: who made each, the namespaces and roles it names, the subjects above it (`lineage`) and whether it reads through its creator's grants, updated in place; copied from ClickHouse at the upgrade's boot, revoked and expired rows too ([security](security.md))                                                                                                                                                                                                                                                                                                         |
 | `loom.machine_identities`               | `(org, name)`                                              | bots and workload trusts with their public keys or trusted issuer, a name held in one org at a time; copied from ClickHouse at the upgrade's boot                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.namespace_invites`                | `(org, namespace, invite_id)`                              | invitations to a namespace: the email each was made for, the role it gives, who made and who accepted it, keyed by the SHA-256 of the link's secret and rewritten in place; copied from ClickHouse at the upgrade's boot; deleted a week past expiry ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                  |
@@ -1989,6 +1989,15 @@ the queue `memory_code_link_queue`. The worker's keys are rows of `code_index_st
   start.
 - `revisions`, the marker that the first pass has run.
 
+A key writes the org with `%` as `%25` and `/` as `%2F` and the namespace as it is
+(`server/core/state_keys.py`), so it names one scope whichever characters either name
+holds, and the key of an org whose name holds neither character joins the two names as
+they are. The worker splits a `seq/` or `rescan/` key at its first `/`
+(`state_keys.scope_of`). A key whose first part it writes for no org names no scope. The
+worker does not read it and deletes it once that part names no live org, and a namespace
+erasure deletes the one that joins the org's and the erased namespace's names as they are
+([rolling upgrades](rolling-upgrades.md), rule 655).
+
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
 scopes and deleted orgs, and writes no cursor above them, so no failover takes back a seq a
 cursor has passed. Its pages read the revisions after each cursor, with their heads, in one
@@ -3250,9 +3259,10 @@ such table and runs no statement on it.
 | Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Postgres unreachable                                 | writes, point reads, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`, and a call sent with an idempotency key 503 `BACKEND_UNAVAILABLE` with `reason: "idempotency_unavailable"` before it runs; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
-| A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true`: the write may be in force. A retry with the same idempotency key replays what committed for the memory writes that commit their key with their revisions (`memory.set`, `memory.bulk_set`, `memory.append_batch` and the update ops); any other op runs again ([a write sent alone](#a-write-sent-alone))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true` (`BACKEND_UNAVAILABLE` when the bound of a claim cut the commit's wait): the write may be in force. A retry with the same idempotency key replays what committed for the memory writes that commit their key with their revisions (`memory.set`, `memory.bulk_set`, `memory.append_batch` and the update ops); any other op runs again ([a write sent alone](#a-write-sent-alone))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed; the required regression suites are read from Postgres                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ClickHouse unreachable for the label state           | every check of the gate that names a namespace answers 503 `BACKEND_UNAVAILABLE` with `reason: "label_state_unavailable"` once `grant_cache_ttl_seconds` passes, the point reads and writes Postgres serves included: the label settings are read from ClickHouse alone ([labels](labels.md#label-state)); a check of the org's own rows (`-`) or of every namespace (`*`) reads none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | A writer dies after its commit                       | its lease runs out within `LOOM_PG_PUBLISH_LEASE_SECONDS`; the next admission in the namespace, or the worker, publishes the revision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Two publishers of one delivery                       | both copies collapse; only the current token clears the target                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace scores it from Postgres, or, when it cannot (no staged vectors, vectors of another model, or past `LOOM_PG_SEARCH_OVERLAY_ROWS`), answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -3267,11 +3277,14 @@ A statement sent outside a transaction commits on its own. When its commit's ans
 cannot tell it from a statement that never ran, and the call answers 503
 `POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. That suits what a failover may lose:
 a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep's
-deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
-one statement) answers a lost commit with `outcome_unknown: true`. Some writes a failover
-must not lose are sent alone too, among them a signing key, a service account, a governance
-record and the OAuth store's rows: for those, `outcome_unknown: false` does not say that
-nothing was written.
+deletion. A write in a transaction (`pg.transaction()`, or for one statement
+`pg.execute_in_transaction`, `pg.fetchrow_in_transaction` or `pg.fetchval_in_transaction`)
+answers a lost commit with `outcome_unknown: true`, and so does one whose
+claim's bound cut the commit's wait (`leases.holding`, `leases.holding_all`): that 503 is
+`BACKEND_UNAVAILABLE`. An op that answers a claim's expiry with an error of its own
+carries that error's fields instead. Some writes a failover must not lose are sent alone
+too, among them an erasure's ledger row and a document original's catalog row: for those,
+`outcome_unknown: false` does not say that nothing was written.
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
 `org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,
@@ -3294,10 +3307,67 @@ with the same idempotency key too, and a call that answers writes its audit row.
   connection; an `org.sso.set` naming its `connection_id` answers, and its audit row
   records the connection as stored.
 - A delete or a revoke of what the first send removed answers `deleted: false` or
-  `revoked: 0`.
+  `revoked: 0`. The revoke's audit row names the token, which the org holds as revoked. The
+  delete's names no issuer and no connection: a name that matches nothing stored is not
+  kept ([audit](../features/observability/audit.md)), so the row of the set that stored it
+  is the one that names what is gone.
 - `org.scim.issue` keeps no replay and issues another token at each call, so the first one
   may be live though nobody was shown it, and no audit row names it. Its error carries that
   token's `token_id`: revoke it with `org.scim.revoke`, then issue again.
+
+A credential, a grant, a record or a registration written as one statement commits in a
+transaction too: a signing key, a revocation, a service account token, a provisioned user,
+the OAuth store's clients, refresh grants and owed revocations, an org admin's grant and
+revocation, the cell's record that it holds an org, a control-state row, a governance record
+written outside its change's transaction, a namespace's vector search method, a namespace
+invite, a namespace's mirrors, a source's registration, exclusions, push registration and
+crawl approvals, and a record schema. The op behind one answers a lost commit with 503
+`POSTGRES_UNAVAILABLE` and `outcome_unknown: true`. Read what the op writes and send the call
+again: most of them write the same row in place, or find it and write nothing. These do not:
+
+- `loom signing-key rotate` and `POST /v1/admin/cell.signing_keys_rotate` make a new key at
+  each run, so a rotation whose first run landed leaves two. `loom signing-key list` shows
+  both, and `loom signing-key retire` retires one.
+- `grants.invite` makes a new invitation at each call. The first one stays open, with a link
+  nobody was sent, until `grants.cancel_invite` closes it; `grants.list_invites` shows it.
+- A token name whose row landed is taken: `/v1/me/service_accounts.create` answers 409
+  `TOKEN_NAME_TAKEN` for it. Revoke that token, or create one under another name. A create
+  that names no token makes a second one.
+- `knowledge.source.add` answers 422 `SOURCE_EXISTS` once the source landed, and
+  `knowledge.source.push_confirm` answers 422 once the setup it confirms is active.
+- `/oauth/register` makes a new client at each call. The first one, which no sign-in used,
+  is deleted once `LOOM_OAUTH_UNUSED_CLIENT_SECONDS` have passed since its registration.
+
+These answer in a form of their own, which carries no `outcome_unknown: true`:
+
+- `loom revoke-token` says that the revocation may be recorded. Run again, it finds the
+  revocation or writes it again in place.
+- The org claim page, for an owner claim redeemed through the identity provider, answers a
+  503 page saying that the claim is spent and that the person may be the org's admin. Signing
+  in shows whether the grant landed. Where it did not, a platform admin reissues the claim,
+  and its redeem binds the account again.
+- The OAuth token endpoint answers `temporarily_unavailable` for any failure and puts the
+  spent code, device grant or refresh token back. The client's retry mints another token; a
+  grant that landed names a token nobody was shown, and expires.
+- The OAuth revocation endpoint answers `temporarily_unavailable` when the revocation, and
+  for a refresh token its owed revocation, is not confirmed written. The revocation may be in
+  place, and the client's retry writes it again in place.
+- The SCIM routes answer SCIM's 503. A create sent again answers 409 once the user landed,
+  an update finds the row as sent and writes nothing, and a delete answers 404.
+- The tenancy check answers 503 `BACKEND_UNAVAILABLE` (operation `tenancy`) with
+  `outcome_unknown: false`: the call it gates did not run. The retry reads the cell's row.
+- A governance record written before its change answers 503 `BACKEND_UNAVAILABLE`
+  (`reason: "governance_outbox_unavailable"`) with `outcome_unknown: false`: the change was
+  not made. A record that landed for it restricts at a restore, and nothing else.
+
+A write in a transaction keeps its row locks until its commit, which is a round trip of the
+writer's own. Every revocation and owed revocation locks the one row of
+`loom.revocation_seq`, so a writer that stalls between its statement's answer and its commit
+holds the deployment's other revocation writes back until Postgres ends its idle transaction,
+at twice `LOOM_PG_STATEMENT_TIMEOUT_MS`. A write that waits past its statement timeout fails
+and writes nothing: a logout answers `temporarily_unavailable`, and any other revocation
+answers 503, to be sent again. A recording cell's record that it holds an org keeps its share
+lock on `loom.tenancy_mode` the same way, and `loom cell attach` waits for it.
 
 ## No impact between modes
 
@@ -3553,8 +3623,11 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    (the `control_state` migration in `schemas/pg_migrations`) written by
    `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under `pg.enabled()`.
 
-A write checks the write deadline once before its statement, and `mutate` calls `before_write`
-(a seeder's entry lease) once before each write.
+A write checks the write deadline before its statement, and `mutate` calls `before_write`
+(a seeder's entry lease) once before each write. A Postgres write commits in a transaction of
+its own, so a commit whose answer was lost raises 503 `POSTGRES_UNAVAILABLE` with
+`outcome_unknown: true`: the change may be in the key, and a `mutate` run again decides from
+the key as it is.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
 races two writers on each. A deployment that moves from the ClickHouse authority to Postgres

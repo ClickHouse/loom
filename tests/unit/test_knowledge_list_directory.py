@@ -259,7 +259,8 @@ class _Capture:
 # The list statement by time with every term, as `list_with_chunk_counts` writes it.
 _LIST_STATEMENT = (
     "\n"
-    "        SELECT namespace, source_uri, superseded_at, tags, source_link,\n"
+    "        SELECT namespace, source_uri, superseded_at, tags,\n"
+    "               toString(source_class) AS source_class, source_link,\n"
     "               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,\n"
     "               actor, toString(format) AS format, ingestion_id,\n"
     "               JSONExtractString(metadata, 'source_name') AS source_name,\n"

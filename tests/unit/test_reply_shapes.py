@@ -42,6 +42,7 @@ from tests.unit.tracked_files import tracked
 BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
+    "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
 }
@@ -70,23 +71,38 @@ PARKS_SOME = {
         "under a token scoped below the namespace, a page cannot keep a turn to the token's "
         "user, so the cut parks none"
     ),
+    "code.search": (
+        "a symbol route ranks no pool, a search of several namespaces keeps none and a "
+        "deployment with cursors off stores none, so the cut of such an answer names no "
+        "continuation"
+    ),
 }
-# The read ops whose call may ask a model, each with why: a replay would pay, record and
-# answer again, and a ranking the model sets can differ on each page.
+# The read ops whose call may ask a model and whose cut parks what it left out, each with
+# why it may ask: a page reads each item again by key under the caller's access then, and
+# asks no model.
 _SEARCH_MAY_ASK = "a memory search, which may ask a model"
+ASKS_AND_PARKS = {
+    "code.search": "may expand its query and pick among its hits with a model",
+    "code.bisect_candidates": "may rerank its candidates with a model",
+    "decision.precedents": f"ranks its precedents through {_SEARCH_MAY_ASK}",
+    "memory.demonstrate": f"ranks its examples through {_SEARCH_MAY_ASK}",
+    "procedure.match": f"ranks its procedures through {_SEARCH_MAY_ASK}",
+}
+# The read ops whose call may ask a model and whose cut parks nothing, each with why: a
+# replay would pay, record and answer again, and a ranking the model sets can differ on
+# each page.
 ANSWERS_ANEW = {
     "memory.ask": "synthesizes its answer with a model and credits the memories it cites",
     "memory.brief": "answers through memory.ask",
     "code.ask": "may synthesize its answer with a model, and writes a search trace",
-    "code.search": "may expand its query and pick among its hits with a model",
-    "code.context_pack": "builds a task's pack around a code.search, which may ask a model",
-    "code.bisect_candidates": "may rerank its candidates with a model",
+    "code.context_pack": (
+        "builds a task's briefing around a code.search, which may ask a model: a cut falls "
+        "in that one text or in its lessons, neither a list of the search's hits a page "
+        "could read again by key"
+    ),
     "tracker.duplicate_check": "may rerank and judge its candidates with a model",
     "namespace.tune": "drafts entity types with a model under `draft_entity_types`",
-    "decision.precedents": f"ranks its precedents through {_SEARCH_MAY_ASK}",
-    "memory.demonstrate": f"ranks its examples through {_SEARCH_MAY_ASK}",
     "context.pack": "its document section may rerank with a model",
-    "procedure.match": "ranks its procedures through a memory search, which may rerank",
     "memory.stack": "matches procedures on its `seed_query` through procedure.match",
 }
 # The read ops whose call carries a credential, each with why: a `next` repeats the call's
@@ -206,10 +222,15 @@ DECLARED = {
             "conversations.results",
             "tracker.results",
             "catalog.results",
+            "live.results",
         ),
-        ("top_k", "sections", "bodies"),
+        ("top_k", "sections", "bodies", "fields", "snippet_chars"),
     ),
-    "knowledge.search": ("items", ("results",), ("top_k",)),
+    "knowledge.search": (
+        "items",
+        ("results", "live.results"),
+        ("top_k", "fields", "snippet_chars"),
+    ),
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "ops.capabilities": ("items", ("ops",), ()),
@@ -219,7 +240,7 @@ DECLARED = {
     "knowledge.query": ("items", ("rows",), ("limit",)),
     "ops.incidents": ("items", ("incidents", "objectives"), ()),
     "session.brief_list": ("items", ("briefs",), ()),
-    "knowledge.get": ("self", ("content",), ("chars", "lines")),
+    "knowledge.get": ("self", ("content",), ("chars", "lines", "fields")),
     "knowledge.outline": (
         "items",
         ("sections", "document_anchors", "document_marks", "anchor_warnings"),
@@ -231,9 +252,15 @@ DECLARED = {
         ("include_files", "path", "history", "include_evidence"),
     ),
     "conversation.search": ("items", ("hits",), ("top_k",)),
+    "code.search": ("items", ("results",), ("top_k", "token_budget", "bodies")),
+    "code.bisect_candidates": ("items", ("candidates",), ("limit",)),
+    "decision.precedents": ("items", ("precedents",), ("top_k",)),
+    "memory.demonstrate": ("items", ("demonstrations",), ("k", "max_block_chars")),
+    "procedure.match": ("items", ("matches",), ("top_k",)),
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
+    "audit.reads": ("whole", (), ("limit",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
 }
@@ -298,7 +325,8 @@ def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
         if set(_AT_ANOTHER_TIME) & set(BY_NAME[name].input_model.model_fields)
     }
     assert {n for n, why in PARKS_SOME.items() if why == _PARKS_NONE_AT_ANOTHER_TIME} == timed
-    assert set(PARKS_SOME) - timed == {"conversation.search"} and all(PARKS_SOME.values())
+    assert set(PARKS_SOME) - timed == {"conversation.search", "code.search"}
+    assert set(PARKS_SOME) <= set(PARKERS) and all(PARKS_SOME.values())
     # A replay of a costly read is listed with why only while the op replays, and each op
     # that replays a ranked search or an embedding call is listed.
     costly = paths_to([BY_NAME[n].handler for n in replayed], _costly)
@@ -327,7 +355,13 @@ def test_a_derived_field_follows_a_part_the_shape_cuts():
         for op in ALL_OPERATIONS
         if op.reply_shape and op.reply_shape.derived
     }
-    assert set(derived) == {"search.query", "memory.search", "knowledge.get", "knowledge.search"}
+    assert set(derived) == {
+        "search.query",
+        "memory.search",
+        "knowledge.get",
+        "knowledge.search",
+        "memory.demonstrate",
+    }
     for name, shape in derived.items():
         for path, fields in shape.derived:
             assert path in shape.paths and fields, name
@@ -336,13 +370,17 @@ def test_a_derived_field_follows_a_part_the_shape_cuts():
 def test_a_continuation_a_next_replaces_is_one_its_parker_reads_past():
     """A continuation of the answer's own that a cut leaves out only while the cut names a
     `next` is the knowledge section's page of a listing by date, whose parker parks the
-    listing's cursor with the hits a cut drops."""
+    listing's cursor with the hits a cut drops, and a code search's cursor, which the cut's
+    cursor into the same pool reads past."""
     replaced = {
         op.name: op.reply_shape.replaced_by_next
         for op in ALL_OPERATIONS
         if op.reply_shape and op.reply_shape.replaced_by_next
     }
-    assert replaced == {"search.query": ("knowledge.cut",)}
+    assert replaced == {
+        "search.query": ("knowledge.cut",),
+        "code.search": ("next_cursor", "has_more"),
+    }
     assert set(replaced) <= set(PARKERS)
 
 
@@ -458,10 +496,11 @@ def test_an_offset_shape_on_a_relevance_search_is_caught():
 
 @functools.cache
 def _model_paths() -> dict[str, tuple[str, ...]]:
-    """Each op that replays or answers anew whose handler reaches a model client, however
-    many calls down (`tests/unit/_call_graph.py`), with the shortest chain of calls there,
-    never through a call `NO_MODEL_CALL` names."""
-    ops = [op for op in ALL_OPERATIONS if _resumes_by_offset(op) or op.name in ANSWERS_ANEW]
+    """Each op that replays, answers anew or asks and parks whose handler reaches a model
+    client, however many calls down (`tests/unit/_call_graph.py`), with the shortest chain
+    of calls there, never through a call `NO_MODEL_CALL` names."""
+    asks = {*ANSWERS_ANEW, *ASKS_AND_PARKS}
+    ops = [op for op in ALL_OPERATIONS if _resumes_by_offset(op) or op.name in asks]
     found = paths_to([op.handler for op in ops], MODEL_CLIENTS, skip=NO_MODEL_CALL)
     return {op.name: found[op.handler] for op in ops if op.handler in found}
 
@@ -484,9 +523,22 @@ def test_no_op_that_replays_reaches_a_model_call():
     calls down: list the op in `ANSWERS_ANEW` with a shape that does not replay, or, when
     the path asks no model, its call in `NO_MODEL_CALL` with why."""
     paths = _model_paths()
-    assert {n: " -> ".join(p) for n, p in paths.items() if n not in ANSWERS_ANEW} == {}
-    # The scan sees the model call of each op that answers anew.
-    assert set(ANSWERS_ANEW) <= set(paths)
+    asks = {*ANSWERS_ANEW, *ASKS_AND_PARKS}
+    assert {n: " -> ".join(p) for n, p in paths.items() if n not in asks} == {}
+    # The scan sees the model call of each op that answers anew or asks and parks.
+    assert set(ANSWERS_ANEW) | set(ASKS_AND_PARKS) <= set(paths)
+
+
+def test_an_op_that_may_ask_a_model_and_parks_never_replays():
+    """A cut of an op whose call may ask a model names the call that reads the items it
+    left out by key, through the op's parker, never a replay of the call."""
+    assert not set(ASKS_AND_PARKS) & set(ANSWERS_ANEW) and all(ASKS_AND_PARKS.values())
+    for name in ASKS_AND_PARKS:
+        op = BY_NAME[name]
+        shape = op.reply_shape
+        assert name in PARKERS and shape is not None and shape.kind == "items", name
+        assert shape.paths and shape.resume is None, name
+        assert not issubclass(op.input_model, ReplyResume), name
 
 
 def test_each_call_the_model_scan_skips_is_one_the_caller_makes():

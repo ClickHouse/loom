@@ -71,6 +71,8 @@ ENTRY_LIFE_MAX_S = 30 * 86400.0
 # tests/unit/test_no_clear_on_full.py keeps it equal to the names in the code.
 CACHE_NAMES = frozenset(
     {
+        "assistant.catalogue",
+        "assistant.guide",
         "assistant.prompt_prefixes",
         "auth.account_active",
         "auth.aliases",
@@ -86,6 +88,7 @@ CACHE_NAMES = frozenset(
         "auth.org_connections",
         "auth.org_issuers",
         "auth.org_values",
+        "auth.person_addresses",
         "auth.personal_namespace",
         "auth.sa_creators",
         "auth.suspended_refresh",
@@ -225,6 +228,7 @@ CACHE_NAMES = frozenset(
         "knowledge.withholding_sources",
         "knowledge.withholding_sources_last_good",
         "knowledge.worker_screen_policy",
+        "linear.app_tokens",
         "live.breakers",
         "live.card_operations",
         "live.fresh_sync_asked",
@@ -292,6 +296,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_instructed",
         "transport.mcp_runs",
         "transport.mcp_startup_recalls",
+        "transport.mcp_unclaimed_runs",
         "upstream.reported_limits",
     }
 )

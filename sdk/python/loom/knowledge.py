@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom._not_applied import DOWNLOAD_ROUTE
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
@@ -87,6 +88,14 @@ class SearchHit:
     discussion: dict[str, Any] | None = None
     # The document revision the chunk was written as; 0 when the server names none.
     revision: int = 0
+    # True when `snippet_chars` cut `content` to a part of the passage.
+    snippet_truncated: bool = False
+    # Where `content` sits in the text `get` serves of the document (`char_start`,
+    # `char_end`, `line_start`, `line_end`); None when the chunk records no place.
+    text_range: dict[str, Any] | None = None
+    # The read that opens more of the hit (`op`, `arguments`): on a cut hit, the
+    # `knowledge.get` of the whole passage; None when the server sent none.
+    next: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -152,7 +161,27 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
         revision=int(payload.get("revision") or 0),
+        snippet_truncated=bool(payload.get("snippet_truncated")),
+        text_range=payload.get("text_range") or None,
+        next=payload.get("next") or None,
     )
+
+
+def _typed_hits_only(extra: Mapping[str, Any]) -> None:
+    """Raise ValueError, before anything is sent, when `extra` asks the server to shape
+    the hits into a form `SearchHit` cannot hold: a projection (`fields`), which leaves out
+    the fields it requires, or a table (a `format` other than `objects`), which sends no
+    `results`."""
+    shaping = {
+        "fields": bool(extra.get("fields")),
+        "format": extra.get("format") not in (None, "objects"),
+    }
+    asked = [name for name, shapes in shaping.items() if shapes]
+    if asked:
+        raise ValueError(
+            f"{' and '.join(asked)} shape the hits into a form SearchHit cannot hold; "
+            'send them with agent.call("knowledge.search", ...)'
+        )
 
 
 # The states a knowledge.ingest job ends in; any other is still running.
@@ -237,6 +266,71 @@ def _span(
     if reply_chars is not None:
         body["reply_chars"] = reply_chars
     return body
+
+
+# What the last page of a read says of the pages as a whole, how the read ended, and the
+# span it ends at.
+_LAST_PAGE_FIELDS = ("complete", "evidence", "truncated", "cut", "set_changed", "range")
+# What an answer says of how it was served, which a caller reads on standard error.
+_NOTE_FIELDS = ("degraded", "ignored_args")
+
+
+def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
+    """One answer of a document read a page at a time (`pages`, in order): the first
+    page's, as an item of a read of several is served, its `content` every page's joined
+    with nothing between, its `range` from the first page's start to the last page's end
+    (none when the last page names none: its text was cut), and the passages and controls
+    of every page, each passage at its offset in the joined `content`. As a read of the
+    whole document serves them, `hidden_passages` is left out when the pages leave it out
+    (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
+    cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
+    `set_changed` is true when any page read another version of the text than the
+    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
+    read the source again."""
+    if len(pages) == 1:
+        return pages[0]
+    contents = [str(page.get("content") or "") for page in pages]
+    passages: list[dict[str, Any]] = []
+    at = 0
+    for page, content in zip(pages, contents, strict=True):
+        for p in page.get("hidden_passages") or []:
+            passages.append({**p, "start": p["start"] + at, "end": p["end"] + at})
+        at += len(content)
+    first, last = pages[0], pages[-1]
+    joined = {
+        **first,
+        **{key: last.get(key) for key in _LAST_PAGE_FIELDS if key in first or key in last},
+        "content": "".join(contents),
+    }
+    if "hidden_passages" in first:
+        joined["hidden_passages"] = passages
+    controls = sum(int(page.get("bidi_controls") or 0) for page in pages)
+    if controls:
+        joined["bidi_controls"] = controls
+    if any(page.get("set_changed") for page in pages):
+        joined["set_changed"] = True
+    start, end = first.get("range"), last.get("range")
+    if start and end:
+        joined["range"] = {
+            **end,
+            **{k: start[k] for k in ("char_start", "line_start") if k in start},
+        }
+    return joined
+
+
+def _notes_of(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """The notes of every one of `answers`, as one answer holds them: each `degraded`
+    entry and `ignored_args` name once, in the order met, with each name's guess
+    (`did_you_mean`)."""
+    notes: dict[str, Any] = {}
+    for key in _NOTE_FIELDS:
+        entries = dict.fromkeys(entry for answer in answers for entry in answer.get(key) or ())
+        if entries:
+            notes[key] = list(entries)
+    guesses = {k: v for answer in answers for k, v in (answer.get("did_you_mean") or {}).items()}
+    if guesses:
+        notes["did_you_mean"] = guesses
+    return notes
 
 
 def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
@@ -509,6 +603,8 @@ class KnowledgeClient:
         draft: Literal["mine"] | None = None,
         draft_id: str | None = None,
         machine_authored: MachineAuthored = "demote",
+        fields: list[str] | None = None,
+        fresh: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -563,11 +659,35 @@ class KnowledgeClient:
         or chat's turns they wrote, or the whole text of a document one of them wrote,
         counted in `machine_omitted`; `demote` (the default) and `include` serve the whole
         text. Raises `NotAppliedError` when the server that answered does not know
-        `machine_authored`."""
+        `machine_authored`.
+
+        `fields` keeps only those answer fields, beside `found`, `source_uri`,
+        `namespace`, `source_class`, the fields that say which answer it is
+        (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
+        `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
+        told from a miss, and the fields that say which span the answer holds and how it
+        continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
+        `set_changed`). An unknown name is refused (`ValidationError`, reason
+        `unknown_field`); without `content` the answer covers the whole span. A server a
+        release behind names `fields` in `ignored_args` and answers every field.
+
+        `fresh=True` also reads the document from its source now, through the source's
+        own credential: the answer's `fresh` holds what the source holds now (`read_at`,
+        `changed`, `state`, `revision`, `title`, `permalink`; never its text), or
+        `fresh_unavailable` says why it was not read (`no_binding` for a document no
+        source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
+        nothing the source returns is stored. A page's `cut.next` does not read the
+        source again. A mirrored copy you can no longer open at its source answers as a
+        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
+        Raises `NotAppliedError` when the server that answered does not know `fresh`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
+        if fields is not None:
+            payload["fields"] = list(fields)
+        if fresh:
+            payload["fresh"] = True
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -603,6 +723,8 @@ class KnowledgeClient:
         reply_chars: int | None = None,
         include_hidden: bool = False,
         include_superseded: bool = False,
+        fields: list[str] | None = None,
+        fresh: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Every page of a read of the document, in order: the first answer as `get`
         answers it with these fields (one with `found: False` too), then the answer of
@@ -620,21 +742,102 @@ class KnowledgeClient:
         than the pages before it: neither joins to the whole span. Raises
         `NotAppliedError` when the server that answered does not know a field a page
         sent, as a server a release behind answers a continuation, so a read never serves
-        its first page again."""
+        its first page again. `fields` projects every page as `get` does, and each
+        `cut.next` carries it on. `fresh=True` reads the document from its source with the
+        first page, as `get` does; a later page does not read it again."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
+        if fields is not None:
+            payload["fields"] = list(fields)
         if include_hidden:
             payload["include_hidden"] = True
+        if fresh:
+            payload["fresh"] = True
         answer = await self._agent.transport.post("/v1/knowledge.get", payload)
         yield answer
         async for page in self._follow(answer):
             yield page
 
+    async def get_many(
+        self,
+        items: list[Mapping[str, Any]],
+        *,
+        fields: list[str] | None = None,
+        reply_chars: int | None = None,
+        include_hidden: bool = False,
+        include_superseded: bool = False,
+        fresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch several documents in one answer. Each of `items` names one:
+        `{"source_uri": ...}`, with its `namespace` (the agent's by default) and `lines`
+        or `chars` as `get` takes them, as a mapping. The answer's `items` hold every
+        document in the order named, each with `found` and the `namespace` it was read
+        in: an address that holds no document and one in a namespace you cannot read both
+        answer `found: False`, so a missing item says nothing of who may read it.
+
+        Every item is read whole, or to the end of its range: while the server defers
+        items past the reply budget, the answer's `cut.next` is posted as given, and an
+        item served a page at a time is read on by its own `cut.next` and returned as one
+        answer, its pages' `content` joined and its `range` spanning them; one whose last
+        page is not `complete` says so, and one whose pages read two versions of the text
+        says `set_changed`. An item the server deferred with no `cut.next` that reads it
+        stays `deferred: True`, after every item read, and the answer says
+        `truncated: True` with that answer's `cut`. The answer's `degraded` and
+        `ignored_args` gather those of every answer the server sent. `reply_chars` bounds
+        each answer the server sends; without it an answer over HTTP holds every item
+        whole. `fields` keeps only those fields of each item, as `get` does, and
+        `include_hidden` and `include_superseded` apply to every item.
+
+        The server bounds how many documents one call names (`knowledge_fetch_max_items`,
+        20 unless an admin changed it): more is refused (`ValidationError`, reason
+        `limit_exceeded`). A server a release behind refuses the call
+        (`ValidationError`), as it needs `source_uri`.
+
+        `fresh=True` reads each document served from its source too, as `get` does: each
+        item holds `fresh` or `fresh_unavailable`, read with its first page. The server
+        reads at most `knowledge_fetch_fresh_max_items` documents (10 unless an admin
+        changed it) from their sources in one call: more is refused (`ValidationError`,
+        reason `limit_exceeded`)."""
+        payload = self._scope()
+        payload["items"] = [dict(item) for item in items]
+        if fields is not None:
+            payload["fields"] = list(fields)
+        if reply_chars is not None:
+            payload["reply_chars"] = reply_chars
+        if include_hidden:
+            payload["include_hidden"] = True
+        if include_superseded:
+            payload["include_superseded"] = True
+        if fresh:
+            payload["fresh"] = True
+        first = await self._agent.transport.post("/v1/knowledge.get", payload)
+        # The deferred items first, then the pages of each item served in part.
+        answers = [first, *[answer async for answer in self._follow(first)]]
+        posted = list(answers)
+        whole: list[dict[str, Any]] = []
+        for answer in answers:
+            for item in answer.get("items") or []:
+                if not item.get("deferred"):
+                    pages = [page async for page in self._follow(item)]
+                    posted += pages
+                    whole.append(_join_pages([item, *pages]))
+        # The last answer names no `cut.next`: the items it deferred stay unread.
+        last = answers[-1]
+        left = [item for item in last.get("items") or [] if item.get("deferred")]
+        return {
+            **first,
+            **_notes_of(posted),
+            "found": any(item.get("found") for item in whole),
+            "items": [*whole, *left],
+            "truncated": bool(left),
+            "cut": last.get("cut") if left else None,
+        }
+
     async def _follow(self, answer: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
-        """The answers that read on from `answer`: each page's `cut.next` posted to its op
-        with the call's org, its arguments unchanged, until a page names none."""
+        """The answers that read on from `answer`: each answer's `cut.next` posted to its op
+        with the call's org, its arguments unchanged, until an answer names none."""
         while (call := (answer.get("cut") or {}).get("next")) is not None:
             body = {**self._scope(), **call["arguments"]}
             answer = await self._agent.transport.post(f"/v1/{call['op']}", body)
@@ -869,9 +1072,11 @@ class KnowledgeClient:
 
     async def download(self, source_uri: str) -> bytes:
         """The document as uploaded, or its stored text as Markdown when no
-        original file was kept."""
+        original file was kept. With the Agent's `audience`, a server that does not
+        echo it served the file for the caller alone, and this raises
+        NotAppliedError."""
         resp = await self._agent.transport.request(
-            "GET", "/v1/knowledge.download", params={**self._file_scope(), "source_uri": source_uri}
+            "GET", DOWNLOAD_ROUTE, params={**self._file_scope(), "source_uri": source_uri}
         )
         return resp.content
 
@@ -1134,6 +1339,7 @@ class KnowledgeClient:
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
         machine_authored: MachineAuthored = "demote",
+        recheck_permissions: int = 0,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -1142,7 +1348,7 @@ class KnowledgeClient:
         any one of them, exact case; `tags_every=True` needs every one.
         `exclude_tags` leaves out the chunks carrying any one of them, exact case,
         and raises `NotAppliedError` when the server that answered does not know it.
-        `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
+        `since_seconds` reads the time a chunk's text was written; `since` and `until`
         keep the documents dated inside them, both inclusive (a datetime with a
         zone, or ISO 8601 text with an offset): a document's date is its
         `source_modified_at`, or its write time when it has none.
@@ -1167,7 +1373,17 @@ class KnowledgeClient:
         them out; each hit carries its `author_kind`. Another value than `demote` raises
         `NotAppliedError` when the server that answered does not know it. `**extra`
         rides the body as-is: any field the server accepts is reachable without an
-        SDK release; `loom.ops.KnowledgeSearchInput` names them.
+        SDK release; `loom.ops.KnowledgeSearchInput` names them. `snippet_chars=N` cuts
+        each hit's `content` around the match (`SearchHit.snippet_truncated`, and its
+        `next` reads the whole passage). `fields` and a `format` other than `objects`
+        raise ValueError, and nothing is sent: they shape the hits into a form
+        `SearchHit` cannot hold, which `agent.call("knowledge.search", ...)` returns.
+
+        `recheck_permissions=N` asks the source, now, whether the caller may still read
+        each of the top N hits whose access is checked per item: a hit the caller can no
+        longer read is left out, and one whose recheck got no answer is served as last
+        synced; `search_page(...).coverage["recheck_unavailable"]` names those by `ref`.
+        It raises `NotAppliedError` when the server that answered does not know it.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it
@@ -1191,6 +1407,7 @@ class KnowledgeClient:
             include_turns=include_turns,
             coverage=coverage,
             machine_authored=machine_authored,
+            recheck_permissions=recheck_permissions,
             **extra,
         )
         return page.hits
@@ -1216,6 +1433,7 @@ class KnowledgeClient:
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
         machine_authored: MachineAuthored = "demote",
+        recheck_permissions: int = 0,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -1230,7 +1448,11 @@ class KnowledgeClient:
         `match` or `contains`: its answer is not filtered by them. Raise
         `NotAppliedError` when it does not know `contains_whole`. `coverage` is the
         view of the answer's coverage block (`SearchPage.coverage`), the server's
-        `summary` when unset."""
+        `summary` when unset. `recheck_permissions` above 0 is sent, as `search` says;
+        the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
+        ValueError, before anything is sent, for `fields` or a `format` other than
+        `objects` in `**extra`, as `search` does."""
+        _typed_hits_only(extra)
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:
@@ -1260,6 +1482,8 @@ class KnowledgeClient:
             payload["coverage"] = coverage
         if machine_authored != "demote":
             payload["machine_authored"] = machine_authored
+        if recheck_permissions > 0:
+            payload["recheck_permissions"] = recheck_permissions
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

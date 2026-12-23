@@ -9,7 +9,13 @@ must be one measurement (the same `instrument`) and differ in the arm alone: a r
 knob both carry in `params` (`--arm-field`), or a runtime setting changed between the
 two runs (`--arm-setting`), whose value in force each run recorded in `settings` (the
 harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
-changed, or had not reached the server, never passes as a treatment.
+changed, or had not reached the server, never passes as a treatment. A field arm that a
+report left out, or sent blank or null, is refused too: that knob ran at the op's
+default. So is a setting arm the gate knows its reports cannot measure (`unmeasurable`):
+the default reranker under a sent `rerank`; a reranker's settings in runs that rerank
+nothing; its timeout under an operator endpoint, which may carry its own; the rewrite
+switch, which a field arm measures; and the rewrite leg's model timeout. It checks no
+other setting.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -41,6 +47,25 @@ MARGIN_PP: Final = -3.0
 # The queries per class the margin needs: their interval's half-width is about 2.3 points.
 MIN_QUERIES: Final = 300
 METRIC: Final = "ndcg@10"
+# The setting that names the reranker a `search.query` request that leaves `rerank` out
+# runs at.
+QUERY_RERANK_SETTING: Final = "knowledge_search_rerank_default"
+# The reranker timeout, which an operator endpoint's own `timeout_s`
+# (`rerank_endpoint_options_json`) overrides; a builtin reranker has none of its own.
+RERANKER_TIMEOUT_SETTING: Final = "knowledge_search_rerank_timeout_s"
+# The settings only a reranked search reads.
+RERANKER_SETTINGS: Final = frozenset(
+    {
+        "knowledge_search_rerank_top",
+        "knowledge_search_rerank_excerpt_chars",
+        RERANKER_TIMEOUT_SETTING,
+    }
+)
+# The switch only a request for the rewrite leg (`rewrite: "on"`) reads.
+REWRITE_SETTING: Final = "search_rewrite_enabled"
+# The timeout of the rewrite leg's model call, which only that leg makes on a knowledge
+# search.
+REWRITE_TIMEOUT_SETTING: Final = "memory_search_hyde_timeout_s"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +116,84 @@ def arm_values(
     return baseline.get(part, {}).get(arm), treatment.get(part, {}).get(arm)
 
 
+def served_default_reranker(value: str) -> str:
+    """The reranker a recorded default (`QUERY_RERANK_SETTING`) names as the server serves
+    it: stripped, and `none` when empty."""
+    return value.strip() or "none"
+
+
+def _as_served(value: Any, arm: str | None = None) -> Any:
+    """A knob's or a recorded setting's value with a string stripped, as the server strips
+    `rerank` and `knowledge_search_rerank_default`; a default reranker (`arm`
+    `QUERY_RERANK_SETTING`) as `served_default_reranker` reads it."""
+    if not isinstance(value, str):
+        return value
+    return served_default_reranker(value) if arm == QUERY_RERANK_SETTING else value.strip()
+
+
+def _sides(baseline: bool, treatment: bool) -> str:
+    """The reports a refusal names, so only the run that lacks the arm is repeated: "" when
+    neither."""
+    return " and ".join(
+        side for side, hit in (("baseline", baseline), ("treatment", treatment)) if hit
+    )
+
+
+def _unnamed(value: Any) -> bool:
+    """Whether a knob's value names nothing: null, or a string the server strips to
+    nothing."""
+    return _as_served(value) in (None, "")
+
+
+def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
+    """Why two of the harness's reports with `report`'s params and recorded settings cannot
+    measure the runtime setting `setting`, and what would measure it, if anything; None
+    when the gate knows no reason. A `knowledge.search` report always sends `rerank`
+    (`none` for an arm that leaves it out), and a `search.query` report records the
+    default reranker its requests that leave `rerank` out ran at. A run whose `rewrite:
+    "on"` is served off fails in the harness, so no pair of its reports that reads the
+    rewrite switch holds two values of it, and no report holds a rewrite model call its
+    timeout cut off."""
+    params = report.get("params", {})
+    named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
+    # A sent rerank is never empty (the harness refuses one), so this reads it as sent.
+    reranker = served_default_reranker(named) if isinstance(named, str) else named
+    if setting == QUERY_RERANK_SETTING and "rerank" in params:
+        return (
+            "they send rerank, which overrides it: run each arm on --op search.query without"
+            " --param rerank"
+        )
+    if setting in RERANKER_SETTINGS and reranker == "none":
+        return "they rerank nothing, and only a reranked search reads it: run each arm with" + (
+            " --param rerank naming a builtin reranker"
+            if setting == RERANKER_TIMEOUT_SETTING
+            else " --param rerank=NAME"
+        )
+    if (
+        setting == RERANKER_TIMEOUT_SETTING
+        and isinstance(reranker, str)
+        and not reranker.startswith("builtin:")
+    ):
+        return (
+            f"their reranker {reranker!r} is an operator endpoint, whose own timeout_s, if"
+            " set (rerank_endpoint_options_json), overrides it and is not recorded: run each"
+            " arm with a builtin reranker"
+        )
+    if setting == REWRITE_SETTING:
+        return (
+            "only a request for the rewrite leg reads it, and a run whose leg is served off"
+            " fails: measure the leg as a field arm, --arm-field rewrite, on a deployment that"
+            " turns it on"
+        )
+    if setting == REWRITE_TIMEOUT_SETTING:
+        return (
+            "on a document search only the rewrite leg's model call reads it, and a call it cuts"
+            " off gives no answer, so the leg is served off and the run fails: no harness run"
+            " measures it"
+        )
+    return None
+
+
 def check_pair(
     baseline: Mapping[str, Any],
     treatment: Mapping[str, Any],
@@ -100,9 +203,12 @@ def check_pair(
 ) -> None:
     """Refuse (SystemExit naming the field) two reports that are not one measurement or
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
-    (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
-    that holds one value in both, and under `arm_setting` a report that does not record
-    the setting, whose treatment cannot be shown to have run."""
+    (`arm_setting`): `params` or recorded `settings` that differ on another key
+    (compared as recorded); an arm that holds one value in both once stripped
+    (`_as_served`); a report that names no value for the arm; a setting the gate knows
+    the reports cannot measure (`unmeasurable`). A knob a report left out, or sent blank
+    or null, ran at the op's default, which may be the other arm's value, and a setting
+    it did not record cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
         raise ValueError("one arm: a field or a setting")
     differ = _differ(baseline, treatment, "instrument")
@@ -112,14 +218,27 @@ def check_pair(
         differ = _differ(baseline, treatment, part, arm)
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
-    if arm_setting is not None and any(
-        arm_setting not in r.get("settings", {}) for r in (baseline, treatment)
-    ):
-        raise SystemExit(
-            f"a report does not record {arm_setting}: run each arm with --setting {arm_setting}"
-        )
+    # The params, and the settings outside the arm, are equal, so the baseline speaks for
+    # both; asked before the arm's own values, so no run is repeated only to record a
+    # setting it cannot measure.
+    if arm_setting is not None and (cannot := unmeasurable(arm_setting, baseline)):
+        raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
-    if one == other:
+    if arm_field is not None:
+        missing = _sides(_unnamed(one), _unnamed(other))
+        why = (
+            f"no {arm_field} value; run again with --param {arm_field}=VALUE, since a knob"
+            " left out, blank or null runs at the op's default"
+        )
+    else:
+        missing = _sides(
+            arm_setting not in baseline.get("settings", {}),
+            arm_setting not in treatment.get("settings", {}),
+        )
+        why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
+    if missing:
+        raise SystemExit(f"{missing}: {why}")
+    if _as_served(one, arm_setting) == _as_served(other, arm_setting):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 
 

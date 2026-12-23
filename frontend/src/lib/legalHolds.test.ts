@@ -150,6 +150,15 @@ describe("conflictsLine", () => {
     );
     expect(conflictsLine({ conflicts: { past_retention: 0, rule_matched: 0 }, documents: 4 })).toBe("");
   });
+
+  it("adds the copies a revocation purge waits to delete", () => {
+    expect(conflictsLine({ conflicts: { past_retention: 0, revocation_purge: 2 }, documents: 31 })).toBe(
+      "2 of these documents wait for a credential revocation's purge. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1, revocation_purge: 1 }, documents: 31 })).toBe(
+      "1 of these documents is past its source's retention and 1 waits for a credential revocation's purge. The hold keeps them until it is released; then they are deleted.",
+    );
+  });
 });
 
 describe("holdLink", () => {

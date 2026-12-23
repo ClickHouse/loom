@@ -29,12 +29,13 @@ from server.knowledge.domain.sources import CUT_DOCUMENTS, KnowledgeSource, turn
 from server.knowledge.store import source_requests as store
 from server.knowledge.store.source_requests import page as scan
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock
 from tests.unit.conftest import RequestMarkers
 from tests.unit.test_knowledge_source_sync import DOCS, NS, ORG, _detail, _file, _source, _World
+from tests.unit.test_knowledge_source_sync import mined as mined  # the fixture
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
 WALL = datetime(2026, 1, 1, tzinfo=UTC)
@@ -325,7 +326,7 @@ def test_prompt_turns_share_one_document_allowance_per_sync_interval(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An allowance counted per pass would let 15 passes an interval each spend it.
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 3)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 3)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
     setup.world.sources = []
     for name in ("a", "b", "c"):
@@ -356,6 +357,29 @@ def test_a_prompt_turn_mines_nothing(setup: _Setup, monkeypatch: pytest.MonkeyPa
     assert (result.synced, result.changed, result.extracted) == (1, 1, 0)
     assert len(setup.world.upserts) == 1 and setup.world.mined == []
     assert "mined" not in _detail(setup.world) and not setup.pending()
+
+
+@pytest.mark.usefixtures("mined")
+def test_a_workers_pod_mines_what_a_prompt_turn_wrote_at_its_next_pass(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A source asked for every few minutes gets a prompt turn every gap: counted as a recent
+    # turn, it would keep every pod's pass, the one leg that mines, from turning it.
+    monkeypatch.setattr(source_sync, "_turn_of", _TURN_OF)  # the folder turn itself
+    # The due check reads the clock the turns stamp with.
+    monkeypatch.setattr(source_sync, "utc_now", lambda: WALL + timedelta(seconds=setup.clock.t))
+    setup.world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    setup.ask()
+    _pass()
+    assert setup.world.mined == []
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    monkeypatch.setattr(leader, "leading_term", lambda: None)
+    turned = asyncio.run(source_sync.run_sync())
+    assert turned.synced == 1 and len(setup.world.mined) == 1
+    # The pass's own turn is a recent one: the next pod's pass leaves the source.
+    left = asyncio.run(source_sync.run_sync())
+    assert left.synced == 0 and left.left_to_others == {f"{ORG}/{NS}/decks"}
+    assert len(setup.world.mined) == 1
 
 
 def test_a_pass_reads_the_repository_registry_only_when_a_marker_waits(
