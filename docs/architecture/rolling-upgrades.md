@@ -10106,8 +10106,9 @@ in ClickHouse as before.
      `author`, a column every build already writes, so nothing is gated. A sort key is
      CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on a
      table with rows it stops with `RebuildBlocked` until the operator has run
-     `python -P -m scripts.ops.table_rebuild --table operator_edges`, which N-1 serves
-     through, the columns being unchanged; `loom migrate --dry-run --strict` fails until
+     `python -P -m scripts.ops.table_rebuild --table operator_edges --dry-run`, then the
+     same with `--yes`, a rebuild N-1 serves through, the columns being unchanged;
+     `loom migrate --dry-run --strict` fails until
      then. Loom Lite copies the rows at boot. Under the old key a removal replaced every
      author's row written before it, so the file's statement before the target tombstones,
      one second before the removal, each author's live row older than its edge's newest
