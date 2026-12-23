@@ -16,6 +16,10 @@ KEPT_AUTHORITY = {
     "server/memory/app/copy_rule_standing.py": (
         "a copy rule keeps running for its owner, decided again by the owner's reach"
     ),
+    "server/auth/namespace_labels.py": (
+        "a default label's namespaces are held by the caller's own reach, never their own "
+        "labels, and the request's audience is then asked of each apart"
+    ),
 }
 
 

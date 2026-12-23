@@ -3005,6 +3005,12 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
 
+// LabelPreview is a model used by Loom operations.
+type LabelPreview = wire.LabelPreview
+
+// LabelSettingsOut is a model used by Loom operations.
+type LabelSettingsOut = wire.LabelSettingsOut
+
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut = wire.LastDecisionOut
 

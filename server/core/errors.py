@@ -853,6 +853,10 @@ class PreconditionFailedError(LoomServerError):
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `namespace.register` and `collection.settings_set` answer it with `reason:
+    "preview_changed"` when the `preview_sha256` of a dry run no longer matches what the
+    change of `default_label`, `working_for` or the attribution opt-out list does now:
+    show the new dry run and confirm its value.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1597,7 +1601,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
-    nothing was written); a
+    nothing was written); a `namespace.register` or `collection.settings_set` changing a
+    label setting while a live replica runs a build that does not apply default labels (the
+    same reason, retry and text; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

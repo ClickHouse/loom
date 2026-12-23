@@ -211,6 +211,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
+| `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default. |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
 
@@ -546,7 +547,11 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
+| `default_label` | `list[str] \| None` | `None` | The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. |
+| `working_for` | `list[str] \| None` | `None` | The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. |
+| `declassify_role` | `str \| None` | `None` | Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. |
 | `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace from their run's reads too. |
+| `declassify_review` | `bool \| None` | `None` | List labelled rows written here for review by who may declassify them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -558,6 +563,8 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_preview` | `LabelPreview \| None` | The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); None when the call did not name `label_person_writes`. |
 
 ## `namespace.register_category`

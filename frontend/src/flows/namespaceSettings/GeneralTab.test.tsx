@@ -31,6 +31,7 @@ const INFO: NamespaceInfo = {
   preferred_namespaces: ["docs"],
   archived_down_rank_factor: null,
   attribution_opt_out: [],
+  label_settings: null,
   created_at: "",
   updated_at: "",
 };

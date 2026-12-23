@@ -1,0 +1,179 @@
+"""The label settings `namespace.register` and `collection.settings_set` share: the five
+fields, the dry run's counts and the settings as a reader reads them back
+(docs/architecture/labels.md)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Final
+
+from pydantic import BaseModel, Field, StringConstraints
+
+from server.core.naming import NAMESPACE_MAX_LEN
+from server.operations.base import MCP_HIDDEN
+
+# The label fields, in the order the server stores and the refusals name them.
+LABEL_FIELDS: Final = (
+    "default_label",
+    "working_for",
+    "declassify_role",
+    "label_person_writes",
+    "declassify_review",
+)
+# The most namespaces a default label names, and the most bots a working namespace works for.
+LABEL_NAMES_MAX: Final = 16
+# The most admins losing a namespace's administration a dry run names.
+ADMINS_NAMED_MAX: Final = 20
+# The longest bot name `working_for` takes.
+BOT_NAME_MAX: Final = 64
+
+LabelNamespaceName = Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]
+BotName = Annotated[str, StringConstraints(min_length=1, max_length=BOT_NAME_MAX)]
+
+DefaultLabelField = Annotated[
+    list[LabelNamespaceName] | None,
+    Field(
+        default=None,
+        max_length=LABEL_NAMES_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "The namespaces every row here is labelled with: a reader is served its rows only "
+            "while it reads each of them too. At most 16; [] clears it and null keeps it. An "
+            "org admin's change, answered first by a dry run whose `preview_sha256` confirms "
+            "it; refused on MCP."
+        ),
+    ),
+]
+WorkingForField = Annotated[
+    list[BotName] | None,
+    Field(
+        default=None,
+        max_length=LABEL_NAMES_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "The bots this namespace works for, at most 16: their writes from what they read "
+            "here carry its default label in place of the namespace. Needs a default label; "
+            "[] clears it and null keeps it. An org admin's change, confirmed like "
+            "`default_label`; refused on MCP."
+        ),
+    ),
+]
+DeclassifyRoleField = Annotated[
+    str | None,
+    Field(
+        default=None,
+        max_length=140,
+        pattern=r"^(admin|group:[A-Za-z0-9._:@-]{1,128})$",
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Who may declassify labelled rows here: `admin` (the default), or on a collection "
+            "`group:<id>` for a group that reads it. Null keeps it; refused on MCP."
+        ),
+    ),
+]
+LabelPersonWritesField = Annotated[
+    bool | None,
+    Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Label people's writes in this namespace from their run's reads too. Default "
+            "unchanged (off); refused on MCP."
+        ),
+    ),
+]
+DeclassifyReviewField = Annotated[
+    bool | None,
+    Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "List labelled rows written here for review by who may declassify them. Default "
+            "unchanged (off); refused on MCP."
+        ),
+    ),
+]
+
+
+class LabelPreview(BaseModel):
+    """What a change of the label settings does to who reads the namespace: counted, never
+    covered by `preview_sha256`."""
+
+    grant_holders: int = Field(
+        description="People who hold a grant on the namespace, directly or through a group."
+    )
+    persons_losing: int = Field(
+        description="Of them, those who do not read every namespace of the new default label."
+    )
+    groups_losing: int = Field(
+        description="Groups granted on the namespace that do not read every one of them."
+    )
+    rows_withheld: int = Field(
+        default=0,
+        description="Rows a namespace taken out of the default label now withholds, estimated.",
+    )
+    admins_losing: list[str] = Field(
+        default_factory=list,
+        max_length=ADMINS_NAMED_MAX,
+        description=(
+            "The namespace's admins among the people losing it, who lose its administration "
+            "too; sorted, at most 20."
+        ),
+    )
+    admins_losing_total: int = Field(default=0, description="How many admins lose it.")
+    caller_keeps: bool = Field(
+        default=True, description="False when the caller is among the people losing it."
+    )
+    preview_sha256: str = Field(
+        default="",
+        description="Send it back to confirm the change; '' on the answer that wrote it.",
+    )
+
+
+class LabelSettingsOut(BaseModel):
+    """The namespace's label settings, as the caller may read them."""
+
+    default_label: list[str] = Field(
+        default_factory=list, description="The default label's namespaces the caller reads."
+    )
+    default_label_hidden: int = Field(
+        default=0, description="How many other namespaces it names, never named."
+    )
+    working_for: list[str] = Field(default_factory=list, description="The bots it works for.")
+    declassify_role: str = Field(default="admin", description="Who may declassify its rows.")
+    label_person_writes: bool = False
+    declassify_review: bool = False
+
+
+LabelPreviewField = Annotated[
+    LabelPreview | None,
+    Field(
+        default=None,
+        description=(
+            "The counts of a change of `default_label` or `working_for`: the dry run's, with "
+            "the `preview_sha256` that confirms it, or the confirmed change's. Null when the "
+            "call sends no label setting."
+        ),
+    ),
+]
+LabelSettingsReadField = Annotated[
+    LabelSettingsOut | None,
+    Field(
+        default=None,
+        description="The label settings; null when each holds its default.",
+    ),
+]
+
+__all__ = [
+    "ADMINS_NAMED_MAX",
+    "LABEL_FIELDS",
+    "LABEL_NAMES_MAX",
+    "DeclassifyReviewField",
+    "DeclassifyRoleField",
+    "DefaultLabelField",
+    "LabelPersonWritesField",
+    "LabelPreview",
+    "LabelPreviewField",
+    "LabelSettingsOut",
+    "LabelSettingsReadField",
+    "WorkingForField",
+]

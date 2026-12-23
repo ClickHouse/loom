@@ -125,16 +125,28 @@ POLICY_FIELDS = (
 NOT_SET = ("org", "namespace", "tag_registry")
 # The fields whose change `namespace.register` previews: a run without --apply sends their
 # dry run alone, and --apply sends them with the preview_sha256 that dry run printed.
-PREVIEWED_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+OPT_OUT_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+LABEL_PREVIEWED = ("default_label", "working_for")
+PREVIEWED_FIELDS = (*OPT_OUT_FIELDS, *LABEL_PREVIEWED)
+# The label settings `namespace.get` serves in `label_settings`, and what each holds there
+# while it holds its default (`label_settings` is null then).
+LABEL_DEFAULTS: dict[str, Any] = {
+    "default_label": [],
+    "working_for": [],
+    "declassify_role": "admin",
+    "label_person_writes": False,
+    "declassify_review": False,
+}
 # The tokens that confirm a previewed change: sent as given, never compared with the row.
 CONFIRM_FIELDS = ("preview_sha256", "dry_run")
 _NEEDS_PREVIEW = (
-    "an attribution_opt_out_add or attribution_opt_out_remove change needs the "
-    "preview_sha256 its dry run prints: run the command without --apply first"
+    "an attribution_opt_out_add, attribution_opt_out_remove, default_label or working_for "
+    "change needs the preview_sha256 its dry run prints: run the command without --apply first"
 )
 _CONFIRMS_NOTHING = (
-    "preview_sha256 and dry_run confirm an attribution_opt_out_add or "
-    "attribution_opt_out_remove change; give one, or leave them out"
+    "preview_sha256 and dry_run confirm an attribution_opt_out_add, "
+    "attribution_opt_out_remove, default_label or working_for change; give one, or leave "
+    "them out"
 )
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
@@ -318,10 +330,25 @@ counts and the line that applies the change: the same command with
 and exits 2; a namespace that changed since the dry run is refused, and its dry run is
 run again.
 
-`--json` prints the row a dry run would send, the server's answer to an attribution
-opt-out dry run (the apply line goes to standard error), and with `--apply` the
-operation's answer. The caller is an admin of the namespace; a refusal is printed as the
-server gave it.
+A namespace's label settings are changed the same way. An org admin sets the default
+label, the namespaces every row here is labelled with, so a reader is served its rows
+only while it reads each of them too, and the bots the namespace works for:
+
+  loom namespace set support default_label=hr
+  loom namespace set support default_label:='["hr","finance"]' working_for=triage-bot
+
+Without `--apply` the command sends their dry run and prints who loses reach: the people
+and groups granted here who do not read every namespace of the new label, the rows a
+namespace taken out of it withholds, the namespace's admins who lose its administration,
+and whether you keep reach; then the line that applies it with its `preview_sha256`.
+`default_label:='[]'` clears the label. A namespace admin sets `label_person_writes` and
+`declassify_review` (`true` or `false`) with `--apply` alone; `declassify_role` is
+`admin` on a namespace. A label setting the namespace already holds is printed under
+"already held, not sent".
+
+`--json` prints the row a dry run would send, the server's answer to a previewed dry
+run (the apply line goes to standard error), and with `--apply` the operation's answer.
+The caller is an admin of the namespace; a refusal is printed as the server gave it.
 
 Exit codes: 0 when the dry run was printed, the change was applied or nothing differed;
 1 when the namespace has no row, the server refused the call or did not apply a changed
@@ -627,6 +654,15 @@ async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
     return stored
 
 
+def _compared(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """The stored row with its label settings under the names `namespace.register` takes
+    them by, so a label setting given compares with its stored value."""
+    if "label_settings" not in stored:
+        return dict(stored)
+    labels = stored["label_settings"] or {}
+    return {**stored, **{name: labels.get(name, held) for name, held in LABEL_DEFAULTS.items()}}
+
+
 def register_row(
     org: str, namespace: str, stored: Mapping[str, Any], changes: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -896,7 +932,7 @@ def _refused_setting(args: argparse.Namespace, given: Mapping[str, Any]) -> None
                 f'"keep the stored value"; only {", ".join(NULL_INHERITS[:-1])} and '
                 f"{NULL_INHERITS[-1]} take null, which returns them to the inherited value"
             )
-        if value == [] and name in PREVIEWED_FIELDS:
+        if value == [] and name in OPT_OUT_FIELDS:
             raise _Usage(f"{name}:=[] changes nothing: name at least one person")
 
 
@@ -980,7 +1016,7 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
     async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
         async with _session(args, base_url) as agent:
             stored = await stored_row(agent, args.namespace)
-            changed, held = _changes(stored, given)
+            changed, held = _changes(_compared(stored), given)
             after = {name: value for name, (_, value) in changed.items()}
             body = register_row(str(agent.org), args.namespace, stored, after)
             answer = None
@@ -1042,24 +1078,78 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _label_lines(preview: Mapping[str, Any]) -> list[str]:
+    """The counts of a default label or working_for change: who loses reach, the rows a
+    namespace taken out withholds, the admins who lose administration, and the caller."""
+
+    def n(key: str) -> int:
+        return int(preview.get(key) or 0)
+
+    persons, groups = n("persons_losing"), n("groups_losing")
+    people = "1 person" if persons == 1 else f"{persons} people"
+    lines = [
+        f"{people} and {_plural(groups, 'group')} lose reach"
+        if persons or groups
+        else "Nobody loses reach"
+    ]
+    if rows := n("rows_withheld"):
+        lines.append(f"{_plural(rows, 'row')} {'is' if rows == 1 else 'are'} withheld")
+    if total := n("admins_losing_total"):
+        named = [str(a) for a in preview.get("admins_losing") or ()]
+        more = f" (and {total - len(named)} more)" if total > len(named) else ""
+        lines.append(f"Admins who lose its administration: {', '.join(named)}{more}")
+    if preview.get("caller_keeps") is False:
+        lines.append("You lose reach to this namespace and its administration.")
+    else:
+        lines.append("You keep reach.")
+    return lines
+
+
+def _print_dry_run(
+    args: argparse.Namespace, given: Mapping[str, Any], held: list[str], answer: Mapping[str, Any]
+) -> None:
+    """Print a previewed change's dry run: the counts of each preview the server answered,
+    the label settings already held, and the command that applies it."""
+    opt_out, labels = answer.get("attribution_preview"), answer.get("label_preview")
+    value = next(str(p.get("preview_sha256") or "") for p in (opt_out, labels) if p)
+    apply = _apply_line(args, given, value)
+    if args.json:
+        print(_json(answer))
+        print(f"apply: {apply}", file=sys.stderr)
+        return
+    lines = [f"dry run of {REGISTER_OP} for {_line(args.namespace)}:"]
+    lines += _preview_lines(opt_out) if opt_out else []
+    lines += _label_lines(labels) if labels else []
+    lines += [f"already held, not sent: {', '.join(held)}"] if held else []
+    _say("\n".join([*lines, f"apply: {apply}"]), answer)
+
+
 def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[str, Any]) -> int:
-    """`set` with an attribution opt-out change: without --apply its dry run, which sends
-    the previewed fields alone; with --apply the change confirmed by `preview_sha256`,
-    with the other settings given."""
-    previewed = {n: v for n, v in given.items() if n in PREVIEWED_FIELDS}
+    """`set` with a previewed change: without --apply its dry run, which sends the
+    previewed fields alone; with --apply the change confirmed by `preview_sha256`, with
+    the other settings given. A label setting the row already holds is not sent; when
+    nothing previewed is left, the other settings given go as any `set`."""
     others = {n: v for n, v in given.items() if n not in PREVIEWED_FIELDS + CONFIRM_FIELDS}
     sha = given.get("preview_sha256")
     if not args.dry_run and not sha:
         raise _Usage(_NEEDS_PREVIEW)
 
-    async def go() -> tuple[dict[str, tuple[str, Any]], list[str], dict[str, Any]]:
+    async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
         async with _session(args, base_url) as agent:
             stored = await stored_row(agent, args.namespace)
-            org = str(agent.org)
+            org, compared = str(agent.org), _compared(stored)
+            relabelled, held = _changes(
+                compared, {n: given[n] for n in LABEL_PREVIEWED if n in given}
+            )
+            previewed = {n: given[n] for n in OPT_OUT_FIELDS if n in given}
+            previewed |= {n: v for n, (_, v) in relabelled.items()}
+            if not previewed:
+                return previewed, {}, held, None
             if args.dry_run:
                 body = register_row(org, args.namespace, stored, {**previewed, "dry_run": True})
-                return {}, [], await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
-            changed, held = _changes(stored, others)
+                answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+                return previewed, {}, held, answer
+            changed, kept = _changes(compared, others)
             after = {name: value for name, (_, value) in changed.items()}
             # `dry_run` is left at its default: a server a release behind, which writes
             # the call, would name it as not applied.
@@ -1069,28 +1159,32 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
                 tokenless = agent.transport.token_claims() is None
                 require_terminal("loom namespace set", reason, tokenless=tokenless)
             answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
-            return changed, held, answer
+            return previewed, changed, [*held, *kept], answer
 
-    changed, held, answer = asyncio.run(go())
-    # A server that reads the lists answers `attribution_preview` for a list that names
-    # someone; the transport raised `NotAppliedError` for one that ignored them.
-    preview = answer["attribution_preview"]
-    if args.dry_run:
-        apply = _apply_line(args, given, str(preview.get("preview_sha256") or ""))
-        if args.json:
-            print(_json(answer))
-            print(f"apply: {apply}", file=sys.stderr)
+    previewed, changed, held, answer = asyncio.run(go())
+    if answer is None:
+        # Every label setting given is held: the others go as any `set` does.
+        print(f"already held, not sent: {', '.join(held)}")
+        if not others:
             return 0
-        head = f"dry run of {REGISTER_OP} for {_line(args.namespace)}:"
-        _say("\n".join([head, *_preview_lines(preview), f"apply: {apply}"]), answer)
+        return _set(argparse.Namespace(**{**vars(args), "token_fields": others}), base_url)
+    if args.dry_run:
+        _print_dry_run(args, given, held, answer)
         return 0
+    # A server that reads the previewed fields answers the preview of each one the call
+    # changes; the transport raised `NotAppliedError` for one that ignored them.
+    opt_out, labels = answer.get("attribution_preview"), answer.get("label_preview")
     if args.json:
         print(_json(answer))
     else:
         shown = {**changed, **{n: ("(previewed)", v) for n, v in previewed.items()}}
-        maps = int(preview.get("meeting_maps") or 0)
-        rewrite = f"{_plural(maps, 'stored meeting map')} {'is' if maps == 1 else 'are'} rewritten."
-        _say("\n".join([*_set_lines(args.namespace, shown, held, answer), rewrite]), answer)
+        lines = _set_lines(args.namespace, shown, held, answer)
+        if opt_out:
+            maps = int(opt_out.get("meeting_maps") or 0)
+            verb = "is" if maps == 1 else "are"
+            lines.append(f"{_plural(maps, 'stored meeting map')} {verb} rewritten.")
+        lines += _label_lines(labels) if labels else []
+        _say("\n".join(lines), answer)
     ignored = answer.get("ignored_args")
     sent = {*changed, *previewed}
     return 1 if isinstance(ignored, list) and any(name in sent for name in ignored) else 0

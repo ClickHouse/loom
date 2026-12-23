@@ -13810,6 +13810,7 @@ class CollectionEntry(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -13817,6 +13818,17 @@ class OptOutEntryOut(TypedDict, total=False):
 
     hint: Required[str]
     added_at: Required[str]  # date-time as ISO-8601 text
+
+
+class LabelSettingsOut(TypedDict, total=False):
+    "The namespace's label settings, as the caller may read them."
+
+    default_label: NotRequired[list[str]]
+    default_label_hidden: NotRequired[int]
+    working_for: NotRequired[list[str]]
+    declassify_role: NotRequired[str]
+    label_person_writes: NotRequired[bool]
+    declassify_review: NotRequired[bool]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -13853,6 +13865,11 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -13867,6 +13884,11 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -13876,6 +13898,8 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -13886,6 +13910,19 @@ class AttributionPreview(TypedDict, total=False):
     mirrored: NotRequired[bool]
     added: NotRequired[int]
     removed: NotRequired[int]
+    preview_sha256: NotRequired[str]
+
+
+class LabelPreview(TypedDict, total=False):
+    "What a change of the label settings does to who reads the namespace: counted, never"
+
+    grant_holders: Required[int]
+    persons_losing: Required[int]
+    groups_losing: Required[int]
+    rows_withheld: NotRequired[int]
+    admins_losing: NotRequired[list[str]]
+    admins_losing_total: NotRequired[int]
+    caller_keeps: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -33309,6 +33346,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -33821,7 +33859,11 @@ class NamespaceRegisterInput(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -33915,7 +33957,11 @@ class NamespaceRegisterBody(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -33927,6 +33973,8 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     review_policy: NotRequired[str]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     label_person_writes: NotRequired[Optional[bool]]
 
 

@@ -92,24 +92,106 @@ so every process reads the org's state again. A read that fails, or that meets
 `label_state_unavailable` (`retry_after_s` 5): no request is served as if no namespace had
 a setting.
 
-## A namespace with a default label
+## Default label
 
-This build applies no label, so a namespace whose settings name a default label is
-answered as missing everywhere:
+A namespace's `default_label` names the namespaces every row of it is labelled with: a
+request is served the namespace only while it reads each of them too. An org admin sets it
+on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`. Both ops answer the settings as `label_settings`, and so do
+`namespace.get` and the collection list (`label_settings.settings_out`); it is null while
+every setting holds its default. The names of the label the caller cannot read are counted
+in `default_label_hidden` and never named.
 
-- The gate's last step, `namespace_labels.filter_reach` at the end of
-  `authz._check_authorized_claims`, refuses it in the words of a namespace that does not
-  exist, for every caller and with auth off. Every request form passes through it:
-  `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With auth off the
-  op gate checks no claim or grant, so it takes the label step alone
-  (`gates.authorize`).
-- An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
-  the org scope with auth off).
-- A copy rule from it stands as restricted, before any grant is read
-  (`copy_rule_standing`).
+### Setting it
+
+A change of `default_label` or `working_for` answers a dry run first and stores nothing.
+Its `label_preview` counts:
+
+- the people who hold a grant on the namespace, directly or through a group (on a
+  collection, a grant on it or on a collection above it);
+- the people and groups among them who read every namespace of the stored label and not
+  every one of the new label (`persons_losing`, `groups_losing`): only a namespace added
+  to the label takes reach away;
+- the rows a namespace taken out of the label withholds (`rows_withheld`), the estimated
+  rows of the `default_label` removal entries that lapse;
+- the namespace's admins among the people losing reach, at most 20 by subject, with their
+  total, who lose its administration too;
+- whether the caller keeps reach (`caller_keeps`), as the gate answers it.
+
+The call has one `preview_sha256` (`settings_preview.sha256`): a call that also changes
+the attribution opt-out lists answers one value for both, and the confirm sends it back.
+The label part hashes the change with the namespace's grants, its stored label and the
+removal entries that would lapse (`widening.decision_hash`), never the counts. A confirm
+whose hash no longer matches is refused 409 `PRECONDITION_FAILED` with reason
+`preview_changed`, and nothing is stored; a call without the hash answers the dry run
+again.
+
+Each refusal comes before any count or write:
+
+- 503 `OVERLOADED` with reason `rollout_incomplete` until every live build reads label
+  settings (`label_scope.LABEL_READER_MIGRATION`);
+- 403 `AUTH_INSUFFICIENT` unless an org admin changes `default_label` or `working_for`,
+  after the namespace's own admin check or the collection's gate;
+- 422 `VALIDATION_FAILED`:
+
+| Reason                             | When                                                                                                                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `label_namespace_unreadable`       | The label names the namespace itself, a reserved name, or a namespace the caller cannot read, in the same words whether it exists or not; only a name added is checked |
+| `working_for_needs_default_label`  | `working_for` names a bot while the label is empty                                                                                                                     |
+| `working_for_unknown_bot`          | A bot added is not an active bot of the org                                                                                                                            |
+| `declassify_group_collection_only` | `declassify_role` names a group on a namespace that is not a collection                                                                                                |
+| `declassify_group_without_grant`   | The group holds no grant on the collection                                                                                                                             |
+
+A confirmed change of any label setting is written through the governance journal
+(`loom.namespace_label_settings`) and audited as `namespace.label_settings`, with the
+fields it changed, before and after, the counts and the preview hash. MCP refuses every
+label field at field level with `OP_NOT_ON_MCP`, a dry run's too: the dashboard's
+Governance tab and `loom namespace set` carry them.
+
+### Reading a labelled namespace
+
+The gate's last step, `namespace_labels.filter_reach` at the end of
+`authz._check_authorized_claims`, admits a namespace with a default label only when the
+request holds every namespace the label names: its caller reads each by its own reach
+(`authz.claims_reach`), and under a narrowed audience the audience reads it too
+(`authz.audience_withholds`). The default labels of those namespaces are not applied in
+turn, so a cycle refuses nobody. Each one is checked once per request
+(`namespace_labels.held_memo`).
+
+- A caller who does not read one is refused in the words of a namespace that does not
+  exist.
+- A caller who reads them all while its audience does not is refused as an audience cut
+  (`LabelWithheld`), and the namespace is noted as withheld with reason `label`.
+
+Every request form passes through the step: `check_authorized`, `row_reach`,
+`row_in_scope` and the cached gate. An org-wide read leaves out each labelled namespace
+the request does not hold (`namespace_labels.hidden_names`), and a label set that names
+a labelled namespace is held only with that namespace's label (`_admission`). A copy rule
+from a labelled namespace is judged as any other, since its copies carry the label. With
+auth off every namespace is read, so the step admits each one and reads no label state.
 
 `authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
 read, does not take the label step.
+
+A namespace taken out of the label leaves the removal entries its rows carry in place.
+They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
+namespace now is no longer served those rows ([reading labelled rows](#reading-labelled-rows)).
+
+## Working for
+
+`working_for` names the registered bots a working namespace works for: such a namespace is
+read, for those bots, as the namespaces its default label names ([writer
+rules](#writer-rules)), so it needs a label. An org admin sets it with the same dry run
+and hash as the label.
+
+## Declassify role
+
+`declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
+admins (the default), or, on a collection only, `group:<name>`, a group granted on it.
+With `declassify_review` on, the labelled rows written there are listed for review by
+them. A namespace admin sets these two and `label_person_writes` ([person
+entries](#person-entries)) without a dry run. The governance journal reads a group as
+widening and `admin` as restrictive.
 
 ## Reading labelled rows
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -21,7 +21,7 @@ export function RefusalLine({ error, subject }: { error: unknown; subject: Setti
 }
 
 /**
- * A dry run's answer and its confirm: the counts (or `line` in their place), then Confirm,
+ * A dry run's answer and its confirm: the counts (or `line`, or `body`, in their place), then Confirm,
  * which sends the dry run's hash. A subject that changed since the dry run refuses the
  * confirm; the step then says so and offers the dry run again in place of Confirm. Cancel
  * sends nothing. `nothing`: the dry run found nothing to change, and Confirm stays disabled.
@@ -31,6 +31,7 @@ export function DryRunConfirm({
   subject,
   preview,
   line,
+  body,
   nothing = false,
   locked = false,
   confirm,
@@ -40,6 +41,8 @@ export function DryRunConfirm({
   subject: SettingsSubject;
   preview: Preview;
   line?: string;
+  /** Lines of the control's own, shown in place of the counts. */
+  body?: ReactNode;
   nothing?: boolean;
   locked?: boolean;
   /** Sends the change with the dry run's hash; the step closes when it resolves. */
@@ -75,6 +78,8 @@ export function DryRunConfirm({
         <Alert role="alert" state="warning" text={previewChangedLine(subject)} />
       ) : line ? (
         <p className="m-0 text-sm">{line}</p>
+      ) : body ? (
+        body
       ) : (
         <ul className="m-0 list-none space-y-0.5 p-0 text-sm">
           {preview.counts.map(({ key, n }) => (

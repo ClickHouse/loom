@@ -975,14 +975,15 @@ def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
 def test_set_sends_label_person_writes_with_the_stored_owner_and_tags(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`namespace.get` serves no `label_person_writes`, so the setting is sent whenever it
-    is given, beside the owner and tags the operation requires; the answer echoes it."""
+    """`label_person_writes` takes no dry run: --apply sends it beside the owner and tags
+    the operation requires, compared with the value `label_settings` serves (its default
+    while that is null)."""
     server.registered["label_person_writes"] = True
     code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "sent namespace.register for support:",
-        "  label_person_writes  (not served) -> true",
+        "  label_person_writes  false -> true",
         "",
     ]
     owner = {"owner_email": "alice@example.com", "tags": ["team"]}
@@ -2090,7 +2091,7 @@ def test_an_empty_opt_out_list_is_refused(
 ) -> None:
     """An empty list changes nothing, and a current server answers it no preview: the
     command refuses it before any call, as it refuses a null."""
-    for name in cli_namespace.PREVIEWED_FIELDS:
+    for name in cli_namespace.OPT_OUT_FIELDS:
         why = f"{name}:=[] changes nothing: name at least one person"
         _refused(capsys, "set", why, f"{name}:=[]")
         _refused(capsys, "set", why, f"{name}:=[]", f"preview_sha256={PREVIEW_SHA}", "--apply")
@@ -2150,15 +2151,106 @@ def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
     }
 
 
-def test_the_command_an_mcp_refusal_names_for_label_person_writes_parses() -> None:
-    """The command the MCP refusal of `label_person_writes` names runs as written."""
+def test_the_commands_an_mcp_refusal_names_for_the_label_settings_parse() -> None:
+    """The commands the MCP refusal of a label setting names run as written."""
     from server.transport import mcp_op
 
     instead = mcp_op._PERSON_FIELD_INSTEAD["label_person_writes"]
-    (command,) = re.findall(r"`(loom [^`]+)`", instead)
-    named = cli_commands.parsed(command.replace("<ns>", "support").replace("<org>", "acme"))
+    assert instead == mcp_op._PERSON_FIELD_INSTEAD["default_label"]
+    assert "Namespace settings → Governance" in instead
+    filled = {"<ns>": "support", "<org>": "acme", "<collection>": "col-plans", "<namespace>": "hr"}
+    commands = re.findall(r"`(loom [^`]+)`", instead)
+    for hole, value in filled.items():
+        commands = [command.replace(hole, value) for command in commands]
+    set_line, call_line = commands
+    named = cli_commands.parsed(set_line)
     assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
-    assert named.token_fields == {"label_person_writes": True} and not named.dry_run
+    assert named.token_fields == {"default_label": ["hr"]} and named.dry_run
+    called = cli_commands.parsed(call_line)
+    assert called.target == "collection.settings_set"
+    assert called.body == {
+        "org": "acme",
+        "namespace": "col-plans",
+        "default_label": ["hr"],
+        "dry_run": True,
+    }
+
+
+LABEL_PREVIEW = {
+    "grant_holders": 30,
+    "persons_losing": 12,
+    "groups_losing": 2,
+    "rows_withheld": 340,
+    "admins_losing": ["ada@example.com", "bo@example.com"],
+    "admins_losing_total": 3,
+    "caller_keeps": True,
+    "preview_sha256": PREVIEW_SHA,
+}
+
+
+def test_a_default_label_change_sends_its_dry_run_and_prints_who_loses_reach(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without --apply the command sends the default label alone as a dry run with the
+    stored owner and tags, prints who loses reach and the line that applies it, which
+    confirms it with the dry run's hash."""
+    server.registered = {"registered": False, "updated_at": READ_AT, "label_preview": LABEL_PREVIEW}
+    code, out, err = _run(capsys, "set", "support", "default_label=hr")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[:6] == [
+        "dry run of namespace.register for support:",
+        "12 people and 2 groups lose reach",
+        "340 rows are withheld",
+        "Admins who lose its administration: ada@example.com, bo@example.com (and 1 more)",
+        "You keep reach.",
+        lines[5],
+    ]
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    assert server.calls == [
+        (GET, SUPPORT),
+        (REGISTER, {**SUPPORT, **owner, "default_label": ["hr"], "dry_run": True}),
+    ]
+    apply = lines[5].removeprefix("apply: ")
+    assert f"preview_sha256={PREVIEW_SHA}" in apply and apply.endswith(" --apply")
+
+    server.registered["label_preview"] = {**LABEL_PREVIEW, "preview_sha256": ""}
+    assert cli.main(shlex.split(apply)[1:]) == 0
+    sent = {**SUPPORT, **owner, "default_label": ["hr"], "preview_sha256": PREVIEW_SHA}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
+def test_a_default_label_change_is_not_sent_without_its_preview(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for token in ("default_label=hr", "working_for=triage"):
+        _refused(capsys, "set", cli_namespace._NEEDS_PREVIEW, token, "--apply")
+    assert server.calls == []
+
+
+def test_a_held_default_label_is_not_sent(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`label_settings` is read back under the names `set` takes, so a label the row
+    already holds is said and sent nowhere; the other settings given go as any `set`."""
+    server.row["label_settings"] = {**cli_namespace.LABEL_DEFAULTS, "default_label": ["hr"]}
+    code, out, err = _run(capsys, "set", "support", "default_label=hr")
+    assert (code, err) == (0, "") and out == "already held, not sent: default_label\n"
+    assert server.calls == [(GET, SUPPORT)]
+
+    code, out, _ = _run(capsys, "set", "support", "default_label=hr", "retention_days=30")
+    assert code == 0 and out.startswith("already held, not sent: default_label\n")
+    assert REGISTER not in server.ops()
+
+
+def test_a_list_written_as_text_is_one_name(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`default_label='["hr"]'` is a text token: one name, which the server refuses as a
+    namespace no one reads; the JSON form takes `:=`."""
+    server.registered = {"registered": False, "updated_at": READ_AT, "label_preview": LABEL_PREVIEW}
+    _run(capsys, "set", "support", 'default_label=["hr"]')
+    assert server.calls[-1][1]["default_label"] == ['["hr"]']
 
 
 def test_the_set_help_names_the_two_steps_of_an_opt_out_change(
@@ -2167,5 +2259,14 @@ def test_the_set_help_names_the_two_steps_of_an_opt_out_change(
     with pytest.raises(SystemExit):
         cli.main(["namespace", "set", "--help"])
     shown = " ".join(capsys.readouterr().out.split())
-    for said in ("attribution_opt_out_add", "attribution_opt_out_remove", "preview_sha256"):
+    for said in (
+        "attribution_opt_out_add",
+        "attribution_opt_out_remove",
+        "preview_sha256",
+        "default_label",
+        "working_for",
+        "label_person_writes",
+        "declassify_review",
+        "declassify_role",
+    ):
         assert said in shown, said

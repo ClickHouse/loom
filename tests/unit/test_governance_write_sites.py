@@ -35,6 +35,7 @@ _IMPORT = "an instance import, under `ungoverned`"
 # module.function -> why it writes without calling governed_write itself.
 JOURNALLED_ELSEWHERE = {
     "server.auth.machines._save": _INNER,
+    "server.auth.namespace_labels.put_settings": _INNER,
     "server.code.app.index.maintainers._write_grants": _INNER,
     "server.code.store.index.code_repos._deactivate": _INNER,
     "server.code.store.index.code_repos._decide_inheritance": _INNER,

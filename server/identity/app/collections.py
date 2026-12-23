@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change, collections_change
@@ -31,7 +31,13 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
-from server.identity.app import attribution_settings, namespace_lifecycle, registration
+from server.identity.api.models_labels import LabelSettingsOut
+from server.identity.app import (
+    attribution_settings,
+    label_settings,
+    namespace_lifecycle,
+    registration,
+)
 from server.identity.app.namespace import (
     delete_namespace,
     insert_admin_grant,
@@ -434,6 +440,8 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         _page_lifecycles(input.org, authorized),
         _page_opt_outs(input.org, administered),
     )
+    # Outside the gather, typed for six at most: the org's label state is one cached value.
+    label_rules = await _page_label_settings(input.org, authorized)
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -446,6 +454,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
+            label_settings=label_rules.get(ns),
             **lifecycles.get(ns, {}),
         )
         for ns in page
@@ -521,6 +530,21 @@ async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptO
     for ns, raw in stored.items():
         if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
             out[ns] = entries
+    return out
+
+
+async def _page_label_settings(org: str, namespaces: list[str]) -> dict[str, LabelSettingsOut]:
+    """The label settings of each of the page's collections that sets one; none when they
+    cannot be read, noted: a list answers without them."""
+    out: dict[str, LabelSettingsOut] = {}
+    try:
+        facts = await namespace_labels.facts(org, namespaces)
+        for ns in namespaces:
+            if (found := await label_settings.settings_out(org, ns, facts[ns])) is not None:
+                out[ns] = found
+    except Exception as e:  # noqa: BLE001 — the list answers without the label settings
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
     return out
 
 

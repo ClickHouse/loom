@@ -2,7 +2,15 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, post } from "../api";
-import type { AttributionPreview, GrantRole, OptOutEntry, RequestOpts, SharedSettingsFields } from "../api";
+import type {
+  AttributionPreview,
+  GrantRole,
+  LabelPreview,
+  LabelSettings,
+  OptOutEntry,
+  RequestOpts,
+  SharedSettingsFields,
+} from "../api";
 import type { DocumentRulesOut } from "./knowledge";
 import { COLLECTIONS_PAGE } from "../lib/collections";
 
@@ -51,10 +59,12 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
+  /** Its label settings; null while each holds its default. */
+  label_settings?: LabelSettings | null;
 }
 
-/** `collection.settings_set`'s answer: the archive as stored, and the count of the call's
- *  change to the attribution opt-out list (null for none). */
+/** `collection.settings_set`'s answer: the archive as stored, the count of the call's
+ *  change to the attribution opt-out list (null for none), and of its label change. */
 export interface CollectionSettingsResult {
   namespace: string;
   changed: boolean;
@@ -62,6 +72,8 @@ export interface CollectionSettingsResult {
   preferred_namespaces: string[];
   archived_down_rank_factor: number | null;
   attribution_preview?: AttributionPreview | null;
+  label_preview?: LabelPreview | null;
+  label_settings?: LabelSettings | null;
   ignored_args?: string[];
 }
 

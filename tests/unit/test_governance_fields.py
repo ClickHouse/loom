@@ -23,7 +23,7 @@ from server.core import governance_fields as gf
 from server.core import pg_grants
 from server.core.governance_fields import classify
 from server.identity.api.models import VisibilityStr
-from server.identity.app import namespace_classification
+from server.identity.app import label_settings, namespace_classification
 from server.identity.domain import join_policy
 from server.identity.domain.grants import GrantStatus
 from server.identity.domain.invites import Invite
@@ -725,6 +725,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.speaker_suppressions", "state"): ("active", "removed"),
         ("loom.machine_identities", "acting_for"): tuple(bot_flags._ACTING_FOR),
         ("loom.machine_identities", "delegation"): get_args(bot_flags.Delegation),
+        ("loom.namespace_label_settings", "declassify_role"): label_settings.DECLASSIFY_CLASSES,
     }
 
 

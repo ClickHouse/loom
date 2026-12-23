@@ -152,6 +152,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     fanout_memo.set(None)
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
     namespace_labels.scope_memo.set(None)
+    namespace_labels.held_memo.set(None)
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 
@@ -693,8 +694,8 @@ async def every_namespace_scope(
     (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
     leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
-    gate refuses (a claim capped at a revoked grant), the namespaces the gate reads as
-    missing for their label settings (`namespace_labels.hidden_names`), the collections it
+    gate refuses (a claim capped at a revoked grant), the namespaces whose default label
+    the request does not hold (`namespace_labels.hidden_names`), the collections it
     cannot read, and every mirror, code store and derived shadow. A read of a labelled table
     (`labelled`) takes the label scope's org-wide condition for its namespace term."""
     hidden = await org_wide_read_hidden(org)
@@ -796,7 +797,7 @@ async def resolve_org_scope(
     """WHERE fragment scoping an org-wide read to the namespaces the caller
     may see. A caller that reads the org whole (`reads_every_namespace`) gets
     `every_namespace_scope`'s exclusions, the auth-off path every namespace but the
-    reserved names and those with a default label (`namespace_labels.hidden_names`);
+    reserved names;
     everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to
     short-circuit. A read of a labelled or dependent table passes `labelled`: its
@@ -814,11 +815,9 @@ async def resolve_org_scope(
     """
     auth = current_auth()
     # Unscoped only where no context is bound; a bound one takes the role or member branch
-    # below. The gate refuses a namespace with a default label with auth off too, so the
-    # scope leaves it out by name, as `every_namespace_scope` leaves out its own.
+    # below.
     if auth is None:
-        hidden = await namespace_labels.hidden_names(org)
-        unscoped = await _org_wide(org, "", {}, column, hidden, labelled=labelled)
+        unscoped = await _org_wide(org, "", {}, column, (), labelled=labelled)
         return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column, labelled=labelled)

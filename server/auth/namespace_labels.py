@@ -9,10 +9,12 @@ and a namespace with neither row answers the defaults. A read that fails, or tha
 bound on the rows one org may hold, raises `LabelStateUnavailable`: a request is refused,
 never served as if no namespace had a setting.
 
-This build cannot apply a default label, so the gate answers a namespace whose settings
-carry one as a name that does not exist (`filter_reach`), on every request form and with
-auth off; org-wide scopes leave it out (`hidden_names`). Only a build that applies the label
-writes one (`label_scope.LABEL_READER_MIGRATION`).
+A namespace whose settings carry a default label is served only to a request that reads
+every namespace the label names: the gate answers it to any other as a name that does not
+exist (`filter_reach`), on every request form, and org-wide scopes leave it out
+(`hidden_names`). A caller who reads them all while its audience does not is refused as
+withheld for the label (`LabelWithheld`). With auth off every caller reads every namespace.
+Only a build that applies the label writes one (`label_scope.LABEL_READER_MIGRATION`).
 
 The read condition of a labelled table comes from `request_scope`, the loader boot installs
 behind `label_scope.scope` (`install`): per request and per set of targets, the removal
@@ -37,6 +39,8 @@ from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from server.auth import reach
+from server.auth.reach import Reach
 from server.core import ch, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -48,7 +52,6 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
-    from server.auth.reach import Reach
     from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -99,10 +102,18 @@ class LabelStateUnavailable(BackendUnavailableError):
         )
 
 
+class LabelWithheld(reach.AudienceWithheld):
+    """The caller reads every namespace of a namespace's default label and the request's
+    audience does not read one: refused as an audience cut, counted as withheld for the
+    label."""
+
+    reason = "label"
+
+
 @dataclass(frozen=True, slots=True)
 class _OrgState:
     facts: Mapping[str, NamespaceLabelFacts]
-    hidden: frozenset[str]
+    labelled: frozenset[str]  # the namespaces whose settings carry a default label
 
 
 async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFacts]:
@@ -113,25 +124,100 @@ async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFa
 
 
 async def hidden_names(org: str) -> list[str]:
-    """The org's namespaces whose settings carry a default label, sorted: every request
-    reads them as missing. Raises `LabelStateUnavailable` when unread."""
-    return sorted((await _state(org)).hidden)
+    """The org's namespaces with a default label the current request does not hold, sorted:
+    the gate reads each as missing to it (`filter_reach`). None with auth off. Raises
+    `LabelStateUnavailable` when unread."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None:
+        return []
+    state = await _state(org)
+    return [
+        name
+        for name in sorted(state.labelled)
+        if await _holding(auth, org, state.facts[name].default_label) != "yes"
+    ]
+
+
+# Whether a request holds a namespace a default label names: its caller reads it and the
+# request's audience does too, read through, or the audience does not.
+Holding = Literal["yes", "audience", "no"]
+# What the current request holds of each (org, namespace) a default label names; binding
+# a principal clears it (`context.set_current_auth`).
+held_memo: ContextVar[dict[tuple[str, str], Holding] | None] = ContextVar(
+    "loom_label_held", default=None
+)
+# Set while a default label's namespaces are checked: their own default labels are not
+# applied, so the namespaces a request holds stay a reach set and a cycle refuses no one.
+_checking: ContextVar[bool] = ContextVar("loom_label_checking", default=False)
 
 
 async def filter_reach(
     auth: AuthorizationClaims | None, org: str | None, namespace: str | None, required_role: Role
 ) -> None:
-    """The label step of the gate (the last of `authz._check_authorized_claims`): refuse a
-    namespace whose settings carry a default label in the words of a namespace that does
-    not exist, for every caller and with auth off. One cached value per org; never a read
-    per namespace."""
-    if not org or not namespace:
+    """The label step of the gate (the last of `authz._check_authorized_claims`): admit a
+    namespace whose settings carry a default label only when the request holds every
+    namespace the label names. One its caller does not read refuses it in the words of a
+    namespace that does not exist; one its caller reads and its audience does not refuses
+    it as `LabelWithheld`, noted as withheld. Every role's check takes it, since a write
+    shows peers. Auth off admits every namespace. One cached value per org, and one check
+    of each label namespace per request."""
+    if auth is None or not org or not namespace or _checking.get():
         return
-    if namespace not in (await _state(org)).hidden:
+    labels = (await _state(org)).facts.get(naming.target_of(namespace), _DEFAULT).default_label
+    if not labels:
+        return
+    holding = await _holding(auth, org, labels)
+    if holding == "yes":
         return
     from server.auth import authz  # authz calls this function
 
-    raise PermissionError(authz._missing_words(auth, required_role, org, namespace))
+    words = authz._missing_words(auth, required_role, org, namespace)
+    if holding == "no":
+        raise PermissionError(words)
+    reach.note_withheld(namespace, LabelWithheld.reason)
+    raise LabelWithheld(words)
+
+
+async def _holding(auth: AuthorizationClaims, org: str, labels: Iterable[str]) -> Holding:
+    """`no` when the caller does not read one of `labels`, else `audience` when the
+    request's audience does not read one, else `yes`. A reach that could not be verified
+    holds nothing, and stays noted for the check that asked."""
+    verdicts = {await _held(auth, org, k) for k in labels}
+    return "no" if "no" in verdicts else "audience" if "audience" in verdicts else "yes"
+
+
+async def _held(auth: AuthorizationClaims, org: str, namespace: str) -> Holding:
+    """Whether the request holds `namespace`, by its caller's own check at viewer and its
+    audience, never the namespace's own default label; kept for the rest of the request
+    when `auth` is its principal."""
+    from server.auth import authz
+    from server.auth.context import current_auth
+
+    memo = None
+    if auth is current_auth():
+        memo = held_memo.get()
+        if memo is None:
+            memo = {}
+            held_memo.set(memo)
+        if (found := memo.get((org, namespace))) is not None:
+            return found
+    token = _checking.set(True)
+    try:
+        reads = await authz.claims_reach(auth, org, namespace)
+        if not reads:
+            verdict: Holding = "no"
+        elif await authz.audience_withholds(org, namespace):
+            verdict = "audience"
+        else:
+            verdict = "yes"
+    finally:
+        _checking.reset(token)
+    # An unverified answer is asked again, so each check it refuses is marked unverified.
+    if memo is not None and reads is not None:
+        memo[(org, namespace)] = verdict
+    return verdict
 
 
 async def label_writes_ready() -> bool:
@@ -175,15 +261,23 @@ async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation
     await grant_cache.changed(org, kind=KIND)
 
 
-async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> None:
-    """Write the namespace's label settings: its stored settings with `changes` over them,
-    as one full row, then move the org's watermark. Raises `ValueError` for a field
-    `NamespaceLabelFacts` does not hold, and for the incarnation, which only an erasure
-    writes."""
+def with_settings(stored: NamespaceLabelFacts, **changes: Any) -> NamespaceLabelFacts:
+    """`stored` with `changes` over it, each as stored (a list de-duplicated and sorted).
+    Raises `ValueError` for a field `NamespaceLabelFacts` does not hold, and for the
+    incarnation, which only an erasure writes."""
     unknown = sorted(set(changes) - set(SETTINGS_FIELDS))
     if unknown:
         raise ValueError(f"not a label setting: {', '.join(unknown)}")
-    new = replace((await _load(org)).facts.get(namespace, _DEFAULT), **_coerced(changes))
+    return replace(stored, **_coerced(changes))
+
+
+async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> None:
+    """Write the namespace's label settings: its stored settings with `changes` over them
+    (`with_settings`; every setting sent reads none), as one full row, then move the org's
+    watermark."""
+    whole = set(changes) >= set(SETTINGS_FIELDS)
+    stored = _DEFAULT if whole else (await _load(org)).facts.get(namespace, _DEFAULT)
+    new = with_settings(stored, **changes)
     row = {
         "org": org,
         "namespace": namespace,
@@ -199,6 +293,26 @@ async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes:
         "loom.namespace_label_settings", [row], settings=dict(_WRITE_SETTINGS)
     )
     await grant_cache.changed(org, kind=KIND)
+
+
+async def stored_settings(org: str, namespace: str) -> NamespaceLabelFacts:
+    """The namespace's label settings as stored now, read past this process's copy with
+    sequential consistency: what a change of them compares with. Raises
+    `LabelStateUnavailable` when unread."""
+    return (await _load(org)).facts.get(namespace, _DEFAULT)
+
+
+async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
+    """`target`'s removal entries as stored now, cleared ones included, read past this
+    process's copy. Raises `LabelStateUnavailable` when the summary cannot be read or the
+    org holds more than `label_removals_max`."""
+    try:
+        removals = await _load_removals(org)
+    except Exception as e:
+        raise LabelStateUnavailable() from e
+    if removals is None:
+        raise LabelStateUnavailable()
+    return tuple(r for r in removals if r.target == target)
 
 
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:
@@ -281,7 +395,7 @@ def _state_of(
         out[name] = replace(out.get(name, _DEFAULT), incarnation=int(r.get("incarnation") or 0))
     return _OrgState(
         facts=MappingProxyType(out),
-        hidden=frozenset(name for name, f in out.items() if f.default_label),
+        labelled=frozenset(name for name, f in out.items() if f.default_label),
     )
 
 
@@ -548,24 +662,33 @@ async def _admission(
 ) -> tuple[AdmitContext, AdmitContext | None]:
     """What the request holds of `names` (the namespaces label sets name), each at its
     current incarnation: those its caller reads now and, under a narrowed audience, the
-    audience reads too; and the caller's alone, under one. A namespace the gate answers as
-    missing, a reach it could not verify (counted as such) and an erased namespace's old
-    incarnation are held by no request. With `persons` (a set names a person), each
-    context also says whom the request reads as, its bot and its audience
+    audience reads too; and the caller's alone, under one. A namespace with a default
+    label is held only with every namespace the label names (`filter_reach`). A namespace
+    the gate answers as missing, a reach it could not verify (counted as such) and an
+    erased namespace's old incarnation are held by no request. With `persons` (a set names
+    a person), each context also says whom the request reads as, its bot and its audience
     (`_person_context`)."""
-    from server.auth import authz, reach
+    from server.auth import authz
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
 
     auth = current_auth()
-    hidden = (await _state(org)).hidden
-    caller: set[str] = set()
-    for name in sorted(names - hidden):
+    state = await _state(org)
+    labels = {n: state.facts[n].default_label for n in names & state.labelled}
+    reads: set[str] = set()
+    for name in sorted(names.union(*labels.values())):
         verdict = None if auth is None else await authz.claims_reach(auth, org, name)
         if verdict is None:
             note_answered_unverified()
         elif verdict:
-            caller.add(name)
+            reads.add(name)
+
+    def labelled_held(held: Iterable[str]) -> set[str]:
+        """Those of `names` in `held` whose default label's namespaces are all in it."""
+        within = set(held)
+        return {n for n in names & within if within.issuperset(labels.get(n, ()))}
+
+    caller = labelled_held(reads)
     known = await facts(org, caller)
     bound = reach.current()
     reader, bot, audience = (
@@ -578,7 +701,7 @@ async def _admission(
 
     if bound is None or not bound.narrowed:
         return held(caller, audience), None
-    allowed = await reach.audience_allows(org, caller, bound.audience)
+    allowed = labelled_held(await reach.audience_allows(org, reads, bound.audience))
     return held(allowed, audience), held(caller, "")
 
 

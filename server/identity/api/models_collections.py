@@ -24,6 +24,15 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
+from server.identity.api.models_labels import (
+    DeclassifyReviewField,
+    DeclassifyRoleField,
+    DefaultLabelField,
+    LabelPersonWritesField,
+    LabelPreviewField,
+    LabelSettingsReadField,
+    WorkingForField,
+)
 from server.identity.domain.collection_names import SHAPING
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
 from server.operations.base import MCP_HIDDEN
@@ -168,7 +177,8 @@ class CollectionBudgetSetOutput(BaseModel):
 class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
-    hits by) and its attribution opt-out list, previewed then confirmed."""
+    hits by), its attribution opt-out list and its label settings, a change of the list,
+    the default label or the bots it works for previewed then confirmed."""
 
     org: str
     namespace: str
@@ -179,6 +189,11 @@ class CollectionSettingsSetInput(BaseModel):
     attribution_opt_out_remove: OptOutRemoveField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    default_label: DefaultLabelField = None
+    working_for: WorkingForField = None
+    declassify_role: DeclassifyRoleField = None
+    label_person_writes: LabelPersonWritesField = None
+    declassify_review: DeclassifyReviewField = None
 
 
 class CollectionSettingsSetOutput(BaseModel):
@@ -198,6 +213,10 @@ class CollectionSettingsSetOutput(BaseModel):
         description="The stored down-rank factor; null uses the server's setting.",
     )
     attribution_preview: AttributionPreviewField = None
+    label_preview: LabelPreviewField = None
+    # The label settings as this call stores them (a dry run: as stored now), when it
+    # names one; None otherwise.
+    label_settings: LabelSettingsReadField = None
 
 
 class CollectionDocumentRulesSetInput(BaseModel):
@@ -281,6 +300,7 @@ class _CollectionEntry(BaseModel):
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
     attribution_opt_out: OptOutReadField = None
+    label_settings: LabelSettingsReadField = None
 
 
 class CollectionListOutput(AudienceEcho):

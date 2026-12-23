@@ -41,7 +41,7 @@ from server.core.principals import (
 from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from server.auth.jwt import AuthorizationClaims
 
@@ -164,6 +164,29 @@ async def groups_of(org: str, principal: str) -> list[str]:
         return await grant_cache.member_value(org, principal, _member_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return members.get(principal, [])
+
+
+async def members_by_group(org: str, groups: Iterable[str]) -> dict[str, list[str]]:
+    """Each of `groups` (`group:<id>` principals) with its members, sorted: the inverse of
+    the memberships `groups_of` reads. A deleted group, or one with none, has []. Under
+    Postgres one read of each group, else from the org's memberships read once. A failed
+    read raises."""
+    wanted = {g: g.removeprefix("group:") for g in groups if g.startswith("group:")}
+    if not wanted:
+        return {}
+    if pg.enabled():
+        out: dict[str, list[str]] = {}
+        for principal, group_id in wanted.items():
+            row = await pg_groups.group(org, group_id)
+            out[principal] = sorted(str(m) for m in (row or {}).get("members") or ())
+        return out
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    inverse: dict[str, list[str]] = {g: [] for g in wanted}
+    for member, of in members.items():
+        for g in of:
+            if g in inverse:
+                inverse[g].append(member)
+    return {g: sorted(m) for g, m in inverse.items()}
 
 
 async def groups_with_members(org: str) -> frozenset[str]:

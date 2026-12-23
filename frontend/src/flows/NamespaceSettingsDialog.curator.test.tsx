@@ -46,6 +46,7 @@ const base: NamespaceInfo = {
   archived_on: null,
   preferred_namespaces: [],
   attribution_opt_out: [],
+  label_settings: null,
   created_at: "",
   updated_at: "",
 };

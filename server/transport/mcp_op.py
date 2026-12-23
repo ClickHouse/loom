@@ -41,6 +41,7 @@ from server.core.listed_names import (
     quoted_names,
     shown_name,
 )
+from server.identity.api.models_labels import LABEL_FIELDS
 from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
@@ -568,6 +569,17 @@ _ATTRIBUTION_OPT_OUT = (
     "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
     f"or remove. {_NO_WORKAROUND}"
 )
+_LABEL_SETTINGS = (
+    "A namespace or collection admin changes its label settings, and only an org admin its "
+    "default_label and working_for: in the dashboard (Namespace settings → Governance; for "
+    "a collection, its Library menu → Settings… → Governance) or with the SDK CLI: `loom "
+    "namespace set <ns> --org <org> default_label=<namespace>` prints who loses reach and "
+    "the command that applies it with its preview_sha256 (`label_person_writes=true "
+    "--apply` needs none); for a collection, `loom call collection.settings_set org=<org> "
+    "namespace=<collection> default_label:='[\"<namespace>\"]' dry_run:=true`, then the "
+    "same call with `preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user "
+    f"which value to set. {_NO_WORKAROUND}"
+)
 _SECRET_POLICY = (
     "A namespace admin sets a source's secret policy and allow patterns, in the dashboard "
     "(Documents → the source → Privacy and retention…) or with `loom call "
@@ -580,12 +592,7 @@ _PERSON_FIELD_INSTEAD = {
     "secret_allow_patterns": _SECRET_POLICY,
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
-    "label_person_writes": (
-        "A namespace admin decides whether people's writes here are labelled from what their "
-        "runs read, with the SDK CLI: `loom namespace set <ns> --org <org> "
-        "label_person_writes=true --apply` (or `=false`). Tell the user which value to set. "
-        f"{_NO_WORKAROUND}"
-    ),
+    **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
         "A person confirms a channel's notice: in the dashboard (Document sources → the "
         "source → Channels waiting for their notice) or with `loom knowledge source update "

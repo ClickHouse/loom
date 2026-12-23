@@ -1,7 +1,8 @@
 """The namespace label state (`server/auth/namespace_labels.py`): one cached read per org of
 the label settings and incarnations, failing closed, and the gate's last step, which answers
-a namespace whose settings carry a default label as a name that does not exist, on every
-request form and with auth off (docs/architecture/labels.md)."""
+a namespace whose settings carry a default label as a name that does not exist to a request
+that does not read every namespace the label names, on every request form; auth off reads
+every namespace (docs/architecture/labels.md, the step itself: tests/unit/test_filter_reach.py)."""
 
 from __future__ import annotations
 
@@ -14,9 +15,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, AuthorizationClaims
 from server.core import grant_cache, label_scope
 from server.core.errors import BackendUnavailableError
-from server.memory.app import copy_rule_standing
 from server.operations.base import Role
-from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
@@ -44,8 +43,15 @@ def _fresh() -> Any:
 
 @pytest.fixture
 def hidden(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`payroll` carries a default label; `team` has no settings row."""
+    """`payroll` carries a default label, `hr`, which no caller reads; `team` has no
+    settings row."""
     monkeypatch.setattr(namespace_labels, "_load", _state(payroll={"default_label": ["hr"]}))
+    real = authz.claims_reach
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *a: Any) -> bool | None:
+        return False if namespace == "hr" else await real(auth, org, namespace, *a)
+
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
 
 
 def _admin() -> AuthInfo:
@@ -93,8 +99,8 @@ async def test_one_read_of_each_table_answers_every_namespace(
     )
     assert facts["old"] == namespace_labels.NamespaceLabelFacts(incarnation=7)
     assert facts[OPEN] == namespace_labels.NamespaceLabelFacts()
-    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
-    # Cached: the second and third answers read nothing.
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label
+    # Cached: the second answer reads nothing.
     assert len(ch.statements(kind="query_all")) == 2
     for statement in ch.statements(kind="query_all"):
         assert "FINAL" in statement.sql and "ORDER BY namespace" in statement.sql
@@ -114,16 +120,16 @@ async def test_a_failed_read_refuses_and_the_next_request_reads_again(
 
     _reads(RecordingCH(), settings_rows, []).install(monkeypatch)
     with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
-        await namespace_labels.hidden_names(ORG)
+        await namespace_labels.facts(ORG, [HIDDEN])
     assert isinstance(refused.value, BackendUnavailableError)
     assert refused.value.status_code == 503
     assert refused.value.extra.get("retry_after_s") == 5
     assert refused.value.extra.get("reason") == "label_state_unavailable"
     # The gate refuses too: no request is served as if no namespace had a setting.
     with pytest.raises(namespace_labels.LabelStateUnavailable):
-        await authz.check_authorized(None, Role.VIEWER, org=ORG, namespace=OPEN)
+        await namespace_labels.filter_reach(_admin(), ORG, OPEN, Role.VIEWER)
     down = False
-    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ("hr",)
 
 
 @pytest.mark.label_state
@@ -144,14 +150,14 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
 ) -> None:
     stored: list[dict[str, Any]] = []
     ch = _reads(RecordingCH(), lambda sql, params: list(stored), []).install(monkeypatch)
-    assert await namespace_labels.hidden_names(ORG) == []
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ()
     await namespace_labels.put_settings(ORG, HIDDEN, set_by="root", default_label=["hr", "hr"])
     row = ch.inserted("namespace_label_settings")[0]
     assert row["default_label"] == ["hr"] and row["set_by"] == "root"
     assert row["declassify_role"] == "admin" and row["version"] > 0
     assert [r["kind"] for r in ch.inserted("acl_versions")] == [namespace_labels.KIND]
     stored.append({"namespace": HIDDEN, "default_label": ["hr"]})
-    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ("hr",)
 
 
 @pytest.mark.parametrize("field", ["incarnation", "colour"])
@@ -195,8 +201,8 @@ async def test_writes_are_labelled_once_every_build_stores_labels(
 
 
 @pytest.mark.usefixtures("hidden")
-@pytest.mark.parametrize("auth", [None, _admin()])
-async def test_a_namespace_with_a_default_label_reads_as_missing(auth: AuthInfo | None) -> None:
+async def test_a_namespace_with_a_default_label_reads_as_missing() -> None:
+    auth = _admin()
     with pytest.raises(PermissionError) as refused:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=HIDDEN)
     assert str(refused.value) == authz._missing_words(auth, Role.VIEWER, ORG, HIDDEN)
@@ -204,7 +210,14 @@ async def test_a_namespace_with_a_default_label_reads_as_missing(auth: AuthInfo 
 
 
 @pytest.mark.usefixtures("hidden")
+async def test_auth_off_reads_every_namespace() -> None:
+    await authz.check_authorized(None, Role.ADMIN, org=ORG, namespace=HIDDEN)
+    assert await authz.row_reach(ORG, HIDDEN) is True
+
+
+@pytest.mark.usefixtures("hidden")
 async def test_every_request_form_takes_the_label_step() -> None:
+    set_current_auth(_admin())
     assert await authz.row_reach(ORG, HIDDEN) is False
     assert await authz.row_in_scope(ORG, HIDDEN) is False
     assert await authz.row_reach(ORG, OPEN) is True
@@ -214,9 +227,7 @@ async def test_every_request_form_takes_the_label_step() -> None:
 
 
 @pytest.mark.usefixtures("hidden")
-async def test_the_op_gate_takes_the_label_step_with_auth_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_op_gate_takes_the_label_step(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates
 
@@ -231,10 +242,12 @@ async def test_the_op_gate_takes_the_label_step_with_auth_off(
             org=ORG, namespace=namespace, named_namespace=namespace, register_namespace=namespace
         )
 
+    auth = _admin()
     with pytest.raises(PermissionError) as refused:
-        await gates.authorize(op, None, target(HIDDEN), transport="http")
-    assert str(refused.value) == authz._missing_words(None, op.required_role, ORG, HIDDEN)
-    await gates.authorize(op, None, target(OPEN), transport="http")
+        await gates.authorize(op, auth, target(HIDDEN), transport="http")
+    assert str(refused.value) == authz._missing_words(auth, op.required_role, ORG, HIDDEN)
+    await gates.authorize(op, auth, target(OPEN), transport="http")
+    await gates.authorize(op, None, target(HIDDEN), transport="http")
 
 
 async def test_the_label_step_is_the_gates_last(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,14 +281,13 @@ async def test_a_kept_authority_takes_no_label_step(monkeypatch: pytest.MonkeyPa
     assert await authz.claims_reach(claims, ORG, HIDDEN) is True
 
 
-# --- org-wide scopes and copy rules ---------------------------------------------------
+# --- org-wide scopes ------------------------------------------------------------------
 
 
 @pytest.mark.usefixtures("hidden")
-async def test_an_org_wide_scope_leaves_the_namespace_out_with_auth_off() -> None:
+async def test_an_org_wide_scope_holds_every_namespace_with_auth_off() -> None:
     scope = await context.resolve_org_scope(ORG)
-    assert scope.accessible and HIDDEN in scope.hidden
-    assert HIDDEN in [v for p in scope.params.values() for v in (p if isinstance(p, list) else [p])]
+    assert scope.accessible and HIDDEN not in scope.hidden
 
 
 @pytest.mark.usefixtures("hidden")
@@ -283,23 +295,12 @@ async def test_a_whole_org_reader_does_not_see_the_namespace() -> None:
     set_current_auth(_admin())
     scope = await context.every_namespace_scope(ORG)
     assert scope.accessible and HIDDEN in scope.hidden
+    assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
 
 
-@pytest.mark.usefixtures("hidden")
-async def test_a_copy_from_the_namespace_stands_restricted_before_any_grant_read(
+async def test_a_reader_holding_the_label_sees_the_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class _Open:
-        async def is_restricted(self, org: str, namespace: str) -> bool:
-            return False
-
-    async def no_grant_read(*args: Any, **kw: Any) -> None:
-        raise AssertionError("a grant was read")
-
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    monkeypatch.setattr(copy_rule_standing, "directory", lambda: _Open())
-    monkeypatch.setattr(copy_rule_standing.aliases, "verified_spellings", no_grant_read)
-    from datetime import datetime
-
-    answer = await copy_rule_standing.standing(ORG, "alice", HIDDEN, OPEN, datetime(2031, 1, 1))
-    assert answer == "restricted"
+    monkeypatch.setattr(namespace_labels, "_load", _state(payroll={"default_label": ["hr"]}))
+    set_current_auth(_admin())
+    assert await namespace_labels.hidden_names(ORG) == []

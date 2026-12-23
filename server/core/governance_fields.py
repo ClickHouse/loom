@@ -132,6 +132,10 @@ _CONSENT_REDO = "delegation.grant"
 _CONSENTS_SINCE: Final = 320
 # schemas/migrations/324_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 324
+# A namespace's label settings, written once every replica applies default labels
+# (`label_scope.LABEL_READER_MIGRATION`).
+_LABEL_SETTINGS_SINCE: Final = 332
+_LABELS = "loom.namespace_label_settings"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -198,6 +202,30 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     ("loom.namespaces", "active"): FieldRule(
         "flag_off_restrictive", "namespace", _NS_REDO, default=True
+    ),
+    # -- a namespace's label settings (a collection's through collection.settings_set): a
+    # namespace added to the default label restricts who reads the rows, a bot added to
+    # working_for widens what its writes read as; declassify_role by its class, as the
+    # label settings journal it
+    (_LABELS, "default_label"): FieldRule(
+        "set_diff", "namespace", _NS_REDO, added_restricts=True, since=_LABEL_SETTINGS_SINCE
+    ),
+    (_LABELS, "working_for"): FieldRule(
+        "set_diff", "namespace", _NS_REDO, since=_LABEL_SETTINGS_SINCE
+    ),
+    (_LABELS, "declassify_role"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"admin": "restrictive", "group": "widening"},
+        default="admin",
+        since=_LABEL_SETTINGS_SINCE,
+    ),
+    (_LABELS, "label_person_writes"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=_LABEL_SETTINGS_SINCE
+    ),
+    (_LABELS, "declassify_review"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=_LABEL_SETTINGS_SINCE
     ),
     ("loom.namespaces", "owner_email"): FieldRule("any_restrictive", "namespace", default=""),
     ("loom.namespaces", "conversation_logging_enabled"): FieldRule(
@@ -570,6 +598,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.namespace_grants", _BOOK, "granted_at", "granted_by", "version"),
     **_ordinary("loom.namespace_grants", _PENDING, "pending_role", "pending_since"),
     **_ordinary("loom.namespaces", _KEY, "org", "namespace"),
+    **_ordinary(_LABELS, _KEY, "org", "namespace"),
+    **_ordinary(_LABELS, _BOOK, "set_by", "set_at", "version"),
     **_ordinary("loom.namespaces", _LABEL, "description", "title", "tags", "kind"),
     **_ordinary(
         "loom.namespaces",
@@ -874,6 +904,9 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     ),
     "loom.legal_holds": TableKey(
         (("org", "String"), ("namespace", "String"), ("hold_no", "UInt32"))
+    ),
+    _LABELS: TableKey(
+        (("org", "String"), ("namespace", "String")), defaults={"declassify_role": "admin"}
     ),
     "loom.revoked_tokens": TableKey((("jti", "String"),)),
     "loom.collections": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
