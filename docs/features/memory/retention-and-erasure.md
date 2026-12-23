@@ -1280,9 +1280,9 @@ them (`Meeting · <start> UTC`; Slack keeps its channel names), every older vers
 those documents, deleted ones for good (they can no longer be restored), and the
 decisions that quote them. It also erases, with every version, the documents, memories
 and shadow rows built from the person's items whose current text quotes the person's
-words from those items, and removes from the ones it keeps the earlier versions that
-quote them; `include_naming_decisions` extends both to the rows that only name the
-person. A derived row is judged against the person's words in the items it records as
+words from those items, or, for one its writer deleted, any version it still stores, and
+removes from the ones it keeps the earlier versions that quote them;
+`include_naming_decisions` extends both to the rows that only name the person. A derived row is judged against the person's words in the items it records as
 its sources only, so a row built from other items, or from an item the request leaves
 out, is kept. It keeps the person's turns out of every later sync, upload,
 turn backfill and move into those namespaces. It does not remove the memories,
@@ -1308,9 +1308,9 @@ counts the documents rewritten, turns removed, titles rewritten and kept, decisi
 deleted, documents found after the preview, name-only documents not erased and deleted
 documents purged, and the derived rows erased and scrubbed by kind
 (`derived_erased`, `derived_scrubbed`) and those left outside its reach
-(`derived_outside_scope`). A held derived document is erased at its hold's release and
-counted then, in namespaces you administer, where `held_derived` lists those still
-waiting. Every preview and receipt carries `derived_line` and every receipt
+(`derived_outside_scope`); `erasure.list` answers the same three counts. A held derived
+document is erased at its hold's release and counted then, in namespaces you administer,
+where `held_derived` lists those still waiting. Every preview and receipt carries `derived_line` and every receipt
 `held_sentence`, the same words for every person
 ([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
 

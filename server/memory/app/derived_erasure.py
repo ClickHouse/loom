@@ -18,7 +18,6 @@ derivative scrubs.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,7 +29,7 @@ from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, version_over
-from server.memory.store.rows import Identity
+from server.memory.store.rows import Identity, stored_value_text
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +42,7 @@ class HeadNow:
 
     memory_id: str
     version: int
-    value: str  # as stored: JSON text
+    value: str  # as stored: the JSON `memory.set` wrote, as ClickHouse's column holds it
     label_set_id: int
     tombstoned: bool
     redacted: bool
@@ -62,7 +61,7 @@ async def authority_heads(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
         (r.namespace, r.agent, r.user_id, r.session_id, r.memory_key): HeadNow(
             memory_id=str(r.memory_id),
             version=int(r.version),
-            value=r.value if isinstance(r.value, str) else json.dumps(r.value, ensure_ascii=False),
+            value=stored_value_text(r),
             label_set_id=int(r.label_set_id),
             tombstoned=r.tombstoned_at is not None or r.status == "tombstoned",
             redacted=r.redacted_at is not None,
@@ -73,13 +72,16 @@ async def authority_heads(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
 
 
 async def authority_left(
-    org: str, key: MemoryKey, versions: Sequence[tuple[str, int]] | None = None
+    org: str, keys: Sequence[MemoryKey], versions: Sequence[tuple[MemoryKey, str, int]] = ()
 ) -> dict[str, int]:
-    """What the erase (no `versions`) or the scrub of `versions` left of `key` on the
-    Postgres authority, by table (`pg_memory.key_text_left`); nothing under ClickHouse's."""
-    if not pg.enabled():
+    """What the erase of `keys` and the scrub of `versions` ((key, memory_id, version))
+    left on the Postgres authority, by table (`pg_memory.text_left`); nothing under
+    ClickHouse's."""
+    if not pg.enabled() or not (keys or versions):
         return {}
-    return await pg_memory.key_text_left((org, *key), versions)
+    return await pg_memory.text_left(
+        [(org, *k) for k in keys], [((org, *k), m, v) for k, m, v in versions]
+    )
 
 
 def _identity(org: str, key: MemoryKey) -> Identity:

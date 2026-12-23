@@ -13005,8 +13005,11 @@ in ClickHouse as before.
      the step, as it resumes any saga, and the derived rows the step had not yet erased
      stay: a new erasure of the person on N erases them. N-1's release leg
      has no runner for the held derived documents' wait rows (scope types
-     `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting.
-     `tests/unit/test_speaker_derived_step.py` checks the gate.
+     `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting, and N-1's
+     `erasure.status` and `erasure.list` count them in the erasure's `held_skipped` and
+     `waiting_on_holds` until N serves the read: N leaves them out of both
+     (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks the
+     gate.
 
 ## What checks them
 

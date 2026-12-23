@@ -16882,6 +16882,9 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    derived_erased: NotRequired[Optional[dict[str, int]]]
+    derived_scrubbed: NotRequired[Optional[dict[str, int]]]
+    derived_outside_scope: NotRequired[Optional[int]]
 
 
 class WaitingOnHold(TypedDict, total=False):

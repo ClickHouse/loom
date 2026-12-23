@@ -7,17 +7,21 @@ reach the caller may not read (a namespace it does not administer, a shadow row 
 label it cannot read) or past the per-kind cap is counted and not listed, a row several
 blocks found is listed once, the person's own listed document is never a derived row
 whatever page or block lists it, a decision is left to the decision step, and a row whose
-text holds a high shape is listed without it.
+text holds a high shape is listed without it. A memory is judged on its value as
+`memory.set` stores it, its JSON decoded, and a row its writer deleted on every version
+it still stores.
 
 A defect these fail on: a row judged against every item of the page rather than its own
 sources, an unreadable shadow row listed, a decision listed twice, the person's own item
 listed as derived (from a later page or another block), a row counted once per block that
-found it, a row with no basis listed, or a credential shown in a preview."""
+found it, a row with no basis listed, a credential shown in a preview, a quote with a
+character JSON escapes missed in a stored value, or a deleted row skipped while its
+versions still quote the person."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,32 +48,66 @@ NEEDLES = title_token_sequences(["Ana Ruiz"], ["ana@example.com"])
 class Fake:
     def __init__(self) -> None:
         self.links: list[derived_rows.DocumentLink] = []
-        self.pages: dict[tuple[str, str], str] = {}
+        self.pages: dict[tuple[str, str], list[str]] = {}  # texts, oldest first
+        self.deleted: set[tuple[str, str]] = set()
         self.edges: list[derived_rows.MemoryEdge] = []
         self.heads: list[derived_rows.MemoryHead] = []
+        self.versions: dict[tuple[str, ...], list[derived_rows.MemoryVersion]] = {}
         self.caller: object | None = None
         self.shadow_ids: dict[str, tuple[int, ...]] = {}
 
-    def page(self, uri: str, text: str, *froms: str, ns: str = WIKI, item_ns: str = NS) -> None:
-        self.pages[(ns, uri)] = text
+    def page(
+        self,
+        uri: str,
+        text: str,
+        *froms: str,
+        ns: str = WIKI,
+        item_ns: str = NS,
+        earlier: Sequence[str] = (),
+        deleted: bool = False,
+    ) -> None:
+        self.pages[(ns, uri)] = [*earlier, text]
+        if deleted:
+            self.deleted.add((ns, uri))
         self.links += [derived_rows.DocumentLink(ns, uri, item_ns, f) for f in froms]
 
     def memo(
         self,
         key: str,
-        value: str,
+        value: Any,
         *froms: str,
         ns: str = WIKI,
         label: int = 0,
         gone: bool = False,
         sensitivity: str = "",
+        earlier: Sequence[Any] = (),
     ) -> derived_rows.MemoryHead:
+        """A memory row whose value, and each earlier one, is stored as `memory.set`
+        stores it: its JSON."""
         edge_ns = ns.removesuffix("~derived")
         self.edges += [derived_rows.MemoryEdge(edge_ns, key, f) for f in froms]
+        stored = [json.dumps(v) for v in (*earlier, value)]
         head = derived_rows.MemoryHead(
-            ns, "bot", "-", "-", key, f"id-{key}", 100, value, label, gone, gone, sensitivity
+            ns,
+            "bot",
+            "-",
+            "-",
+            key,
+            f"id-{key}",
+            100 * len(stored),
+            stored[-1],
+            label,
+            gone,
+            gone,
+            sensitivity,
         )
         self.heads.append(head)
+        self.versions[head.key] = [
+            derived_rows.MemoryVersion(
+                f"id-{key}", 100 * (i + 1), v, False, gone and i == len(stored) - 1
+            )
+            for i, v in enumerate(stored)
+        ]
         return head
 
 
@@ -89,14 +127,26 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
                 source_uri=u,
                 doc_id=f"doc-{u}",
                 title="Notes",
-                content=f.pages[(ns, u)],
-                version=10,
-                revision=1,
+                content=f.pages[(ns, u)][-1],
+                version=10 * len(f.pages[(ns, u)]),
+                revision=len(f.pages[(ns, u)]),
                 ingested_at=WHEN,
+                superseded_at=WHEN if (ns, u) in f.deleted else None,
             )
             for u in uris
             if (ns, u) in f.pages
         }
+
+    async def document_revisions(
+        org: str, ns: str, uri: str, head: int, **kw: Any
+    ) -> AsyncIterator[list[derived_rows.Version]]:
+        texts = f.pages[(ns, uri)][: head - 1]
+        yield [derived_rows.Version(r, "", ("Notes", t)) for r, t in enumerate(texts, 1)]
+
+    async def memory_versions(
+        org: str, key: Any, **kw: Any
+    ) -> AsyncIterator[list[derived_rows.MemoryVersion]]:
+        yield f.versions.get(key, [])
 
     async def memory_edges(org: str, uris: Sequence[str], **kw: Any) -> list[Any]:
         return [e for e in f.edges if e.item_uri in set(uris)]
@@ -111,6 +161,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(derived_rows, "memory_edges", memory_edges)
     monkeypatch.setattr(derived_rows, "memory_heads", memory_heads)
+    monkeypatch.setattr(derived_rows, "memory_versions", memory_versions)
+    monkeypatch.setattr(derived_rows, "document_revisions", document_revisions)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
     monkeypatch.setattr(speaker_derived.label_scope, "scope", scope)
     monkeypatch.setattr(speaker_derived.auth_context, "current_auth", lambda: f.caller)
@@ -306,7 +358,43 @@ async def test_a_decision_is_left_to_the_decision_step(fake: Fake) -> None:
     assert rows.listed == [] and rows.record == []
 
 
-async def test_a_gone_row_is_not_found(fake: Fake) -> None:
-    fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, gone=True)
+async def test_a_quote_json_escapes_in_a_stored_value_is_found(fake: Fake) -> None:
+    # `memory.set` stores the value's JSON: a curly apostrophe, an accent and an em dash
+    # are escapes there, and the person's words are matched in the decoded text.
+    said = "We\u2019ll ship the export apr\u00e8s the review \u2014 on Friday"
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    fake.memo("notes/ship", f"Decided: {said}", PLANNING)
+    fake.memo("notes/brief", {"brief": {"lines": [f"Ana: {said}"]}}, PLANNING)
+    await finder.page({PLANNING: sm.quote_runs([said])}, [PLANNING])
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], {(NS, PLANNING)}, in_reach=_org_reach, may_admin=_admin
+    )
+    listed = {r.key: (r.basis, r.summary) for r in rows[NS].listed}
+    assert listed == {
+        "notes/ship": ("quotes", f"Decided: {said}"),
+        "notes/brief": ("quotes", f"brief lines Ana: {said}"),
+    }
+
+
+async def test_a_credential_stated_as_a_json_pair_is_listed_without_its_text(
+    fake: Fake,
+) -> None:
+    fake.memo("notes/deploy", {"note": f"Decided: {SAID}", "password": "hunter2xyz"}, PLANNING)
+    [row] = (await _finish(fake)).listed
+    assert (row.basis, row.summary) == ("quotes", "")
+
+
+async def test_a_deleted_row_is_judged_on_every_version_it_still_stores(fake: Fake) -> None:
+    # Their writers deleted them; their stored versions still quote the person.
+    fake.memo("notes/ship", "", PLANNING, gone=True, earlier=[f"Decided: {SAID}"])
+    fake.page("wiki://acme/notes", "Summary", PLANNING, earlier=[f"Summary: {SAID}"], deleted=True)
     rows = await _finish(fake)
-    assert rows.listed == [] and rows.record == []
+    assert sorted((r.kind, r.key, r.basis) for r in rows.listed) == [
+        ("document", "wiki://acme/notes", "quotes"),
+        ("memory", "notes/ship", "quotes"),
+    ]
+    # One quoting in no version is recorded kept and not listed.
+    fake.heads, fake.links = [], []
+    fake.memo("notes/other", "", PLANNING, gone=True, earlier=["Decided: tidy the backlog"])
+    rows = await _finish(fake)
+    assert rows.listed == [] and list(_states(rows).values()) == ["kept"]

@@ -5959,6 +5959,9 @@ export interface ErasureListRow {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 export interface WaitingOnHold {

@@ -1,10 +1,12 @@
 """The derived-row reads of a person erasure page by their sort key until a page comes
 back short: every edge naming the person's items and every version of a derived row is
 read, however many there are, each page starting past the last row of the one before.
+The census counts what a page of keys left in one statement.
 
 A defect these fail on: a read capped at one page (the rows past it never judged or
-scrubbed), a page that restarts from the first row (a loop or a duplicate), or a cursor
-taken from a column out of the sort order (a row skipped)."""
+scrubbed), a page that restarts from the first row (a loop or a duplicate), a cursor
+taken from a column out of the sort order (a row skipped), or a census statement per
+key."""
 
 from __future__ import annotations
 
@@ -113,3 +115,29 @@ async def test_every_revision_below_a_documents_head_is_read_a_page_at_a_time() 
     assert [[v.revision for v in p] for p in pages] == [[1, 2], [3, 4]]
     assert pages[1][0].texts == ("Notes", "text 3")
     assert ch.afters == [0, 2, 4]
+
+
+class CountingCH:
+    """Answers each statement the number of keys it bound, and records it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.calls.append((sql, params))
+        return [{"n": len(params["keys"])}]
+
+
+async def test_the_census_counts_a_page_of_keys_in_one_statement() -> None:
+    keys = [("wiki", "bot", "-", "-", f"notes/{i}") for i in range(3)]
+    ch = CountingCH()
+    assert await derived_rows.memory_left(ORG, [*keys, keys[0]], ch=ch) == 3  # type: ignore[arg-type]
+    named = [(keys[0], "id-0", 100), (keys[1], "id-1", 200)]
+    assert await derived_rows.versions_left(ORG, named, ch=ch) == 2  # type: ignore[arg-type]
+    (whole, erased), (scrub, scrubbed) = ch.calls
+    assert erased["keys"] == keys
+    assert "(namespace, agent, user_id, session_id, memory_key)" in whole
+    assert scrubbed["keys"] == [(*keys[0], "id-0", 100), (*keys[1], "id-1", 200)]
+    assert "toString(memory_id), version)" in scrub
+    assert await derived_rows.memory_left(ORG, [], ch=ch) == 0  # type: ignore[arg-type]
+    assert len(ch.calls) == 2

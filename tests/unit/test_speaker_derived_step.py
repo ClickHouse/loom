@@ -2,13 +2,16 @@
 before any write, a held document is left to its hold with a wait row (erased whole at
 the release, or losing its quoting revisions when kept), a row whose sources were all
 left out is kept, one outside the reach is counted and left, a decision is counted once,
-the census skips held documents, and a confirmation of a preview holding a derived row
-in any state waits for the rollout.
+the census skips held documents and counts an erased one by the removal this erasure
+wrote, the receipts of a list read their wait rows together, and a confirmation of a
+preview holding a derived row in any state waits for the rollout.
 
 A defect these fail on: a purge before its record (a resume loses the count), a held
 document erased or counted, a wait row with no revisions for a kept one, a decision
 counted as a derived memory too, a row outside the reach erased, a census that counts a
-held document's rows, or a confirmation accepted while an earlier build runs."""
+held document's rows or looks for the document as judged rather than as removed (a
+revision written between the two never reads clean), or a confirmation accepted while
+an earlier build runs."""
 
 from __future__ import annotations
 
@@ -23,6 +26,9 @@ from server.core.errors import OverloadedError
 from server.erasure.app import handlers, speaker_derived, speaker_saga
 from server.erasure.domain.scopes import PERSON_DERIVED_MIGRATION
 from server.erasure.store import census, speaker_items
+from server.knowledge.app import document_removals, speaker_documents
+from server.knowledge.domain.removals import Removal
+from server.knowledge.store import document_purge
 from tests.unit import derived_world as dw
 from tests.unit import speaker_world as sw
 from tests.unit.derived_world import WIKI, DerivedWorld
@@ -54,8 +60,7 @@ async def test_a_quoting_document_is_recorded_then_erased(d: DerivedWorld) -> No
     d.page(NOTES, f"Summary: {SHIP}")
     d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING])
     assert await speaker_derived.step(run) == 1
-    item = d.items()[dw.doc_key(NOTES)]
-    assert item["action"] == "erase" and item["doc_id"] == f"doc-{NOTES}"
+    assert d.items()[dw.doc_key(NOTES)]["action"] == "erase"
     calls = d.calls
     assert calls.index("record") < calls.index(f"erase_document:{NOTES}")
     assert run.counts["derived_erased_document"] == 1
@@ -175,30 +180,34 @@ def test_the_census_reopens_the_derived_step_for_its_keys() -> None:
     assert census._speaker_reopen({"derived:loom.chunks"}) == {"speaker.derived"}
 
 
+def _wait(ns: str, uri: str, scope_type: str, state: str, erasure_id: str = sw.ERASURE_ID) -> Any:
+    return {
+        "erasure_id": erasure_id,
+        "namespace": ns,
+        "source_uri": uri,
+        "scope_type": scope_type,
+        "state": state,
+    }
+
+
 async def test_the_receipt_counts_a_released_document_only_where_readable(
     d: DerivedWorld,
 ) -> None:
+    other = "00000000-0000-0000-0000-0000000000e2"
     d.wait_rows = [
-        {"namespace": WIKI, "source_uri": "a", "scope_type": "speaker_derived", "state": "done"},
-        {"namespace": WIKI, "source_uri": "b", "scope_type": "speaker_derived", "state": "waiting"},
-        {
-            "namespace": "restricted",
-            "source_uri": "c",
-            "scope_type": "speaker_derived",
-            "state": "done",
-        },
-        {
-            "namespace": WIKI,
-            "source_uri": "d",
-            "scope_type": "speaker_derived_scrub",
-            "state": "waiting",
-        },
+        _wait(WIKI, "a", "speaker_derived", "done"),
+        _wait(WIKI, "b", "speaker_derived", "waiting"),
+        _wait("restricted", "c", "speaker_derived", "done"),
+        _wait(WIKI, "d", "speaker_derived_scrub", "waiting"),
+        _wait(WIKI, "e", "speaker_derived", "done", other),
     ]
     fields = await speaker_derived.status_fields(
-        sw.ORG, sw.ERASURE_ID, {"derived_erased_document": 2}
+        sw.ORG, {sw.ERASURE_ID: {"derived_erased_document": 2}, other: {}}
     )
-    assert fields.erased["document"] == 3
-    assert fields.held == [(WIKI, "b")]
+    assert fields[sw.ERASURE_ID].erased["document"] == 3
+    assert fields[sw.ERASURE_ID].held == [(WIKI, "b")]
+    # Each erasure of a list is answered its own wait rows, read in one statement.
+    assert fields[other].erased["document"] == 1 and fields[other].held == []
 
 
 def test_the_gate_is_the_comment_only_migration_of_its_number() -> None:
@@ -241,3 +250,48 @@ async def test_a_confirmation_holding_a_derived_row_waits_for_the_rollout(
         await handlers.require_derived_rollout(req)
     assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
     assert asked == [PERSON_DERIVED_MIGRATION]
+
+
+async def test_the_census_reads_the_document_the_erasures_own_removal_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A writer revised the document between the judgement and the removal: the census
+    counts the rows of the doc_id this erasure's privacy record names, not the judged one,
+    and an address it wrote no record for counts as left."""
+
+    def removal(pass_id: str, doc_id: str) -> Removal:
+        return Removal(
+            removal_id=f"r-{pass_id}",
+            kind="privacy",
+            cause="erasure",
+            state="purged",
+            source_name="",
+            item_type="",
+            item_time=None,
+            hold_ids=(),
+            pass_id=pass_id,
+            doc_id=doc_id,
+            changed_at=sw.WHEN,
+        )
+
+    records = {
+        # Newest first: an earlier removal of another pass, under this erasure's.
+        NOTES: [removal(sw.ERASURE_ID, "doc-revised"), removal("other-pass", "doc-older")],
+        "wiki://acme/other": [removal("other-pass", "doc-other")],
+    }
+    asked: dict[str, Any] = {}
+
+    async def removed_records_of(org: str, ns: str, uris: Any) -> dict[str, Any]:
+        return {u: records[u] for u in uris if u in records}
+
+    async def residue(org: str, ns: str, uris: Any, **kw: Any) -> dict[str, int]:
+        asked.update(kw["removed_doc_ids"])
+        return {}
+
+    monkeypatch.setattr(document_removals, "removed_records_of", removed_records_of)
+    monkeypatch.setattr(document_purge, "residue", residue)
+    left = await speaker_documents.derived_residue(
+        sw.ORG, WIKI, [NOTES, "wiki://acme/other"], erasure_id=sw.ERASURE_ID
+    )
+    assert asked == {NOTES: {"doc-revised"}}
+    assert left == {"loom.documents": 1}

@@ -38080,6 +38080,12 @@ pub struct ErasureListRow {
     pub turns_removed: Option<Integer>,
     #[serde(default = "default_erasure_list_row_decisions_purged")]
     pub decisions_purged: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_derived_erased")]
+    pub derived_erased: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_list_row_derived_scrubbed")]
+    pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_list_row_derived_outside_scope")]
+    pub derived_outside_scope: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125259,6 +125265,16 @@ fn default_erasure_list_row_turns_removed() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_list_row_decisions_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_derived_erased() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_derived_scrubbed() -> Option<std::collections::HashMap<String, Integer>>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_derived_outside_scope() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_list_output_next_cursor() -> Option<String> {

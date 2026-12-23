@@ -743,6 +743,11 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
+   *  them; absent from a server a release behind. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a

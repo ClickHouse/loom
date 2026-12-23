@@ -493,7 +493,7 @@ out:
 | `decisions:pg:<table>`                             | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                 | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules`                | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                  | `speaker.rewrite`        |
 | `loom.read_receipts`, `loom.read_receipts_private` | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                | `speaker.receipts`       |
-| `derived:<table>`                                  | Rows of the recorded derived rows: an erased memory's versions still holding text or its head not tombstoned, a scrubbed memory's named versions, an erased document's rows, and the rows of a scrubbed document's named revisions. Held documents are left out. | `speaker.derived`        |
+| `derived:<table>`                                  | Rows of the recorded derived rows: an erased memory's versions holding text or a live head, a scrubbed memory's named versions, the rows of the head an erased document's removal named, and a scrubbed document's named revisions. Held documents are left out. | `speaker.derived`        |
 | `derived:pg:<table>`                               | Under the Postgres authority, the same of the memories in `memory_current` and `memory_journal`.                                                                                                                                                                 | `speaker.derived`        |
 | `events:<table>`                                   | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts.                                                                                     | `speaker.receipts`       |
 
@@ -541,9 +541,12 @@ holds.
 A row that records only the run that wrote it is not found. Each row found is judged
 against the person's words in the items it records as its sources
 (`speaker_match.basis_of`), never against their other items: it `quotes` the person
-when one of its texts (a document's title and text, a memory's value) holds a run of
-`QUOTE_RUN` words of theirs from those sources, keyed by the org as the preview record
-keeps them; it `names` them when a text names them and quotes none; else it is kept.
+when one of its texts (a document's title and text, a memory's value with the JSON
+`memory.set` stored decoded, a string as written and a structure's string leaves) holds
+a run of `QUOTE_RUN` words of theirs from those sources, keyed by the org as the preview
+record keeps them; it `names` them when a text names them and quotes none; else it is
+kept. A row its writer deleted is judged on every version it still stores, since the
+delete left them restorable.
 
 Once every block has ended, the preview drops the person's own listed documents and the
 decisions any block found, wherever a block found them, and merges a row several blocks
@@ -565,29 +568,33 @@ person (`scope_sentences.DERIVED_LINE`).
 the store holds it now, a page of the record at a time, against the runs the preview
 recorded for each of its sources the request erases and the runs of the person's turns
 that source holds now, so a source removed since the preview still counts and one the
-request leaves out adds none. One of the person's own listed documents is kept: the
-rewrite takes their words from it. Every earlier version or revision of a kept row is
-read, a page at a time. It records its decision on each row before any write, then
-applies the record:
+request leaves out adds none, and reads those sources once for the record's page. One of
+the person's own listed documents is kept: the rewrite takes their words from it. Every
+earlier version or revision of a kept row is read, a page at a time. It records its
+decision on each row before any write, then applies the record:
 
-| Decision           | Does                                                                                                                                                                                                                                                                                     |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erase`            | A row in reach whose current text quotes the person, or names them with `include_naming_decisions`. A document is removed with a privacy removal record (`purge_cause` `erasure`) and purged with every version; a memory or shadow row is tombstoned and every version's text redacted. |
-| `scrub`            | A row in reach that is kept, whose earlier versions quote the person (or name them, with the option): those revisions of a document are purged in every table that holds a revision's rows (`document_purge.purge_revisions`), its head kept, and those versions of a memory redacted.   |
-| `keep`             | A row whose sources the request all leaves out, one of the person's own listed documents, or a row that quotes and names the person in no version judged.                                                                                                                                |
-| `outside`          | A row that would be erased outside the erasure's reach, the decisions' reach: counted in `derived_outside_scope` and left.                                                                                                                                                               |
-| `decision`, `gone` | A decision `speaker.decisions` purges, or a row no longer stored.                                                                                                                                                                                                                        |
+| Decision           | Does                                                                                                                                                                                                                                                                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erase`            | A row in reach whose current text quotes the person, or names them with `include_naming_decisions`, or one its writer deleted with a stored version that does. A document is removed with a privacy removal record (`purge_cause` `erasure`) and purged with every version; a memory or shadow row is tombstoned and every version's text redacted. |
+| `scrub`            | A row in reach that is kept, whose earlier versions quote the person (or name them, with the option): those revisions of a document are purged in every table that holds a revision's rows (`document_purge.purge_revisions`), its head kept, and those versions of a memory redacted.                                                              |
+| `keep`             | A row whose sources the request all leaves out, one of the person's own listed documents, or a row that quotes and names the person in no version judged.                                                                                                                                                                                           |
+| `outside`          | A row that would be erased outside the erasure's reach, the decisions' reach: counted in `derived_outside_scope` and left.                                                                                                                                                                                                                          |
+| `decision`, `gone` | A decision `speaker.decisions` purges, or a row of which nothing is stored.                                                                                                                                                                                                                                                                         |
 
 A memory's `derived_from` edges stay: they hold the two addresses, not the person's words.
 An erased memory costs one history lookup per version and one redaction per distinct text
 of its key (`server/memory/app/derived_erasure.py`): a redaction also scrubs the later
 versions that copy its text, whose lookup then finds them redacted and skips them. Each
 redaction is a head read, two mutations that wait for every replica and the key's
-derivative scrubs.
+derivative scrubs, run one after another, so an erasure of many derived memories can
+outlast one run of the saga. A run stopped at its budget is resumed from the record,
+which it applies again: a key already erased costs a head read and a read of its
+versions. The census counts what a page of the record left in a few statements, however
+many keys it holds.
 A held document is recorded `held` and left with a wait row of its own scope type
 ([legal holds and release](#legal-holds-and-release)). `erasure.status` answers the rows
 erased and scrubbed by kind (`derived_erased`, `derived_scrubbed`) and
-`derived_outside_scope`.
+`derived_outside_scope`, and `erasure.list` the same three counts.
 
 ## Suppression
 

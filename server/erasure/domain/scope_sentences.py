@@ -11,10 +11,8 @@ from typing import Final
 # or shadow row, and what it does to a kept one's earlier versions.
 DERIVED_LINE: Final = (
     "A derived record is judged against the person's words in the items it records as its "
-    "sources, never against their other items or a left-out one: it is erased with every "
-    "version while its current text quotes them, or names them when names are included. "
-    "The confirmation also scrubs the earlier versions of kept derived records that quote "
-    "the person, or that name them when names are included."
+    "sources. The confirmation also scrubs the earlier versions of kept derived records "
+    "that quote the person, or that name them when names are included."
 )
 # On every receipt: what a legal hold keeps of the derived documents, whether the person
 # had any there or not.

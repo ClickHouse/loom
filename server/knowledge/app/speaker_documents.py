@@ -1035,9 +1035,17 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
     if not docs:
         return {}
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
-    by_uri = _erasure_records(records, docs)
+    return await _removal_residue(org, ns, _erasure_records(records, docs), len(docs))
+
+
+async def _removal_residue(
+    org: str, ns: str, by_uri: Mapping[str, Removal], wanted: int
+) -> dict[str, int]:
+    """What the privacy records `by_uri` left of the `wanted` addresses: `loom.documents`
+    counts each address with no record, and each table the rows of the doc_id a record
+    names still stored (`versions:<table>`)."""
     out: dict[str, int] = {}
-    if missing := len(set(docs) - set(by_uri)):
+    if missing := wanted - len(by_uri):
         out["loom.documents"] = missing
     if by_uri:
         removed_at = {u: r.changed_at for u, r in by_uri.items() if r.changed_at is not None}
@@ -1045,7 +1053,7 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
             org,
             ns,
             sorted(by_uri),
-            removed_doc_ids={u: {docs[u]} for u in by_uri},
+            removed_doc_ids={u: {r.doc_id} for u, r in by_uri.items()},
             removed_at=removed_at,
         )
         for table, n in left.items():
@@ -1058,15 +1066,18 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
 
 
 async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
-    """The live head of each document of `uris`, of any kind, with its title and text:
-    what a person erasure judges a document built from the person's items by. Read 20 at
-    a time; the head read answers a Postgres head ClickHouse does not have yet."""
+    """The newest row of each document of `uris`, of any kind, with its title and text,
+    a deleted one too (`superseded_at` set: its writer's delete left it restorable): what
+    a person erasure judges a document built from the person's items by. Read 20 at a
+    time; the head read answers a Postgres head ClickHouse does not have yet."""
     # person-only: an admin's person preview and erasure judge the text of a derived page
     out: dict[str, DocumentRow] = {}
     wanted = sorted(set(uris))
     for i in range(0, len(wanted), 20):
-        rows = await documents_store.get_many_by_uris(org, ns, wanted[i : i + 20], own_write=True)
-        out.update((r.source_uri, r) for r in rows if r.superseded_at is None)
+        rows = await documents_store.get_many_by_uris(
+            org, ns, wanted[i : i + 20], include_superseded=True, own_write=True
+        )
+        out.update((r.source_uri, r) for r in rows)
     return out
 
 
@@ -1098,10 +1109,23 @@ async def erase_derived(
     return res
 
 
-async def derived_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
-    """What an erased derived document left (address -> the doc_id its removal names), as
-    `deleted_residue` counts it."""
-    return await deleted_residue(org, ns, docs)
+async def derived_residue(
+    org: str, ns: str, uris: Sequence[str], *, erasure_id: str
+) -> dict[str, int]:
+    """What the erasure `erasure_id` left of each erased derived document of `uris`, as
+    `deleted_residue` counts it, for the doc_id the newest privacy record that erasure
+    wrote names: the head its removal took, which a writer may have revised since the
+    erasure judged it. An address with no such record counts in `loom.documents`."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return {}
+    records = await document_removals.removed_records_of(org, ns, wanted)
+    by_uri = {
+        u: r
+        for u in wanted
+        if (r := privacy_removal([x for x in records.get(u, ()) if x.pass_id == erasure_id], None))
+    }
+    return await _removal_residue(org, ns, by_uri, len(wanted))
 
 
 def revision_plan_of(

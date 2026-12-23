@@ -206,16 +206,21 @@ async def hold_counts(
 
 
 async def derived_waits(
-    org: str, erasure_id: str, *, ch: _CHClient | None = None
+    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The rows of a person erasure's derived documents a hold kept, any state: their
-    namespace, address, scope type and state."""
+    """The rows of these person erasures' derived documents a hold kept, any state: their
+    erasure, namespace, address, scope type and state."""
+    if not erasure_ids:
+        return []
     with sequential_reads():
-        rows = await _ch(ch).query_all(
-            "SELECT namespace, source_uri, scope_type, state "
-            f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND erasure_id = {{id:UUID}} "
-            "AND scope_type IN {derived:Array(String)} ORDER BY namespace, source_uri",
-            {"org": org, "id": erasure_id, "derived": list(DERIVED_SCOPES)},
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT toString(erasure_id) AS erasure_id, namespace, source_uri, scope_type, "
+            f"state FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id IN {ids:Array(UUID)} AND scope_type IN {derived:Array(String)} "
+            "ORDER BY erasure_id, namespace, source_uri",
+            {"org": org, "ids": sorted(set(erasure_ids)), "derived": list(DERIVED_SCOPES)},
+            "ids",
         )
     return [dict(r) for r in rows]
 

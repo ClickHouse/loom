@@ -1036,22 +1036,40 @@ def _set_speaker_counts(
             setattr(out, key, int(counts.get(key, 0)))
 
 
-async def _set_derived_fields(
-    out: ErasureStatusOutput, org: str, counts: Mapping[str, int]
-) -> None:
-    """A person receipt's derived rows and its fixed lines; the held documents are read
-    for the caller, and left out, noted in `degraded`, when they cannot be read."""
-    out.held_sentence = HELD_SENTENCE
-    out.derived_line = DERIVED_LINE
+async def _derived_fields(
+    op: str, org: str, counts: Mapping[str, Mapping[str, int]]
+) -> dict[str, speaker_derived.DerivedFields]:
+    """The derived rows of each person erasure (erasure id -> its saga's counts) for the
+    caller; when their held documents cannot be read, the saga's counts alone, noted in
+    `degraded`: an answer never fails on holds."""
+    if not counts:
+        return {}
     try:
-        fields = await speaker_derived.status_fields(org, out.erasure_id, counts)
+        return await speaker_derived.status_fields(org, counts)
     except Exception as e:  # noqa: BLE001 — an answer never fails on holds
-        log.warning("erasure.status: held derived documents unread: %s", type(e).__name__)
-        degradations.partial("erasure.status", "held_derived_unread", e)
-        fields = speaker_derived.DerivedFields.of(counts, [])
+        log.warning("%s: held derived documents unread: %s", op, type(e).__name__)
+        degradations.partial(op, "held_derived_unread", e)
+        return {eid: speaker_derived.DerivedFields.of(c, []) for eid, c in counts.items()}
+
+
+def _set_derived_counts(
+    out: ErasureStatusOutput | ErasureListRow, fields: speaker_derived.DerivedFields
+) -> None:
     out.derived_erased = fields.erased
     out.derived_scrubbed = fields.scrubbed
     out.derived_outside_scope = fields.outside
+
+
+async def _set_derived_fields(
+    out: ErasureStatusOutput, org: str, counts: Mapping[str, int]
+) -> None:
+    """A person receipt's derived rows, the held documents read for the caller, and its
+    fixed lines."""
+    out.held_sentence = HELD_SENTENCE
+    out.derived_line = DERIVED_LINE
+    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts})
+    fields = found[out.erasure_id]
+    _set_derived_counts(out, fields)
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
 
 
@@ -1308,9 +1326,16 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor=next_cursor,
         truncated=next_cursor is not None,
     )
-    for row_out, r in zip(out.rows, rows, strict=True):
-        if row_out.scope_type == "speaker":
-            _set_speaker_counts(row_out, dict(r.get("speaker_counts") or {}))
+    counts = {
+        row_out.erasure_id: {str(k): int(n) for k, n in dict(r.get("speaker_counts") or {}).items()}
+        for row_out, r in zip(out.rows, rows, strict=True)
+        if row_out.scope_type == "speaker"
+    }
+    derived = await _derived_fields("erasure.list", input.org, counts)
+    for row_out in out.rows:
+        if row_out.erasure_id in counts:
+            _set_speaker_counts(row_out, counts[row_out.erasure_id])
+            _set_derived_counts(row_out, derived[row_out.erasure_id])
         if (f := fields.get(row_out.erasure_id)) is not None:
             _set_hold_fields(row_out, f)
     return out

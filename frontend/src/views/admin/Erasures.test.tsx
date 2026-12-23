@@ -942,6 +942,13 @@ describe("ErasuresPanel", () => {
       expect(screen.queryByText(/person:abc/)).toBeNull();
     });
 
+    it("counts the derived records a speaker erasure erased beside its other counts", async () => {
+      const row = { ...SPEAKER_ROW, derived_erased: { document: 1, memory: 2, shadow: 0 } };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(await screen.findByText("22 documents, 312 turns, 9 decisions, 3 derived records")).toBeInTheDocument();
+    });
+
     it("finds the speaker erasures of one email for an admin", async () => {
       signIn(["writer"], "admin");
       render(<ErasuresPanel />);

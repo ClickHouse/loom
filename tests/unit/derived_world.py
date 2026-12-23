@@ -1,8 +1,8 @@
 """The derived rows of a person erasure in memory, over `speaker_world`: documents built
 from the person's items with their stored revisions, memory and shadow rows with their
-versions, the preview record's derived rows and runs, and every erase, scrub and wait a
-step makes. `DerivedWorld.install` puts it in place of the stores `speaker_derived`
-reads and writes.
+versions (each value stored as `memory.set` stores it, its JSON), the preview record's
+derived rows and runs, and every erase, scrub and wait a step makes.
+`DerivedWorld.install` puts it in place of the stores `speaker_derived` reads and writes.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import is_shadow
 from server.erasure.app import hold_waits
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
@@ -37,6 +38,7 @@ class Page:
     uri: str
     revisions: dict[int, str]  # revision -> text, the head the highest
     held: tuple[int, ...] = ()
+    deleted: bool = False  # its writer deleted it: the head is a restorable tombstone
 
     @property
     def head(self) -> int:
@@ -45,10 +47,11 @@ class Page:
 
 @dataclass
 class Memo:
-    """A derived memory row: its versions, oldest first, the newest its head."""
+    """A derived memory row: its versions, oldest first, the newest its head. A value is
+    any JSON value `memory.set` takes."""
 
     key: MemoryKey
-    values: list[str]
+    values: list[Any]
     redacted: set[int] = field(default_factory=set)
     tombstoned: bool = False
 
@@ -65,12 +68,19 @@ class DerivedWorld:
     waits: list[dict[str, Any]] = field(default_factory=list)
     wait_rows: list[dict[str, Any]] = field(default_factory=list)
 
-    def page(self, uri: str, *texts: str, ns: str = WIKI, held: tuple[int, ...] = ()) -> Page:
-        p = Page(ns, uri, {i + 1: t for i, t in enumerate(texts)}, held)
+    def page(
+        self,
+        uri: str,
+        *texts: str,
+        ns: str = WIKI,
+        held: tuple[int, ...] = (),
+        deleted: bool = False,
+    ) -> Page:
+        p = Page(ns, uri, {i + 1: t for i, t in enumerate(texts)}, held, deleted)
         self.pages[(ns, uri)] = p
         return p
 
-    def memo(self, key: str, *values: str, ns: str = WIKI, agent: str = "bot") -> Memo:
+    def memo(self, key: str, *values: Any, ns: str = WIKI, agent: str = "bot") -> Memo:
         m = Memo((ns, agent, "-", "-", key), list(values))
         self.memos[m.key] = m
         return m
@@ -131,6 +141,7 @@ class DerivedWorld:
                 version=p.head * 10,
                 revision=p.head,
                 ingested_at=sw.WHEN,
+                superseded_at=sw.WHEN if p.deleted else None,
             )
 
         async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
@@ -186,8 +197,10 @@ class DerivedWorld:
                 d.pages.pop((ns, u), None)
             return PurgeResult(done=list(uris), left=[], statements=1)
 
-        async def derived_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
-            n = sum(1 for u in docs if (ns, u) in d.pages)
+        async def derived_residue(
+            org: str, ns: str, uris: Sequence[str], *, erasure_id: str
+        ) -> dict[str, int]:
+            n = sum(1 for u in uris if (ns, u) in d.pages)
             return {"loom.documents": n} if n else {}
 
         async def memory_heads_at(
@@ -204,7 +217,7 @@ class DerivedWorld:
                     memory_key=k[4],
                     memory_id=f"id-{k[4]}",
                     version=m.version(top),
-                    value=m.values[top],
+                    value=json.dumps(m.values[top]),
                     label_set_id=0,
                     gone=m.tombstoned or top in m.redacted,
                     tombstoned=m.tombstoned,
@@ -218,7 +231,9 @@ class DerivedWorld:
             if m is None:
                 return
             out = [
-                derived_rows.MemoryVersion(f"id-{key[4]}", m.version(i), v, i in m.redacted, False)
+                derived_rows.MemoryVersion(
+                    f"id-{key[4]}", m.version(i), json.dumps(v), i in m.redacted, False
+                )
                 for i, v in enumerate(m.values)
             ]
             if m.tombstoned:
@@ -228,18 +243,17 @@ class DerivedWorld:
             for i in range(0, len(out), limit):  # pages of two: a read past the first
                 yield out[i : i + limit]
 
-        async def memory_left(
-            org: str, key: MemoryKey, versions: Sequence[tuple[str, int]] | None = None, **kw: Any
+        def unredacted(m: Memo) -> set[int]:
+            return {m.version(i) for i in range(len(m.values)) if i not in m.redacted}
+
+        async def memory_left(org: str, keys: Sequence[MemoryKey], **kw: Any) -> int:
+            d.calls.append(f"memory_left:{len(keys)}")
+            return sum(len(unredacted(d.memos[k])) for k in set(keys) if k in d.memos)
+
+        async def versions_left(
+            org: str, versions: Sequence[tuple[MemoryKey, str, int]], **kw: Any
         ) -> int:
-            m = d.memos.get(key)
-            if m is None:
-                return 0
-            wanted = None if versions is None else {v for _m, v in versions}
-            return sum(
-                1
-                for i in range(len(m.values))
-                if i not in m.redacted and (wanted is None or m.version(i) in wanted)
-            )
+            return sum(1 for k, _m, v in versions if k in d.memos and v in unredacted(d.memos[k]))
 
         async def tombstone(org: str, key: MemoryKey, *, trace: str) -> bool:
             d.calls.append(f"tombstone:{key[4]}")
@@ -290,8 +304,10 @@ class DerivedWorld:
             d.waits.append({"namespace": ns, "scope_type": scope_type, "docs": dict(held), **kw})
             return len(held)
 
-        async def derived_waits(org: str, erasure_id: str, **kw: Any) -> list[dict[str, Any]]:
-            return list(d.wait_rows)
+        async def derived_waits(
+            org: str, erasure_ids: Sequence[str], **kw: Any
+        ) -> list[dict[str, Any]]:
+            return [r for r in d.wait_rows if r["erasure_id"] in erasure_ids]
 
         async def admin_namespaces(org: str, namespaces: Sequence[str]) -> set[str]:
             return {ns for ns in namespaces if ns != "restricted"}
@@ -308,6 +324,7 @@ class DerivedWorld:
         monkeypatch.setattr(derived_rows, "memory_heads_at", memory_heads_at)
         monkeypatch.setattr(derived_rows, "memory_versions", memory_versions)
         monkeypatch.setattr(derived_rows, "memory_left", memory_left)
+        monkeypatch.setattr(derived_rows, "versions_left", versions_left)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -327,8 +344,7 @@ def doc_key(uri: str, ns: str = WIKI) -> str:
 
 
 def memo_key(m: Memo) -> str:
-    kind = "shadow" if m.key[0].endswith("~derived") else "memory"
-    return derived_rows.memory_key_text(kind, m.key)
+    return derived_rows.memory_key_text("shadow" if is_shadow(m.key[0]) else "memory", m.key)
 
 
 def value(raw: str) -> dict[str, Any]:

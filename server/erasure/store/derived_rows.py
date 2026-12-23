@@ -59,7 +59,7 @@ class MemoryHead:
     memory_key: str
     memory_id: str
     version: int
-    value: str
+    value: str  # as stored: the JSON `memory.set` wrote
     label_set_id: int
     gone: bool  # a tombstone or a redacted head: nothing left to judge in its text
     tombstoned: bool = False  # deleted: what an erased row's head must be
@@ -295,7 +295,7 @@ _AT_KEY = (
 class MemoryVersion:
     memory_id: str
     version: int
-    value: str
+    value: str  # as stored: the JSON `memory.set` wrote
     redacted: bool
     tombstoned: bool
 
@@ -391,42 +391,55 @@ async def document_revisions(
         after = page[-1].revision
 
 
-_MEMORY_LEFT = """
+# The versions of the memories `{at}` names that still hold their text unredacted.
+_TEXT_LEFT = """
     SELECT count() AS n FROM (
         SELECT memory_id, version FROM (
             SELECT memory_id, version, redacted_at, value FROM loom.memory_versions WHERE {at}
             UNION ALL
             SELECT memory_id, version, redacted_at, value FROM loom.memory WHERE {at}
         )
-        WHERE true{only}
         GROUP BY memory_id, version
         HAVING max(redacted_at IS NULL AND value != '') = 1
     )
 """
+_AT_KEYS = (
+    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key)"
+    " IN {keys:Array(Tuple(String, String, String, String, String))}"
+)
+_AT_VERSIONS = (
+    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key,"
+    " toString(memory_id), version)"
+    " IN {keys:Array(Tuple(String, String, String, String, String, String, UInt64))}"
+)
 
 
-async def memory_left(
-    org: str,
-    key: MemoryKey,
-    versions: Sequence[tuple[str, int]] | None = None,
-    *,
-    ch: _CHClient | None = None,
+async def memory_left(org: str, keys: Sequence[MemoryKey], *, ch: _CHClient | None = None) -> int:
+    """How many versions of the memories at `keys` (rows an erase redacts whole) still
+    hold their text unredacted: one statement for as many keys as a parameter carries.
+    Read with sequential consistency."""
+    return await _text_left(org, _AT_KEYS, sorted(set(keys)), ch)
+
+
+async def versions_left(
+    org: str, versions: Sequence[tuple[MemoryKey, str, int]], *, ch: _CHClient | None = None
 ) -> int:
-    """How many versions of the memory at `key` still hold their text unredacted: every
-    one (an erased row), or only `versions` ((memory_id, version) a scrub named). Read
-    with sequential consistency."""
-    only = ""
-    params = _key_params(org, key)
-    if versions is not None:
-        if not versions:
-            return 0
-        only = " AND (toString(memory_id), version) IN {vs:Array(Tuple(String, UInt64))}"
-        params["vs"] = sorted({(m, int(v)) for m, v in versions})
+    """How many of `versions` ((key, memory_id, version) a scrub named) still hold their
+    text unredacted, as `memory_left` reads them."""
+    rows = sorted({(*k, m, int(v)) for k, m, v in versions})
+    return await _text_left(org, _AT_VERSIONS, rows, ch)
+
+
+async def _text_left(
+    org: str, at: str, keys: Sequence[tuple[Any, ...]], ch: _CHClient | None
+) -> int:
+    if not keys:
+        return 0
     with sequential_reads():
-        row = await (ch or _default_client()).query_one(
-            _MEMORY_LEFT.format(at=_AT_KEY, only=only), params
+        rows = await query_all_sliced(
+            ch or _default_client(), _TEXT_LEFT.format(at=at), {"org": org, "keys": keys}, "keys"
         )
-    return int((row or {}).get("n") or 0)
+    return sum(int(r.get("n") or 0) for r in rows)
 
 
 __all__ = [
@@ -447,4 +460,5 @@ __all__ = [
     "memory_left",
     "memory_versions",
     "parse_key",
+    "versions_left",
 ]

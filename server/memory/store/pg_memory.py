@@ -3257,39 +3257,48 @@ def _holds_text(row: str) -> str:
     )
 
 
-_ONE_KEY = (
-    "org = $1 AND namespace = $2 AND agent = $3 AND user_id = $4 AND session_id = $5 "
-    "AND memory_key = $6"
+# The journal revisions of exact keys, and of exact (key, memory_id, version) revisions.
+_JOURNAL_KEYS = (
+    "FROM loom.memory_journal j JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], "
+    "$5::text[], $6::text[]) AS k(org, namespace, agent, user_id, session_id, memory_key) "
+    "USING (org, namespace, agent, user_id, session_id, memory_key)"
+)
+_JOURNAL_REVISIONS = (
+    "FROM loom.memory_journal j JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], "
+    "$5::text[], $6::text[], $7::uuid[], $8::bigint[]) "
+    "AS k(org, namespace, agent, user_id, session_id, memory_key, memory_id, version) "
+    "USING (org, namespace, agent, user_id, session_id, memory_key, memory_id, version)"
 )
 
 
-async def key_text_left(
-    key: IdentityKey, versions: Sequence[tuple[str, int]] | None = None
+async def text_left(
+    keys: Sequence[IdentityKey], versions: Sequence[tuple[IdentityKey, str, int]] = ()
 ) -> dict[str, int]:
-    """What a redaction of one key's versions left on the authority, by table: with no
-    `versions`, its head in `memory_current` while it is not deleted or holds its text,
-    and each `memory_journal` revision of the key holding its text; with `versions`, only
-    those (memory_id, version) revisions. A table with none is absent."""
-    if pg.unstorable_key(key):
-        return {}
-    counts: dict[str, Any] = {}
-    journal = f"SELECT count(*) FROM loom.memory_journal WHERE {_ONE_KEY} AND " + _holds_text(
-        _PAYLOAD_ROW
-    )
-    if versions is None:
-        counts["memory_current"] = await pg.fetchval(
-            f"SELECT count(*) FROM loom.memory_current c WHERE {_ONE_KEY} "
-            f"AND (c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')})",
-            *key,
+    """What a redaction left on the authority, by table: of each key of `keys` (erased
+    whole), its head in `memory_current` while it is not deleted or holds its text, and
+    each `memory_journal` revision of it holding its text; of `versions` ((key, memory_id,
+    version) a scrub named), each of those revisions holding its text: one statement a
+    table, however many keys. A table with none is absent."""
+    keys = [k for k in keys if not pg.unstorable_key(k)]
+    versions = [v for v in versions if not pg.unstorable_key(v[0])]
+    holds = _holds_text(_PAYLOAD_ROW)
+    counts: dict[str, int] = defaultdict(int)
+    if keys:
+        args = _key_arrays(keys)
+        counts["memory_current"] += await pg.fetchval(
+            f"SELECT count(*) {_EXACT_KEYS} "
+            f"WHERE c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')}",
+            *args,
         )
-        counts["memory_journal"] = await pg.fetchval(journal, *key)
-    elif versions:
-        counts["memory_journal"] = await pg.fetchval(
-            journal
-            + " AND (memory_id, version) IN (SELECT * FROM unnest($7::uuid[], $8::bigint[]))",
-            *key,
-            [UUID(str(m)) for m, _ in versions],
-            [int(v) for _, v in versions],
+        counts["memory_journal"] += await pg.fetchval(
+            f"SELECT count(*) {_JOURNAL_KEYS} WHERE {holds}", *args
+        )
+    if versions:
+        counts["memory_journal"] += await pg.fetchval(
+            f"SELECT count(*) {_JOURNAL_REVISIONS} WHERE {holds}",
+            *_key_arrays([k for k, _m, _v in versions]),
+            [UUID(str(m)) for _k, m, _v in versions],
+            [int(v) for _k, _m, v in versions],
         )
     return {table: int(n) for table, n in counts.items() if n}
 
