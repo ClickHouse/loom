@@ -112,7 +112,7 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         CheckItem(
             "tls",
             2,
-            "The connection uses TLS, or is a plain one to a loopback address",
+            "The connection uses TLS, or is a plain connection to a loopback address",
             "The connection must use TLS (secure: true); a plain connection is allowed only to "
             "a loopback address.",
         ),

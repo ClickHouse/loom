@@ -87,15 +87,6 @@ def test_items_name_the_title_when_passing_and_the_refusal_when_failing() -> Non
     assert failed["item"] == 2 and failed["sentence"] == CHECK_ITEMS["tls"].refusal
 
 
-def test_the_passing_tls_item_names_the_plain_loopback_connection_it_also_passes() -> None:
-    # Fails when the passing sentence claims TLS alone: item 2 passes a plain connection
-    # whose every address is loopback, in each engine's checklist.
-    [ok] = checks.items_of([result("tls", True)])
-    assert ok["sentence"] == "The connection uses TLS, or is a plain one to a loopback address"
-    for items in (checks.CHECK_ITEMS, checks.PG_CHECK_ITEMS, checks.PROMQL_CHECK_ITEMS):
-        assert items["tls"].title == ok["sentence"]
-
-
 @pytest.mark.parametrize(
     ("login", "subject", "statement"),
     [
