@@ -724,7 +724,7 @@ the request's `PostImage`, of kind `working`, and take the path of the section a
 - **Time.** The parses of a working tree and the binding of its calls, which takes as long,
   share 1.0 s (`WORKING_PARSE_WINDOW_S`), and a request stops waiting at its end, since a
   coding agent's hook waits a few seconds at most. What still runs then ends on its pool and
-  is kept by path and content, so the next ask has it.
+  is kept by path and content: the next ask has it, or waits for the same job while it runs.
 - **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
   or deleted file out of what every namespace's read found and puts the sent text's own in
   their place, so a file the edits delete is not found in the base namespace either. A

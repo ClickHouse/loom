@@ -683,6 +683,7 @@ _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
 def reset_cache_for_tests() -> None:
     _CACHE.clear()
     _RUNNING.clear()
+    _BINDING.clear()
     _FILE_FACTS.clear()
     _FILE_EDGES.clear()
     _NAMES.clear()
@@ -967,6 +968,8 @@ _PARSE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-overlay
 # The files of a tree in hand are bound here, beside the parses: one at a time too, since
 # binding takes as long as parsing and a working tree's request can leave many to finish
 _BIND_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-overlay-bind")
+# `_FILE_EDGES` key -> the job on that pool, queued or running, whose result it will hold
+_BINDING: dict[tuple[str, str, str], asyncio.Future[_Edges]] = {}
 
 
 def _digest(data: bytes) -> str:
@@ -1333,11 +1336,11 @@ async def _bind_files(
             continue
         own = names.of(f.facts.names)
         key = (p, f.digest, own.digest())
-        store = functools.partial(_FILE_EDGES.put, key)
         edges = _FILE_EDGES.get(key)
-        if edges is None and f.pf is not None:
-            edges = await _bind_parsed(f.pf, own, store, hard_end)
+        if edges is None and (f.pf is not None or key in _BINDING):
+            edges = await _bind_parsed(key, f.pf, own, hard_end)
         elif edges is None:
+            store = functools.partial(_FILE_EDGES.put, key)
             edges = await _in_turn(
                 scope, key, deadline, store, _parsed_edges, p, f.source, own, hard_end=hard_end
             )
@@ -1352,21 +1355,26 @@ async def _bind_files(
 
 
 async def _bind_parsed(
-    pf: Any, names: _Names, store: Callable[[_Edges], None], hard_end: float | None
+    key: tuple[str, str, str], pf: Any, names: _Names, hard_end: float | None
 ) -> _Edges | None:
-    """`_file_edges` of the tree in hand, which is no parse and takes no turn. None when
-    `hard_end` passes first; the binding runs on, and its result is `store`d for the next
-    ask."""
-    context = contextvars.copy_context()
-    task = asyncio.get_running_loop().run_in_executor(
-        _BIND_POOL, context.run, _file_edges, pf, names
-    )
+    """`_file_edges` of the tree in hand, which is no parse and takes no turn, or the
+    result of the job that already binds `key`, which needs no tree. None when `hard_end`
+    passes first; the binding runs on, and the next ask waits for it or finds its result
+    kept."""
+    task = _BINDING.get(key)
+    if task is None:
+        context = contextvars.copy_context()
+        task = asyncio.get_running_loop().run_in_executor(
+            _BIND_POOL, context.run, _file_edges, pf, names
+        )
+        _BINDING[key] = task
 
-    def finished(t: asyncio.Future[_Edges]) -> None:
-        if not t.cancelled():
-            store(t.result())
+        def finished(t: asyncio.Future[_Edges]) -> None:
+            _BINDING.pop(key, None)
+            if not t.cancelled():
+                _FILE_EDGES.put(key, t.result())
 
-    task.add_done_callback(finished)
+        task.add_done_callback(finished)
     left = None if hard_end is None else max(0.0, hard_end - time.monotonic())
     done, _ = await asyncio.wait({task}, timeout=left)
     return task.result() if done else None

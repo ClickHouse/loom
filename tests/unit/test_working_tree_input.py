@@ -272,34 +272,42 @@ def test_a_parse_past_the_window_is_busy_and_kept_for_the_next_ask(
     assert not second.unused and parsed == [APP]
 
 
-def test_a_binding_past_the_window_is_busy_and_kept_for_the_next_ask(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "running"])
+def test_a_binding_past_the_window_is_busy_and_answers_the_next_ask(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
 ) -> None:
+    """The next ask reads the result of a binding that ended and waits for one that still
+    runs: it neither parses nor binds the file again."""
     bind, release = po._file_edges, threading.Event()
     bound: list[str] = []
+    parsed_again: list[str] = []
 
     def slow(pf: Any, names: Any) -> Any:
-        release.wait(10)
         bound.append(pf.path)
+        release.wait(10)
         return bind(pf, names)
 
     monkeypatch.setattr(po, "_file_edges", slow)
+    monkeypatch.setattr(po, "_parsed_edges", lambda path, *_: parsed_again.append(path))
     monkeypatch.setattr(po, "WORKING_PARSE_WINDOW_S", 0.5)
-    inp = _input(CodeCallersInput, working_files={APP: NO_LOAD, "pkg/new.py": "x = len('')\n"})
+    files = {APP: NO_LOAD, "pkg/new.py": "x = len('')\n"}
+    inp = _input(CodeCallersInput, working_files=files)
 
     async def twice() -> tuple[Any, Any]:
-        try:
-            first = await asyncio.wait_for(_overlay_of(inp), 5)
-        finally:
+        first = await asyncio.wait_for(_overlay_of(inp), 5)
+        monkeypatch.setattr(po, "WORKING_PARSE_WINDOW_S", 5.0)
+        if ended:
             release.set()
-        await asyncio.wrap_future(po._BIND_POOL.submit(lambda: None))
-        await asyncio.sleep(0)  # the callbacks that keep the results
+            await asyncio.wrap_future(po._BIND_POOL.submit(lambda: None))
+            await asyncio.sleep(0)  # the callbacks that keep the results
+        else:
+            asyncio.get_running_loop().call_later(0.3, release.set)
         return first, await _overlay_of(inp)
 
     first, second = asyncio.run(twice())
     assert set(first.unused.values()) == {po.BUSY} and APP in first.unused
-    assert not first.edges and not second.unused
-    assert second.edges and bound.count(APP) == 1
+    assert not first.edges and not second.unused and second.edges
+    assert sorted(bound) == sorted(files) and not parsed_again
 
 
 def test_an_ask_that_parses_no_file_again_counts_as_a_hit(monkeypatch: pytest.MonkeyPatch) -> None:
