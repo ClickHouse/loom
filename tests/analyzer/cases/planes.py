@@ -151,7 +151,9 @@ _BY_NAME: dict[str, Any] = {
 _SKIP_HANDLERS = {
     # LLM / embedder round trips, or writers whose statements the repos render.
     "handle_memory_set",
+    "handle_memory_set_op",
     "handle_memory_pin",
+    "handle_memory_pin_op",
     "handle_memory_update",
     "handle_memory_update_by_id",
     "handle_memory_consolidate",
@@ -159,6 +161,7 @@ _SKIP_HANDLERS = {
     "handle_knowledge_add",
     "handle_knowledge_bulk_add",
     "handle_knowledge_upsert",
+    "handle_knowledge_upsert_op",
     "handle_knowledge_synthesize",
     "handle_knowledge_search",
     "handle_memory_import_curated",
