@@ -921,16 +921,23 @@ files they import, directly or through other files, so a pass's memory and time 
 import closure rather than the size of the tree, and a window with a file whose imports
 reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
 checkout's `exclude` as it is, so pyright applies it, or its defaults when it names none, as
-in a whole-tree pass. With no `exclude`, pyright also leaves out each virtual environment
-directory it walks into, but not a file `include` names inside one, so the window config
-leaves out the changed files inside one. So a window leaves out what a whole-tree pass
-leaves out, and a changed file under `exclude` is indexed only when a window file imports
-it. One that only unchanged files import keeps its old rows, which a whole-tree pass would
-replace, and they read as current: `code.callers` and `code.callees` serve its old edges and
-do not name it in `scip_stale_files`. They stay until a window that changes both it and a
-file that imports it, directly or through other files, indexes it again, or a first run
-does. To start a first run, delete the entry's watermark; the next pass indexes the whole
-tree, with a whole-tree pass's memory and time:
+in a whole-tree pass. With no `exclude` entry pyright reads (a relative path in a list),
+pyright also leaves out each virtual environment directory it walks into, but not a file
+`include` names inside one, so the window config leaves out the changed files inside one. So
+a window leaves out what a whole-tree pass leaves out, and a changed file under `exclude` is
+indexed only when a window file imports it. One that only unchanged files import keeps its
+old rows, which a whole-tree pass would replace, and they read as current: `code.callers`
+and `code.callees` serve its old edges and do not name it in `scip_stale_files`. They stay
+until a window that changes it again, and in which a window file imports it, directly or
+through other files, indexes it again, or until a first run does.
+
+To start a first run, delete the entry's watermark. The next pass indexes the whole tree,
+with a whole-tree pass's memory and time. Until that run applies, Python files are read
+against `scip_commit`, the C++ tier's watermark, so on an entry with no C++ tier every
+Python file reads stale. Where a whole-tree pass does not fit `LOOM_CODE_SCIP_PY_HEAP_MB`,
+that run fails on every pass and the watermark stays unset, so no delta runs again: raise
+the heap first, and inside the sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it. Then delete
+the watermark:
 
 ```sql
 DELETE FROM loom.code_index_state

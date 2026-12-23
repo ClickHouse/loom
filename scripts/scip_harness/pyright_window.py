@@ -10,19 +10,14 @@ even a full one, to that window, and removes its own when it ends.
     pyright_window.py clear <checkout>
     pyright_window.py write <checkout> <changed.txt>
 
-<changed.txt> is the window's NUL-separated list (lib.sh `window_files`). The window config
-keeps the checkout's `exclude` as it is, so pyright applies it, or its defaults when it
-names none, as in a whole-tree pass. With no `exclude`, pyright also leaves out each virtual
-environment it walks into, but not an `include` file inside one, so the window leaves out
-the changed files inside one. So a window leaves out what a whole-tree pass leaves out: a
-changed file under `exclude` is indexed only when a window file imports it. One that only
-unchanged files import keeps its old rows, and they read as current (no `scip_stale_files`),
-until a window that changes both it and a file that imports it, or a first run, indexes it
-again; deleting the entry's `scip_commit_py` row in loom.code_index_state starts a first
-run. `write` writes nothing, and the pass indexes the whole tree, when the checkout has a
+<changed.txt> is the window's NUL-separated list (lib.sh `window_files`). `write` keeps the
+checkout's `exclude` as it is. When the config names no `exclude` entry pyright reads, it
+drops the changed files inside a virtual environment from `include`, as pyright leaves out
+each one it walks into; when every changed file lies in one, it names them in `exclude` too.
+It writes nothing, and the pass indexes the whole tree, when the checkout has a
 scip-pyrightconfig.json of its own, or a pyrightconfig.json that names an `include` or that
-the harness cannot read as one plain JSON object of the checkout: a list of changed files
-cannot stand in for what that config selects.
+it cannot read as one plain JSON object. docs/operations/code-index-operations.md ("Python
+deltas") says which changed files keep their old rows and how to start a first run.
 """
 
 from __future__ import annotations
@@ -71,12 +66,7 @@ def _is_venv(directory: Path) -> bool:
 def _in_venv(checkout: Path, name: str) -> bool:
     """`name` lies in a virtual environment: a directory of the checkout, the checkout
     itself included, that pyright takes for one."""
-    directory = checkout
-    for part in ("", *Path(name).parent.parts):
-        directory = directory / part
-        if _is_venv(directory):
-            return True
-    return False
+    return any(_is_venv(checkout / parent) for parent in Path(name).parents)
 
 
 def clear(checkout: Path) -> None:
@@ -105,21 +95,27 @@ def write(checkout: Path, changed: list[str]) -> str:
         return ">> pyrightconfig.json names an include: indexing the whole tree"
     # `exclude` stays as the checkout has it, so pyright reads it, or its defaults when there
     # is none, as it does for a whole-tree pass
+    said = f"the window's {len(changed)} changed .py files"
     if not _names_exclude(config):
         # pyright then leaves out each virtual environment it walks into, but not an
         # `include` file inside one
         kept = [name for name in changed if not _in_venv(checkout, name)]
-        if kept:
-            changed = kept
-        else:
+        if not kept:
             # an empty `include` would read as the whole tree: each file is named in both
             # lists, so pyright indexes none of them
             config["exclude"] = changed
+            said = "every changed .py file lies in a virtual environment: indexing none"
+        elif len(kept) < len(changed):
+            said = (
+                f"the window's {len(kept)} changed .py files, leaving out "
+                f"{len(changed) - len(kept)} in a virtual environment"
+            )
+            changed = kept
     config["include"] = changed
     # "x" fails on anything already at the name, a link to a file yet to exist included
     with path.open("x", encoding="utf-8") as f:
         f.write(f"{MARK}\n{json.dumps(config, indent=1)}\n")
-    return f">> {CONFIG}: the window's {len(changed)} changed .py files"
+    return f">> {CONFIG}: {said}"
 
 
 def main(argv: list[str]) -> int:
