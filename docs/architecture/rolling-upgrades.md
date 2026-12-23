@@ -16464,6 +16464,65 @@ in ClickHouse as before.
      `tests/unit/test_run_python_delta_window.py` checks N's side; the mixed-version
      gate does not check this rule.
 
+716. **A withdrawal by `memory.delete_version`** (`368_delete_check_refuse_value.sql`;
+     `WITHDRAWAL_MIGRATION`). The migration adds `refuse_value UInt8 DEFAULT 1` to
+     `loom.delete_version_checks`, the choice of a check's delete: 1 refuses the text it
+     removes, 0 is a withdrawal (`withdraw_version`), which records no refusal. N writes
+     the column on every row; a row N-1 writes names its own columns and reads 1, and
+     under the Postgres authority the check's job holds the choice in its payload, which
+     N-1 carries unread. N-1 names its columns in every read of the table and writes the
+     tombstone a check's recovery owes as a refusing delete's, and nothing lifts a
+     recorded refusal, so N-1 must never recover a withdrawal's check: N answers a call
+     carrying `withdraw_version` 503 `OVERLOADED` `rollout_incomplete`, with a
+     `retry_after_s` of 30, until `machines.fleet_at` says every live process runs the
+     migration, and serves a plain delete with no gate. N-1 does not declare the field
+     and answers the call with a 422 `UNKNOWN_ARGUMENT`, the key being a close match of
+     `version`, and writes nothing; it would serve any other name as a refusing delete
+     with the key in `ignored_args`. N reads a check without the choice, a row or a job
+     N-1 recorded, as a refusing delete's.
+
+     Under the Postgres authority a job is found and closed by its dedup key
+     (`pg_delete_checks.dedup_key`). A refusing delete's key is the one N-1 computes, so
+     either build finds and closes the job the other enqueued. A withdrawal's key holds
+     its choice as well, so a delete never closes or runs a withdrawal's job, nor a
+     withdrawal a delete's. N-1 computes the key without a choice for every check. Rolled
+     back, its retry of a delete finds no withdrawal's job and answers `found=false`, its
+     worker still claims that job by its kind and finishes it as below, and its close
+     after that run leaves a second ready job of the same withdrawal to a run of its own.
+     N looks up the row of `loom.delete_version_checks` by its choice too.
+
+     A withdrawal's tombstone carries a marker of its own in `source_trace`,
+     `memory.withdraw_version:<v>`, where a delete's carries `memory.delete_version:<v>`,
+     and N's check counts only its own choice's tombstone as its delete's
+     (`handlers._after_checked`). N-1 knows the delete's marker alone. Rolled back, it
+     reads a withdrawal's tombstone as a delete's tombstone that names no version, which
+     is another remover's to it, and four things follow. A delete N-1 runs never takes
+     that tombstone for its own. Its write fence moves a write above the tombstone before
+     the insert, as above any delete's, but does not write again one that landed under
+     it after the fence read, which it does only above a marker it parses; only a write in
+     flight on N-1 while N takes a withdrawal of its key can meet that, inside the 30
+     seconds N keeps its fleet answer after N-1's first process starts, and N's own check
+     puts back a write it finds. N-1 finishes a withdrawal's check that is still owed as
+     one whose key another remover took: with the tombstone in, it closes the check,
+     writes a copy of the tombstone above it under the delete's marker, records no
+     refusal and retires nothing the version derived, so the row's search document and
+     chunks stay until the key is written or restored; with the tombstone missing, it
+     writes it as a refusing delete's, so the text of that version is refused. So before
+     a rollback the owed checks are left to run, which the worker does within its grace
+     plus one pass ([rollback](../operations/upgrades.md#rollback)). And N-1 neither drops
+     the marker from a later version nor refuses it from a caller: a row it restores from
+     a withdrawal's tombstone keeps the trace until N writes the row's next version. A
+     withdrawal whose check has run keeps its meaning through a rollback: no refusal is
+     recorded on either build.
+     `tests/unit/test_delete_version_sql.py` checks the gate, the tombstone's insert and
+     a write in flight above a withdrawal's tombstone,
+     `tests/unit/test_delete_version_consent_races.py` the choice a recovery reads, the
+     other choice's tombstone and the field's name against `closest_field`, and
+     `tests/unit/test_delete_version_jobs.py` the row, the job, a refusing delete's key
+     against the value N-1 computes and the constant against the file. The mixed-version
+     gate checks both refusals and the withdrawal once N-1 has stopped
+     (`delete_version_withdrawal_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -16596,6 +16655,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- while a base build that does not read a delete check's choice serves, a
+  `memory.delete_version` with `withdraw_version` is refused by the base build with a
+  422 `UNKNOWN_ARGUMENT` and by this build with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry, and the row stays live at its version; once the base build has
+  stopped, this build withdraws the version and serves a `memory.set` of the same text
+  (`delete_version_withdrawal_across`, rule 716; skipped where the base build has the
+  migration);
 - a bot quota this build stores (`daily_requests: 1`) refuses the bot's second call on
   this build with a 429 `bot_daily_requests`, and a base build that does not read the
   override kind serves every call of the bot (`bot_quota_across`, rule 631; skipped where

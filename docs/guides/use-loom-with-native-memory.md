@@ -168,7 +168,7 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 ## Undo an import
 
 `--undo` with the batch id the import printed removes what that import wrote. A key it
-created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
+created is deleted, a proposal it made is retracted, a key it revised gets its earlier
 value back, and a key changed in Loom since is kept. A revised key is deleted instead
 when its earlier value was redacted, or when Loom holds that value under another key,
 which the undo names. It is kept when Loom refuses that value, because it was deleted or
@@ -181,7 +181,7 @@ would do; with `--apply` it removes them:
 $ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
   removed    native/claude-code/acme-dafbd2a5/feedback-testing
   removed    native/claude-code/acme-dafbd2a5/project-layout
-Undo of imp_40de03264309814e: 2 removed, 0 withdrawn, 0 restored, 0 kept.
+Undo of imp_40de03264309814e: 2 removed, 0 retracted, 0 restored, 0 kept.
 Loom now refuses the removed text: a later import lists these notes as deleted, and with --include-deleted writes one again once its text no longer holds what was removed.
 ```
 

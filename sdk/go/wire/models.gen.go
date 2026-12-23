@@ -16175,14 +16175,15 @@ type MemoryDeleteOutput struct {
 
 // MemoryDeleteVersionInput is the request to memory.delete_version.
 type MemoryDeleteVersionInput struct {
-	Org       string          `json:"org"`
-	Namespace string          `json:"namespace"`
-	Agent     string          `json:"agent"`
-	UserID    *string         `json:"user_id,omitempty"`
-	SessionID *string         `json:"session_id,omitempty"`
-	RunID     *string         `json:"run_id,omitempty"`
-	MemoryKey string          `json:"memory_key"`
-	Version   json.RawMessage `json:"version"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	Agent           string          `json:"agent"`
+	UserID          *string         `json:"user_id,omitempty"`
+	SessionID       *string         `json:"session_id,omitempty"`
+	RunID           *string         `json:"run_id,omitempty"`
+	MemoryKey       string          `json:"memory_key"`
+	Version         json.RawMessage `json:"version"`
+	WithdrawVersion *bool           `json:"withdraw_version,omitempty"`
 }
 
 // MemoryDeleteVersionOutput is the response from memory.delete_version.

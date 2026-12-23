@@ -2245,7 +2245,8 @@ return it as `version` and, exact for a JavaScript caller, as the decimal string
 plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so both
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
-(`memory.delete_version:<v>`). Only that tombstone carries the marker; every other version
+(`memory.delete_version:<v>`, or `memory.withdraw_version:<v>` for a withdrawal, below).
+Only that tombstone carries the marker; every other version
 drops it (restore, move, the cross-namespace copies), a `namespace.rollback` keeps it only
 on a tombstone, and no caller may write it (`memory.set`, `memory.bulk_set` and
 `profile.set` answer 422). The delete then reads the key's newest version other than its
@@ -2291,6 +2292,44 @@ another user's row. Between the tombstone and a write back, the key reads as del
 op, also tombstones the key's decision record unless the record's writer still has a live
 decision row under the key.
 
+The delete refuses the text it removes: its tombstone's insert records a content refusal
+for the row's user in the namespace ([memory consent](memory-consent.md)). A call with
+`withdraw_version` withdraws the version instead, for a caller that removes its own copy
+of a source and decides nothing about the text. Everything above holds for it, the key
+lock, the head compare of the tombstone's insert, the check, the retirement of derived
+rows and the removal record, whose body then names `withdrawn`; no refusal is recorded,
+so a later write of the same text is an ordinary write and `memory.restore` brings the
+version back inside its window. The check holds the choice (`refuse_value`: a column of
+`loom.delete_version_checks`, a boolean in the job's payload), so a tombstone the check
+writes again refuses or not as the call did, and a check without the choice is a
+refusing delete's. A retry looks up the check of its own choice, so one that asks for the
+other choice than its key's open check does not run that check: until the check has
+run, the call answers as a read of the key does, `found=false`.
+
+The tombstone says which choice wrote it, by its marker, and a removal's check counts
+only its own choice's tombstones as its own. A tombstone the other choice wrote over the
+same version is another remover's while the removal has none of its own in the key's
+history: a delete whose tombstone was refused because a withdrawal's landed first
+answers `found=false` and writes no tombstone, so it never says the text is refused when
+no refusal was recorded, and a withdrawal that lost to a delete answers `found=false`
+too. Neither copies the other's tombstone under its own marker. Under the Postgres
+authority the removal that lost keeps no removal record: the one its tombstone's commit
+would have carried is dropped. Under the ClickHouse authority the record is written
+before the tombstone, so a deployment with a journal store keeps a
+`memory.delete_version` record of the call that removed nothing, with `withdrawn` for a
+withdrawal and without it for a delete
+([governance journal](governance-journal.md#the-write-rule)).
+Should both tombstones be in, which the head compare of each tombstone's insert is
+there to exclude, each removal stands and retires what the version derived: the
+delete's refusal is recorded, and a withdrawal lifts none. Every other reader of
+the marker reads a withdrawal's tombstone as a delete's: a write in flight lands above
+it (`write_fence`), no later version carries it and no caller may write it. One reader
+tells them apart: the decision extractor puts back the edge it dropped under a
+withdrawal's tombstone, as under any removal by a principal, and leaves it dropped
+under a delete's marker, which may be another run's retire; a run never withdraws. A withdrawal is
+served only once every live replica reads the choice
+([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
+
 Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
 and marks it done once the check has run; if its insert fails, the call answers the same
 503 as below: nothing is deleted unless the insert committed anyway, and then a retry or
@@ -2306,7 +2345,11 @@ together or not at all, so a failed commit deleted nothing and leaves nothing ow
 the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
 one, and the worker claims each job and runs it under the job's lease, which bounds its
 ClickHouse writes, so an erasure that fenced the job waits out that lease
-(`memory/store/pg_delete_checks.py`). A run that fails, or ends past the lease, runs
+(`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
+version it removed, and a withdrawal's by its choice too. So the removal that loses to
+the other choice closes its own check and leaves the ready job of the one that won, which
+runs that check when the winner's own call does not finish it, and a retry never finds
+the other choice's job. A run that fails, or ends past the lease, runs
 again, unless its job is 30 days old, when the failure is final. `pg_retention_sweep`
 deletes a finished job, and one enqueued 30 days ago in any state, as the ClickHouse
 table's TTL drops its rows. The first boot of a deployment under the Postgres authority

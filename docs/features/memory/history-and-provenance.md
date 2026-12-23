@@ -228,7 +228,9 @@ by its version, and the drawer shows who wrote each, when, its source and the pe
 stood for, then the difference of the two texts, or why a side has none.
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
-reverse an automatic tombstone within 14 days when no permanent refusal exists. The row
+reverse an automatic tombstone, or the tombstone of a version withdrawn by
+`memory.delete_version` with `withdraw_version`, within 14 days when no permanent refusal
+exists. The row
 comes back with the status it had before the delete, read from the version below a
 tombstone that recorded `tombstoned` (`memory.dedup_resolve`, a blacklist sweep, a
 `conflicts.resolve` `contract`). A duplicate whose canonical is no longer served, and a
@@ -441,8 +443,8 @@ published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
 the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
 holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
-starts with `memory.delete_version:`, `copy_rule:`, `correction:` or `memory.set_aside:`:
-a caller's write that carries one is refused with 422.
+starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
+`correction:` or `memory.set_aside:`: a caller's write that carries one is refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
