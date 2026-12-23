@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -293,16 +294,22 @@ def test_declared_facets_offer_the_facet_tool_and_list_the_fields(
 
 
 def test_unread_facets_leave_the_facet_tool_out_and_say_so(
-    monkeypatch: pytest.MonkeyPatch, declared: Declared
+    monkeypatch: pytest.MonkeyPatch, declared: Declared, caplog: pytest.LogCaptureFixture
 ) -> None:
     declared.answer = RuntimeError("facet rules unreachable")
-    for _ in range(2):
-        _, _, played = _answer(monkeypatch, [ABSTAIN])
-        assert "loom_knowledge_query" not in played.offered[0]
-        assert corpus_context.FACETS_UNREAD in played.system[0]
-        assert "loom_knowledge_query" not in played.system[0]
+    with caplog.at_level(logging.WARNING, logger=catalogue.__name__):
+        for _ in range(2):
+            _, _, played = _answer(monkeypatch, [ABSTAIN])
+            assert "loom_knowledge_query" not in played.offered[0]
+            assert corpus_context.FACETS_UNREAD in played.system[0]
+            assert "loom_knowledge_query" not in played.system[0]
     # A failed read is not kept: the second answer read again.
     assert len(declared.asked) == 2
+    # Each failure is a warning naming the error's class, never its text.
+    logged = [r for r in caplog.records if r.name == catalogue.__name__]
+    assert [(r.levelno, r.getMessage()) for r in logged] == 2 * [
+        (logging.WARNING, "assistant facet fields unread: RuntimeError")
+    ]
 
 
 def test_no_declared_field_offers_no_facet_tool_and_adds_no_line(
@@ -435,12 +442,28 @@ def _refused(name: str, _args: dict[str, Any]) -> dict[str, Any] | Response:
     return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": result})
 
 
-def test_a_name_only_a_refusal_or_the_history_holds_stays_unknown(
+def _missing(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    return {"found": False, "source_uri": args["source_uri"]} if name == "loom_fetch" else {}
+
+
+def test_a_name_only_a_refusal_a_miss_or_the_history_holds_stays_unknown(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, shipped: Path
 ) -> None:
     text = "The timeout is set in `context.go`."
     _, events, _ = _answer(monkeypatch, _fetch_then(text), tools_answer=_refused)
     assert _citations(events)["unknown_names"] == ["context.go"]
+    # A fetch that found nothing echoes the identifier it was sent, and read nothing.
+    guessed = "kb://acme/server/context.go"
+    missed: list[Turn | str] = [Turn(calls=[("loom_fetch", {"source_uri": guessed})]), text]
+    _, events, _ = _answer(monkeypatch, missed, tools_answer=_missing)
+    assert _citations(events)["unknown_names"] == ["context.go"]
+    items = [
+        {"found": False, "source_uri": guessed},
+        {"found": None, "source_uri": guessed, "deferred": True},
+    ]
+    several = {"found": True, "source_uri": "", "items": items}
+    unread = Receipt("knowledge.get", {}, several, "model_tool", 1)
+    assert asyncio.run(citations.unknown_names(text, [unread])) == ["context.go"]
     said = [
         {"role": "user", "content": "Is it in `context.go`?"},
         {"role": "assistant", "content": "Yes, `context.go` holds it."},
@@ -462,7 +485,10 @@ def test_a_name_is_quoted_only_whole_and_in_its_case(shipped: Path) -> None:
 
 def test_a_name_the_call_wrote_stays_unknown_where_its_result_echoes_it(shipped: Path) -> None:
     said = "Set `LOOM_FOO_BAR` to 1."
-    sent = {"sql": "SELECT count() FROM docs_x", "doc_sets": {"x": {"contains": "LOOM_FOO_BAR"}}}
+    sent: dict[str, Any] = {
+        "sql": "SELECT count() FROM docs_x",
+        "doc_sets": {"x": {"contains": "LOOM_FOO_BAR"}},
+    }
     ran = statement_of(sent["sql"], sent["doc_sets"])
     assert "LOOM_FOO_BAR" in ran
     # The statement, and a column ClickHouse names by its expression, echo the call.

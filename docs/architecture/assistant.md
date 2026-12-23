@@ -184,11 +184,13 @@ of one of the answer's own reads that answered holds it verbatim: in the same ca
 inside a longer name (`mycontext.go` holds no `context.go`), so a file or setting name a
 document writes can be quoted (`names.quoted` in `server/assistant/domain/names.py`). A
 refused call, a repeat and the caller's history are no read, so none of them makes a name
-known. Neither does a field that echoes the call rather than what it read: `applied` and
-`cut` at any depth of a result (each section of a `search.query` result carries its own,
-whose next call repeats the query), the `statement`, `columns` and `doc_sets` of
-`insights.query` (ClickHouse names an unnamed column by its expression) and the `columns`
-and `receipt` of `knowledge.query` (`server/assistant/app/citations.py`). A returned row
+known. Neither does a result, or an item of one, that found nothing (`found` false, or
+null on an item left unread), though it echoes the `source_uri` the call sent. Nor does a
+field that echoes the call rather than what it read: `applied` and `cut` at any depth of a
+result (each section of a `search.query` result carries its own, whose next call repeats
+the query), the `statement`, `columns` and `doc_sets` of `insights.query` (ClickHouse
+names an unnamed column by its expression) and the `columns` and `receipt` of
+`knowledge.query` (`server/assistant/app/citations.py`). A returned row
 does, even one that holds a literal the statement selected: a row is what the read
 returned, and the answer's step shows the statement that selected it. Arbitrary result
 text cannot supply source identifiers for verification. A verified citation proves that
@@ -320,8 +322,8 @@ same fields.
 | `namespace`                 | The namespace the read found it in.                           |
 | `tags`                      | Its tags, at most 20.                                         |
 | `snippet`                   | The cited passage, else its start, at most 200 characters.    |
-| `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
-| `doc_sets`                  | For `sql`: each document set the statement read (below).      |
+| `sql_digest`                | For an `insights.query` statement: its digest.                |
+| `doc_sets`                  | For an `insights.query` statement: each document set it read. |
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -365,7 +367,9 @@ that ran:
 A facet count cites the same way. A `knowledge.query` result returns the statement its
 plan compiled to as `receipt.sql`, and a block whose text is it binds to that call under
 rule 1. A plan sends no SQL, so rule 2 never binds one, and a result whose statement could
-not be read binds no block. The step of a facet count shows that statement too.
+not be read binds no block. Its citation's `sql_digest` is '' and its `doc_sets` empty:
+the result returns no digest, and a plan reads no document set. The step of a facet count
+shows that statement too.
 
 Texts compare exactly once their outer whitespace is stripped: a statement with a comment
 line reordered or rewritten, or with only some of its comment lines dropped, matches no
@@ -1006,21 +1010,23 @@ read that fails leaves a line saying the catalogue could not be read, and the an
 outside corpus mode; a guide read that fails leaves a line saying the guide could not be
 read. Both bounds are read when the answer builds its context.
 
-The system block is the same for every answer in the namespace while the cards and the
-guide are, so the prompt prefix the provider caches holds: cards in namespace and name
-order, items by key, and a count in buckets ("No documents", "Under 10", "Under 100",
-then two significant figures, such as "About 1,200"), so a source that syncs does not
-move it. Each process keeps a catalogue read for 60 seconds, by the org, the namespaces,
-the reader and whether the answer's token reads mirrored documents, and a guide read for
-60 seconds by namespace. The reader is the caller's principal set digest
-(`server.auth.context.principal_of`), so two callers, or one caller acting for someone,
-never share a kept catalogue. A failed read is not kept, and neither is a catalogue read
+The system block is the same for every answer in the namespace while the cards, the
+guide and the declared facet fields are, so the prompt prefix the provider caches holds:
+cards in namespace and name order, items by key, facet fields by name, and a count in
+buckets ("No documents", "Under 10", "Under 100", then two significant figures, such as
+"About 1,200"), so a source that syncs does not move it. Each process keeps a catalogue
+read for 60 seconds, by the org, the namespaces, the reader and whether the answer's
+token reads mirrored documents, a guide read for 60 seconds by namespace, and a facet
+fields read for 60 seconds by org and namespaces. The reader is the caller's principal
+set digest (`server.auth.context.principal_of`), so two callers, or one caller acting for
+someone, never share a kept catalogue. A failed read is not kept, and neither is a catalogue read
 whose coverage left a part of a namespace unread for a cause that passes: a card, source
 or document set read that failed, reach not verified, or document sets not counted yet.
 Such a read serves its own answer, and the next answer reads again; a stats read cut at
-its bound would be cut again, so a read cut only that way is kept. An edit of a card or
-the guide shows in answers within a minute; `process_cache_entries` bounds the two
-caches under `assistant.catalogue` and `assistant.guide`, 256 entries each by default.
+its bound would be cut again, so a read cut only that way is kept. An edit of a card, the
+guide or a source's facet rules shows in answers within a minute; `process_cache_entries`
+bounds the three caches under `assistant.catalogue`, `assistant.guide` and
+`assistant.facets`, 256 entries each by default.
 A kept catalogue is one reader's copy, so the kept catalogues also weigh at most 16 MB of
 the replies they were read from.
 

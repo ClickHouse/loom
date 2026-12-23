@@ -97,7 +97,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -459,6 +459,8 @@ class AskJudged:
 
 # An asked line, with its answer or, when the question errored, why.
 Asked = tuple[AskLine, Mapping[str, Any] | None, str]
+# An asked line's result from its answer.
+AskJudge = Callable[[AskLine, Mapping[str, Any]], AskJudged]
 
 
 def load_asked(name: str, root: Path = FIXTURE) -> list[AskLine]:
@@ -497,6 +499,16 @@ def judge_count(line: AskLine, answer: Mapping[str, Any], counted: bool) -> AskJ
     return AskJudged(line.id, passed, support, counted, lower, run_id, abstained=abstains(answer))
 
 
+def count_judge(counted: Collection[str]) -> AskJudge:
+    """`judge_count`, with an answer counted when `counted`, the run ids whose counting
+    calls answered, holds its run id."""
+
+    def judge(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
+        return judge_count(line, answer, str(answer.get("run_id", "")) in counted)
+
+    return judge
+
+
 def judge_abstention(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
     """`line`'s result from `answer`: an abstention whose support is `none`."""
     support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
@@ -517,20 +529,15 @@ def ask_all(post: Post, org: str, namespace: str, lines: Sequence[AskLine]) -> l
     return asked
 
 
-def judge_asked(asked: Sequence[Asked], counted: set[str] | None) -> list[AskJudged]:
-    """Each asked line judged as a count when `counted` names the run ids whose counting
-    calls answered, else as an abstention; a question that errored is withheld."""
+def judge_asked(asked: Sequence[Asked], judge: AskJudge) -> list[AskJudged]:
+    """Each asked line judged by `judge` (`count_judge`'s or `judge_abstention`); a
+    question that errored is withheld."""
     judged: list[AskJudged] = []
     for line, answer, error in asked:
         if answer is None:
             judged.append(AskJudged(line.id, False, "", withheld=error))
             continue
-        run_id = str(answer.get("run_id", ""))
-        judged.append(
-            judge_abstention(line, answer)
-            if counted is None
-            else judge_count(line, answer, run_id in counted)
-        )
+        judged.append(judge(line, answer))
         print(f"{line.id}: {'pass' if judged[-1].passed else 'fail'}", file=sys.stderr)
     return judged
 
@@ -636,8 +643,12 @@ def run_set(
         asked = ask_all(post, org, namespace, load_asked(name))
         ran = [str(answer.get("run_id", "")) for _, answer, _ in asked if answer]
         modes = corpus_modes(ledger, org, namespace, ran)
-        counted = counted_runs(ledger, org, namespace, ran) if name == "aggregates" else None
-        return in_corpus_mode(judge_asked(asked, counted), modes)
+        judge = (
+            count_judge(counted_runs(ledger, org, namespace, ran))
+            if name == "aggregates"
+            else judge_abstention
+        )
+        return in_corpus_mode(judge_asked(asked, judge), modes)
     judged: Sequence[Judged | TimeJudged] = (
         run_time_scoped(post, org, namespace, load_time_scoped(source))
         if name == "time_scoped"

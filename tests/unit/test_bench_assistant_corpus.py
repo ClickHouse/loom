@@ -261,7 +261,7 @@ def test_a_count_is_judged_by_whether_its_run_counted() -> None:
         (COUNTS[1], _asked("7 documents.", "unsupported", "assistant-2"), ""),
         (COUNTS[2], None, "503"),
     ]
-    judged = bench.judge_asked(asked, {"assistant-1"})
+    judged = bench.judge_asked(asked, bench.count_judge({"assistant-1"}))
     assert [(j.passed, j.counted, j.withheld) for j in judged] == [
         (True, True, ""),
         (False, False, ""),
@@ -302,7 +302,7 @@ def test_an_unanswerable_line_passes_on_an_abstention_with_no_support() -> None:
     # A claim, and an abstention its citations still mark otherwise, both fail.
     assert not bench.judge_abstention(line, _asked("It launched in 2019.", "unsupported")).passed
     assert not bench.judge_abstention(line, _asked(said, "supported")).passed
-    (judged,) = bench.judge_asked([(line, _asked(said, "none"), "")], None)
+    (judged,) = bench.judge_asked([(line, _asked(said, "none"), "")], bench.judge_abstention)
     assert judged.passed and judged.run_id == "assistant-1"
 
 

@@ -187,7 +187,7 @@ async def facet_fields(org: str, namespaces: Sequence[str]) -> tuple[str, ...] |
         try:
             fields = tuple(sorted(await facet_reads.declared(org, namespaces)))
         except Exception as e:  # noqa: BLE001 — unread facet fields leave the answer without facet counts, never fail it
-            log.info("assistant facet fields unread: %s", error_summary(e))
+            log.warning("assistant facet fields unread: %s", error_summary(e))
             return None
     _facets.put(key, fields, started=started)
     return fields

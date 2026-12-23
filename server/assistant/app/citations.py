@@ -29,7 +29,7 @@ _ECHOES_BY_OP: Final[Mapping[str, frozenset[str]]] = {
 async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[str]:
     """The op and LOOM_* names `answer_text` writes that this build neither serves nor
     documents and that no result of `receipts`, the answer's reads that answered, holds
-    verbatim (`names.quoted`) outside the fields that echo its call (`_read`);
+    verbatim (`names.quoted`) outside a miss and the fields that echo its call (`_read`);
     none when the documentation cannot be read, since every name it writes would then
     look unknown. A refused call, a repeat and the caller's history are no receipt, so
     none of them makes a name known."""
@@ -45,9 +45,12 @@ async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[s
 
 def _read(receipt: Receipt) -> Iterator[str]:
     """Every string `receipt`'s result holds, at any depth, outside the fields that echo
-    its call: its op's at the top (`_ECHOES_BY_OP`), `_ECHOES` below it. A field of the
-    read's own data with one of those names is skipped too, which can leave a name
-    unknown but never makes one known."""
+    its call: its op's at the top (`_ECHOES_BY_OP`), `_ECHOES` below it. A result or an
+    item of one that found nothing (`_missed`) read nothing, so none of its strings
+    counts. A field of the read's own data with one of those names is skipped too, which
+    can leave a name unknown but never makes one known."""
+    if _missed(receipt.result):
+        return
     echoes = _ECHOES_BY_OP.get(receipt.op, _ECHOES)
     stack: list[Any] = [value for key, value in receipt.result.items() if key not in echoes]
     while stack:
@@ -55,9 +58,16 @@ def _read(receipt: Receipt) -> Iterator[str]:
         if isinstance(item, str):
             yield item
         elif isinstance(item, dict):
-            stack.extend(value for key, value in item.items() if key not in _ECHOES)
+            if not _missed(item):
+                stack.extend(value for key, value in item.items() if key not in _ECHOES)
         elif isinstance(item, list):
             stack.extend(item)
+
+
+def _missed(value: Mapping[str, Any]) -> bool:
+    """Whether `value` found nothing: its `found` is false, or null on an item of a read of
+    several left unread. Such an answer still echoes the `source_uri` the call sent."""
+    return value.get("found", True) is not True
 
 
 # What `_known` built, and for which index: the index lives as long as the process.

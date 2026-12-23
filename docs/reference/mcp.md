@@ -1346,7 +1346,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   `open_conflicts` or `paused_reason` where set, without `reason`, `settle_op`,
   `settle_role` and `listing_role`, which leaves the bound to the rows. A call that names
   two kinds is refused with
-  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
+  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
+  `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
+  `limit`, and `truncated` says when more groups matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by
   name through `loom_op`, are listed here so an answer can come from one plane
