@@ -105,8 +105,9 @@ cannot read, listed so you can request access or adopt it), takes the block with
 For a session that reads Loom and never saves, connected on `?toolset=context`, such as a
 CI reviewer ([read-only runners](../../guides/headless-bots.md#read-only-and-token-budgeted-runners)).
 That listing has no write tool and no code tool, so the block above would ask for calls it
-refuses. Fill in the two namespaces as above; for a repository with no readable row, leave
-out `extra_namespaces` and the line on code.
+refuses. Fill in the two namespaces as above. For a repository with no readable row,
+`<team-namespace>` is the namespace that holds the team's memories; leave out
+`extra_namespaces` and the line on code.
 
 ```markdown
 ## Loom: read-only memory and code index

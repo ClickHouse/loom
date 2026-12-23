@@ -15,12 +15,16 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_grep import CodeGrepOutput, RelatedGrepEvidence
+from server.code.api.models_symbol import CodeCallersOutput
 from server.core.paths import REPO_ROOT
 from server.memory.api.models_context import ContextPackOutput
 from server.memory.api.models_for_file import MemoryForFileOutput
+from server.memory.domain.context_layout import _render_pack
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import code_answers
 from server.transport.lean_results import mcp_op_result
+from server.transport.reply_shaping import HIT_LISTS, tabulate_items
 
 GUIDE = REPO_ROOT / "docs" / "guides" / "headless-bots.md"
 INSTRUCTIONS = REPO_ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
@@ -91,33 +95,69 @@ def _sent(op: str, output: Any) -> dict[str, Any]:
     return sent
 
 
-def _pack(rendered: str, **meta: Any) -> dict[str, Any]:
-    sections = {"memories": rendered} if rendered else {}
+def _pack(*, abstain: bool = False, **sections: str) -> dict[str, Any]:
+    _present, _parts, rendered, _cut = _render_pack(list(sections.items()), 10_000, frozenset())
     pack = ContextPackOutput(
         rendered=rendered,
         sections=sections,
         section_count=len(sections),
-        section_meta={"memories": meta} if meta else {},
+        section_meta={"memories": {"abstain": True}} if abstain else {},
         token_budget=100,
     )
     return _sent("context.pack", pack)
 
 
+def _for_file(rendered: str = "") -> dict[str, Any]:
+    """The answer for a file no memory names, with `rendered` the documents that name it."""
+    out = MemoryForFileOutput(path="a.py", total=0, hits=[], rendered=rendered)
+    return _sent("memory.for_file", out)
+
+
+def _grep(**found: Any) -> dict[str, Any]:
+    return _sent("code.grep", CodeGrepOutput(**{"matches": [], "chunks_matched": 0, **found}))
+
+
 _ABSTAINS = {"results": [], "abstain": True}
 _HIT = {"source_uri": "docs/retries.md"}
+_LINE = {"path": "a.py", "line": 3, "text": "retry()"}
 
 
 @needs_jq
 @pytest.mark.parametrize(
     ("answer", "found_nothing"),
     [
-        pytest.param(_pack(""), True, id="an empty pack"),
-        pytest.param(_pack("weak rows", abstain=True), True, id="an abstaining pack"),
-        pytest.param(_pack("a rule"), False, id="a pack"),
+        pytest.param(_pack(), True, id="an empty pack"),
         pytest.param(
-            _sent("memory.for_file", MemoryForFileOutput(path="a.py", total=0, hits=[])),
+            _pack(abstain=True, memories="- weak", decisions="- weak"),
             True,
-            id="a file no memory names",
+            id="an abstaining pack",
+        ),
+        pytest.param(
+            _pack(abstain=True, profile="the team", memories="- weak"),
+            False,
+            id="an abstaining pack with a profile",
+        ),
+        pytest.param(_pack(memories="- a rule"), False, id="a pack"),
+        pytest.param(_for_file(), True, id="a file no memory names"),
+        pytest.param(_for_file("docs/retries.md"), False, id="a file a document names"),
+        pytest.param(_grep(), True, id="a grep of nothing"),
+        pytest.param(_grep(matches=[_LINE]), False, id="a grep"),
+        pytest.param(_grep(files=[{"path": "a.py"}]), False, id="a grep for files"),
+        pytest.param(
+            _grep(related=RelatedGrepEvidence(pattern="retry", matches=[_LINE])),
+            False,
+            id="a grep with a related line",
+        ),
+        pytest.param(
+            _sent("code.callers", CodeCallersOutput(edges=[], seed_symbols=["a::retry"])),
+            True,
+            id="a function with no recorded caller",
+        ),
+        pytest.param({"results": []}, True, id="a document search of nothing"),
+        pytest.param(
+            {"results": [_HIT], "live": {"results": []}},
+            False,
+            id="a document search with no live hit",
         ),
         pytest.param({"abstain": True, "results": [_HIT]}, True, id="an abstaining code search"),
         pytest.param(
@@ -132,6 +172,13 @@ _HIT = {"source_uri": "docs/retries.md"}
             {"memory": _ABSTAINS, "knowledge": {"results": [_HIT]}},
             False,
             id="a search whose documents answer",
+        ),
+        pytest.param(
+            tabulate_items(
+                {"memory": _ABSTAINS, "knowledge": {"results": [_HIT]}}, HIT_LISTS["search.query"]
+            ),
+            False,
+            id="a search whose documents answer in a table",
         ),
         pytest.param("Output too large. Saved to a file.", False, id="an answer that is no JSON"),
     ],

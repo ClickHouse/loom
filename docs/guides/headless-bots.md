@@ -384,12 +384,18 @@ For a job that reads and never saves, such as a pull request reviewer, mount one
 
 From a clone of the Loom repository, write
 [the read-only block](../features/integrations/agent-instructions.md#the-read-only-block) to
-a file and replace its `<team-namespace>` and `<code-namespace>`:
+a file:
 
 ````bash
 awk '/^## Loom: read-only memory and code index$/{f=1} f&&/^```$/{exit} f' \
   docs/features/integrations/agent-instructions.md > loom-instructions.md
 ````
+
+Replace its `<code-namespace>` and `<team-namespace>` with the `namespace` and
+`primary_namespace` of the repository's row in
+[`code.repos`](../features/integrations/agent-instructions.md#the-block). For a repository
+with no readable row, `<team-namespace>` is the namespace that holds the team's memories;
+leave out `extra_namespaces` and the line on code.
 
 Then run the job in [bare mode](#bare-mode) and keep its output for the two checks below:
 
@@ -438,9 +444,15 @@ A small change can need nothing from Loom, so this check warns and never fails t
 jq -rs '
   def answer: .content | if type=="array" then map(.text? // "") | join("") else . end
     | (fromjson? | objects) // {};
-  def nothing: .abstain==true or .total==0 or .section_count==0
-    or ([.[] | objects | select(has("results"))]
-      | length > 0 and all(.abstain==true or .results==[]));
+  def searched: any(has("results", "rows", "matches", "edges", "definitions"); .);
+  def items: .["results", "rows", "op_results", "matches", "edges", "definitions",
+    "candidates", "files", "presence"][]?;
+  def nothing:
+    if .abstain==true
+    then [.rendered // "" | scan("<([a-z_]+)>\n")[]] - ["memories", "decisions"] == []
+    elif .total==0 or .section_count==0 then (.rendered // "")==""
+    else [., .[] | objects | select(searched)]
+      | length > 0 and all(.abstain==true or [items]==[]) end;
   [.[] | select(.type=="assistant") | .message.content[]?
     | select(.type=="tool_use" and (.name | startswith("mcp__loom__"))) | .id] as $calls
   | [.[] | select(.type=="user") | .message.content[]?
@@ -456,7 +468,9 @@ done
 ```
 
 A run with no call warns too. An answer found nothing when it abstains or holds no item; a
-`loom_search` found nothing when that is true of every section. The plugin's tools are named
+`loom_search` found nothing when that is true of every section. The `abstain` of a
+`context.pack` covers only its memories and decisions, so a pack that also holds the
+profile, pinned rows or a procedure found something. The plugin's tools are named
 `mcp__plugin_clickhouse-loom_loom__<tool>`, so change the prefix for a run that loads the
 plugin.
 
@@ -464,8 +478,9 @@ In the output of `codex exec --json`, Loom's calls are the lines that
 `select(.type=="item.completed" and .item.type=="mcp_tool_call" and .item.server=="loom")`
 keeps, and `.item.status` says whether each one failed.
 
-For what one job cost Loom, call `cost.summary` with `group_by: ["prompt_id"]` and no
-`namespace`: the job is the row whose `prompt_id` is `<ci-job-id>`
+For what one job cost Loom, call `cost.summary` with `group_by: ["prompt_id"]`, the job's
+day as `from_date` and `to_date`, and no `namespace`: the job is the row whose `prompt_id`
+is `<ci-job-id>`
 ([spend by turn](../features/observability/cost-and-usage.md#spend-by-turn-run-and-session)).
 
 ### Codex `codex exec`
