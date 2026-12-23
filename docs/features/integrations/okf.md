@@ -60,7 +60,8 @@ file.
 `memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected
 at the source with `memory.reject` leaves the bundle as a deleted row does: the next
 export that read every row removes its file, and an import of that bundle with `--prune`
-deletes its copy.
+withdraws its copy. A prune refuses no text, so a row whose rejection is undone at the
+source is copied again once the source serves it.
 
 The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested);
 `server/cli/okf.py` is the transport and the file system.
