@@ -3815,9 +3815,11 @@ Loom checked this answer against the 3 files you changed: no difference.
 
 That line stands in for the ones above for each file it covers. Where the server can tell only
 some of the changes, as beside a function that a macro defines, each file keeps its line above
-as well. The line lists at most 8 changes and 600 characters, then says how many more there
-are and in which files. A file that was not checked is named with the reason, such as
-`Not checked: config.py (holds a secret).`
+as well. A file also keeps it when your edits change something that the server does not list,
+such as the place of a subclass, or when the answer names it in a part that comes from the index
+both times, such as the usage examples of a definition. The line lists at most 8 changes and 600
+characters, then says how many more there are and in which files. A file that was not checked is
+named with the reason, such as `Not checked: config.py (holds a secret).`
 
 Set it with `--config working_tree=send` at install, or with `LOOM_WORKING_TREE=send` in your
 own environment, which is the only way under Codex:

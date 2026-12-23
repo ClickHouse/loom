@@ -54,6 +54,7 @@ import {
   repoIdentity,
   runHookMain,
   scheduleExit,
+  settingWord,
 } from "../lib/loom-client.mjs";
 import { hintPayload } from "../lib/mentor-hint.mjs";
 import { readCache } from "../lib/repo-due.mjs";
@@ -113,7 +114,7 @@ function answeredCheckout(op, input, body, cwd) {
  *  in it, `missed`, the files it was not checked against, and `covered`, those whose lines
  *  `line` settles; null when nothing was checked. One request, asked once. */
 async function checkEdits({ op, input, body, payload, root, entry, edited, deadline }) {
-  const { files, deleted, skipped } = workingFiles(root, edited);
+  const { files, deleted, skipped } = workingFiles(root, edited, { deadline });
   const sent = [...Object.keys(files), ...deleted];
   if (!sent.length) return { line: "", missed: notChecked(skipped), covered: [] };
   const gitTime = gitMs(deadline);
@@ -142,7 +143,7 @@ async function checkEdits({ op, input, body, payload, root, entry, edited, deadl
  *  a hook's systemMessage, and never to the agent. An install writes the option's default
  *  out, so `note` there is no choice; in the environment it is one. */
 function offer() {
-  const chosen = process.env.LOOM_WORKING_TREE || !["", "note"].includes(workingTreeWord());
+  const chosen = settingWord(process.env.LOOM_WORKING_TREE) || !["", "note"].includes(workingTreeWord());
   if (chosen || !ownsMcpEntry()) return null;
   return onceNotice({ key: "working-tree-offer", text: OFFER, once: true, machine: true }, { systemMessage: true });
 }

@@ -280,20 +280,22 @@ test("an answer about another repository, commit or pull request gets nothing", 
 });
 
 const SEND = { LOOM_WORKING_TREE: "send" };
-const CALLERS = { tool: "callers", input: { name: "refresh" }, body: { edges: [{ path: "a.py" }] } };
+const callersOf = (...edges) => ({ tool: "callers", input: { name: "refresh" }, body: { edges } });
 const UNCHANGED = { overlay: true, overlay_changes_known: true };
 const NO_DIFFERENCE = (n) => `Loom checked this answer against the ${n} you changed: no difference.`;
 
 test("with consent the question is asked once more with the edited files, and the answer adds the difference", async (t) => {
-  const added = { change: "added", path: "b.py", line: 1, caller: "b.py", callee: "auth::refresh" };
-  const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, overlay_changes: [added] }));
+  const call = (path) => ({ path, line: 1, from_symbol: path, to_symbol: "auth::refresh" });
+  const change = (word, path) => ({ change: word, path, line: 1, was_line: 0, caller: path, callee: "auth::refresh" });
+  const overlay_changes = [change("removed", "a.py"), change("added", "b.py")];
+  const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, edges: [call("b.py")], overlay_changes }));
   git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
   write(dir, "b.py", "refresh()\n");
   write(dir, "notes.txt", "refresh\n");
   fs.rmSync(path.join(dir, "a.py"));
   assert.equal(
-    await ask([], { ...CALLERS, env: SEND }),
-    "Loom checked this answer against the 2 files you changed. Added: b.py:1 calls refresh.",
+    await ask([], { ...callersOf(call("a.py")), env: SEND }),
+    "Loom checked this answer against the 2 files you changed. Added: b.py:1 calls refresh. Removed: the call at a.py:1.",
   );
   const [{ op, body, headers }] = requests;
   assert.equal(requests.length, 1);
@@ -325,13 +327,13 @@ test("an answer that found nothing is checked too, and an outline only against i
 test("a file the server did not read, one with a secret and one whose text moved on keep their note", async (t) => {
   const body = { definitions: [{ path: "a.py", symbol: "f", body: "a = 1" }] };
   const now = { definitions: [{ path: "a.py", symbol: "f", body: "a = 2" }] };
-  const unused = { overlay_unused: [{ path: "b.py", reason: "busy" }] };
+  const over = callersOf({ path: "a.py" }, { path: "b.py" }, { path: "config.py" });
+  const unused = { ...over.body, overlay_unused: [{ path: "b.py", reason: "busy" }] };
   const answers = [unused, now];
   const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
   write(dir, "a.py", "a = 2\n");
   write(dir, "b.py", "b = 2\n");
   write(dir, "config.py", `TOKEN = "${["q7Rk2", "vXp9"].join("")}"\n`);
-  const over = { tool: "callers", body: { edges: [{ path: "a.py" }, { path: "b.py" }, { path: "config.py" }] } };
   assert.equal(
     await ask([], { ...over, env: SEND }),
     `${NO_DIFFERENCE("1 file")} Not checked: config.py (holds a secret), b.py (the server was busy).\n` +
@@ -350,6 +352,31 @@ test("a definition the edits leave alone has no difference, though only the inde
   const over = { body: f("def f():\n    return 1\n"), env: SEND };
   assert.equal(await ask([], over), NO_DIFFERENCE("1 file"));
   assert.equal(await ask([], over), NEWER("a.py"));
+});
+
+test("a row whose move the server does not list keeps the note of its file", async (t) => {
+  const inherits = (path, line) => ({ edge_kind: "inherits", path, line, from_symbol: "b::Sub", to_symbol: "a::Base" });
+  const site = (line) => ({ candidate_sites: { groups: [{ sites: [{ path: "b.py", line, caller: "b::main" }] }] } });
+  const uses = [{ path: "b.py", line: 1 }];
+  const answers = [];
+  const { dir, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "b.py", "\nb = 1\n");
+  const second = (now, over) => {
+    answers.push(now);
+    return ask([], { env: SEND, agent_id: `${answers.length}${JSON.stringify(now)}`, ...over });
+  };
+  const base = callersOf(inherits("b.py", 1));
+  assert.equal(await second(base.body, base), NO_DIFFERENCE("1 file"));
+  assert.equal(await second({ edges: [inherits("b.py", 2)] }, base), NEWER("b.py"), "a subclass that moved");
+  assert.equal(await second({ edges: [] }, base), NEWER("b.py"), "a subclass that is gone");
+  const may = { ...callersOf(), body: { edges: [], ...site(1) } };
+  assert.equal(await second(site(2), may), NEWER("b.py"), "a call that may be of it");
+  assert.equal(await second({ uses }, { body: { uses } }), NEWER("b.py"), "a block of the index in both answers");
+  write(dir, "new.py", "class New(Base): pass\n");
+  assert.equal(
+    await second({ edges: [inherits("new.py", 1), inherits("b.py", 1)] }, base),
+    "Loom: 1 file you changed is not in this list: new.py (new). Grep it for refresh before you rely on it.",
+  );
 });
 
 test("a citation is named whole, and a line that holds a secret is left out with the note kept", async (t) => {

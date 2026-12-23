@@ -50,6 +50,8 @@ test("only the word send sends, from the environment or else the option", (t) =>
   for (const env of [{}, { LOOM_WORKING_TREE: "" }, { LOOM_WORKING_TREE: "Note" }])
     assert.deepEqual(mode(env), { mode: "note", why: "" });
   assert.equal(mode({ LOOM_WORKING_TREE: "note", CLAUDE_PLUGIN_OPTION_WORKING_TREE: "send" }).mode, "note");
+  // A blank variable is unset and leaves the option in force.
+  assert.deepEqual(mode({ LOOM_WORKING_TREE: " ", CLAUDE_PLUGIN_OPTION_WORKING_TREE: "send" }), SEND);
 });
 
 test("a tracked settings file that names the option turns it off, wherever it is and however it spells it", (t) => {
@@ -133,6 +135,17 @@ test("20 files go, newest first, and every other one is named with its reason", 
   );
 });
 
+test("a file that stays here for what it holds counts towards the bounds, and none is read after the deadline", (t) => {
+  const root = temp(t);
+  const names = Array.from({ length: 23 }, (_, i) => `f${i}.py`);
+  for (const name of names) write(root, name, LEAK);
+  const reasons = (over) => workingFiles(root, names, over).skipped.map((f) => f.reason);
+  const expected = (read) => names.map((_, i) => (i < read ? "secret" : "over_cap"));
+  assert.deepEqual(reasons(), expected(20));
+  assert.deepEqual(reasons({ bytes: 3 * LEAK.length }), expected(3));
+  assert.deepEqual(reasons({ deadline: Date.now() }), expected(0));
+});
+
 test("a secret, a size and a binary file keep a file back, and a symlink is not followed", {
   skip: process.platform === "win32",
 }, (t) => {
@@ -140,7 +153,7 @@ test("a secret, a size and a binary file keep a file back, and a symlink is not 
   const outside = temp(t);
   write(outside, "x.py", "x = 1\n");
   write(root, "config.py", LEAK);
-  write(root, "big.py", "#".repeat(60));
+  write(root, "big.py", "#".repeat(80));
   write(root, "half.py", "#".repeat(30));
   write(root, "rest.py", "#".repeat(30));
   write(root, "nul.py", "a\0b");
@@ -149,7 +162,7 @@ test("a secret, a size and a binary file keep a file back, and a symlink is not 
   fs.symlinkSync(outside, path.join(root, "dir"));
   const all = ["config.py", "big.py", "half.py", "rest.py", "nul.py", "latin.py", "link.py", "dir/x.py"];
   all.slice(0, 6).forEach((name, i) => fs.utimesSync(path.join(root, name), 2000 - i, 2000 - i));
-  const { files, deleted, skipped } = workingFiles(root, all, { bytes: 50 });
+  const { files, deleted, skipped } = workingFiles(root, all, { bytes: 70 });
   assert.deepEqual(Object.keys(files), ["half.py"]);
   assert.deepEqual(deleted, []);
   assert.deepEqual(Object.fromEntries(skipped.map((f) => [f.path, f.reason])), {
@@ -290,6 +303,46 @@ test("a file whose shown text the edits change is told apart, as no change names
   const now = outline("qualified_name", "a::f", "def f(x)");
   assert.deepEqual(staleFiles(outline("name", "f", "def f()"), now, ["a.py"]), ["a.py"]);
   assert.deepEqual(staleFiles(outline("name", "f", "def f(x)"), now, ["a.py"]), []);
+});
+
+test("a file is told apart when only one answer has a row of it and no change says so", () => {
+  const calls = (caller, line, more) => ({ path: "a.py", line, from_symbol: `a::${caller}`, ...more });
+  const stale = (shown, now, changes = []) =>
+    staleFiles(shown, { candidate_sites: {}, ...now, overlay_changes: changes }, ["a.py", "b.py"]);
+  const change = (word, line, was_line, caller) => ({ change: word, path: "a.py", line, was_line, caller });
+
+  // Over MCP an answer names the one callee once.
+  const shown = { seed: "x::f", edges: [calls("login", 3)] };
+  const edges = (...rows) => ({ edges: rows.map((row) => ({ to_symbol: "x::f", ...row })) });
+  assert.deepEqual(stale(shown, edges(calls("login", 3))), []);
+  assert.deepEqual(stale(shown, edges(calls("login", 5)), [change("moved", 5, 3, "a::login")]), []);
+  assert.deepEqual(stale(shown, edges(calls("sign_in", 3))), ["a.py"], "the caller has another name");
+  assert.deepEqual(stale(shown, edges(calls("login", 3, { to_symbol: "x::g" }))), ["a.py"]);
+
+  const impact = (...names) => ({ impacted_symbols: names.map((name) => ({ path: "a.py", qualified_name: name })) });
+  assert.deepEqual(stale(impact(), impact("a::login"), [change("added", 3, 0, "a::login")]), []);
+  assert.deepEqual(stale(impact("a::login"), impact(), [change("removed", 3, 3, "a::login")]), []);
+  assert.deepEqual(stale(impact(), impact("a::login"), [change("moved", 5, 3, "a::login")]), ["a.py"]);
+  const touched = { touched_symbols: [{ path: "a.py", qualified_name: "a::login", start_line: 3 }] };
+  assert.deepEqual(stale(touched, touched), ["a.py"], "its lines are the index's in both answers");
+  const declined = (n) => ({ ambiguous_calls: n, candidate_sites: undefined });
+  assert.deepEqual(stale(declined(1), declined(1)), []);
+  assert.deepEqual(stale(declined(1), declined(2)), ["a.py", "b.py"], "a new call is counted and not placed");
+
+  const lead = (count, ...lines) => ({
+    lead: [{ callers: { count, top: lines.map((line) => ({ path: "a.py", line, caller: "a::Sub" })) } }],
+  });
+  assert.deepEqual(stale(lead(9, 3), lead(9, 3)), []);
+  assert.deepEqual(stale(lead(9, 3), lead(9, 5)), ["a.py"]);
+  assert.deepEqual(stale(lead(9), lead(9, 3)), [], "one past the first three, which now leads them");
+  assert.deepEqual(stale(lead(9), lead(10, 3)), ["a.py"]);
+
+  const example = { definitions: [{ path: "x.py", examples: [{ path: "b.py", line: 1 }] }] };
+  const type = { hierarchy: { subtypes: [{ path: "a.py", line: 1 }] } };
+  assert.deepEqual(stale({ ...example, ...type }, {}), ["a.py", "b.py"]);
+  const near = (start_line) => ({ candidates: [{ path: "a.py", qualified_name: "a::login", start_line }] });
+  assert.deepEqual(stale(near(3), near(3)), []);
+  assert.deepEqual(stale(near(3), near(4)), ["a.py"]);
 });
 
 test("the environment of the process is what decides by default", (t) => {

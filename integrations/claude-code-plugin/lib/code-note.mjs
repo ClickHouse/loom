@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { codeResponsePaths } from "./code-answer.mjs";
 import { bareName, gitBefore, gitMs } from "./code-policy.mjs";
 import { underPrefixes } from "./code-shunt.mjs";
 import { holdsSecret, pathUnder, settingWord } from "./loom-client.mjs";
@@ -172,9 +173,10 @@ export const OFFER =
   "Loom can answer code questions with your uncommitted edits. That sends the text of the source files you changed to your Loom server. To allow it, set `working_tree` to `send` in the plugin's options.";
 
 /** The `working_tree` setting as written: LOOM_WORKING_TREE, else the plugin option. A
- *  shared file (plugin-defaults.json, ~/.loom/config.json) is never read for it. */
+ *  blank variable is unset and leaves the option in force. A shared file
+ *  (plugin-defaults.json, ~/.loom/config.json) is never read for it. */
 export const workingTreeWord = (env = process.env) =>
-  settingWord(env.LOOM_WORKING_TREE ?? env.CLAUDE_PLUGIN_OPTION_WORKING_TREE);
+  settingWord(env.LOOM_WORKING_TREE) || settingWord(env.CLAUDE_PLUGIN_OPTION_WORKING_TREE);
 
 // The files in a repository a host or an editor takes an environment or a plugin option
 // from, and the option's name in one of them, or an escape that can spell a letter of it.
@@ -250,12 +252,13 @@ function utf8(file) {
 
 /**
  * What of the changed source files `edited` goes to the server: `{ files, deleted,
- * skipped }`, `files` being path → text, newest change first, at most `files` of them and
- * `bytes` in all, and `skipped` rows of `{ path, reason }`, spelled as the server's
- * `overlay_unused`. A path that is no regular file of this checkout is in none of them: a
- * symlink, its own or a directory's, can lead out of it.
+ * skipped }`, `files` being path → text, newest change first, and `skipped` rows of
+ * `{ path, reason }`, spelled as the server's `overlay_unused`. At most `files` files and
+ * `bytes` in all are read, those that stay here for what they hold included, and none after
+ * `deadline`: no timer stops this loop. A path that is no regular file of this checkout is
+ * in none of them: a symlink, its own or a directory's, can lead out of it.
  */
-export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000, token } = {}) {
+export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000, token, deadline = Infinity } = {}) {
   const stats = edited.map((p) => {
     const file = path.join(root, p);
     return { path: p, file, stat: lstat(file) };
@@ -266,30 +269,29 @@ export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000
     ...gone.slice(DELETED_MAX).map((p) => ({ path: p, reason: "over_cap" })),
     ...stats.filter((f) => f.stat === undefined).map((f) => ({ path: f.path, reason: "not_parsed" })),
   ];
+  let read = 0;
   let left = bytes;
   const there = stats.filter((f) => f.stat?.isFile() && pathUnder(root, f.file) === f.path);
   for (const { path: p, file, stat } of there.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)) {
     const skip = (reason) => skipped.push({ path: p, reason });
     if (stat.size > bytes) skip("too_large");
-    else if (Object.keys(files).length >= most || stat.size > left) skip("over_cap");
+    else if (read >= most || stat.size > left || Date.now() >= deadline) skip("over_cap");
     else {
+      read += 1;
+      left -= stat.size;
       const text = utf8(file);
       if (text === null) skip("not_parsed");
       else if (holdsSecret(text, { token, path: p })) skip("secret");
-      else {
-        files[p] = text;
-        left -= stat.size;
-      }
+      else files[p] = text;
     }
   }
   return { files, deleted: gone.slice(0, DELETED_MAX), skipped };
 }
 
-/** The files of `checked` whose text an answer shows as the index has it, where the answer
- *  given the edits, `now`, does not: a definition's body, or its signature. The changes
- *  the server lists are of calls and of the lines things start at, so an edit inside a body
- *  is in none of them. */
-export function staleFiles(shown, now, checked) {
+/** The files of the definitions that `shown` gives with another body, or signature, than
+ *  `now`. The changes the server lists are of calls and of the lines things start at, so an
+ *  edit inside a body is in none of them. */
+function changedTexts(shown, now) {
   const rows = (body) => [...(body.definitions ?? []), ...(body.entries ?? [])].map((r) => ({ path: body.path, ...r }));
   // A body from the index ends with its last line's end, one from a sent file does not.
   const plain = (text) => text?.replace(/\r?\n?$/, "");
@@ -300,7 +302,66 @@ export function staleFiles(shown, now, checked) {
     const text = row.body || row.signature;
     return text && !current.has(key(row, text));
   });
-  return checked.filter((p) => old.some((row) => row.path === p));
+  return old.map((row) => row.path);
+}
+
+/** A row that says where something is. `at` is how a change the server lists names it: by
+ *  its line, or by its name where the row has no line. */
+const place = (p, line, ...names) => ({
+  path: p,
+  at: `${p}:${line ?? bareName(names[0])}`,
+  key: JSON.stringify([p, line, ...names.map(bareName)]),
+});
+
+/** The rows of an answer beside its definitions. */
+function places(body) {
+  const sites = (body.candidate_sites?.groups ?? []).flatMap((group) => group.sites ?? []);
+  const symbols = [body.impacted_symbols, body.touched_symbols, body.candidates].flatMap((rows) => rows ?? []);
+  return [
+    // Over MCP the one definition that every edge leads to is named once, as `seed`.
+    ...(body.edges ?? []).map((e) => place(e.path, e.line, e.from_symbol, e.to_symbol ?? body.seed)),
+    ...sites.map((s) => place(s.path, s.line, s.caller)),
+    ...symbols.map((s) => place(s.path, s.start_line, s.qualified_name)),
+  ];
+}
+
+/** The files of the rows that only one of two answers has and no listed change accounts
+ *  for. The server lists what happened to a call; a subclass, an override, a table's reader
+ *  or a call it could not bind moves, comes and goes unlisted. */
+function changedPlaces(shown, now) {
+  const callers = (body) => body.lead?.[0]?.callers ?? {};
+  const first = (body) => (callers(body).top ?? []).map((c) => place(c.path, c.line, c.caller));
+  const was = [...places(shown), ...first(shown)];
+  const is = [...places(now), ...first(now)];
+  const [old, current] = [was, is].map((rows) => new Set(rows.map((row) => row.key)));
+  // A lead shows its first three callers, those of the sent files before the others: one
+  // that `shown` lacks is new only when there are more callers now.
+  const fresh = callers(now).count > callers(shown).count ? is : places(now);
+  const told = new Set(
+    (now.overlay_changes ?? []).flatMap(({ change, path: p, line, was_line, caller }) => [
+      `${p}:${line}`,
+      `${p}:${was_line}`,
+      ...(change === "moved" ? [] : [`${p}:${bareName(caller)}`]),
+    ]),
+  );
+  return [...was.filter((row) => !current.has(row.key)), ...fresh.filter((row) => !old.has(row.key))]
+    .filter((row) => !told.has(row.at))
+    .map((row) => row.path);
+}
+
+/** The files of `checked` that keep their note: the first answer, `shown`, and the one given
+ *  the edits, `now`, differ in their text or their rows with no listed change to say so, or
+ *  `now` cannot tell. */
+export function staleFiles(shown, now, checked) {
+  // Without the block of sites, a call that the edits add and nothing binds is only counted.
+  const declined = (body) => (body.unresolved_calls ?? 0) + (body.ambiguous_calls ?? 0);
+  if (!now.candidate_sites && declined(now) > declined(shown)) return checked;
+  // The server takes these from the index for both answers.
+  const { uses, hierarchy, touched_symbols } = shown;
+  const examples = (shown.definitions ?? []).flatMap((definition) => definition.examples ?? []);
+  const indexed = codeResponsePaths({ uses, hierarchy, touched_symbols, examples }, { max: Infinity });
+  const stale = new Set([...indexed, ...changedTexts(shown, now), ...changedPlaces(shown, now)]);
+  return checked.filter((p) => stale.has(p));
 }
 
 const CHANGES_SHOWN = 8;
@@ -335,8 +396,8 @@ function changeText({ change, path: p, line, was_line, caller, callee }, isCitat
 }
 
 /** What the edits change in an answer of `op`, from the `answer` given them, "" for nothing
- *  that can be said. `checked`: how many of the person's files it read; `same`: it shows
- *  the text the first answer showed. Whole changes only, up to CHANGES_SHOWN and
+ *  that can be said. `checked`: how many of the person's files it read; `same`: it settles
+ *  each of them (staleFiles). Whole changes only, up to CHANGES_SHOWN and
  *  CHANGES_CHARS, then how many more there are and where. */
 export function changesLine(answer, { op, checked, same }) {
   const lead = `Loom checked this answer against the ${checked} ${checked === 1 ? "file" : "files"} you changed`;

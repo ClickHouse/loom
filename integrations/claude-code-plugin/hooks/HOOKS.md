@@ -1678,11 +1678,17 @@ in.
     first, 20 files and 1 MB in all (`workingFiles`). A symlink is not
     followed. A file that holds a secret (`holdsSecret`), is not UTF-8, cannot
     be read or is past a bound stays here and is named:
-    `Not checked: config.py (holds a secret).` An outline is asked again with
-    its own file alone.
+    `Not checked: config.py (holds a secret).` One that was read and stays here
+    counts towards both bounds, and none is read once the hook's 2.4 s are over.
+    An outline is asked again with its own file alone.
   - At most 8 changes and 600 characters, then how many more there are and in
     which files. "No difference" is said only when the server compared the
-    files and the answer shows the same text.
+    files and both answers show the same of each (`staleFiles`): the same text
+    and the same rows (edges, sites that may call, impacted symbols). A file
+    with a row or a text that only one of them has keeps its line above, unless
+    a listed change accounts for it. So does a file named in `uses`, `examples`,
+    `hierarchy` or `touched_symbols`, which the server takes from the index
+    both times.
   - No time left in the hook's 2.4 s, a timeout, a refusal or a server that
     does not take the files leaves the lines above. Off the record nothing is
     sent. The agent's own call is not rewritten, so no file text is in the
