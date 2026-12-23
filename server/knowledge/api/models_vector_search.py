@@ -106,7 +106,8 @@ class VectorIvfStatus(BaseModel):
     # Rows in the fresh tier, which every search reads, when the generation was served.
     fresh_rows: int = 0
     # recall@10 of the clusters against the exact scan of the copy, counting ties and
-    # strictly by key, from the last check; null before one.
+    # strictly by key, from the check of the serving generation or of a build under way
+    # or failed; null before one, and while a ready build serves no generation.
     checked_recall: float | None = None
     checked_recall_strict: float | None = None
     # clustering, verifying, ready, failed, queued, or '' before the build begins.

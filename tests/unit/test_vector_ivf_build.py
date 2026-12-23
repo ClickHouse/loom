@@ -797,7 +797,10 @@ async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     await _erase(w, gone)
 
     assert w.gens == {}
-    assert w.slots[GEN]["value"] == "" and w.slots[GEN]["detail"]["ids"] == [1, 4]
+    assert w.slots[GEN] == {
+        "value": "",
+        "detail": {"ids": [1, 4], "clusters_capped_by": ivf.CAPPED_ROUTER},
+    }
     assert (await _turns(w))[-1] == vi.READY
 
     assert list(w.gens) == [2]

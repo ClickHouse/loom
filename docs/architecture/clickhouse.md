@@ -2023,10 +2023,10 @@ namespace erasure deletes every generation of its centroids (`vector_centroids.d
 A centroid holds no identity column, but it can be one erased chunk's vector: a training
 seed, or the mean of a cluster of one row. So before the user's copy rows, the user
 step deletes every document generation of each namespace that holds them, whatever its
-method, and empties its `generation` row but for the cluster ids it records. Searches
-scan the copy as one cluster until the retrain, which keeps those ids and moves each
-centroid to the mean of the rows left, passes its check and serves a new generation; a
-retrain that fails leaves none.
+method, and empties its `generation` row but for the cluster ids it records and what
+capped their count. Searches scan the copy as one cluster until the retrain, which keeps
+those ids and moves each centroid to the mean of the rows left, passes its check and
+serves a new generation; a retrain that fails leaves none.
 
 ## Text indexes and lexical search
 

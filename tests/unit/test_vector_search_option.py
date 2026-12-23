@@ -868,6 +868,28 @@ async def test_an_ivf_namespace_reports_its_serving_generation(world: _World) ->
     assert block.detail == ""
 
 
+async def test_an_ivf_namespace_a_user_erasure_emptied_reports_no_recall(
+    world: _World,
+) -> None:
+    """A user erasure empties the `generation` row and leaves the build `ready` until the
+    next pass: its recall was measured on the deleted generation, so none is reported.
+    A failed check's recall is reported over the same row."""
+    measured = {"method": vi.IVF, "recall": 0.981, "recall_strict": 0.975}
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps(measured))
+    world.generation = [{"slot": "generation", "value": "", "detail": {"ids": [1, 4]}}]
+    block = (await _status()).ivf
+    assert block is not None and (block.generation, block.phase) == (0, vi.READY)
+    assert (block.checked_recall, block.checked_recall_strict) == (None, None)
+
+    failed = {**measured, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    block = (await _status()).ivf
+    assert block is not None and (block.checked_recall, block.checked_recall_strict) == (
+        0.981,
+        0.975,
+    )
+
+
 @pytest.mark.parametrize(
     ("build", "detail", "said"),
     [

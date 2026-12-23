@@ -264,10 +264,11 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
 The status's `ivf` block holds the serving `generation` (0 while the copy is read as one
 cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the
 clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`,
-the last check's `checked_recall` and `checked_recall_strict` (ties not counted), the
-build's `phase` and a `detail` sentence when the copy is read as one cluster, when the
-build failed, or while it waits for ClickHouse to apply the deletes of the rows it
-moved. The command names the method `ivf` and prints the block on one line in place of
+`checked_recall` and `checked_recall_strict` (ties not counted) as the check of the
+serving generation, or of a build under way or failed, measured them (null while a ready
+build serves no generation, as after a user erasure), the build's `phase` and a `detail`
+sentence when the copy is read as one cluster, when the build failed, or while it waits
+for ClickHouse to apply the deletes of the rows it moved. The command names the method `ivf` and prints the block on one line in place of
 the index's state:
 
 ```text

@@ -393,6 +393,11 @@ def test_the_ivf_line_names_what_the_generation_records() -> None:
     assert cli._ivf({"ivf": unrecorded}) == [
         "ivf: generation 3, probes 64, multiplier 50, fresh tier 1,200 rows; build clustering."
     ]
+    # every count takes thousands separators, as the dashboard prints it
+    wide = _ivf_block(generation=1_024, probes=4_096, codes_multiplier=1_000)
+    assert cli._ivf({"ivf": wide})[0].startswith(
+        "ivf: generation 1,024, 240 clusters, probes 4,096, multiplier 1,000, recall"
+    )
     whole = _ivf_block(generation=0, clusters=None, detail="Read as one cluster.")
     assert cli._ivf({"ivf": whole})[0].startswith("ivf: read as one cluster, probes 64")
     assert cli._ivf({"ivf": None}) == [] and cli._ivf({}) == []

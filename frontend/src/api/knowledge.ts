@@ -1550,7 +1550,8 @@ export interface VectorIvfStatus {
   /** Rows in the fresh tier, which every search reads, when the generation was served. */
   fresh_rows: number;
   /** recall@10 of the clusters against the exact scan of the copy, counting ties and
-   *  strictly by key, from the last check; null before one. */
+   *  strictly by key, from the check of the serving generation or of a build under way
+   *  or failed; null before one, and while a ready build serves no generation. */
   checked_recall: number | null;
   checked_recall_strict: number | null;
   /** `clustering`, `verifying`, `ready`, `failed`, `queued`, or "" before the build begins. */

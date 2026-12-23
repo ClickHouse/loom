@@ -265,7 +265,9 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
         detail = f"{rules.IVF_FAILED_DETAIL[str(built['reason'])]} {read}"
     elif phase in (vi.CLUSTERING, vi.VERIFYING) and built.get(vector_ivf_build.WAITING):
         detail = rules.IVF_DELETES_DETAIL.format(n=f"{int(built[vector_ivf_build.WAITING]):,}")
-    checked = served or built
+    # The serving generation's recall, or that of a check under way or failed: a ready
+    # build's is the generation's it served, which a user erasure may have deleted.
+    checked = served or (built if phase != vi.READY else {})
     return VectorIvfStatus(
         generation=generation,
         clusters=int(served["clusters"]) if served.get("clusters") else None,

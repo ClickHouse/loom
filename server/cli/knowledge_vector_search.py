@@ -143,12 +143,12 @@ def _ivf(out: dict[str, Any]) -> list[str]:
     if not block["generation"]:
         clusters = "read as one cluster"
     else:
-        clusters = f"generation {block['generation']}"
+        clusters = f"generation {block['generation']:,}"
         if block["clusters"]:
             clusters += f", {block['clusters']:,} clusters"
         if block["clusters_capped_by"]:
             clusters += f" (capped by {block['clusters_capped_by']})"
-    line = f"ivf: {clusters}, probes {block['probes']}, multiplier {block['codes_multiplier']}"
+    line = f"ivf: {clusters}, probes {block['probes']:,}, multiplier {block['codes_multiplier']:,}"
     if block["checked_recall"] is not None:
         line += f", recall {block['checked_recall']:.3f}"
         if block["checked_recall_strict"] is not None:

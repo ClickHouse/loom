@@ -410,7 +410,7 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     serves one too."""
     events: list[tuple[Any, ...]] = []
     generations = {
-        "kb": ("2:a1", {"ids": [1, 4], "probes": 64}),
+        "kb": ("2:a1", {"ids": [1, 4], "clusters_capped_by": "router", "recall": 0.97}),
         "plain": ("1:b2", {"ids": [1, 2]}),
         "other": ("3:c3", {"ids": [1, 9]}),
         "unserved": ("", {"ids": [1, 3]}),
@@ -491,15 +491,16 @@ async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
 ) -> None:
     """Before the user's copy rows, every centroid of the namespaces that hold them goes,
     whatever their method now: a centroid can be one erased chunk's vector. Each
-    `generation` row that names one names none, keeping the ids the build trains again;
-    no other namespace's row is written. The namespace scope deletes its centroids in a
+    `generation` row that names one names none, keeping only the ids and the cap the
+    build trains again with, not the measurements of the generation it deleted; no
+    other namespace's row is written. The namespace scope deletes its centroids in a
     step of its own."""
     assert await saga_steps._step_delete_chunk_ivf_by_user("o", "alice") == 3
     assert copy_step == [
         ("wait", None),
         ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_PENDING),
         ("wait", ("kb",)),
-        ("generation", "kb", "", {"ids": [1, 4], "probes": 64}),
+        ("generation", "kb", "", {"ids": [1, 4], "clusters_capped_by": "router"}),
         ("generation", "plain", "", {"ids": [1, 2]}),
         ("centroids", "o", ["kb", "plain", "unserved"]),
         ("delete", "o", "alice"),

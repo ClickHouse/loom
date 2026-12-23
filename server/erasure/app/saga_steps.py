@@ -1346,26 +1346,33 @@ async def _delete_copy(
     return deleted
 
 
+# What an emptied `generation` row keeps of its detail: the first and last cluster id
+# the copy's rows are filed under and what capped their count, which the next training
+# reads. The rest describes a generation the erasure deletes.
+_RETRAIN_KEYS = ("ids", "clusters_capped_by")
+
+
 async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     """Delete every generation of the document centroids of `namespaces`, whatever
     their method now: a centroid can be one erased chunk's vector, a training seed or
     the mean of a cluster of one row. Each `generation` row that names one first names
-    none, keeping the cluster ids it records, so reads scan the copy as one cluster
-    until the build serves a generation trained on the rows left, and that training
-    keeps the ids the copy's rows are filed under."""
+    none, keeping only `_RETRAIN_KEYS` of its detail, so reads scan the copy as one
+    cluster until the build serves a generation trained on the rows left, and that
+    training keeps the ids the copy's rows are filed under."""
     if not namespaces:
         return
     keep = set(namespaces)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
     for row in rows:
         if row["value"] and row["namespace"] in keep:
+            detail = row["detail"]
             await index_state.write_slot(
                 DOCUMENT_INDEX,
                 org,
                 str(row["namespace"]),
                 methods.GENERATION_SLOT,
                 "",
-                detail=json.dumps(row["detail"], sort_keys=True),
+                detail=json.dumps({k: detail[k] for k in _RETRAIN_KEYS if k in detail}),
                 actor=_INDEX_RESET_ACTOR,
             )
     await memory_steps.delete_document_centroids(org, sorted(keep))
