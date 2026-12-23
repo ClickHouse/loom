@@ -37,7 +37,7 @@ from server.auth.fail_closed import answered_unverified
 from server.code.app.repo_scope import repositories_by_id
 from server.code.domain.anchor import names_symbol
 from server.code.domain.index.repos import RegistryUnread
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.ttl_cache import TtlCache
@@ -176,15 +176,15 @@ _TEXT = {
         "Not registered: {spelling} would be stored as the same verb as {holder}; choose "
         "another spelling."
     ),
+    "relation_spelling_seed": (
+        "Not registered: {name} takes the {role} {spelling} from the seed, and {spelling} "
+        "would be stored as the same verb as {holder}; retire {other}, or {way}."
+    ),
     "relation_name_unstorable": (
         "Not registered: {spelling} would be stored as '{stored}'. Use instance_of or kind_of."
     ),
     "ontology_entry_moved": (
         "{name} changed since it was read{by}; read it again or send the new sha256"
-    ),
-    "inherited_entry_moved": (
-        "the term {name} inherits changed since it was read; read it again or send the new "
-        "inherited sha256"
     ),
 }
 # The spelling a refusal names and what it is to the verb holding it: a name is the verb.
@@ -192,6 +192,11 @@ _HOLDER_WORDS = {
     "name": "the relation {verb}",
     "alias": "{spelling}, an alias of {verb}",
     "inverse": "{spelling}, the inverse of {verb}",
+}
+# How a seed relation's save leaves out a spelling it takes from the seed, by its role.
+_SEED_WAY_OUT = {
+    "inverse": "give {name} an inverse of its own ('' for none)",
+    "alias": "send {name} its aliases without {spelling}",
 }
 
 
@@ -244,11 +249,10 @@ async def _guarded_write(
     never the cached snapshot, which can miss another replica's write."""
     org, ns, relation = input.org, input.namespace, input.kind == "relation_verb"
     with sequential_reads():
-        layers = layers_view(
-            await store.read_layers(
-                org, ns, keys=[(input.kind, input.name)], chars=DESCRIPTION_CHARS
-            )
-        )
+        with query_step_tag("ontology.layers"):
+            keys = [(input.kind, input.name)]
+            rows = await store.read_layers(org, ns, keys=keys, chars=DESCRIPTION_CHARS)
+        layers = layers_view(rows)
         stored = layers.stored(input.kind, input.name)
         live = await _live_rows(org, ns, stored)
     _check_description(input, stored)
@@ -257,7 +261,7 @@ async def _guarded_write(
     row = _row(input, stored, candidate, refs.final, actor)
     if stored is not None and _same(stored, row):
         return _Write(stored, stored, refs, live, written=False)
-    _precondition(input, stored, refs.view, layers)
+    _precondition(input, stored, refs.view)
     if relation:
         _check_definition(candidate, layers.rows, attributes_sent="attributes" in sent)
         _check_spellings(candidate, stored, layers.relation_map)
@@ -336,45 +340,32 @@ async def _answer(
 
 
 def _precondition(
-    input: NamespaceRegisterOntologyInput,
-    stored: Mapping[str, Any] | None,
-    refs: RefView,
-    layers: LayersView,
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, refs: RefView
 ) -> None:
-    """The 409 of a save whose `if_match_sha256` no longer names the stored entry, or whose
-    `if_match_inherited_sha256` no longer names what the term inherits. The first names who
-    changed the entry and when; the digest now held rides in `current_sha256`, so a client
-    that shows the change can save over it without another read."""
-    if input.if_match_sha256 is not None:
-        now = ontology_hash.ABSENT
-        if stored is not None:
-            now = entry_sha256(stored, shown_refs(stored.get("code_refs") or (), refs)[1])
-        if input.if_match_sha256 != now:
-            held = stored or {}
-            by = str(held.get("created_by") or "")
-            at = held.get("updated_at")
-            said = ""
-            if by and at is not None:
-                gone = int((naive_utc_now_seconds() - to_naive_utc(at)).total_seconds())
-                said = f": {by} changed it {ago(max(gone, 0))}"
-            raise PreconditionFailedError(
-                _TEXT["ontology_entry_moved"].format(name=input.name, by=said),
-                reason="ontology_entry_moved",
-                current_sha256=now,
-                changed_by=by,
-                changed_at=iso_utc_ms(at) or None,
-            )
-    if input.if_match_inherited_sha256 is not None:
-        now = ontology_hash.term_sha256(layers.inherited_fields(input.kind, input.name))
-        if input.if_match_inherited_sha256 != now:
-            # Only the seed is inherited here, and a release changes it: no person did.
-            raise PreconditionFailedError(
-                _TEXT["inherited_entry_moved"].format(name=input.name),
-                reason="inherited_entry_moved",
-                current_sha256=now,
-                changed_by="",
-                changed_at=None,
-            )
+    """The 409 of a save whose `if_match_sha256` no longer names the stored entry, naming
+    who changed the entry and when; the digest now held rides in `current_sha256`, so a
+    client that shows the change can save over it without another read."""
+    if input.if_match_sha256 is None:
+        return
+    now = ontology_hash.ABSENT
+    if stored is not None:
+        now = entry_sha256(stored, shown_refs(stored.get("code_refs") or (), refs)[1])
+    if input.if_match_sha256 == now:
+        return
+    held = stored or {}
+    by = str(held.get("created_by") or "")
+    at = held.get("updated_at")
+    said = ""
+    if by and at is not None:
+        gone = int((naive_utc_now_seconds() - to_naive_utc(at)).total_seconds())
+        said = f": {by} changed it {ago(max(gone, 0))}"
+    raise PreconditionFailedError(
+        _TEXT["ontology_entry_moved"].format(name=input.name, by=said),
+        reason="ontology_entry_moved",
+        current_sha256=now,
+        changed_by=by,
+        changed_at=iso_utc_ms(at) or None,
+    )
 
 
 def _check_description(
@@ -514,23 +505,6 @@ class LayersView:
         """The namespace's row of the term, any status; None when it holds none."""
         return next((r for r in self.rows if (r["kind"], r["name"]) == (kind, name)), None)
 
-    def inherited_fields(self, kind: str, name: str) -> dict[str, Any] | None:
-        """The fields of what the term inherits, as a digest covers them: a seed relation's
-        definition, which a namespace row of its name follows until it sets a relation
-        field; None for any other term."""
-        seed = relations.seed_entry(name) if kind == "relation_verb" else None
-        if seed is None:
-            return None
-        row = {
-            "kind": kind,
-            "name": name,
-            "description": seed.description,
-            "cardinality": seed.cardinality,
-            "transitive": seed.transitive,
-            **_columns(seed),
-        }
-        return _hashed(row)
-
 
 def layers_view(rows: list[dict[str, Any]]) -> LayersView:
     """The view a write checks over the rows `store.read_layers` returned."""
@@ -538,7 +512,7 @@ def layers_view(rows: list[dict[str, Any]]) -> LayersView:
     return LayersView(rows, relation_map.build(relations.inherited(d) for d in defs))
 
 
-def _hashed(row: Mapping[str, Any], refs: Sequence[str] = (), hidden: int = 0) -> dict[str, Any]:
+def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dict[str, Any]:
     """A stored row's fields as its digest covers them (`ontology_hash`), with `refs`, the
     id forms of its code refs a reader can read, beside the count of the others, `hidden`.
     The JSON columns are compared as values, so their key order says nothing."""
@@ -1081,12 +1055,15 @@ def _check_spellings(
     character, as another accepted or pending verb's spelling, or as one form read from
     both ends is refused: neither verb would read that form. A spelling the stored term
     already spells is not checked again, so a collision stored before this check never
-    blocks an edit; one restored from retired is checked whole. A retire checks nothing."""
+    blocks an edit; one restored from retired is checked whole. A retire checks nothing.
+    An inverse or alias a seed relation's save takes from the seed is checked too, and its
+    refusal says so: the first save of `fixes` stores the seed's `fixed_by`."""
     if candidate.status == "tombstoned":
         return
     before = _served_relation(stored) if stored and stored["status"] != "tombstoned" else None
     known = {spelling for spelling, _inverse in before.spellings()} if before else set()
-    hit = rmap.collides(relations.inherited(candidate), known=known)
+    served = relations.inherited(candidate)
+    hit = rmap.collides(served, known=known)
     if hit is None:
         return
     words: dict[str, Any] = {"spelling": hit.spelling, "stored": hit.stored}
@@ -1097,6 +1074,14 @@ def _check_spellings(
     if hit.other == candidate.name:  # two of its own spellings, read from both ends
         holder = f"{hit.other_spelling}, its own {hit.role}"
     text = _TEXT[hit.reason].format(holder=holder, **words)
+    if served is not candidate and hit.field != "name":
+        # The spelling is the seed's, which the request never sent: say where it comes from
+        # and how to store the term without it.
+        role = "inverse" if hit.field == "inverse" else "alias"
+        way = _SEED_WAY_OUT[role].format(name=candidate.name, spelling=hit.spelling)
+        text = _TEXT["relation_spelling_seed"].format(
+            name=candidate.name, role=role, holder=holder, other=hit.other, way=way, **words
+        )
     raise ValidationError(
         text,
         reason=hit.reason,

@@ -3038,7 +3038,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "namespace.register_ontology",
         &[
             ("code_refs", ""),
-            ("if_match_inherited_sha256", ""),
             ("if_match_sha256", ""),
             ("transitive", ""),
             ("usage_notes", ""),
@@ -112476,12 +112475,6 @@ pub struct NamespaceRegisterOntologyInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub if_match_inherited_sha256: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceRegisterOntologyInput {
@@ -112507,7 +112500,6 @@ impl NamespaceRegisterOntologyInput {
             aliases: None,
             entity: None,
             if_match_sha256: None,
-            if_match_inherited_sha256: None,
             include_per_item: None,
         }
     }
@@ -112636,17 +112628,6 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn if_match_sha256_null(mut self) -> Self {
         self.if_match_sha256 = Some(None);
-        self
-    }
-    pub fn if_match_inherited_sha256(
-        mut self,
-        if_match_inherited_sha256: impl Into<String>,
-    ) -> Self {
-        self.if_match_inherited_sha256 = Some(Some(if_match_inherited_sha256.into()));
-        self
-    }
-    pub fn if_match_inherited_sha256_null(mut self) -> Self {
-        self.if_match_inherited_sha256 = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

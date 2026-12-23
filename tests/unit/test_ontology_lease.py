@@ -64,3 +64,23 @@ async def test_a_held_scope_refuses_with_a_retry_hint_and_another_scope_is_free(
     async with ontology_lease.scope_lease("acme", "eng"):
         ran.append("eng")
     assert ran == ["ops", "eng"]
+
+
+async def test_each_wait_for_the_claim_is_recorded_held_or_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    memory_claims(monkeypatch)
+    monkeypatch.setattr(ontology_lease, "REGISTER_WAIT_S", 0.05)
+    waits: list[tuple[float, bool]] = []
+    monkeypatch.setattr(
+        ontology_lease.metrics,
+        "record_ontology_lease_wait",
+        lambda seconds, *, held: waits.append((seconds, held)),
+    )
+    async with ontology_lease.scope_lease("acme", "eng"):
+        with pytest.raises(OverloadedError):
+            async with ontology_lease.scope_lease("acme", "eng"):
+                pass
+    assert [held for _seconds, held in waits] == [True, False]
+    # The refused save waited out the whole wait first.
+    assert waits[1][0] >= 0.05

@@ -220,7 +220,7 @@ describe("structure client", () => {
       changed_by: "ann@example.com",
       changed_at: "2026-05-01T12:00:00.000Z",
     });
-    expect(termMoved(refused({ ...moved, reason: "inherited_entry_moved" }))).toBeNull();
+    expect(termMoved(refused({ ...moved, reason: "ontology_changed_since_seen" }))).toBeNull();
     expect(termMoved(new Error("down"))).toBeNull();
   });
 

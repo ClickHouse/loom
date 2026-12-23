@@ -9,12 +9,14 @@ nothing of another, and the code-ref rows a register owes are written after the 
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Final
 
 from server.core import leases
 from server.core.errors import OverloadedError
+from server.observability import metrics
 
 LEASE_PREFIX: Final = "namespace-ontology:"
 # A register is two reads, the code-ref resolution and one insert: the TTL is margin for a
@@ -35,13 +37,16 @@ async def scope_lease(org: str, namespace: str) -> AsyncIterator[None]:
     scope keeps it past the wait; LeaseUnavailable when the lease store cannot answer, and
     ClaimExpired when the block runs past its share of the TTL: nothing is written then.
     `settle_writes`: an insert the server has not answered keeps the claim until it can no
-    longer land, so the next holder's read never misses a row an earlier holder sent."""
+    longer land, so the next holder's read never misses a row an earlier holder sent.
+    The wait is recorded either way (`loom.ontology.lease_wait`)."""
+    started = time.monotonic()
     async with leases.holding(
         lease_name(org, namespace),
         ttl_s=REGISTER_TTL_S,
         wait_s=REGISTER_WAIT_S,
         settle_writes=True,
     ) as held:
+        metrics.record_ontology_lease_wait(time.monotonic() - started, held=held)
         if not held:
             raise OverloadedError(
                 "another change to this vocabulary is being saved; retry shortly",

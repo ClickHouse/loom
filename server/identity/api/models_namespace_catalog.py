@@ -319,9 +319,6 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     # sets nothing of: the save is refused (409) when the term changed since; null checks
     # nothing.
     if_match_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
-    # The inherited_sha256 list_ontology served for the term, or 'absent': the save is
-    # refused (409) when the inherited term changed since; null checks nothing.
-    if_match_inherited_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
 
     def relation_fields(self) -> dict[str, Any]:
         """The relation fields sent, by name."""

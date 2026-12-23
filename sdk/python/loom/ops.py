@@ -8501,7 +8501,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.register_ontology": {
         "code_refs": "",
-        "if_match_inherited_sha256": "",
         "if_match_sha256": "",
         "transitive": "",
         "usage_notes": "",
@@ -38161,7 +38160,6 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
     if_match_sha256: NotRequired[Optional[str]]
-    if_match_inherited_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38195,7 +38193,6 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
     if_match_sha256: NotRequired[Optional[str]]
-    if_match_inherited_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

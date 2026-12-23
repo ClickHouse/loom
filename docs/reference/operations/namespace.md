@@ -657,7 +657,6 @@ Register an entity type or relation verb for a namespace.
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 | `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
-| `if_match_inherited_sha256` | `str \| None` | `None` | The inherited_sha256 list_ontology served for the term, or 'absent': the save is refused (409) when the inherited term changed since; null checks nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

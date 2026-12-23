@@ -110,7 +110,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # whatever is stored without checking a digest, and names them in `ignored_args`.
     "namespace.register_ontology": {
         "code_refs": "",
-        "if_match_inherited_sha256": "",
         "if_match_sha256": "",
         "transitive": "",
         "usage_notes": "",

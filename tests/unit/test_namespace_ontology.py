@@ -21,7 +21,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.auth import context as auth_ctx
-from server.core.ch import sequential_reads_active
+from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
@@ -30,7 +30,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_lease, ontology_refs
 from server.identity.app import namespace_ontology as onto
-from server.identity.domain import ontology_hash, relation_map, relations
+from server.identity.domain import relation_map, relations
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
@@ -412,6 +412,45 @@ async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable
     ix = await onto.load_relations("acme", "eng")
     assert ix.spellings["fixed_by"] == ("fixes", True)
     assert ix.relations["fixes"].direction == ("item:change", "item:issue")
+
+
+@pytest.mark.parametrize(
+    ("verb", "relation", "field", "taken", "way_out"),
+    [
+        ("fixed_by", "fixes", "inverse", "the inverse fixed_by", {"inverse": ""}),
+        ("backports", "backport_of", "aliases[0]", "the alias backports", {"aliases": []}),
+    ],
+)
+async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_comes_from(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    verb: str,
+    relation: str,
+    field: str,
+    taken: str,
+    way_out: dict[str, Any],
+) -> None:
+    # A first save of a seed relation that sends no relation field stores the seed's
+    # inverse and aliases, one of which the memory verb holds: the caller never sent it.
+    await _register(name=verb)
+    with pytest.raises(ValidationError) as refused:
+        await _register(name=relation, description="Ours.")
+    way = {
+        "inverse": f"give {relation} an inverse of its own ('' for none)",
+        "aliases[0]": f"send {relation} its aliases without {verb}",
+    }[field]
+    assert refused.value.message == (
+        f"Not registered: {relation} takes {taken} from the seed, and {verb} would be stored "
+        f"as the same verb as the relation {verb}; retire {verb}, or {way}."
+    )
+    extra = refused.value.extra
+    assert (extra["reason"], extra["field"], extra["other"]) == (
+        "relation_spelling_taken",
+        field,
+        verb,
+    )
+    assert (await _register(name=relation, description="Ours.", **way_out)).written
 
 
 async def test_a_memory_verb_keeps_registering_without_relation_fields(
@@ -2708,53 +2747,21 @@ async def test_a_term_the_namespace_sets_nothing_of_is_absent(
     assert saved.written and saved.previous.sha256 == "absent"
 
 
-async def test_the_precondition_answers_a_landed_save_then_each_digest_in_order(
+async def test_the_precondition_answers_a_landed_save_before_it_compares_the_digest(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     out = await _register(name="blocks", description="Ours.")
-    inherited = onto.layers_view([]).inherited_fields("relation_verb", "blocks")
-    seed = ontology_hash.term_sha256(inherited)
-    assert seed != "absent"
-    stale, wrong = "0" * 64, "f" * 64
-    # 1. The retry of a save that landed is answered, whatever digests it carries.
-    again = await _register(
-        name="blocks", description="Ours.", if_match_sha256=stale, if_match_inherited_sha256=wrong
-    )
+    stale = "0" * 64
+    # The retry of a save that landed is answered, whatever digest it carries.
+    again = await _register(name="blocks", description="Ours.", if_match_sha256=stale)
     assert (again.written, again.sha256, again.entry.sha256) == (False, out.sha256, out.sha256)
     assert again.previous == again.entry and len(table.ch.inserted("namespace_ontology")) == 1
-    # 2. The entry's digest before the inherited one.
     with pytest.raises(PreconditionFailedError) as moved:
-        await _register(
-            name="blocks",
-            description="Mine.",
-            if_match_sha256=stale,
-            if_match_inherited_sha256=wrong,
-        )
-    assert moved.value.extra["reason"] == "ontology_entry_moved"
-    # 3. The inherited digest: the seed relation's definition.
-    with pytest.raises(PreconditionFailedError) as moved:
-        await _register(
-            name="blocks",
-            description="Mine.",
-            if_match_sha256=out.sha256,
-            if_match_inherited_sha256=wrong,
-        )
-    assert moved.value.extra == {
-        "reason": "inherited_entry_moved",
-        "current_sha256": seed,
-        "changed_by": "",
-        "changed_at": None,
-    }
+        await _register(name="blocks", description="Mine.", if_match_sha256=stale)
+    assert moved.value.extra["current_sha256"] == out.sha256
     assert len(table.ch.inserted("namespace_ontology")) == 1
-    saved = await _register(
-        name="blocks",
-        description="Mine.",
-        if_match_sha256=out.sha256,
-        if_match_inherited_sha256=seed,
-    )
+    saved = await _register(name="blocks", description="Mine.", if_match_sha256=out.sha256)
     assert saved.written
-    # A term of no seed name inherits nothing.
-    assert (await _entity(name="customer", if_match_inherited_sha256="absent")).written
 
 
 async def test_two_saves_of_one_term_take_turns_and_both_fields_survive(
@@ -2784,6 +2791,22 @@ async def test_two_saves_of_one_term_take_turns_and_both_fields_survive(
     [row] = table.final()
     assert (row["usage_notes"], row["aliases"]) == ("Excludes test accounts.", ["client"])
     assert held == [True, True]
+
+
+async def test_the_rows_a_save_checks_are_read_sequentially_under_their_own_tag(
+    table: Ontology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = store.read_layers
+    seen: list[tuple[bool, str]] = []
+
+    async def noted(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        seen.append((sequential_reads_active(), current_query_tag()))
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(store, "read_layers", noted)
+    with query_tag("namespace.register_ontology"):
+        await _entity(name="customer")
+    assert seen == [(True, "namespace.register_ontology ontology.layers")]
 
 
 async def test_a_save_while_another_holds_the_scope_writes_nothing(

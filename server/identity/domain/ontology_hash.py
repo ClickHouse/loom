@@ -1,5 +1,5 @@
 """The digest of a vocabulary term: `sha256` on each listed term, and what a register's
-`if_match_sha256` and `if_match_inherited_sha256` are compared with.
+`if_match_sha256` is compared with.
 
 The digest covers what the term says (its kind, name, stored status, text, relation fields,
 entity spec and code refs), never who changed it, when, or from which source. Its form
@@ -58,9 +58,7 @@ def form(fields: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def term_sha256(fields: Mapping[str, Any] | None) -> str:
-    """The digest of a term's fields, `ABSENT` for None (no row)."""
-    if fields is None:
-        return ABSENT
+def term_sha256(fields: Mapping[str, Any]) -> str:
+    """The digest of a term's fields; a scope with no row for the term is `ABSENT`."""
     text = json.dumps(form(fields), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return sha256(text.encode()).hexdigest()

@@ -73,6 +73,6 @@ def test_order_authors_and_times_change_no_digest_and_content_does() -> None:
         assert term_sha256({**TERM, **change}) != term_sha256(TERM), change
 
 
-def test_no_row_is_absent() -> None:
-    assert term_sha256(None) == ABSENT == "absent"
+def test_no_row_is_absent_and_no_digest_is() -> None:
+    assert ABSENT == "absent"
     assert term_sha256({}) != ABSENT

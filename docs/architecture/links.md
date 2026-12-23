@@ -295,8 +295,11 @@ included) is refused `relation_spelling_taken`, naming that relation and the rol
 spelling has there; one stored as one character or none is refused
 `relation_name_unstorable`. A spelling the stored entry already has is not checked again,
 and a retire checks nothing, so a collision stored before the check blocks no edit. A
-live memory verb `fixed_by` keeps an override of `fixes` from naming `fixed_by` its
-inverse until it is retired.
+live memory verb `fixed_by` keeps `fixes` from storing `fixed_by` as its inverse until it
+is retired: an override that names it, and the first save of `fixes` that sends no
+relation field, which takes the seed's inverse. That refusal says the spelling comes from
+the seed and names both ways out, retiring `fixed_by` or giving `fixes` an inverse of its
+own.
 
 ```bash
 loom call namespace.register_ontology --data @relation.json

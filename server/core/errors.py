@@ -962,10 +962,9 @@ class PreconditionFailedError(LoomServerError):
     commit}`: read those changes and confirm again).
     `namespace.register_ontology` answers it, with nothing written, to an
     `if_match_sha256` that is not the term's digest now (`reason: "ontology_entry_moved"`,
-    with `changed_by` and `changed_at`, both empty for a term no longer stored) and to an
-    `if_match_inherited_sha256` that is not the inherited term's (`reason:
-    "inherited_entry_moved"`); `current_sha256` holds the digest now: show what changed,
-    then send it to save over the change.
+    with `changed_by` and `changed_at`, both empty for a term no longer stored);
+    `current_sha256` holds the digest now: show what changed, then send it to save over the
+    change.
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
     approval that may not have been recorded: nothing was recorded now; ask the bot for a
