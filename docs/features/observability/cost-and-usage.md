@@ -52,14 +52,17 @@ flowchart LR
    (one row for each replay of a deferred `memory.set_from_messages` that spent),
    `worker.observe_extract` (one for each session distilled), `worker.link_suggestions`,
    `worker.embedding` and `worker.entity_extractor`. One embedding or entity call can hold
-   the memories of several sessions or runs. Its bill is split by the input tokens of each,
-   or by the length of its texts when the call's texts pass 200,000 characters, into rows
-   that add up to it, with `args['split']` set to `estimated`, or to `estimated_unpriced`
-   when the bill holds a call with no price: `unpriced_calls` counts such a call on one of
-   the rows alone. A row whose token count is Loom's, because the
+   the memories of several sessions or runs. Its bill is split among those whose texts the
+   provider answered, by the input tokens of each, or by the length of their texts when
+   these pass 200,000 characters, into rows that add up to it, with `args['split']` set to
+   `estimated`, or to `estimated_unpriced` when the bill holds a call with no price:
+   `unpriced_calls` counts such a call on one of the rows alone. A bill makes at most 1,000
+   rows: past that, the smallest shares are one row that names no session, and names the
+   namespace only when the call held one. A row whose token count is Loom's, because the
    provider reported no usage, has `args['out_cost_estimated'] = 'true'`. Work that belongs
    to no session names none: consolidation, profiles, conflict checks, the retrieval judge,
-   code summaries, pull request decisions, the curators and repository indexing.
+   code summaries, pull request decisions, the curators, the knowledge workers and
+   repository indexing.
    `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row, under org `-`,
    for each pass that spent or failed, with what no other row of the pass took, on the
    same counters.
@@ -300,11 +303,12 @@ read that returned items, and where its time and money went.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
-`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first,
-then the most recently started. Without `namespace`, each group sums only the rows in the
-namespaces you read: a turn that also called a namespace you cannot read counts none of
-those calls. Marked requests count only for a platform admin, as on every grouping finer
-than a namespace's days.
+`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first, then
+those that made a call, the most recently started first, then those that hold worker rows
+alone. Without `namespace`, each group sums only the rows in the namespaces you read: a
+turn that also called a namespace you cannot read counts none of those calls. Marked
+requests count only for a platform admin, as on every grouping finer than a namespace's
+days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
 latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
@@ -312,7 +316,7 @@ latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and the
 | Field                               | Meaning                                                                                                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `prompt_id`, `run_id`, `session_id` | the group's id, the one grouped by; `''` is the undeclared group                                                    |
-| `started_at`                        | when the group's first call started: its row's time, which is when it ended, less its latency                       |
+| `started_at`                        | when its first call started: its row's time, when it ended, less its latency; its first worker row's if it has none |
 | `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |

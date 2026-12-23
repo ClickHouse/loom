@@ -16227,8 +16227,10 @@ in ClickHouse as before.
        a run a client opened, or a session run that records no token, open for the idle
        window after the last worker row N wrote for it, and a client's run it then closes
        lasts until that row. Its `namespace.summary` counts N's worker rows in
-       `distinct_agents` and `last_activity_at`. N leaves worker rows out of all of these,
-       whichever build wrote them.
+       `distinct_agents` and `last_activity_at`, and its `cost.summary` by run or session
+       can take one for the start of a group that made calls (`started_at`,
+       `first_evidence_ms`). N leaves worker rows out of all of these, whichever build
+       wrote them.
 
      A rollback needs no step: the rows N wrote stay, and N-1 reads them as above, so it
      can close a run N worked on late. `tests/unit/test_worker_ledger_rows.py`,

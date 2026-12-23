@@ -280,15 +280,60 @@ async def _embed_group(
     HELD."""
     texts = [f.embed_text if f else r["content_excerpt"] for r, f in zip(rows, fills, strict=True)]
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
+    # Cut once, before a failed batch is halved.
+    sent = await fit_inputs(embedder, texts + key_texts, path="memory")
     embedded: list[_Embedded] = []
     try:
-        # Cut once, before a failed batch is halved.
-        sent = await fit_inputs(embedder, texts + key_texts, path="memory")
-        await _embed_batch(embedder, sent, embedded, outage)
+        with _billed_batch(rows, fills, key_texts, sent, embedded):
+            await _embed_batch(embedder, sent, embedded, outage)
     except (asyncio.CancelledError, ProviderUnavailableError):
         _settle(rows, fills, key_texts, embedded, got)
         raise
     _settle(rows, fills, key_texts, embedded, got)
+
+
+@contextmanager
+def _billed_batch(
+    rows: list[dict[str, Any]],
+    fills: list[_Fill | None],
+    key_texts: list[str],
+    sent: list[str],
+    embedded: list[_Embedded],
+) -> Iterator[None]:
+    """Write what one provider batch spent as ledger rows of the scopes and runs whose texts
+    came back: `sent` holds each row's text and then `key_texts`, `embedded` the results so
+    far. A text the provider refused, or had not answered when the batch was cut, adds
+    nothing to the bill. When none came back, the spend is a probe's or that of an answer
+    that could not be used, and every row takes a share.
+
+    The accumulator is the batch's own: batches run at once, and one they shared would bill
+    a tenant for another's."""
+    started = time.monotonic()
+    namespace = one_value(str(r.get("namespace") or "") for r in rows) or "-"
+
+    def parts() -> list[SpendPart]:
+        back = {k for k, (vector, _) in enumerate(embedded) if vector is not None}
+        back = back or set(range(len(sent)))
+        key_at = {t: k for k, t in enumerate(key_texts, start=len(rows))}
+
+        def billed(i: int) -> list[str]:
+            fill = fills[i]
+            own = (i, key_at[fill.key_text]) if fill and fill.key_text else (i,)
+            return [sent[k] for k in own if k in back]
+
+        return parts_of_rows(rows, billed)
+
+    with cost_accumulator.isolated_op():
+        try:
+            yield
+        finally:
+            # Also when the pass is cut: the provider billed what it had answered.
+            emit_split_cost_events(
+                parts,
+                whole=SpendPart(str(rows[0]["org"]), namespace),
+                operation="worker.embedding",
+                started=started,
+            )
 
 
 def _settle(
@@ -373,11 +418,9 @@ async def _embed_rows(
         for (who, positions), slots in untaken:
             if down or time.monotonic() >= stop_at:
                 return
-            with _billed_part(who, rows, positions, fills):
-                hit = await _embed_part(
-                    embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
-                )
-            if hit:
+            if await _embed_part(
+                embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
+            ):
                 down = True  # every other call would wait out the same retries
 
     try:
@@ -403,37 +446,6 @@ def _left_for_next_pass(row: dict[str, Any], error: str) -> bool:
     """A row the pass writes nothing for: HELD with no retry time, because the pass had no
     time left for it, or its org's model calls were switched off after the pass read it."""
     return error == HELD and row.get("embed_retry_at") is None
-
-
-@contextmanager
-def _billed_part(
-    who: customer.Attribution,
-    rows: list[dict[str, Any]],
-    positions: list[int],
-    fills: list[_Fill | None],
-) -> Iterator[None]:
-    """Write what one part's calls spent as ledger rows of the scopes and runs whose rows it
-    held. The accumulator is the part's own: parts run at once, and one they shared would
-    bill a tenant for another's calls."""
-    started = time.monotonic()
-    part = [rows[i] for i in positions]
-    whole = SpendPart(who.org, one_value(str(r.get("namespace") or "") for r in part) or "-")
-
-    def sent(j: int) -> tuple[str, ...]:
-        fill = fills[positions[j]]
-        return (fill.embed_text, fill.key_text) if fill else (part[j]["content_excerpt"],)
-
-    with cost_accumulator.isolated_op():
-        try:
-            yield
-        finally:
-            # Also when the pass is cut: the provider billed what was already sent.
-            emit_split_cost_events(
-                lambda: parts_of_rows(part, sent),
-                whole=whole,
-                operation="worker.embedding",
-                started=started,
-            )
 
 
 async def _embed_part(

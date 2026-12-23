@@ -447,8 +447,8 @@ async def test_a_cut_call_still_books(
     emitter: _Emitter,
 ) -> None:
     """The provider billed the call before the pass was cut at three quarters of its
-    deadline."""
-    worker_env["stubs"][:] = [_stub(session_id="s1")]
+    deadline. No text came back, so every session of the call takes a share."""
+    worker_env["stubs"][:] = [_stub(memory_key=s, session_id=s) for s in ("s1", "s2")]
     worker_env["embedder"] = _Lanes(
         hangs=("o",), on_call=lambda: cost_accumulator.report_embed("text-embedding-3-large", 50)
     )
@@ -457,8 +457,52 @@ async def test_a_cut_call_still_books(
     monkeypatch.setattr(w, "time", clock)
     with idle_time(asyncio.get_running_loop(), clock):
         result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
-    assert result.deferred == 1
-    assert [(e.session_id, e.embedding_tokens) for e in emitter.events] == [("s1", 50)]
+    assert result.deferred == 2
+    assert [(e.session_id, e.embedding_tokens) for e in emitter.events] == [("s1", 25), ("s2", 25)]
+
+
+class _Partial(_Metered):
+    """`_Metered`, which refuses, unbilled, a call that holds the text `bad`; with `cut`, the
+    call of that text alone never answers."""
+
+    def __init__(self, *, cut: bool) -> None:
+        super().__init__()
+        self.cut = cut
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        if texts == ["bad"] and self.cut:
+            await asyncio.Event().wait()
+        if "bad" in texts:
+            raise RuntimeError("refused")
+        return await super().embed_many(texts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cut", "tokens"), [(False, 20), (True, 10)])
+async def test_a_session_whose_text_was_not_answered_pays_for_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+    unmetered: None,
+    emitter: _Emitter,
+    cut: bool,
+    tokens: int,
+) -> None:
+    """The batch fails and each text is sent alone: `s1`'s is answered, and `s2`'s refused or
+    still waiting at the cut. The cut comes before `s1`'s key text, so neither row has its
+    vectors, and `s1`'s text is billed all the same."""
+    rows = [
+        {"org": "o", "namespace": "n", "session_id": s, "content_excerpt": text}
+        for s, text in (("s1", "good"), ("s2", "bad"))
+    ]
+    fills = [w._Fill("good", "good", "axis"), None]
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 60.0)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(w, "time", clock)
+    with idle_time(asyncio.get_running_loop(), clock):
+        out = await w._embed_rows(_Partial(cut=cut), rows, {}, fills)
+    assert [vector is not None for vector, _ in out] == [not cut, False]
+    assert [(e.session_id, e.embedding_tokens, e.args) for e in emitter.events] == [
+        ("s1", tokens, {})
+    ]
 
 
 class _Slow:

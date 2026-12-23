@@ -248,15 +248,19 @@ _COUNTED_CHARS = 200_000
 
 
 def parts_of_rows(
-    rows: Sequence[Mapping[str, Any]], sent: Callable[[int], Iterable[str]]
+    rows: Sequence[Mapping[str, Any]], billed: Callable[[int], Sequence[str]]
 ) -> list[SpendPart]:
     """One part for each scope and run among the memory `rows` of one model call, weighed by
-    the texts the call sent for them: `sent(i)` gives row i's. Past `_COUNTED_CHARS` in all,
-    every part is weighed by the length of its texts."""
+    the texts the provider billed for them: `billed(i)` gives row i's, and a row with none
+    takes no share. Past `_COUNTED_CHARS` in all, every part is weighed by the length of its
+    texts."""
     from server.observability.run_context import clean_run_id
 
-    groups: dict[SpendPart, list[int]] = {}
+    groups: dict[SpendPart, list[str]] = {}
     for i, r in enumerate(rows):
+        texts = billed(i)
+        if not texts:
+            continue
         part = SpendPart(
             org=str(r["org"]),
             namespace=str(r.get("namespace") or "-"),
@@ -265,15 +269,14 @@ def parts_of_rows(
             session_id=str(r.get("session_id") or "-"),
             run_id=clean_run_id(r.get("run_id")),
         )
-        groups.setdefault(part, []).append(i)
+        groups.setdefault(part, []).extend(texts)
     if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
         return list(groups)
-    texts = [[t for i in at for t in sent(i)] for at in groups.values()]
-    counted = sum(len(t) for own in texts for t in own) <= _COUNTED_CHARS
+    counted = sum(len(t) for own in groups.values() for t in own) <= _COUNTED_CHARS
     measure = weight if counted else _length_weight
     return [
         dataclasses.replace(part, input_tokens=sum(map(measure, own)))
-        for part, own in zip(groups, texts, strict=True)
+        for part, own in groups.items()
     ]
 
 
@@ -308,6 +311,19 @@ def split_by_tokens(
     return list(zip(parts, snap.split([p.input_tokens for p in parts]), strict=True))
 
 
+# not a setting: a bill's rows reach the emitter at once, and its queue drops those past 10,000.
+_MAX_PARTS = 1_000
+
+
+def _heaviest(parts: Sequence[SpendPart], whole: SpendPart) -> Sequence[SpendPart]:
+    """`parts`, or past `_MAX_PARTS` of them the heaviest, with the rest as one of `whole`'s."""
+    if len(parts) <= _MAX_PARTS:
+        return parts
+    ranked = sorted(parts, key=lambda p: p.input_tokens, reverse=True)
+    kept, rest = ranked[: _MAX_PARTS - 1], ranked[_MAX_PARTS - 1 :]
+    return [*kept, dataclasses.replace(whole, input_tokens=sum(p.input_tokens for p in rest))]
+
+
 def emit_split_cost_events(
     parts_of: Callable[[], Sequence[SpendPart]],
     *,
@@ -318,7 +334,8 @@ def emit_split_cost_events(
     """Drain the active cost accumulator, when it holds any spend, into one worker event for
     each part of the work it paid for (`parts_of`), marked `split` when there are several:
     `estimated`, or `estimated_unpriced` when a call had no price, since that call is
-    counted on one part alone. Parts that cannot be worked out leave the bill to `whole`.
+    counted on one part alone. Parts that cannot be worked out leave the bill to `whole`,
+    and so do the lightest past `_MAX_PARTS`.
     Fail-quiet, as `emit_worker_cost_event_for`."""
     try:
         from server.observability import cost_accumulator
@@ -328,7 +345,7 @@ def emit_split_cost_events(
         if snap is None or not spent(snap):
             return
         try:
-            shares = split_by_tokens(snap, parts_of())
+            shares = split_by_tokens(snap, _heaviest(parts_of(), whole))
             args = {}
         except Exception:
             log.warning("cost split failed for %s", operation, exc_info=True)

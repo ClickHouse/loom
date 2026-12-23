@@ -143,6 +143,24 @@ def test_a_large_call_is_weighed_by_length(
     assert [p.input_tokens for p in parts] == weights
 
 
+def test_a_bill_of_many_parts_names_the_heaviest(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The emitter's queue drops the rows it cannot hold, so a bill makes a bounded number and
+    they still add up to it."""
+    monkeypatch.setattr(cost_event, "_MAX_PARTS", 3)
+    parts = [SpendPart("acme", "ns", session_id=f"s{n}", input_tokens=n) for n in (1, 40, 2, 50, 7)]
+    rows = _book(emitter, parts, lambda: cost_accumulator.report_embed("fake-ngram-1024", 100))
+    assert [(r.namespace, r.session_id, r.embedding_tokens) for r in rows] == [
+        ("ns", "s50", 50),
+        ("ns", "s40", 40),
+        ("ns", "-", 10),
+    ]
+    monkeypatch.setattr(cost_event, "_MAX_PARTS", 5)
+    rows = _book(emitter, parts, lambda: cost_accumulator.report_embed("fake-ngram-1024", 100))
+    assert [r.embedding_tokens for r in rows] == [1, 40, 2, 50, 7]
+
+
 def test_a_failed_weighing_books_the_whole(emitter: _Emitter) -> None:
     def parts() -> list[SpendPart]:
         raise RuntimeError("a row without its text")

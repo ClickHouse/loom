@@ -6,6 +6,7 @@ tenant, session and run in a row of its own, which the pass row then leaves out.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,7 @@ from server.workers import cost_event
 from server.workers import supervisor as sup
 from server.workers.cost_event import SpendPart
 from server.workers.registry import WorkerSpec
-from tests.unit.test_entity_extract_batched import _Model, _model, _row
+from tests.unit.test_entity_extract_batched import _Model, _model, _row, _status, _value
 from tests.unit.test_entity_extract_batched import wired as wired
 
 
@@ -353,6 +354,47 @@ def test_a_long_value_weighs_what_its_call_sent(
     asyncio.run(ee.run_pass())
     assert metered.calls == [[text[:2_000]] * 2]
     assert [(e.run_id, e.input_tokens) for e in emitter.events] == [("r1", 250), ("r2", 250)]
+
+
+def test_a_value_sent_alone_is_billed_to_its_own_run(
+    emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """The batched answer leaves out `r2`'s value, whose own call `r1` pays nothing of."""
+    from server.memory.workers import entity_extractor as ee
+
+    def without_the_second(reply: dict[str, Any]) -> str:
+        del reply["2"]
+        return json.dumps(reply)
+
+    metered.answer = without_the_second
+    wired["rows"] = [_row(i) | {"run_id": f"r{i + 1}"} for i in range(2)]
+    asyncio.run(ee.run_pass())
+    assert [len(c) for c in metered.calls] == [2, 1]
+    assert [(e.run_id, e.input_tokens, e.args) for e in emitter.events] == [
+        ("r1", 250, {"split": "estimated"}),
+        ("r2", 250, {"split": "estimated"}),
+        ("r2", 500, {}),
+    ]
+
+
+def test_a_run_whose_value_was_refused_pays_for_no_other(
+    monkeypatch: pytest.MonkeyPatch, emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """The provider refuses `r2`'s value, in the batch and alone, and bills neither call."""
+    from server.memory.workers import entity_extractor as ee
+
+    answer = metered.complete
+
+    async def filtered(system: str, user: str, **kw: Any) -> Any:
+        if _value(1) in user:
+            raise _status(400)
+        return await answer(system, user, **kw)
+
+    monkeypatch.setattr(metered, "complete", filtered)
+    wired["rows"] = [_row(i) | {"run_id": f"r{i + 1}"} for i in range(2)]
+    result = asyncio.run(ee.run_pass())
+    assert len(result.extracted) == len(result.failures) == 1
+    assert [(e.run_id, e.input_tokens) for e in emitter.events] == [("r1", 500)]
 
 
 def test_a_pass_starts_with_no_degradation_note() -> None:
