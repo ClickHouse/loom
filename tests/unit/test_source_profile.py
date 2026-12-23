@@ -590,8 +590,9 @@ def _sampling(
     """The preview's sample is `rows` in order, `hidden` among them carrying a removal
     the caller's label scope leaves out; a read of the text of a hidden row, or of one in
     `unread`, fails the test. The head read answers what `documents.head_columns`
-    selects, the columns asked and no other, and the visibility check of a links read
-    runs over those rows."""
+    selects, the columns asked and no other, for the addresses that hold a row, and the
+    visibility check of a links read runs over those rows; the caller's reach holds
+    every address in these cases."""
     by_uri = {
         r.source_uri: r.model_copy(update={"reach_removed": [_LAPSED]})
         if r.source_uri in hidden
@@ -607,9 +608,15 @@ def _sampling(
         labels = LabelScope(targets=("eng",), unheld={"eng": (_LAPSED,)})
         return LinkScope(org, ("eng",), 0, None, (), labels)  # type: ignore[arg-type]
 
-    async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
+    async def heads(
+        org: str, ns: str, uris: list[str], columns: Any, *, deleted: bool, **_: Any
+    ) -> dict[str, Any]:
         selected = ("source_uri", "version", "superseded_at", *columns)
-        return {u: {c: getattr(by_uri[u], c) for c in selected} for u in uris}
+        return {
+            u: {c: getattr(by_uri[u], c) for c in selected}
+            for u in uris
+            if u in by_uri and (deleted or by_uri[u].superseded_at is None)
+        }
 
     async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
         return set(targets)

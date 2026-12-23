@@ -784,10 +784,13 @@ takes the defaults at its next write.
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
 stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
 and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
-nothing. It answers the rule changes by key, the sums over the sample, and up to 50 items
-with up to 20 links of each side: `added` (a key the item does not hold), `changed` (a
-key it holds whose authority, trust entry or attributes the change rewrites, shown as
-it would be stored) and `removed`.
+nothing. It reads the heads of the sample as a links read does (`head_rows`) and keeps
+an item where that read's visibility check admits its head; the answer retains the proof
+of each mirrored copy it lists, so access that ends before it is sent refuses it. It
+answers the rule changes by key, the sums over the sample, and up to 50 items with up to
+20 links of each side: `added` (a key the item does not hold), `changed` (a key it holds
+whose authority, trust entry or attributes the change rewrites, shown as it would be
+stored) and `removed`.
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
