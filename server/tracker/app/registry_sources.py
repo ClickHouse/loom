@@ -15,6 +15,11 @@ plane's shape) and never leaves this process except toward the source itself.
 Only an add and a rotation seal a new one: every other version row carries the
 stored ciphertext, sealed again only when a root other than the sealing root
 opens it. A retired row keeps no password.
+
+A row is written whole, so the op that writes one holds the source's claim
+(`server.auth.grant_claims.source_change`) from its read of the row as stored
+(`read_registry`) to the write, and each version is past the newest one stored for the
+name (`next_version`).
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from pydantic import ValidationError
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
+from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
@@ -170,13 +176,27 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
     """Re-read `loom.qa_sources` when the snapshot is older than
     `tracker_sources_refresh_seconds` (or `force`). Never raises: a directory that
     cannot be read keeps the last snapshot."""
-    global _LOADED_AT
     if not bool(settings.tracker_self_service_enabled):
         return []
-    now = time.monotonic()
     ttl = float(settings.tracker_sources_refresh_seconds)
-    if not force and _LOADED_AT and now - _LOADED_AT < ttl:
+    if not force and _LOADED_AT and time.monotonic() - _LOADED_AT < ttl:
         return sources.registered()
+    await _read(force=force, ch=ch)
+    return sources.registered()
+
+
+async def read_registry(*, ch: Any | None = None) -> bool:
+    """A forced refresh that says whether its read landed, for a change that decides
+    from the rows as stored: False when the read failed and the snapshot is the last one
+    read, which can miss a write another process made. True with self-service off."""
+    return not bool(settings.tracker_self_service_enabled) or await _read(force=True, ch=ch)
+
+
+async def _read(*, force: bool, ch: Any | None) -> bool:
+    """Read the active rows into the snapshot. False when the read failed, noted: the
+    last snapshot is kept."""
+    global _LOADED_AT
+    now = time.monotonic()
     try:
         from server.core.ch import get_client, sequential_reads, shared_work
 
@@ -198,7 +218,8 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
             len(sources.registered()),
             e,
         )
-    return sources.registered()
+        return False
+    return True
 
 
 def loaded() -> bool:
@@ -247,6 +268,7 @@ def _sealed_password(src: DbSource, new: str | None, *, active: bool) -> str:
 
 
 def _row(src: DbSource, *, password: str | None, active: bool, now: Any) -> dict[str, Any]:
+    """A version row of `src` but for its version, which `insert_source` reads."""
     return {
         "org": src.org,
         "name": src.name,
@@ -262,7 +284,6 @@ def _row(src: DbSource, *, password: str | None, active: bool, now: Any) -> dict
         "active": active,
         "created_at": src.created_at or now,
         "updated_at": now,
-        "version": time.time_ns(),
     }
 
 
@@ -272,23 +293,24 @@ async def insert_source(
     """Write a source (a new version row; the same (org, name) supersedes). `password` is
     a new one, sealed here; without it the row carries the sealed password `src` was read
     with (`_sealed_password`), and a `src` whose password is not the one its sealed
-    password opens to is refused."""
+    password opens to is refused. The caller holds the source's claim
+    (`grant_claims.source_change`) and passes the row as it read it there. The version is
+    past the newest row stored for the name, a retired one included, on ClickHouse's
+    clock: under FINAL the highest version is the row, whatever host wrote it."""
     from server.core.ch import get_client
 
     client = ch or get_client()
-    now = _now()
-    await client.insert(TABLE, [_row(src, password=password, active=active, now=now)])
+    # Built first: a password the row would not store is refused before any statement.
+    row = _row(src, password=password, active=active, now=_now())
+    row["version"] = await next_version(client, TABLE, {"org": src.org, "name": src.name})
+    await client.insert(TABLE, [row])
 
 
-async def deactivate_source(org: str, name: str, *, ch: Any | None = None) -> bool:
-    """Retire a source: a new version of its row with active=false and no
-    password, every other column carried forward (ReplacingMergeTree). False
-    when unknown."""
-    src = find(org, name)
-    if src is None:
-        return False
+async def deactivate_source(src: DbSource, *, ch: Any | None = None) -> None:
+    """Retire `src`, the row its caller read under the source's claim: a new version with
+    active=false and no password, every other column carried forward
+    (ReplacingMergeTree)."""
     await insert_source(src, active=False, ch=ch)
-    return True
 
 
 async def active_count(org: str, *, ch: Any | None = None) -> int:
@@ -310,6 +332,7 @@ __all__ = [
     "encrypt_password",
     "find",
     "insert_source",
+    "read_registry",
     "refresh_db_sources",
     "reset_for_tests",
     "row_to_source",

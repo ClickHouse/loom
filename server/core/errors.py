@@ -1606,12 +1606,15 @@ class GrantWouldDowngradeError(LoomServerError):
 
 class GrantBusyError(LoomServerError):
     """503 — the call lost a race on a row it changes: another change held the grant,
-    account or bot past the wait, changed it after the call read it, or moved the bot to
-    another org; send it again.
+    account, bot or tracker source past the wait, changed it after the call read it, or
+    moved the bot to another org; retry.
 
     The call did not make the change the race was over. Retry after `retry_after_s`: an
     admin route (`/v1/admin/bots.*`, `/v1/admin/sso.*`) sent again as it was reads the row
-    afresh and admits the org it is in then; an op is resent as its idempotency allows."""
+    afresh and admits the org it is in then; an op is resent as its idempotency allows.
+    A change of a tracker source (`tracker.source.add`, `set_mapping`, `set_audience`,
+    `rotate`, `remove`) answers it too when the source registry could not be read under
+    the source's claim: nothing was written."""
 
     code = "GRANT_BUSY"
     status_code = 503

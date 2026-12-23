@@ -24,7 +24,9 @@ The retention clauses' claim (`retention_clauses_change`) comes after an account
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
 503. An invitation's claim (`invite_change`) is held alone: accepting spends the
-link under it and grants after leaving it.
+link under it and grants after leaving it. A tracker source's claim (`source_change`)
+is held alone, or by `tracker.source.add` inside its namespaces' account claims, and
+nothing is claimed inside it.
 """
 
 from __future__ import annotations
@@ -171,6 +173,17 @@ def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     first one's. A person's approval holds it from its read of the bot to the
     consent it records, so no save or disable lands between them."""
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
+
+
+def source_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
+    """Hold the registry row of the tracker source `name` of `org` from the read that
+    takes it as stored to the write of its next version. Every op that writes the row
+    holds it: a change is written over the row as another change left it, of two adds of
+    a name one finds it free, and a change that began before a removal ended writes
+    nothing."""
+    return _claimed(
+        "tracker_source:" + json.dumps([org, name]), f"the tracker source {quoted_name(name)}"
+    )
 
 
 def consent_change(org: str, bot: str, person: str) -> AbstractAsyncContextManager[None]:

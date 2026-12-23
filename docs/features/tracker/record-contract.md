@@ -103,6 +103,22 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    role, which an operator mints with `loom mint-token --roles admin`. The page shows those
    buttons disabled with the reason; the server decides.
 
+   A source's changes take turns. `tracker.source.add`, `set_mapping`, `set_audience`,
+   `rotate` and `remove` run their checks first, then hold the source while they read its
+   registry row again and write it with their one change. A change made during another
+   call's checks is kept: two namespaces' audiences declared at once both hold, and an
+   audience declared during a rotation is stored with the new credential. A call answers
+   503 `GRANT_BUSY` and writes nothing when another change of the source holds it for more
+   than 10 seconds, when the registry cannot be read, or when what the call checked was
+   replaced meanwhile: for `set_mapping` and `rotate` the source's endpoint, credential or
+   mapping (a rotation, another mapping, or `loom secrets reseal` sealing the stored
+   password again), and for those two and `remove` the namespaces the source feeds. Send
+   the same call again: it checks the source as it is then. On `add` and `rotate`, which
+   are not idempotent, the refusal carries `retryable: false`; the call wrote nothing and
+   is safe to send again. A call that finds the source removed since it began answers
+   `NOT_A_SOURCE`, and an `add` whose name another add registered meanwhile answers
+   `SOURCE_EXISTS`; neither writes anything.
+
    An operator can configure the same source instead ([configuration](#configuration)); a
    configured entry wins over a registered one of the same name and is changed only in
    configuration (`SOURCE_FROM_CONFIG`).
