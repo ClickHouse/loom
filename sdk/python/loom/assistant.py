@@ -9,21 +9,24 @@ is a new answer, with its own spend.
             print(event.text, end="")
         else:  # the AssistantAnswer, last
             print(event.support, [c.text for c in event.citations if c.verified])
+
+The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
+unknown), time, usage, ids and the client's outcome.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Sequence
+import math
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from loom.errors import LoomError, from_response
+from loom.errors import LoomError, _set_sdk_class, from_response
+from loom.transport import ASSISTANT_ROUTE, merge_caller_headers
 
 if TYPE_CHECKING:
     from loom.agent import Agent
-
-ROUTE = "/v1/assistant/chat/completions"
 
 # How long one read waits by default: the answer is silent while one tool call runs.
 DEFAULT_READ_TIMEOUT_S = 300.0
@@ -42,9 +45,12 @@ class AssistantCitation:
     covered it whole (`complete`), where the passage sits (`origin`), its `namespace`,
     the `source` that wrote it and that source's kind (`source_kind`), its `tags` and the
     passage of it a provider citation points at, else the start of its text (`snippet`); a
-    `sql` citation adds the statement's `sql_digest`.
+    `sql` citation adds the statement's `sql_digest` and the document sets it read
+    (`doc_sets`, each a dict: `name`, the set's filters as the op applied them,
+    `predicate`, `contains_whole`, `query`, `match`, `tags`, `tags_every`, `prefix`,
+    `sources`, `kinds` and `window`, then `documents`, `truncated` and `cut`).
     Each is empty where the read carried none, and from an older server. A citation stays
-    hashable: the hash leaves out `origin`, which holds a dict."""
+    hashable: the hash leaves out `origin` and `doc_sets`, which hold dicts."""
 
     kind: str
     text: str
@@ -69,17 +75,88 @@ class AssistantCitation:
     tags: tuple[str, ...] = ()
     snippet: str = ""
     sql_digest: str = ""
+    doc_sets: tuple[dict[str, Any], ...] = field(default=(), hash=False)
+
+
+@dataclass(frozen=True)
+class AssistantNotChecked:
+    """A call the answer asked for after it wrapped up, which was not sent: its `op` and
+    the `label` its step would have had, such as "Searching memories"."""
+
+    op: str
+    label: str
 
 
 @dataclass(frozen=True)
 class AssistantStep:
-    """One tool call the answer made, as its ledger row shows it: the op, a line saying what
-    it did (such as "Couldn't search memories" when the call failed or was refused), and
-    whether it succeeded."""
+    """One step of the answer: the op it called ("" for a step the server took itself,
+    such as starting the answer's text), whether it succeeded, who started it (`origin`:
+    `host_context`, `model_tool` or `host`), how long it took (`duration_ms`), its `phase`
+    (such as `searching`, `reading` or `answering`), and its `label`, one line of at most
+    80 characters such as "Searching Issues, Wiki" or "A read failed". A SQL query's step
+    also carries the `statement` it ran, one comment line per document set leading it;
+    "" on any other step and from an older server."""
 
     op: str
-    text: str
     ok: bool
+    origin: str
+    duration_ms: int
+    phase: str
+    label: str
+    statement: str = ""
+
+
+@dataclass(frozen=True)
+class AssistantUsage:
+    """The tokens of an answer's model turns, summed: input read uncached, output, input
+    read from and written to the provider's cache, and reasoning (None unless every turn
+    reported a count)."""
+
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    reasoning: int | None = None
+
+
+@dataclass(frozen=True)
+class AssistantCompletion:
+    """How the answer ran: what it cost in USD (`cost_usd`, None when unknown, never 0 for
+    unknown) and how sure that cost is (`cost_status`: `reported`, `estimated` or
+    `unknown`; a value this SDK does not know reads as `unknown`), how long it took
+    (`duration_ms`) and waited to start (`queue_ms`), its `usage`, model turns (`steps`)
+    and tool calls, its `run_id`, `model` and `request_id`, and the client's `outcome`:
+    `ok`, `ok_partial`, `ok_unsupported`, `no_answer` or `needs_choice`.
+    `turn_key_checked` is whether the request's turn key was checked: False when the
+    server could not check it and answered anyway, None when the request sent no key or
+    the server does not read keys. `effort_applied` is whether a model turn was sent with a
+    reasoning effort (False from an older server)."""
+
+    cost_usd: float | None
+    cost_status: str
+    duration_ms: int
+    queue_ms: int
+    usage: AssistantUsage
+    steps: int
+    tool_calls: int
+    run_id: str
+    model: str
+    request_id: str
+    outcome: str
+    turn_key_checked: bool | None = None
+    effort_applied: bool = False
+
+
+@dataclass(frozen=True)
+class AssistantHistoryUsed:
+    """What the answer did with the earlier messages sent in `history` to fit the
+    server's history budget: how many the model read, whole or cut (`read`), how many
+    were left out, and how many of those read were cut. The counts cover the messages
+    that hold text; one with none is dropped and in no count."""
+
+    read: int = 0
+    left_out: int = 0
+    cut: int = 0
 
 
 @dataclass(frozen=True)
@@ -87,6 +164,20 @@ class AssistantText:
     """The next piece of the answer's text."""
 
     text: str
+
+
+@dataclass(frozen=True)
+class AssistantProgress:
+    """The steps the answer took so far, at each of its progress events; yielded by
+    `stream(progress=True)` only."""
+
+    steps: tuple[AssistantStep, ...]
+
+
+@dataclass(frozen=True)
+class AssistantTextRetry:
+    """The text yielded so far is void: the answer writes it again, and the answer's
+    text holds only what follows. Yielded by `stream(progress=True)` only."""
 
 
 @dataclass(frozen=True)
@@ -98,9 +189,31 @@ class AssistantAnswer:
     or none from an older server, reads as `unchecked`; and the op and LOOM_* names it
     wrote that the server neither serves nor documents (`unknown_names`).
 
-    `steps`: what it read, oldest first, on a streamed answer; empty when the run made no
-    call, when the server could not read the run, or from an older server. `steps_cut`: the
-    run held more than 200 ledger rows, so `steps` lists its first ones."""
+    `steps`: what it did, oldest first, each with its label (`AssistantStep`): every
+    step, the server's own (`origin` `host`) included, so a streamed answer that made no
+    call still has its answering step. Empty only from an older server, whose steps carry
+    no label. Keep those with `origin != "host"` for the calls alone. `steps_cut`: `steps`
+    lists only the run's first steps.
+
+    `searched`: what its searches covered, one entry per distinct set of filters, such as
+    "all sources" or "team-wiki (kind wiki; created since 2026-01-01)". `coverage`: the
+    union of its searches' coverage blocks (`complete`, `legs`, `sources`, `summary` and
+    the rest), None when it made no search that reports one. Both are empty, and None,
+    from an older server.
+
+    `completion`: how it ran (`AssistantCompletion`), None from an older server.
+    `ignored_args`: the options sent that the server did not read, such as `loom.colour`;
+    the answer stands without them. A server that predates options sends no completion,
+    so with `completion` None the options sent may not have been read.
+
+    `wrapped_up`: the answer was asked to finish from what it held before a budget ran
+    out, so its reading stopped early; `not_checked` lists the calls it asked for after
+    that, which were not sent (`AssistantNotChecked`). False and empty from an older
+    server.
+
+    `history_used`: what the answer did with the earlier messages to fit its history
+    budget (`AssistantHistoryUsed`); None from a server that predates fitting, which
+    reads no `name` or `speaker` and refuses a history over its context bound."""
 
     text: str
     run_id: str
@@ -112,6 +225,13 @@ class AssistantAnswer:
     unknown_names: tuple[str, ...] = ()
     steps: tuple[AssistantStep, ...] = ()
     steps_cut: bool = False
+    searched: tuple[str, ...] = ()
+    coverage: dict[str, Any] | None = field(default=None, hash=False)
+    completion: AssistantCompletion | None = None
+    ignored_args: tuple[str, ...] = ()
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
+    history_used: AssistantHistoryUsed | None = None
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -131,6 +251,13 @@ class _Reading:
     unknown_names: tuple[str, ...] = ()
     steps: tuple[AssistantStep, ...] = ()
     steps_cut: bool = False
+    searched: tuple[str, ...] = ()
+    coverage: dict[str, Any] | None = None
+    completion: AssistantCompletion | None = None
+    ignored_args: tuple[str, ...] = ()
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
+    history_used: AssistantHistoryUsed | None = None
 
     def answer(self) -> AssistantAnswer:
         return AssistantAnswer(
@@ -144,6 +271,13 @@ class _Reading:
             self.unknown_names,
             self.steps,
             self.steps_cut,
+            self.searched,
+            self.coverage,
+            self.completion,
+            self.ignored_args,
+            self.wrapped_up,
+            self.not_checked,
+            self.history_used,
         )
 
 
@@ -151,7 +285,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
     def text(key: str) -> str:
         return str(c.get(key, ""))
 
-    origin, tags = c.get("origin"), c.get("tags")
+    origin, tags, doc_sets = c.get("origin"), c.get("tags"), c.get("doc_sets")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -176,6 +310,9 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         tags=tuple(str(t) for t in tags) if isinstance(tags, list) else (),
         snippet=text("snippet"),
         sql_digest=text("sql_digest"),
+        doc_sets=tuple(d for d in doc_sets if isinstance(d, dict))
+        if isinstance(doc_sets, list)
+        else (),
     )
 
 
@@ -184,46 +321,189 @@ def _citations(raw: Any) -> tuple[AssistantCitation, ...]:
 
 
 def _steps(raw: Any) -> tuple[AssistantStep, ...]:
+    """The steps with a label; an older server's carry none, and are left out."""
     return tuple(
-        AssistantStep(str(s.get("op", "")), str(s.get("text", "")), s.get("ok") is True)
+        AssistantStep(
+            str(s.get("op", "")),
+            s.get("ok") is True,
+            str(s.get("origin", "")),
+            _int(s.get("duration_ms")),
+            str(s.get("phase", "")),
+            s["label"],
+            s["statement"] if isinstance(s.get("statement"), str) else "",
+        )
         for s in (raw if isinstance(raw, list) else [])
-        if isinstance(s, dict)
+        if isinstance(s, dict) and isinstance(s.get("label"), str)
     )
 
 
-def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[dict[str, str]]:
-    return [*(history or []), {"role": "user", "content": question}]
+def _not_checked(raw: Any) -> tuple[AssistantNotChecked, ...]:
+    return tuple(
+        AssistantNotChecked(str(n.get("op", "")), n["label"])
+        for n in (raw if isinstance(raw, list) else [])
+        if isinstance(n, dict) and isinstance(n.get("label"), str)
+    )
+
+
+# The statuses of a known cost; any other reads as `unknown`, with no cost.
+_KNOWN_COSTS = ("reported", "estimated")
+
+
+def _completion(raw: Any) -> AssistantCompletion | None:
+    """The completion `loom.done` carried; None when it holds none."""
+    if not isinstance(raw, dict):
+        return None
+    usage = raw["usage"] if isinstance(raw.get("usage"), dict) else {}
+    cost, status = raw.get("cost_usd"), raw.get("cost_status")
+    cost_usd: float | None = None
+    if (
+        status in _KNOWN_COSTS
+        and isinstance(cost, int | float)
+        and not isinstance(cost, bool)
+        and math.isfinite(cost)
+    ):
+        cost_usd = float(cost)
+    reasoning = usage.get("reasoning")
+    checked = raw.get("turn_key_checked")
+    return AssistantCompletion(
+        cost_usd=cost_usd,
+        cost_status=str(status) if cost_usd is not None else "unknown",
+        duration_ms=_int(raw.get("duration_ms")),
+        queue_ms=_int(raw.get("queue_ms")),
+        usage=AssistantUsage(
+            _int(usage.get("input")),
+            _int(usage.get("output")),
+            _int(usage.get("cache_read")),
+            _int(usage.get("cache_write")),
+            _int(reasoning) if reasoning is not None else None,
+        ),
+        steps=_int(raw.get("steps")),
+        tool_calls=_int(raw.get("tool_calls")),
+        run_id=str(raw.get("run_id") or ""),
+        model=str(raw.get("model") or ""),
+        request_id=str(raw.get("request_id") or ""),
+        outcome=str(raw.get("outcome") or ""),
+        turn_key_checked=checked if isinstance(checked, bool) else None,
+        effort_applied=raw.get("effort_applied") is True,
+    )
+
+
+def _cut_off(what: str, request_id: str) -> LoomError:
+    """A stream that ended before its end: `dependency`, as a response cut off is, and
+    not retryable, since the answer may have run."""
+    err = LoomError(f"{ASSISTANT_ROUTE}: {what}")
+    err.request_id = request_id
+    _set_sdk_class(err, "dependency", False)
+    return err
+
+
+def _history_used(raw: Any) -> AssistantHistoryUsed | None:
+    """The counts `loom.citations` carried; None when it holds none."""
+    if not isinstance(raw, dict):
+        return None
+    return AssistantHistoryUsed(
+        _int(raw.get("read")), _int(raw.get("left_out")), _int(raw.get("cut"))
+    )
+
+
+def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> list[dict[str, str]]:
+    return [*(dict(m) for m in history or []), {"role": "user", "content": question}]
+
+
+def _options(
+    answer_chars: int | None,
+    turn_key: str | None,
+    history_budget_chars: int | None,
+    effort: str,
+) -> dict[str, Any]:
+    """The answer's options the request sets, for its `loom` object."""
+    named = {
+        "answer_chars": answer_chars,
+        "turn_key": turn_key,
+        "history_budget_chars": history_budget_chars,
+        "effort": effort or None,
+    }
+    return {k: v for k, v in named.items() if v is not None}
 
 
 class AssistantClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    def _headers(self, namespace: str | None) -> dict[str, str]:
-        ns = namespace or self._agent.namespace
-        return {"X-Loom-Namespace": ns} if ns else {}
+    def _headers(
+        self,
+        namespace: str | None,
+        on_behalf_of: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        own: dict[str, str] = {}
+        if ns := namespace or self._agent.namespace:
+            own["X-Loom-Namespace"] = ns
+        if on_behalf_of:
+            own["X-Loom-On-Behalf-Of"] = on_behalf_of
+        return merge_caller_headers(extra_headers or {}, own)
 
     async def stream(
         self,
         question: str,
         *,
-        history: Sequence[dict[str, str]] | None = None,
+        history: Sequence[Mapping[str, str]] | None = None,
         namespace: str | None = None,
+        answer_chars: int | None = None,
+        turn_key: str | None = None,
+        history_budget_chars: int | None = None,
+        effort: Literal["", "low", "medium", "high"] = "",
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
-    ) -> AsyncIterator[AssistantText | AssistantAnswer]:
+        request_id: str | None = None,
+        on_behalf_of: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        progress: bool = False,
+    ) -> AsyncIterator[AssistantText | AssistantProgress | AssistantTextRetry | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
-        the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
+        the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`,
+        each with an optional display `name` of at most 64 characters and a `speaker`:
+        `asker`, `person` or `bot` for a user message, `assistant` for an assistant
+        one; both are labels the model reads as data, never identity or authority):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
-        A refusal before the answer starts raises its typed error; a failure once it
-        has started (The native assistant failing, the answer limit) raises the same way, after
-        the text written so far."""
-        body = {"stream": True, "messages": _messages(question, history)}
+        The server fits `history` into a budget counted in UTF-8 bytes, keeping the
+        first user message and the newest whole ones (`AssistantAnswer.history_used`);
+        `history_budget_chars` lowers that budget, in bytes. `answer_chars`: about how
+        many characters the answer should be, a hint the model is told, never a cut.
+        `effort`: how hard the model reasons (`low`, `medium` or `high`) where its
+        provider takes an effort; '' uses the deployment's effort, and a request may ask
+        more or less. `turn_key`: the client's key for this question (1 to 128 of A-Z,
+        a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the answer runs,
+        or within the server's window after it completed, raises `AnswerAlreadyStarted`
+        with that answer's `run_id`. A refusal before the answer starts raises its typed
+        error; a failure once it has started (The native assistant failing, the answer
+        limit) raises the same way, after the text written so far.
+
+        `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
+        `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
+        asks for (`X-Loom-On-Behalf-Of`). `extra_headers` are more headers for the
+        request; one named like a header the SDK sets, the transport's defaults and
+        `X-Loom-Session-Protection` among them, in any letter case, is left out, and one
+        that a request cannot carry, or an `Authorization`, is refused before anything is
+        sent.
+
+        `progress=True` also yields an `AssistantProgress` at each progress event, and an
+        `AssistantTextRetry` when the answer voids its text so far and writes it again.
+        The pieces yielded before a retry still came as `AssistantText`; the answer's
+        `text` holds only the text written after the last retry."""
+        body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
+        if options := _options(answer_chars, turn_key, history_budget_chars, effort):
+            body["loom"] = options
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
-            ROUTE, json=body, headers=self._headers(namespace), read_timeout_s=read_timeout_s
+            ASSISTANT_ROUTE,
+            json=body,
+            headers=self._headers(namespace, on_behalf_of, extra_headers),
+            read_timeout_s=read_timeout_s,
+            request_id=request_id,
         ) as resp:
-            request_id = resp.headers.get("X-Request-Id", "")
+            # The id the server echoed, else the one sent: every error below carries it.
+            rid = resp.headers.get("X-Request-Id") or resp.request.headers["X-Request-Id"]
             async for line in resp.aiter_lines():
                 if line == "data: [DONE]":
                     complete = True
@@ -240,32 +520,47 @@ class AssistantClient:
                     error = event["error"]
                     # A build that sent no status: the answer failed upstream, as a 503.
                     raise from_response(
-                        {"detail": error}, _int(error.get("status")) or 503, request_id=request_id
+                        {"detail": error}, _int(error.get("status")) or 503, request_id=rid
                     )
                 text = _read(event, reading)
                 if text:
                     yield AssistantText(text)
+                elif progress and (shown := _progress(event)) is not None:
+                    yield shown
         if not reading.run_id:
-            err = LoomError(f"{ROUTE}: the stream ended before the answer began")
-            err.request_id = request_id
-            raise err
+            raise _cut_off("the stream ended before the answer began", rid)
         if not complete:
-            err = LoomError(f"{ROUTE}: the stream ended before completion")
-            err.request_id = request_id
-            raise err
+            raise _cut_off("the stream ended before completion", rid)
         yield reading.answer()
 
     async def ask(
         self,
         question: str,
         *,
-        history: Sequence[dict[str, str]] | None = None,
+        history: Sequence[Mapping[str, str]] | None = None,
         namespace: str | None = None,
+        answer_chars: int | None = None,
+        turn_key: str | None = None,
+        history_budget_chars: int | None = None,
+        effort: Literal["", "low", "medium", "high"] = "",
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
+        request_id: str | None = None,
+        on_behalf_of: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
         async for event in self.stream(
-            question, history=history, namespace=namespace, read_timeout_s=read_timeout_s
+            question,
+            history=history,
+            namespace=namespace,
+            answer_chars=answer_chars,
+            turn_key=turn_key,
+            history_budget_chars=history_budget_chars,
+            effort=effort,
+            read_timeout_s=read_timeout_s,
+            request_id=request_id,
+            on_behalf_of=on_behalf_of,
+            extra_headers=extra_headers,
         ):
             if isinstance(event, AssistantAnswer):
                 return event
@@ -273,17 +568,39 @@ class AssistantClient:
 
 
 def _read(event: dict[str, Any], reading: _Reading) -> str:
-    """Fold one chunk into `reading`; the text it adds."""
-    if event.get("object") == "loom.citations":
+    """Fold one chunk into `reading`; the text it adds. Any other `loom.*` event, such
+    as one a newer server sends, adds nothing and changes nothing."""
+    kind = event.get("object")
+    if kind == "loom.citations":
         reading.citations = _citations(event.get("citations"))
         reading.support = _support(event.get("support"))
         names = event.get("unknown_names")
         reading.unknown_names = tuple(str(n) for n in names) if isinstance(names, list) else ()
         reading.steps = _steps(event.get("steps"))
         reading.steps_cut = event.get("steps_cut") is True
+        searched, coverage = event.get("searched"), event.get("coverage")
+        reading.searched = (
+            tuple(s for s in searched if isinstance(s, str)) if isinstance(searched, list) else ()
+        )
+        reading.coverage = coverage if isinstance(coverage, dict) else None
+        reading.wrapped_up = event.get("wrapped_up") is True
+        reading.not_checked = _not_checked(event.get("not_checked"))
+        reading.history_used = _history_used(event.get("history_used"))
         return ""
-    if event.get("object") == "loom.step":
-        return ""  # the steps so far, while the answer streams: the answer carries them
+    if kind == "loom.text_retry":
+        # The corrected text follows: no earlier piece is part of the answer.
+        reading.text.clear()
+        return ""
+    if kind == "loom.done":
+        # How the answer ran, which the answer carries: no event of its own.
+        reading.completion = _completion(event.get("completion"))
+        ignored = event.get("ignored_args")
+        reading.ignored_args = tuple(str(a) for a in ignored) if isinstance(ignored, list) else ()
+        return ""
+    if isinstance(kind, str) and kind.startswith("loom."):
+        # The steps so far while the answer streams, which the answer carries; the end of
+        # its text; or an event this SDK does not know.
+        return ""
     reading.run_id = reading.run_id or str(event.get("id") or "")
     reading.model = reading.model or str(event.get("model") or "")
     usage = event.get("usage")
@@ -297,6 +614,16 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
             text += delta["content"]
     reading.text.append(text)
     return text
+
+
+def _progress(event: dict[str, Any]) -> AssistantProgress | AssistantTextRetry | None:
+    """What `stream(progress=True)` yields for an event that adds no text, if anything."""
+    kind = event.get("object")
+    if kind == "loom.step":
+        return AssistantProgress(_steps(event.get("steps")))
+    if kind == "loom.text_retry":
+        return AssistantTextRetry()
+    return None
 
 
 _SUPPORTS = ("supported", "unsupported", "unchecked", "none")
@@ -320,6 +647,11 @@ __all__ = [
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantClient",
+    "AssistantCompletion",
+    "AssistantHistoryUsed",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
+    "AssistantUsage",
 ]

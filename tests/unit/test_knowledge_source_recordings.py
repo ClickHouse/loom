@@ -24,9 +24,9 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
 from server.knowledge.domain import source_fields
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.discussion import CitedSpan, ItemMeta, offset_text
+from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.domain.transcripts import Entry, parse_vtt, transcript_markdown
+from server.knowledge.domain.transcripts import Entry, parse_vtt, speaker_ref, transcript_markdown
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
@@ -189,6 +189,7 @@ def _meta(uuid: str = "rec1", started: str = "2026-11-03T14:00:00Z") -> ItemMeta
             "uri": f"https://api.zoom.us/v2/meetings/{uuid}/recordings",
             "name": f"Meeting {MEETING} {started[:10]} {started[11:16]} UTC",
             "modifiedTime": started,
+            "start": started,
             "meeting_id": MEETING,
         }
     )
@@ -291,6 +292,22 @@ def test_a_name_prefix_is_a_speaker_only_when_most_cues_have_one() -> None:
         ("", "We ship on Friday."),
         ("", "Then we rest."),
     ]
+
+
+def test_only_whisperx_diarizer_labels_lose_their_brackets() -> None:
+    # A Zoom participant named `[Ana Ruiz]` keeps the name that ties the turn to them.
+    vtt = (
+        "WEBVTT\n\n00:01.000 --> 00:02.000\n[SPEAKER_00]: We ship.\n\n"
+        "00:03.000 --> 00:04.000\n[Ana] Ruiz: Not enclosed.\n\n"
+        "00:05.000 --> 00:06.000\n[Ana Ruiz]: A display name.\n"
+    )
+    entries = parse_vtt(vtt)
+    assert [(e.speaker, e.text) for e in entries] == [
+        ("SPEAKER_00", "We ship."),
+        ("[Ana] Ruiz", "Not enclosed."),
+        ("[Ana Ruiz]", "A display name."),
+    ]
+    assert speaker_ref(entries[2].speaker, [Participant("[Ana Ruiz]", "ana@example.com", "")]) == 0
 
 
 # the stores' clients
@@ -484,13 +501,38 @@ def test_a_zoom_transcript_is_written_with_its_turn_map_and_dated_by_its_start(
     assert inp.source_modified_at == source_fields.stored_date(started)
 
 
+def test_a_transcript_is_created_at_its_meeting_start_and_changed_when_it_was_finished(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    """A meeting's copy is created at the meeting's start and last changed when the last
+    of its transcript files ended; a file that names no end leaves both at the start."""
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    started = _ago(50)
+    ended = (datetime.fromisoformat(started) + timedelta(minutes=55)).isoformat()
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.recordings = {"rec1": _zoom_recording(recording_end=ended)}
+    asyncio.run(source_sync.run_sync())
+    ((inp, _actor),) = world.upserts
+    assert inp.metadata[source_fields.CREATED_KEY] == source_fields.stored_date(started)
+    assert inp.source_modified_at == source_fields.stored_date(ended)
+    files = [{"recording_end": "2026-11-03T14:30:00Z"}, {"recording_end": "2026-11-03T15:10:00Z"}]
+    assert source_sync_recording.transcript_completed_at(files) == datetime(
+        2026, 11, 3, 15, 10, tzinfo=UTC
+    )
+    assert source_sync_recording.transcript_completed_at([{}]) is None
+
+
 def test_the_listing_says_what_an_instance_is_before_its_transcript() -> None:
+    """Its start is read from `start`, never from the revision a stored copy carries in
+    `modifiedTime`."""
     meta = source_sync_recording.listing_meta(
         {
             "id": "rec1",
             "uri": "https://api.zoom.us/v2/meetings/rec1/recordings",
             "name": "Meeting 1",
-            "modifiedTime": "2026-11-03T14:00:00Z",
+            "modifiedTime": "2026-10-01T09:00:00Z#meeting",
+            "start": "2026-11-03T14:00:00Z",
             "meeting_id": MEETING,
         }
     )
@@ -546,7 +588,7 @@ def test_unrecorded_instances_ahead_of_a_recorded_one_do_not_hold_it_back(
     monkeypatch: pytest.MonkeyPatch,
     hours: float,
 ) -> None:
-    monkeypatch.setattr(source_sync.settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(source_sync.settings, "knowledge_source_sync_documents_per_turn", 2)
     world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
     stores.instances = [{"uuid": f"none{i}", "start_time": _ago(hours + i)} for i in range(3)]
     stores.instances.append({"uuid": "rec1", "start_time": _ago(hours + 3)})
@@ -765,12 +807,13 @@ def test_a_401_on_recording_files_stops_the_turn(
         {"uuid": "rec2", "start_time": _ago(4)},
     ]
     stores.recordings = {"rec1": _zoom_recording(), "rec2": _zoom_recording()}
-    stores.recording_status = {"rec1": 401}
+    # The newer instance is read first.
+    stores.recording_status = {"rec2": 401}
     asyncio.run(source_sync.run_sync())
     detail = _detail(world, "calls")
     assert (detail["status"], detail["error"]) == ("credential_invalid", "recording: http_401")
     assert world.upserts == []
-    assert not any("/rec2/" in r.url.path for r in stores.requests)
+    assert not any("/rec1/" in r.url.path for r in stores.requests)
     assert world.states["calls"]["state_value"] == ""
 
 
@@ -1198,12 +1241,13 @@ def test_a_participants_401_is_the_turn_s_refused_credential(
         {"uuid": "rec2", "start_time": _ago(4)},
     ]
     stores.recordings = {"rec1": _zoom_recording(), "rec2": _zoom_recording()}
-    stores.participants_status = {"rec1": 401}
+    # The newer instance is read first.
+    stores.participants_status = {"rec2": 401}
     asyncio.run(source_sync.run_sync())
     assert world.upserts == []
     assert _detail(world, "calls")["status"] == "credential_invalid"
     # The turn stops: the next instance is not read.
-    assert not any("/rec2/" in r.url.path for r in stores.requests)
+    assert not any("/rec1/" in r.url.path for r in stores.requests)
 
 
 # What a participants read that gets no answer looks like: a 5xx, a timeout, a 200 whose

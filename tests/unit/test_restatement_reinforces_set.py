@@ -76,6 +76,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow) -> _CH:
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     return ch
 

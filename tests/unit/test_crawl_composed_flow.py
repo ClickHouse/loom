@@ -123,7 +123,7 @@ class _World(_CrawlWorld, _PublicationWorld):
         if "FROM loom.knowledge_group_members FINAL" in query:
             assert params["org"] == "team"
             return []
-        if query.startswith("SELECT namespace, name, credential_mode"):
+        if query.startswith("SELECT namespace, name, kind, source_kind, credential_mode"):
             assert params == {"org": "team", "names": ["shared-space"]}
             return (
                 []

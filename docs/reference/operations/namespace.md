@@ -17,6 +17,9 @@ Usage report for one namespace: is it being used as a memory, or as an object st
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window for the read/search counts and the hot-key join. |
@@ -45,7 +48,11 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
 | `limit` | `int` | `50` | At most this many rows, most members first. |
@@ -55,6 +62,7 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_BrowseEntry]` | Joinable namespaces (public rows and code namespaces), most members first, each with the caller's standing. |
 
 ## `namespace.cancel_request`
@@ -84,6 +92,7 @@ Record that a possibly stale vocabulary entry still matches its code: its change
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | The entry's kind and name. |
@@ -94,6 +103,7 @@ Record that a possibly stale vocabulary entry still matches its code: its change
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `confirmed` | `bool` | False when nothing was flagged: no write was made. |
 | `kind` | `str` |  |
 | `name` | `str` |  |
@@ -128,6 +138,9 @@ Read a namespace's stored finding counts by day, newest first: how many findings
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The organization that holds the namespace. |
 | `namespace` | `str` | required | The namespace whose stored finding counts are read. |
 | `days` | `int` | `30` | How many UTC days, ending today, to answer; 1 to 90, default 30. |
@@ -151,13 +164,18 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `kind` | `str \| None` | `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness). |
@@ -219,7 +237,11 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current guide. |
@@ -228,6 +250,7 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the revision read does not exist or cleared the guide. |
 | `revision` | `int` | The revision read, the current one being what `namespace.guide_set` takes as `expected_revision`; 0 when that revision (or any guide) does not exist. |
 | `content` | `str` | The guide in Markdown: what the namespace holds, its key layout, what its tags mean. |
@@ -247,7 +270,11 @@ The guide's revisions, newest first, with summary, note, writer and length.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `20` | Newest revisions to list, at most 200. |
@@ -255,6 +282,7 @@ The guide's revisions, newest first, with summary, note, writer and length.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `revisions` | `list[_GuideRevision]` | Newest first; read one whole with `namespace.guide_get` and its `revision`. |
 
 ## `namespace.guide_set`
@@ -265,6 +293,7 @@ Save a new revision of the namespace's guide after you change one of its convent
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `content` | `str` | required | The whole new guide in Markdown, at most 32,000 characters; "" clears it. |
@@ -275,6 +304,7 @@ Save a new revision of the namespace's guide after you change one of its convent
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `bool` | True when this call wrote a new revision. |
 | `conflict` | `bool` | True when the guide moved past `expected_revision` and this save's text differs from it: nothing was written, and `current` holds the guide to merge into. |
 | `revision` | `int` | The current revision after the call (the one written, or the one that refused it), which the next edit passes as `expected_revision`. |
@@ -289,6 +319,9 @@ State what a read of a namespace at another time can answer for, without reading
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `known_as_of` | `datetime \| None` | `None` | Record time of the instant, now when unset: what the namespace held by then. |
@@ -311,6 +344,9 @@ What one namespace holds and who appears in it, with what was not counted.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | `own_user` / `own_session` bound the memory and run counts and the observed populations to `user_id` (and `session_id`); documents and members stay namespace-wide, records and integrations are not counted. |
@@ -323,7 +359,7 @@ What one namespace holds and who appears in it, with what was not counted.
 | `scope` | `InventoryScope` | The boundary every count was read under. |
 | `sections` | `list[InventorySection]` | One per plane, in a fixed order: memories, records, documents, runs, integrations. |
 | `populations` | `list[InventoryPopulation]` | Members, then the agents, authors and subjects observed on live memory rows. |
-| `capabilities` | `list[InventoryCapability]` | Whether a real model and a real embedder serve this process (a keyed model without its key is served by the fake). |
+| `capabilities` | `list[InventoryCapability]` | Whether a real model and a real embedder serve this process (an LLM without its key is served by the fake; an embedder without its key, or the local one without fastembed, serves nothing). |
 | `computed_at` | `datetime` | When the reads started. |
 
 ## `namespace.join`
@@ -375,6 +411,7 @@ List the org's namespaces with their settings, but for the collections and the r
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `active_only` | `bool` | `True` | True lists active namespaces only; false includes soft-deleted ones. |
 | `tags` | `list[str]` | *(computed)* | ANY-match filter |
@@ -384,6 +421,7 @@ List the org's namespaces with their settings, but for the collections and the r
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order, but for the collections and the restricted namespaces the caller cannot read. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
@@ -397,6 +435,9 @@ List namespaces the current token can read and its highest role in each.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 
 | Output field | Type | Meaning |
@@ -412,13 +453,18 @@ Enumerate registered categories with item counts.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `categories` | `list[_CategoryEntry]` | Live categories, most linked memories first, then by name. |
 
 ## `namespace.list_mine`
@@ -429,7 +475,11 @@ List namespaces the caller is a member of (own + granted).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `subject` | `str \| None` | `None` | Whose memberships to list, used only when the request carries no authenticated caller (dev mode). |
 | `include_review_counts` | `bool` | `False` | Also count, on collections and other namespaces where you can publish, their open document drafts and open marks. |
@@ -437,6 +487,7 @@ List namespaces the caller is a member of (own + granted).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
 | `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
 | `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a token's first write grants nothing. |
@@ -449,7 +500,11 @@ List the ontology terms (entity and relation kinds) registered for a namespace, 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
@@ -460,6 +515,7 @@ List the ontology terms (entity and relation kinds) registered for a namespace, 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `entries` | `list[_OntologyEntry]` | The matching entries, ordered by kind, then name. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
@@ -494,7 +550,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `namespace` | `str` | required | Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it |
 | `owner_email` | `str` | required | The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. |
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
-| `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None = keep the existing row's kind (a fresh row is classified by name: `bench` under a bench prefix, else `memory`), so a settings-only re-register never demotes a code namespace to memory. |
+| `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None keeps a registered namespace's kind, and a new name takes `bench` for a bench `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a registered namespace of another kind refuses it with 422. |
 | `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
 | `classification` | `Literal['restricted'] \| None` | `None` | "restricted" makes this registered namespace restricted: a read or write then needs a token that names it and a live direct grant of the caller's own. |
 | `traffic_class` | `Literal['production', 'interactive', 'bench'] \| None` | `None` | The class requests into this namespace run as when the token carries no `traffic_class` claim. |
@@ -516,7 +572,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `requires_approval` | `bool \| None` | `None` | Read only under `inherit`: when true, every self-join, viewer included, waits for an admin. |
 | `join_policy` | `Literal['inherit', 'open', 'approval', 'closed'] \| None` | `None` | How the namespace is joined. |
 | `retrieval_defaults` | `NamespaceRetrievalDefaults \| None` | `None` | The retrieval knobs an unpinned memory.search on this namespace runs with (mode, k, auto_touch, include_tags, bodies, reinforcement_weight). |
-| `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:<model>]", "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.… |
+| `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.… |
 | `rerank_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `rerank_endpoint`. |
 | `classify_endpoint` | `str \| None` | `None` | Classifier for memory.set(classify=True): https at a public address (or a host in LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS), no credentials; while the gateway is required its host must be in LOOM_INFERENCE_GATEWAY_HOSTS, and at a listed gateway… |
 | `classify_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `classify_endpoint`. |
@@ -581,27 +637,30 @@ Register an entity type or relation verb for a namespace.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
 | `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters, and agents its first 160 when the… |
 | `usage_notes` | `str \| None` | `None` | Operational facts agents are told in full with the entry: units, canonical filters, the other sense of the word. |
-| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>' (repo optional when the namespace has one repository; symbol optional). |
+| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '&lt;repo>:&lt;path>#&lt;Symbol>' (repo optional when the namespace has one repository; symbol optional). |
 | `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 | `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
-| `direction` | `str \| None` | `None` | '' (links stored as stated) or '<from type>-><to type>'; a link stated the other way round is stored this way. |
+| `direction` | `str \| None` | `None` | '' (links stored as stated) or '&lt;from type>->&lt;to type>'; a link stated the other way round is stored this way. |
 | `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong` makes a declared link strong without a policy entry. |
-| `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:<kind>, entity or entity:<kind>; [] allows any. |
+| `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:&lt;kind>, entity or entity:&lt;kind>; [] allows any. |
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
+| `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `registered` | `bool` | Always true once the entry is written. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
@@ -620,7 +679,7 @@ Restore a snapshot payload into a target namespace.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `target_namespace` | `str` | required | Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits); created (with the caller as admin) when absent, and reactivated when soft-deleted. |
+| `target_namespace` | `str` | required | Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending in `~derived`); created (with the caller as admin) when absent… |
 | `payload` | `NamespaceSnapshotOutput` | required | A `namespace.snapshot` output, unchanged. |
 | `rebind_agent` | `str \| None` | `None` | Rebind every memory row's `agent` to this when set; default preserves source. |
 
@@ -670,7 +729,11 @@ Cosine-rank the category registry against a query.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `query` | `str` | required | Text embedded and compared with each category's embedding. |
@@ -679,6 +742,7 @@ Cosine-rank the category registry against a query.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_CategoryHit]` | Embedded categories nearest to the query first; empty when the query could not be embedded. |
 
 ## `namespace.snapshot`
@@ -689,6 +753,7 @@ Freeze a namespace's curated state as a portable JSON payload.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_embeddings` | `bool` | `False` | Recorded on the snapshot row; the payload carries no vectors either way, so the target re-embeds the restored rows. |
@@ -697,6 +762,7 @@ Freeze a namespace's curated state as a portable JSON payload.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `snapshot_id` | `str` | A fresh UUID; `namespace.restore` uses it to skip a payload already restored. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `source_namespace` | `str` | The namespace the payload was read from. |
@@ -719,7 +785,11 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `top_entities_limit` | `int` | `10` | At most this many entities in `top_entities`; 0 skips the lookup. |
@@ -728,6 +798,7 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `total_memories` | `int` | Live (non-tombstoned) rows in the namespace. |
@@ -735,8 +806,8 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 | `top_entities` | `list[_NamespaceTopEntity]` | Entities with the highest co-occurrence degree over live graph edges. |
 | `recent_writes` | `int` | memory write calls in the activity window |
 | `recent_recalls` | `int` | memory.search calls in the window |
-| `distinct_agents` | `int` | Distinct agents with a ledger row in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
-| `last_activity_at` | `datetime \| None` | Time of the newest ledger row in the activity window, the same calls left out. |
+| `distinct_agents` | `int` | Distinct agents with a call in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
+| `last_activity_at` | `datetime \| None` | Time of the newest call in the activity window, the same calls left out. |
 | `served_7d` | `int \| None` | Memories this namespace served to agents in the last seven days: one for each memory an agent's read returned, context packs included. |
 
 ## `namespace.taxonomy`
@@ -747,7 +818,11 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `top_n_tags` | `int` | `50` | Top-N by frequency descending; rare values are cut. |
@@ -757,6 +832,7 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tags` | `list[_TaxonomyEntry]` | The most frequent tags on live rows, most used first, at most `top_n_tags`. |
 | `entities` | `list[_TaxonomyEntry]` | The most frequent entities on live rows, most used first, at most `top_n_entities`. |
 | `memory_count` | `int` | Live (non-tombstoned) rows in the namespace. |
@@ -772,18 +848,23 @@ Show which team vocabulary terms a prompt, or a read of a file, would give an ag
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `prompt` | `str` | `''` | The prompt to try, at most 2000 characters. |
 | `file_path` | `str` | `''` | A repository-relative path an agent reads; empty for none. |
-| `repo` | `str` | `''` | The repository of file_path, any form --repo takes; empty: the namespace's one repository you can read. |
-| `seen` | `list[str]` | *(computed)* | Entry ids ('<kind>/<name>') already delivered in this session, left out of both blocks, at most 200. |
+| `repo` | `str` | `''` | The repository of file_path: repo:&lt;id>, owner/name, host/owner/name, a git remote URL or a code namespace; empty: the namespace's one repository you can read. |
+| `seen` | `list[str]` | *(computed)* | Entry ids ('&lt;kind>/&lt;name>') already delivered in this session, left out of both blocks, at most 200. |
 | `entry` | `TryEntry \| None` | `None` | An entry as an edit would leave it, rendered without saving anything: its line, its per-file line and their tokens. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `matched` | `list[_TriedEntry]` | The prompt's delivery: the terms the prompt hook gives the agent, within budget_tokens. |
 | `skipped` | `list[_SkippedEntry]` | Terms the prompt names that are not delivered, with the reason. |
 | `text` | `str` | The exact block an agent would read after the prompt, "" for none. |
@@ -805,6 +886,7 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -815,12 +897,13 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 | `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
 | `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
 | `sources` | `list[Literal['memories', 'code']]` | *(computed)* | Where drafts come from: "memories" (the rows, the audit, the entity graph and the documents; the default) and "code" (entity types from the domain types in the namespace's indexed repositories, with code refs; no model call). |
-| `max_code_proposals` | `int` | `20` | Entity types drafted from code, most used first, 0 to 50 (default 20). |
-| `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, in any form `--repo` takes; empty: the namespace's repositories. |
+| `max_code_proposals` | `int` | `20` | Entity types drafted from code, 0 to 50 (default 20), highest first by max(weight * log2(2 + uses)) of their code refs: 3 for a schema type, 2 for a struct or record, 1 for a class, enum, type or interface used from 5+ places outside tests. |
+| `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, each repo:&lt;id>, owner/name, host/owner/name, a git remote URL or a code namespace; empty: the namespace's repositories. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the drafts were read (UTC). |
@@ -866,7 +949,11 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `5` | Sample rows per finding, 0 to 50; 0 lists none and still counts every finding. |
@@ -879,6 +966,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `healthy` | `bool` | errors == 0 (and warnings == 0 when strict). |
@@ -899,7 +987,11 @@ List what waits for a person's decision in one namespace, by kind.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
@@ -912,6 +1004,7 @@ List what waits for a person's decision in one namespace, by kind.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the reads started. |

@@ -18,6 +18,7 @@ from typing import Any
 from server.cli.knowledge_source import (
     _NO_NOTICE,
     CONFIRM_CHANNELS,
+    MINING_PENDING_NOTICE,
     _again,
     _call,
     _common,
@@ -34,6 +35,22 @@ SETTLE_UNREAD = (
     "Not to be read? Remove the app from the channel (it leaves this list after two syncs, "
     "nothing read), or add an exclude pattern."
 )
+SETTLE_UNOFFERED = (
+    "Not to be read? Add an exclude pattern to the propose item: the channel leaves this "
+    "list at once, nothing joined or read. Loom never joins a channel: after confirming "
+    "one, add the app to it."
+)
+SETTLE_UNMINED = (
+    "Not to be mined? Turn the source's mining off (update --no-mining): a channel waiting "
+    "for the mining notice is read either way, and none of its documents is mined until it "
+    "is confirmed."
+)
+# The states of a channel a confirmation takes: waiting for its notice, or offered by the
+# propose item. A read channel waiting for the mining notice is taken too, by its status.
+_CONFIRMABLE = ("pending_notice", "proposed")
+# The `origin` of a channel the propose item offered, in any state: one back to its notice
+# included, which no removal of the app settles.
+_PROPOSE_ORIGIN = "propose"
 # The most documents `knowledge.source.inspect` answers: `DOCUMENTS_LIMIT` of
 # `server.knowledge.store.sources`. A test holds the two equal: importing the store here
 # would load it at every start of `loom`.
@@ -47,6 +64,7 @@ DOCUMENTS_ANSWERED = 200
 INSPECT_BLOCKS = (
     "access_rule",
     "follow",
+    "propose",
     "sync",
     "effective_retention",
     "store_check",
@@ -75,6 +93,9 @@ INSPECT_SECTIONS = (
             "oldest_seen",
             "beyond_api_window",
             "follow",
+            "documents",
+            "listing_state",
+            "acl_state",
         ),
     ),
     ("resources", "worker", ()),
@@ -103,8 +124,13 @@ RECORDING_ONLY = ("recording_links", "follow_store")
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"
+# The cells of a section whose 0 is an answer: a channel counted with no copy its caller
+# may read. One not counted, or shown by name alone, answers null and prints empty.
+CELLS_COUNTED_AT_ZERO = {"channels": frozenset({"documents"})}
 # not a setting: the hex characters of a digest the retirements block prints
 DIGEST_SHOWN = 8
+# The object of `sync` printed in words: the purge a credential revocation started.
+REVOCATION = "revocation"
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
@@ -120,7 +146,8 @@ _INSPECT_HELP = (
 )
 _CHECK_HELP = (
     "Probe a stored source now with its own credential or its owner's connection and "
-    "print what the probe found; nothing is written (knowledge.source.check). Exit 0 only "
+    "print what the probe found; nothing is written but the release of a source whose "
+    "upstream API was turned off (knowledge.source.check). Exit 0 only "
     "when the source was reached: 1 when it was not, or when the server refused or did "
     "not answer; 2 when the command line is wrong."
 )
@@ -144,6 +171,8 @@ def _worded(value: Any, block: str, key: str) -> str:
     as JSON. Nothing for an empty text, list or object, null, 0 and any other list; in
     `sync` and for QUIET_WHEN_FALSE nothing for `false` either, and 0 for the withheld
     count."""
+    if block == SYNC and key == REVOCATION and isinstance(value, dict):
+        return _revocation(value)
     if value is True:
         return "yes"
     if value is False:
@@ -159,6 +188,28 @@ def _worded(value: Any, block: str, key: str) -> str:
     return ""
 
 
+def _revocation(held: dict[str, Any]) -> str:
+    """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`,
+    `not rolling`, or a state a newer server sends, as it sent it (nothing for none), then
+    the copies a legal hold defers and, to an admin, the holds."""
+    state = held.get("state")
+    if state == "pending":
+        words = [f"purging, due {_one_line(str(held.get('due_by') or ''))}"]
+    elif state == "done":
+        words = [f"purged {_one_line(str(held.get('done_at') or ''))}"]
+    elif state == "cancelled":
+        words = ["cancelled"]
+    elif state == "not_rolling":
+        words = ["not rolling"]
+    else:
+        words = [_one_line(str(state))] if state is not None else []
+    deferred = held.get("deferred")
+    if type(deferred) is int and deferred > 0:
+        holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]
+        words.append(f"{deferred} deferred" + (f" by {', '.join(holds)}" if holds else ""))
+    return ", ".join(words)
+
+
 def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list[str]:
     """`<key>: <value>` for each key of `held` that prints, in the answer's own order, so
     a field this build does not name shows as the server sent it."""
@@ -169,16 +220,24 @@ def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list
     return lines
 
 
-def _row(row: Any, cells: tuple[str, ...]) -> str:
+def _row(row: Any, cells: tuple[str, ...], counted: Collection[str] = ()) -> str:
     """A row of a section on one line: its cells joined by tabs with the trailing empty
-    ones dropped, or, for a section with no cell, a text as it is and any other row as
-    JSON."""
+    ones dropped, a `counted` cell's 0 printed and its null empty, or, for a section with
+    no cell, a text as it is and any other row as JSON."""
     if not cells:
         return _one_line(row) if isinstance(row, str) else json.dumps(row, sort_keys=True)
-    values = [_one_line(str(row.get(cell) or "")) for cell in cells]
+    values = [_cell(row.get(cell), cell in counted) for cell in cells]
     while values and not values[-1]:
         values.pop()
     return "\t".join(values)
+
+
+def _cell(value: Any, counted: bool) -> str:
+    """A cell of a row: empty for an empty value and for 0, except a `counted` cell's 0,
+    which is an answer; null is empty either way."""
+    if counted and value is not None:
+        return str(value)
+    return _one_line(str(value or ""))
 
 
 def _section(name: str, held: list[Any], cells: tuple[str, ...]) -> list[str]:
@@ -189,7 +248,11 @@ def _section(name: str, held: list[Any], cells: tuple[str, ...]) -> list[str]:
     rows = [row for row in held if not cells or isinstance(row, dict)]
     if not rows:
         return []
-    lines = [f"{name}: {len(rows)}", *(f"  {_row(row, cells)}" for row in rows[:SHOWN_ROWS])]
+    counted = CELLS_COUNTED_AT_ZERO.get(name, frozenset())
+    lines = [
+        f"{name}: {len(rows)}",
+        *(f"  {_row(row, cells, counted)}" for row in rows[:SHOWN_ROWS]),
+    ]
     if len(rows) > SHOWN_ROWS:
         lines.append(f"  and {len(rows) - SHOWN_ROWS} more")
     if name == "documents" and len(rows) >= DOCUMENTS_ANSWERED:
@@ -251,36 +314,68 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """A Slack follow item's channels waiting for their notice, a line each for the first
-    CONFIRM_CHANNELS (one confirm run's ids) and how many more, then the command that
-    confirms those once the notice is posted in each, with the SHA-256 of the notice the
-    answer holds, and how to settle a channel without reading it. A source with more
-    waiting channels is confirmed over several runs, each printed by the next inspect."""
-    waiting = [
-        c
-        for c in out.get("channels") or ()
-        if isinstance(c, dict) and c.get("follow") == "pending_notice"
+    """A Slack source's channels a confirmation takes: the follow item's waiting for their
+    notice, the propose item's offers and the read channels waiting for a notice that
+    names mining (counted first), a line each for the first CONFIRM_CHANNELS (one confirm
+    run's ids) and how many more, then the command that confirms those once the notice is
+    posted in each, with the SHA-256 of the notice the answer holds, and how to settle a
+    followed channel and an offered one without reading it, and a mining one without
+    mining it, each when one waits (by the channel's origin, not its state); then each
+    confirmed offer that waits for the app, with the step left. A source with more such
+    channels is confirmed over several runs, each printed by the next inspect."""
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    unmined = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    waiting = [c for c in channels if c.get("follow") in _CONFIRMABLE] + unmined
+    awaiting = [c for c in channels if c.get("follow") == "awaiting_member"]
+    lines = []
+    if unmined:
+        n = len(unmined)
+        lines.append(f"Waiting for the mining notice: {n} channel{'' if n == 1 else 's'}")
+    if waiting:
+        shown = waiting[:CONFIRM_CHANNELS]
+        lines += [_waiting_line(c) for c in shown]
+        if len(waiting) > CONFIRM_CHANNELS:
+            lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
+        notice = str(out.get("notice") or "")
+        if notice:
+            ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
+            command = _again(
+                args,
+                "update",
+                ["--name", args.name],
+                [*ids, "--notice-sha256", sha256_text(notice)],
+            )
+            lines.append(f"Post the notice in each, then run: {command}")
+        else:
+            lines.append(_NO_NOTICE)
+        followed = [c for c in waiting if c.get("status") != MINING_PENDING_NOTICE]
+        offers = [c.get("origin") == _PROPOSE_ORIGIN for c in followed]
+        lines += [] if all(offers) else [SETTLE_UNREAD]
+        lines += [SETTLE_UNOFFERED] if any(offers) else []
+        lines += [SETTLE_UNMINED] if unmined else []
+    lines += [
+        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) "
+        f"confirmed; {_one_line(str(c.get('hint') or ''))}"
+        for c in awaiting[:CONFIRM_CHANNELS]
     ]
-    if not waiting:
-        return []
-    shown = waiting[:CONFIRM_CHANNELS]
-    lines = [
-        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) waits "
-        f"for its notice since {_one_line(str(c.get('pending_since') or ''))}"
-        for c in shown
-    ]
-    if len(waiting) > CONFIRM_CHANNELS:
-        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
-    notice = str(out.get("notice") or "")
-    if notice:
-        ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
-        command = _again(
-            args, "update", ["--name", args.name], [*ids, "--notice-sha256", sha256_text(notice)]
-        )
-        lines.append(f"Post the notice in each, then run: {command}")
-    else:
-        lines.append(_NO_NOTICE)
-    return [*lines, SETTLE_UNREAD]
+    if len(awaiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(awaiting) - CONFIRM_CHANNELS} more confirmed")
+    return lines
+
+
+def _waiting_line(channel: dict[str, Any]) -> str:
+    """One channel a confirmation takes, and since when it waits."""
+    label = (
+        f"#{_one_line(str(channel.get('name') or ''))} ({_one_line(str(channel.get('id') or ''))})"
+    )
+    if channel.get("follow") == "proposed":
+        return f"{label} proposed since {_one_line(str(channel.get('proposed_since') or ''))}"
+    if channel.get("status") == MINING_PENDING_NOTICE:
+        since = _one_line(str(channel.get("pending_since") or ""))
+        return f"{label} waits for the mining notice since {since}"
+    return (
+        f"{label} waits for its notice since {_one_line(str(channel.get('pending_since') or ''))}"
+    )
 
 
 def _deferred(out: dict[str, Any]) -> list[str]:

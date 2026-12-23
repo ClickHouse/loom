@@ -11,9 +11,10 @@ from server.core.ch import get_client, set_query_tag
 from server.core.llm_provider import provider_of
 from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import install_provider_keys
+from server.core.secrets_at_rest import SealingUnavailable
 from server.embedding import embedder
 from server.insights.api.models_provider_setup import ProviderSetupInput
-from server.insights.app.provider_credentials import open_configuration
+from server.insights.app.provider_credentials import open_configuration, unopened_refusal
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
 from server.insights.domain.provider_serving_policy import serving_vector_settings
 from server.insights.domain.provider_setup import (
@@ -34,6 +35,12 @@ _environment_settings: dict[str, Any] | None = None
 # Why the stored configuration was not applied ('' when it was): /v1/health says so.
 _refused = ""
 _maintenance_config_id: str | None = None
+# Whether the committed configuration is held unopened, sealed under a sealing root this
+# process does not hold: `sealed_configuration_held`.
+_sealed_held = False
+# Whether a configuration held so opens under none of the roots since answered:
+# `held_configuration_unopened`.
+_held_unopened = False
 
 
 def environment_settings() -> dict[str, Any]:
@@ -82,17 +89,41 @@ def _dashboard_fields() -> list[str]:
 settings_overrides.register_source("dashboard", _dashboard_fields)
 
 
+def _follow_llm_configuration(environment_provider: str) -> None:
+    """What follows the LLM an applied configuration puts in force, on every apply path
+    (the saved one, the reset to the environment, each process's refresh): the conflict
+    resolver's unset switch (`Settings.follow_llm_configuration`) and, under
+    LOOM_LLM_PROVIDER=none, a zero failure streak for each worker this process supervises
+    that `none` holds (`WorkerSupervisor.publish_llm_holds`), published at once rather
+    than at the worker's next look at the setting."""
+    from server.workers.supervisor import get_supervisor
+
+    settings.follow_llm_configuration(environment_provider)
+    get_supervisor().publish_llm_holds()
+
+
 def apply_environment_configuration() -> None:
     """Clear dashboard overrides; embedding transitions must already be rebuilt."""
     global _refused
     _refused = ""  # the environment's settings passed the gateway check at load
-    for name, value in environment_settings().items():
+    environment = environment_settings()
+    for name, value in environment.items():
         setattr(settings, name, value)
     settings._dashboard_embedding = False
     settings._dashboard_local_llm_root = ""
+    _follow_llm_configuration(environment["llm_provider"])
     install_provider_keys({})
     llm_client.reset()
-    embedder.reset()
+    embedder.reset(keep_local=True)
+
+
+def setup_embedder(setup: ProviderSetupInput) -> embedder.SavedEmbedder:
+    """The embedder of the opened saved configuration `setup`, graded over the keys it
+    holds, one saved empty too, and then the environment's, as applying it serves it
+    (`embedder.saved_embedder`). `loom doctor` and the boot's embedder check before
+    enrolling read it; no key's value leaves this function."""
+    held: dict[str, bool] = {p: bool(key.get_secret_value()) for p, key in setup.keys.items()}
+    return embedder.saved_embedder(setup.embedding.model, setup.embedding.provider, held)
 
 
 def environment_embedding() -> embedding_space.Identity:
@@ -165,14 +196,22 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     settings.embedding_send_dimensions = setup.embedding.send_dimensions
     settings._dashboard_embedding = True
     settings.require_real_providers = True
+    _follow_llm_configuration(environment["llm_provider"])
     install_provider_keys(
         {provider: secret.get_secret_value() for provider, secret in setup.keys.items()}
     )
     llm_client.reset()
-    embedder.reset()
+    embedder.reset(keep_local=True)
 
 
-def _active_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
+def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
+    """The setup of the committed configuration `active`, opened from its envelope; None
+    for a reset to the environment's. A RuntimeError where the server refuses to start on
+    it: an envelope no root this process holds opens, or a reset whose embedding space
+    differs from the environment's. SealingUnavailable for an envelope sealed under a
+    sealing root this process does not hold: the key manager has not unwrapped it, or the
+    root it answered is refused. The load, `served_settings` and the boot's embedder
+    check before enrolling (`boot.require_embedder_before_enrolling`) read it."""
     if active["state"] == "environment":
         expected = json.loads(active.get("progress", "{}")).get("environment")
         if expected and embedding_space.identity(json.loads(expected)) != environment_embedding():
@@ -184,10 +223,52 @@ def _active_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
     try:
         return open_configuration(active["envelope"])
     except ValueError:
-        raise RuntimeError(
-            "Saved model configuration cannot be decrypted; restore the signing secret "
-            "used to save it before starting Loom."
-        ) from None
+        raise RuntimeError(f"{unopened_refusal()} before starting Loom.") from None
+
+
+def sealed_configuration_held() -> bool:
+    """Whether this process holds the committed configuration unopened, as it is sealed
+    under a sealing root this process does not hold (the key manager has not unwrapped
+    it, or the root it answered is refused). Its load holds model work (`hold_sealed`),
+    and the refresh loop applies it once the root opens, so which embedder serves is not
+    known before; the boot's embedder check after the load (`boot.require_embedder`)
+    skips meanwhile."""
+    return _sealed_held
+
+
+def held_configuration_unopened() -> bool:
+    """Whether the committed configuration this process held sealed opens under none of its
+    sealing roots now one answered (a key rotated without the previous root kept): model
+    work stays held and nothing of it applies. `/v1/health` grades it as a saved
+    configuration that serves and does not open, as `loom doctor` does
+    (`configuration_served`), and `ops.health`'s session line names the hold
+    (`ops.unopened_hold_gap`)."""
+    return _held_unopened
+
+
+def configuration_served() -> bool | None:
+    """Whether the settings this process loaded are the ones it serves, as
+    `HealthState.models_served` grades them: False while the committed configuration is
+    held and opens under no root (`held_configuration_unopened`), None while it is held
+    sealed (`sealed_configuration_held`), True otherwise."""
+    if _held_unopened:
+        return False
+    return None if _sealed_held else True
+
+
+def sealed_configuration_unread() -> str:
+    """Why which configuration serves is not known here while the committed one is held
+    sealed (`sealed_configuration_held`), as `loom doctor` words it: the sealing
+    configuration's refusal (`sealing.configuration_refusal`), where there is one, as
+    `sealing_root` names it, else that the root is not available; '' otherwise.
+    `/v1/health` grades the embedder as the doctor grades that answer: a process held so
+    has started, and the saved configuration may serve another embedder once it opens.
+    `ops.health`'s session line names the hold itself (`ops.sealed_hold_gap`)."""
+    if not _sealed_held:
+        return ""
+    from server.auth import sealing
+
+    return sealing.configuration_refusal() or str(SealingUnavailable())
 
 
 def _hold_admission(config_id: str, refusal: str = "") -> None:
@@ -270,10 +351,35 @@ def _serving_settings(
     return {}
 
 
-async def load_active_configuration(rows: list[dict[str, Any]] | None = None) -> None:
+def _opened_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
+    """`committed_setup(active)` for the load, which ends a hold of model work on a sealed
+    configuration once it opens. Where the load refuses to start on it instead, one held
+    sealed is held unopened (`held_configuration_unopened`), unless the refusal is a
+    reset's to other embedding settings. SealingUnavailable leaves both as they are, for
+    the load to decide."""
+    global _sealed_held, _held_unopened
+    try:
+        setup = committed_setup(active)
+    except RuntimeError:
+        # The load refuses to start on the committed row, so the sealing root is not why it
+        # is held: an envelope no root opens, or a reset to other embedding settings.
+        _held_unopened = (_sealed_held or _held_unopened) and active["state"] != "environment"
+        _sealed_held = False
+        raise
+    _sealed_held = _held_unopened = False
+    return setup
+
+
+async def load_active_configuration(
+    rows: list[dict[str, Any]] | None = None, *, hold_sealed: bool = False
+) -> None:
     """Keep unfinished rebuilds closed across refreshes and process restarts.
 
     `rows` are the configurations the refresh pass read; None reads them here.
+    `hold_sealed`, at a serving process's start: a configuration sealed under the sealing
+    root, which the key manager has not unwrapped yet, holds model work (503, retried)
+    instead of raising SealingUnavailable, and the refresh loop applies it and resumes
+    once the root opens.
 
     This local reconciliation is not a distributed drain acknowledgement. The
     coordinator must separately await deferred writes and all other replicas.
@@ -285,7 +391,7 @@ async def load_active_configuration(rows: list[dict[str, Any]] | None = None) ->
     if pending is not None:
         _hold_admission(str(pending["config_id"]))
     active = committed_configuration(rows)
-    global _applied_version, _maintenance_config_id
+    global _applied_version, _maintenance_config_id, _sealed_held
     if active is None:
         return
     if str(active["version"]) == _applied_version:
@@ -294,7 +400,15 @@ async def load_active_configuration(rows: list[dict[str, Any]] | None = None) ->
         if not root or settings.local_llm_allowed(root):
             return
         _applied_version = ""  # retry this revision until the host is allowed again
-    setup = _active_setup(active)
+    try:
+        setup = _opened_setup(active)
+    except SealingUnavailable:
+        if not hold_sealed:
+            raise
+        _sealed_held = True
+        if pending is None and _maintenance_config_id is None:
+            _hold_admission(str(active["config_id"]))
+        return
     target = _embedding_target(setup)
     changed = target != current_embedding()
     if setup is not None and _refuse(setup, pending is None, str(active["config_id"])):
@@ -358,7 +472,7 @@ def served_settings(rows: list[dict[str, Any]]) -> dict[str, Any]:
     active = committed_configuration(rows)
     if active is None:
         return served
-    setup = _active_setup(active)
+    setup = committed_setup(active)
     target = _embedding_target(setup)
     if setup is not None:
         if refusal := gateway_refusal(setup):
@@ -408,6 +522,8 @@ async def refresh_loop() -> None:
             from server.insights.app.provider_coordinator import coordinate_once
 
             await coordinate_once(rows)
+        except SealingUnavailable:
+            pass  # Health's `sealing_root` names it; the pass after the unwrap applies it
         except Exception:  # noqa: BLE001 — retain last good settings on transient DB/decryption failures
             log.warning(
                 "Model configuration refresh failed; retaining last successfully loaded settings"

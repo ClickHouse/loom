@@ -254,6 +254,7 @@ async def test_cursor_does_not_recover_across_mixed_source_revisions(
     monkeypatch.setattr(grep, "_read_pool_settling", pool)
     monkeypatch.setattr(grep, "definitions_for", empty)
     monkeypatch.setattr(grep, "index_as_of", empty)
+    monkeypatch.setattr("server.code.app.common.index_as_of", empty)
     monkeypatch.setattr(grep, "schedule_code_trace", lambda **_: None)
     scope = SearchScope()
     cursor = grep._issue_grep_cursor(

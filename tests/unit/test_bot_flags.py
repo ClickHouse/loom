@@ -1,14 +1,15 @@
 """A bot's flags (`server/auth/bot_flags.py`): read from its row, copied into its tokens,
 read back from them, and refused where this build cannot enforce them.
 
-This build enforces `read_only`, `grants_only` and `acting_for`: a grants-only bot's grant
-ops pass to their own checks, a content read is refused in a missing namespace's words and
-every other op 403 `grants_only`, and a token with any other flag, or one it cannot read,
-is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
+This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`: a
+grants-only bot's grant ops pass to their own checks, a content read is refused in a missing
+namespace's words and every other op 403 `grants_only`, and a token with a flag it cannot
+read is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
 a token and are read through `for_subject`. A replace names each flag it would drop."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -113,6 +114,11 @@ def test_the_row_a_writer_stores_reads_back_as_the_same_flags(flags: BotFlags) -
     assert bot_flags.from_row(row) == flags
 
 
+def test_a_row_stores_each_words_default_as_empty() -> None:
+    row = bot_flags.to_row(NO_FLAGS)
+    assert (row["grants_only_max_role"], row["acting_for"]) == ("", "")
+
+
 def test_a_false_in_a_claim_reads_as_unset() -> None:
     claim = {"read_only": False, "grants_only": False, "require_audience": False}
     assert bot_flags.from_claim(claim) == NO_FLAGS
@@ -159,10 +165,8 @@ def test_a_claim_that_is_no_object_is_an_invalid_token(claim: object) -> None:
 @pytest.mark.parametrize(
     "flags",
     [
-        BotFlags(require_audience=True),
-        BotFlags(read_only=True, require_audience=True),
-        BotFlags(acting_for="strict", require_audience=True),
         BotFlags(unknown=("later",)),
+        BotFlags(require_audience=True, unknown=("later",)),
         BotFlags(grants_only=True, unknown=("grants_only",)),
     ],
 )
@@ -182,11 +186,27 @@ def test_a_flag_this_build_does_not_enforce_is_refused_with_a_retry(flags: BotFl
         BotFlags(read_only=True),
         BotFlags(acting_for="strict"),
         BotFlags(read_only=True, acting_for="strict"),
+        BotFlags(require_audience=True),
+        BotFlags(read_only=True, acting_for="strict", require_audience=True),
         BotFlags(reads_as=("support",)),
     ],
 )
 def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> None:
     bot_flags.check_enforced(_bot(flags))
+
+
+def test_this_build_enforces_and_sets_require_audience() -> None:
+    """Fails when a bot that requires an audience is refused 503 by this build, which
+    refuses its calls that answer content and name none, or when `bots.create` cannot set
+    the flag."""
+    assert "require_audience" in bot_flags.ENFORCED
+    assert bot_flags.unenforced(BotFlags(require_audience=True)) == frozenset()
+    assert "require_audience" in bot_flags.SETTABLE
+    # The flag waits for the fleet at its own file, not at the earlier flags' gate.
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    gate = f"{bot_flags.REQUIRE_AUDIENCE_MIGRATION}_require_audience_gate.sql"
+    assert (migrations / gate).is_file()
+    assert bot_flags.REQUIRE_AUDIENCE_MIGRATION > bot_flags.BOT_FLAGS_MIGRATION
 
 
 @pytest.mark.parametrize(
@@ -324,6 +344,24 @@ def test_a_grants_only_bots_grant_ops_pass_to_their_own_checks(op: str) -> None:
     assert bot_flags.refusal(auth, OPERATIONS_BY_NAME[op], "acme", "team") is None
 
 
+def test_a_grants_only_bot_is_refused_every_op_but_the_grant_ops() -> None:
+    """Fails when the op gate serves a grants-only bot an op beyond the grant ops, or
+    refuses it one of them, or when the refusal the gate words disagrees with the one the
+    MCP screen reads."""
+    auth = _bot(BotFlags(grants_only=True))
+    served = {n for n, op in OPERATIONS_BY_NAME.items() if not bot_flags.refuses_op(auth, op)}
+    assert served == bot_flags.GRANT_OPS
+    for op in OPERATIONS_BY_NAME.values():
+        refused = bot_flags.refusal(auth, op, "acme", "team")
+        assert (refused is not None) == bot_flags.refuses_op(auth, op), op.name
+
+
+@pytest.mark.parametrize("most", [Role.VIEWER, Role.WRITER])
+def test_a_grants_only_bot_refuses_routes_at_either_maximum(most: Role) -> None:
+    flags = BotFlags(grants_only=True, grants_only_max_role=most)
+    assert bot_flags.refuses(_bot(flags))
+
+
 @pytest.mark.parametrize(("op", "screened"), [("grants.list", True), ("memory.search", False)])
 async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_alone(
     monkeypatch: pytest.MonkeyPatch, op: str, screened: bool
@@ -348,10 +386,15 @@ async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_
 
 
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
-    assert bot_flags.refuses(_bot(BotFlags(grants_only=True)))
-    for flags in (NO_FLAGS, BotFlags(reads_as=("support",)), BotFlags(read_only=True)):
+    for flags in (
+        NO_FLAGS,
+        BotFlags(reads_as=("support",)),
+        BotFlags(read_only=True),
+        BotFlags(acting_for="strict"),
+    ):
         assert not bot_flags.refuses(_bot(flags))
         for op in ("code.search", "grants.create"):
+            assert not bot_flags.refuses_op(_bot(flags), OPERATIONS_BY_NAME[op])
             assert bot_flags.refusal(_bot(flags), OPERATIONS_BY_NAME[op], "acme", "team") is None
     assert bot_flags.said_reason(PermissionError("no")) is None
 
@@ -379,6 +422,7 @@ def test_one_wording_names_every_flag() -> None:
     )
     writer = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER, reads_as=("support",))
     assert bot_flags.label(writer) == "grants only (max writer)"
+    assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
 
 
 @pytest.mark.parametrize(("fleet", "said"), [(True, "enforced"), (False, "pending")])
@@ -549,11 +593,11 @@ def test_a_replace_names_each_flag_it_would_drop_as_it_is_passed() -> None:
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--grants-only writer",
         "--acting-for strict",
-        f"--delegation consented {_LATER}",
-        f"--redirect-uri https://a.example/cb {_LATER}",
-        f"--redirect-uri https://b.example/cb {_LATER}",
-        f"--reads-as support {_LATER}",
-        f"--audience-groups group:eng {_LATER}",
+        "--delegation consented",
+        "--redirect-uri https://a.example/cb",
+        "--redirect-uri https://b.example/cb",
+        "--reads-as support",
+        "--audience-groups group:eng",
     )
     assert bot_flags.dropped(old, old) == ()
     other = BotFlags(
@@ -578,7 +622,7 @@ def test_every_other_flag_a_replace_would_drop_is_named() -> None:
     )
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--read-only",
-        f"--require-audience {_LATER}",
+        "--require-audience",
         f"--public-client --client-id-url https://bot.example.com/client.json {_LATER}",
         f"acting_for {_LATER}",
     )

@@ -14,11 +14,14 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
+import { readSourceCard, type CatalogCard, type KnowledgeCatalogOutput, type ModeMove } from "../api/catalog";
+import catalogFixture from "../api/catalog.fixture.json";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { ADVICE_UNREAD } from "./sourceDetail/Contract";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -57,6 +60,12 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
 
 // The cases of a held file are read only when its administrator opens them.
 vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
+// The card's clocks and items (Overview.test.tsx and SourceCardDialog.test.tsx read them).
+vi.mock("../api/catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/catalog")>()),
+  readSourceCard: vi.fn(async () => null),
+  readSourceItems: vi.fn(async () => ({ items: [], cut: false })),
+}));
 
 beforeEach(() => vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(DETAIL));
 afterEach(() => cleanup());
@@ -153,11 +162,12 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Turn times")).not.toBeInTheDocument();
   });
 
-  // Fails when a reader is not told the archive, when a reader gets the admin's fields, or
-  // when a save leaves the details showing the archive as it was.
-  it("tells every reader the archive and lets an admin change it in its Archive section", async () => {
+  // Fails when a reader is not told the archive or is offered Edit card…, or when a save
+  // from the admin's Edit card dialog leaves the details showing the archive as it was.
+  it("tells every reader the archive and lets an admin change it in the Edit card dialog", async () => {
     const lifecycle = { status: "archived" as const, archived_on: "2026-01-31", preferred: ["code-x/new-docs"] };
-    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, card: { lifecycle } });
+    let card: KnowledgeSourceDetail["card"] = { lifecycle };
+    vi.mocked(api.inspectKnowledgeSource).mockImplementation(async () => ({ ...DETAIL, card }));
     const { unmount } = render(
       <SourceDetailsDialog
         org="acme"
@@ -170,11 +180,14 @@ describe("SourceDetailsDialog", () => {
       />,
     );
     expect(await screen.findByText("2026-01-31. Use code-x/new-docs.")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Archive" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit card…" })).not.toBeInTheDocument();
     unmount();
 
     const onChanged = vi.fn();
-    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ card: { lifecycle: null } } as never);
+    vi.mocked(api.updateKnowledgeSource).mockImplementation(async () => {
+      card = { lifecycle: null };
+      return { name: "design-docs", card } as never;
+    });
     const user = userEvent.setup();
     render(
       <SourceDetailsDialog
@@ -188,16 +201,18 @@ describe("SourceDetailsDialog", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByRole("heading", { name: "Archive" })).toBeInTheDocument();
-    await user.clear(screen.getByLabelText("Archived on"));
-    await user.clear(screen.getByLabelText("Preferred sources"));
-    await user.click(screen.getByRole("button", { name: "Save archive" }));
+    await user.click(await screen.findByRole("button", { name: "Edit card…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit card: design-docs" });
+    await user.clear(await within(dialog).findByLabelText("Archived on"));
+    await user.clear(within(dialog).getByLabelText("Preferred sources"));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(vi.mocked(api.updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({
       archived_on: "",
       preferred_sources: [],
     });
-    expect(screen.queryByText("2026-01-31. Use code-x/new-docs.")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("2026-01-31. Use code-x/new-docs.")).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog", { name: "Edit card: design-docs" })).not.toBeInTheDocument();
   });
 
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
@@ -555,6 +570,7 @@ describe("SourceDetailsDialog", () => {
       items: [
         { type: "folder", id: "abc", recursive: true },
         { type: "filter", name_contains: "Roadmap" },
+        { type: "filter", kinds: ["sheets", "docs"] },
         { type: "shared_drive", id: "0AbC" },
       ],
       include: ["docs", "pdf"],
@@ -572,8 +588,46 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Folder abc (with subfolders)")).toBeInTheDocument();
     expect(screen.getByText("Files matching name contains: Roadmap")).toBeInTheDocument();
+    // A filter's kinds read as the add form's patterns, as the source's file types do.
+    expect(screen.getByText("Files matching file types: *.gdoc, *.gsheet")).toBeInTheDocument();
     expect(screen.getByText("Shared drive 0AbC")).toBeInTheDocument();
-    expect(screen.getByText("docs, pdf")).toBeInTheDocument();
+    // The file types read as the add form names them.
+    expect(screen.getByText("*.gdoc, *.pdf")).toBeInTheDocument();
+    expect(screen.getByText("File types")).toBeInTheDocument();
+  });
+
+  it("names a tracker source's teams and its data sets by their words", async () => {
+    const eng = "00000000-0000-4000-8000-000000009001";
+    const lost = "00000000-0000-4000-8000-000000009002";
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "linear",
+      config: {},
+      items: [
+        { type: "team", id: eng, include: ["issues", "documents"] },
+        { type: "team", id: lost },
+      ],
+      include: ["issues", "projects", "project_updates", "documents"],
+      teams: [{ id: eng, key: "ENG", name: "Engineering", status: "ok", private: false }],
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Team Engineering (ENG)")).toBeInTheDocument();
+    // A team its teams do not answer is named by its id, without its data sets.
+    expect(screen.getByText(`Team ${lost}`)).toBeInTheDocument();
+    expect(screen.getByText("Data sets", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Issues and their comments, Projects, Project updates, Project documents",
+    );
+    expect(screen.queryByText("File kinds")).toBeNull();
   });
 
   it("shows a recording source's config, which answers no items", async () => {
@@ -651,6 +705,30 @@ describe("SourceDetailsDialog", () => {
       OWNER_LIVE,
     ]);
     expect(screen.queryByText(/read this destination/)).toBeNull();
+  });
+
+  it("lists each label the source's bot mapping reads as, a target that admits nothing marked", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      reads_as: {
+        desk: ["group:support", "user:ann@example.com"],
+        ops: ["user:svc@example.com", "user:desk@example.com"],
+      },
+      reads_as_person: ["user:ann@example.com"],
+      reads_as_unchecked: ["user:desk@example.com"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Bots read as")).toEqual([
+      "desk: group:support, user:ann@example.com (a person: admits nothing)",
+      "ops: user:svc@example.com, user:desk@example.com (couldn't be checked: admits nothing for now)",
+    ]);
+    cleanup();
+    // A source that maps no label, or a reader the server answers no mapping, shows no row.
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
@@ -2156,6 +2234,11 @@ describe("the details' sections by role", () => {
     );
   };
   const sectionHeadings = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");
+  afterEach(() => {
+    // A case that fails halfway leaves no answer and no call for the next one.
+    vi.mocked(readSourceCard).mockReset();
+    vi.mocked(api.updateKnowledgeSource).mockReset();
+  });
 
   // Fails when a viewer is shown a section kept for the place's administrator, or a
   // Coverage control.
@@ -2190,5 +2273,123 @@ describe("the details' sections by role", () => {
     );
     expect(screen.getByRole("region", { name: "Access" })).toHaveTextContent("Who reads");
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when the Contract section reads more than the advice, shows none the card holds,
+  // or an applied move does not read the advice and the Overview's tier again, tell the
+  // list and leave the focus on the section's heading; or when a viewer's details, which
+  // have no Contract, read the advice.
+  it("an admin's Contract shows the card's mode advice, read again once a move is applied", async () => {
+    const admin: KnowledgeCatalogOutput = catalogFixture.admin;
+    const card = { ...admin.sources[0], name: "design-docs" };
+    // The first read of the advice holds the move; the read after Apply, none.
+    let advised = 0;
+    vi.mocked(readSourceCard).mockImplementation(async (_scope, _name, fields) => {
+      if (!fields.includes("mode_advice")) return null;
+      advised += 1;
+      return advised === 1 ? card : { ...card, mode_advice: null };
+    });
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    open(READER);
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(advised).toBe(0);
+    cleanup();
+
+    const onChanged = vi.fn();
+    // The card's source, of a kind with no rolling window, so the move sets its rung.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, kind: card.kind });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const contract = await screen.findByRole("region", { name: "Contract" });
+    const advice = await within(contract).findByRole("region", { name: "Mode advice" });
+    expect(advice).toHaveTextContent("Move documents from rolling (28 days) to live");
+    expect(readSourceCard).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      ["mode_advice"],
+      expect.anything(),
+    );
+    // The Overview's clocks and tier: read when the details open, and again after Apply.
+    const tierReads = () =>
+      vi.mocked(readSourceCard).mock.calls.filter(([, , fields]) => fields.join() === "clocks,mode").length;
+    const opened = tierReads();
+    await user.click(within(advice).getByRole("button", { name: "Apply" }));
+    await user.click(within(advice).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull());
+    expect(advised).toBe(2);
+    await waitFor(() => expect(tierReads()).toBe(opened + 1));
+    expect(api.updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      { modes: { documents: card.mode_advice?.moves[0].to } },
+    );
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(within(contract).getByRole("heading", { name: "Contract" })).toHaveFocus();
+  });
+
+  // Fails when a Drive source Loom syncs, whose mode is its window, is sent the rung for a
+  // move to a rolling rung, or one a worker syncs, which keeps no window and refuses every
+  // kind option, is sent the window's days.
+  it("an admin's Contract sets the window only of a Drive source Loom syncs", async () => {
+    const move: ModeMove = {
+      data_set: "documents",
+      current: { name: "live", days: null, ttl_s: null },
+      to: { name: "rolling", days: 28, ttl_s: null },
+      reasons: ["reads_high", "latency_over_share"],
+      signals: null,
+      applicable: true,
+    };
+    const card: CatalogCard = catalogFixture.admin.sources[0];
+    const advice = { computed_at: "2026-12-01T09:30:00Z", window_days: 30, moves: [move] };
+    vi.mocked(readSourceCard).mockResolvedValue({ ...card, name: "design-docs", mode_advice: advice });
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    const user = userEvent.setup();
+    for (const worker_subject of [undefined, "acme-worker"]) {
+      open(ADMIN, { worker_subject });
+      const contract = await screen.findByRole("region", { name: "Contract" });
+      const panel = await within(contract).findByRole("region", { name: "Mode advice" });
+      await user.click(within(panel).getByRole("button", { name: "Apply" }));
+      await user.click(within(panel).getByRole("button", { name: "Confirm" }));
+      await waitFor(() => expect(within(contract).getByRole("heading", { name: "Contract" })).toHaveFocus());
+      cleanup();
+    }
+    expect(vi.mocked(api.updateKnowledgeSource).mock.calls.map(([, , changes]) => changes)).toEqual([
+      { kind_options: { rolling_days: 28 } },
+      { modes: { documents: move.to } },
+    ]);
+  });
+
+  // Fails when a failed read of the advice hides its request id or shows an empty panel,
+  // or a server without the catalogue is shown as a failure.
+  it("an admin's Contract says a failed read of the advice with its request id, and nothing without the op", async () => {
+    vi.mocked(readSourceCard).mockImplementation(async (_scope, _name, fields) => {
+      if (!fields.includes("mode_advice")) return null;
+      throw new ApiError({ status: 500, code: "INTERNAL", requestId: "req-advice" });
+    });
+    open(ADMIN);
+    const contract = await screen.findByRole("region", { name: "Contract" });
+    expect(await within(contract).findByText(ADVICE_UNREAD)).toBeInTheDocument();
+    expect(within(contract).getByText("request id req-advice")).toBeInTheDocument();
+    expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull();
+    cleanup();
+
+    vi.mocked(readSourceCard).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    open(ADMIN);
+    const absent = await screen.findByRole("region", { name: "Contract" });
+    await waitFor(() =>
+      expect(readSourceCard).toHaveBeenCalledWith(expect.anything(), "design-docs", ["mode_advice"], expect.anything()),
+    );
+    expect(within(absent).queryByText(ADVICE_UNREAD)).toBeNull();
+    expect(within(absent).queryByRole("region", { name: "Mode advice" })).toBeNull();
   });
 });

@@ -1,0 +1,282 @@
+"""A rolling source's window: when a copy is derived again and when it expires
+(`server.knowledge.domain.rolling`), and the Drive options that set it."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.errors import BadConfigError
+from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.domain import kinds, rolling
+from server.knowledge.domain.kinds import gdrive
+from server.knowledge.domain.modes import Rung
+from server.knowledge.domain.sources import KnowledgeSource
+
+NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
+ATTESTED = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
+URI = "https://docs.example.com/d/acme-plan"
+
+
+def _source(kind: str = "gdrive", **kw: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="drive",
+        kind=kind,
+        source_id="s1",
+        config={},
+        items=[],
+        **kw,
+    )
+
+
+def _clock(days: int = 28, *, rederive: bool = True, margin_h: int = 48) -> rolling.Clock:
+    since = NOW - timedelta(days=60)
+    return rolling.Clock(rolling.Rolling(days, rederive), since, timedelta(hours=margin_h), NOW)
+
+
+def test_a_copy_is_kept_then_derived_again_then_due_for_removal() -> None:
+    c = _clock()
+    assert c.rederive_age == timedelta(days=26)
+    assert c.expire_age == timedelta(days=27)
+    for age, due in (
+        (timedelta(0), "keep"),
+        (c.rederive_age - timedelta(seconds=1), "keep"),
+        (c.rederive_age, "rederive"),
+        (c.expire_age, "purge"),
+    ):
+        assert c.due(NOW - age, URI) == due, age
+
+
+def test_a_short_window_derives_again_at_half_its_expire_age() -> None:
+    c = _clock(2)
+    assert c.expire_age == timedelta(hours=24)
+    assert c.rederive_age == timedelta(hours=12)
+
+
+def test_strict_mode_never_derives_again() -> None:
+    c = _clock(rederive=False)
+    assert {c.due(NOW - timedelta(hours=h), URI) for h in range(0, 26 * 24, 7)} == {"keep"}
+    assert c.due(NOW - c.expire_age, URI) == "purge"
+
+
+def test_a_copy_from_before_the_window_is_spread_over_its_first_span() -> None:
+    since = NOW - timedelta(days=3)
+    c = rolling.Clock(rolling.Rolling(28, True), since, timedelta(hours=48), NOW)
+    at = c.due_at(None, URI)
+    assert since <= at < since + c.rederive_age
+    assert c.due_at(since - timedelta(days=100), URI) == at
+    # Never removed before the window's own expire age, counted from `since`.
+    later = rolling.Clock(c.rolling, since, c.margin, since + c.expire_age - timedelta(seconds=1))
+    assert later.due(since - timedelta(days=400), URI) != "purge"
+    gone = rolling.Clock(c.rolling, since, c.margin, since + c.expire_age)
+    assert gone.due(None, URI) == "purge"
+
+
+def test_spread_is_stable_and_inside_its_span() -> None:
+    span = timedelta(days=26)
+    points = {rolling.spread(f"{URI}-{i}", span) for i in range(200)}
+    assert all(timedelta(0) <= p < span for p in points)
+    assert len(points) > 150
+    assert rolling.spread(URI, span) == rolling.spread(URI, span)
+    # The same fraction of every span: a shorter one never moves an address later.
+    shorter = timedelta(days=23)
+    assert all(
+        rolling.spread(f"{URI}-{i}", shorter) <= rolling.spread(f"{URI}-{i}", span)
+        for i in range(200)
+    )
+
+
+def test_the_sweep_runs_four_times_between_due_and_removal() -> None:
+    c = _clock()
+    assert c.sweep_every == timedelta(hours=6)
+    assert c.sweep_due(None)
+    assert not c.sweep_due(NOW - timedelta(hours=5))
+    assert c.sweep_due(NOW - timedelta(hours=6))
+
+
+def test_the_clock_starts_once_whatever_the_window_becomes() -> None:
+    first, keys = rolling.clock({}, rolling.Rolling(28, True), margin_h=48, now=NOW)
+    assert (first.since, keys) == (NOW, {"rolling_since": NOW.isoformat()})
+    later = NOW + timedelta(days=3)
+    for days, rederive in ((28, True), (30, True), (14, True), (14, False)):
+        c, unchanged = rolling.clock(keys, rolling.Rolling(days, rederive), margin_h=48, now=later)
+        assert (c.since, unchanged) == (NOW, {}), days
+
+
+def test_a_shorter_window_never_makes_a_copy_due_or_expire_later() -> None:
+    """Fails when tightening a window lets a copy outlive the window it had: a copy derived
+    26 days into a 28-day window is due at once under 25 days, and no copy, derived under
+    the window or before it began, is due or removed later than under the longer one."""
+
+    def window(days: int, since: datetime, now: datetime = NOW) -> rolling.Clock:
+        return rolling.Clock(rolling.Rolling(days, True), since, timedelta(hours=48), now)
+
+    derived = NOW - timedelta(days=26)
+    began = NOW - timedelta(days=40)
+    assert (window(28, began).due(derived, URI), window(25, began).due(derived, URI)) == (
+        "rederive",
+        "purge",
+    )
+    assert window(25, began).due_at(derived, URI) <= NOW
+    order = {"keep": 0, "rederive": 1, "purge": 2}
+    for since in (began, NOW - timedelta(days=5)):
+        for age in (None, 41, 26, 20, 10, 6, 4, 1):
+            copy = None if age is None else NOW - timedelta(days=age)
+            for uri in (f"{URI}-{i}" for i in range(20)):
+                assert window(25, since).due_at(copy, uri) <= window(28, since).due_at(copy, uri)
+                for now in (NOW + timedelta(hours=h) for h in range(0, 30 * 24, 7)):
+                    longer = window(28, since, now).due(copy, uri)
+                    assert order[window(25, since, now).due(copy, uri)] >= order[longer]
+
+
+def test_every_drive_source_but_a_workers_is_rolling() -> None:
+    assert rolling.rolling_of(_source()) == rolling.Rolling(28, True)
+    assert rolling.rolling_of(_source(credential_mode="connected")) == rolling.Rolling(28, True)
+    assert rolling.rolling_of(_source(credential_mode="crawl")) == rolling.Rolling(28, True)
+    assert rolling.rolling_of(_source(kind_options=ATTESTED)) is None
+    assert rolling.rolling_of(_source(kind_options={**ATTESTED, "rolling_days": 60})) == (
+        rolling.Rolling(60, True)
+    )
+    strict = {"rolling_days": 10, "rolling_rederive": False}
+    assert rolling.rolling_of(_source(kind_options=strict)) == rolling.Rolling(10, False)
+    assert rolling.rolling_of(_source("notion")) is None
+    assigned = _source(credential_mode="worker", worker_subject="sa:reader")
+    assert rolling.rolling_of(assigned) is None
+
+
+def test_a_kind_is_rolling_when_its_terms_bound_a_copy() -> None:
+    """Fails when the kinds whose spec bounds how long a copy may be kept and the dashboard's
+    `ROLLING_KINDS` differ: it would offer mining, or hide the window, on a rolling kind."""
+    bounded = {k for k, spec in kinds.SPECS.items() if spec.ceiling.storage == "bounded"}
+    assert {k for k in kinds.SPECS if rolling.rolling_kind(k)} == bounded == {"gdrive"}
+    ts = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "knowledgeSources.ts"
+    body = re.search(
+        r"export const ROLLING_KINDS: readonly string\[\] = \[(.*?)\];", ts.read_text(), re.S
+    )
+    assert body and set(re.findall(r'"([^"]+)"', body.group(1))) == bounded
+
+
+def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
+    assert rolling.may_be_rolling({"source_terms": "rolling"})
+    assert rolling.may_be_rolling({"source_kind": "gdrive"})
+    assert not rolling.may_be_rolling({"source_kind": "notion"})
+    assert not rolling.may_be_rolling({"source_kind": ["gdrive"]})
+    assert rolling.document_rolling({"source_kind": "gdrive"}, None) == rolling.Rolling(28, True)
+    assert (
+        rolling.document_rolling({"source_kind": "gdrive"}, _source(kind_options=ATTESTED)) is None
+    )
+    stamped = {"source_kind": "gdrive", "source_terms": "rolling"}
+    assert rolling.document_rolling(stamped, _source(kind_options=ATTESTED)) == (
+        rolling.Rolling(28, True)
+    )
+    assert rolling.document_rolling({"source_kind": "gdrive"}, _source("notion")) == (
+        rolling.Rolling(28, True)
+    )
+
+
+@pytest.mark.parametrize(
+    ("sent", "prior", "refused"),
+    [
+        (
+            {"rolling_days": 1},
+            {},
+            "kind_options.rolling_days: a whole number of days, 2 to 30, or to 365 with a terms"
+            " attestation",
+        ),
+        (
+            {"rolling_days": 31},
+            {},
+            "kind_options.rolling_days: 31 is past this source's 30-day limit",
+        ),
+        ({"rolling_days": 31}, ATTESTED, ""),
+        ({"rolling_days": 366}, ATTESTED, "kind_options.rolling_days: a whole number of days"),
+        ({"rolling_rederive": "no"}, {}, "kind_options.rolling_rederive: true or false"),
+    ],
+)
+def test_the_window_option_is_bounded(
+    sent: dict[str, Any], prior: dict[str, Any], refused: str
+) -> None:
+    if not refused:
+        assert kinds.parse_kind_options("gdrive", sent, prior=prior)["rolling_days"] == 31
+        return
+    with pytest.raises(BadConfigError) as e:
+        kinds.parse_kind_options("gdrive", sent, prior=prior)
+    assert refused in str(e.value)
+    assert e.value.to_detail()["reason"] == "kind_options"
+
+
+def test_the_options_wait_for_the_rolling_gate() -> None:
+    from server.knowledge.domain.sources import GDRIVE_ROLLING_MIGRATION
+
+    assert gdrive.ROLLING_DAYS.gate == gdrive.ROLLING_REDERIVE.gate == GDRIVE_ROLLING_MIGRATION
+
+
+def test_the_admin_choice_is_the_window() -> None:
+    assert rolling.rung_of(_source(kind_options={"rolling_days": 14})) == Rung("rolling", days=14)
+    assert rolling.rung_of(_source(kind_options=ATTESTED)) is None
+    assert rolling.rung_of(_source("notion")) is None
+
+
+def test_the_purge_lead_covers_the_vector_purge_and_the_purge_pass() -> None:
+    from server.workers.registry import worker_spec
+
+    purge = worker_spec("knowledge_document_purge")
+    assert rolling.PURGE_LEAD >= PURGE_DUE_BY + timedelta(seconds=purge.interval_seconds)
+
+
+def test_a_source_settles_once_its_legacy_copies_are_past_their_expire_age() -> None:
+    c = _clock()
+    early = rolling.Clock(c.rolling, NOW - c.expire_age + timedelta(seconds=1), c.margin, NOW)
+    assert not early.settled
+    assert rolling.Clock(c.rolling, NOW - c.expire_age, c.margin, NOW).settled
+    assert c.rolling.expire_age == c.expire_age == timedelta(days=27)
+
+
+def test_a_source_is_overdue_only_once_settled_and_past_its_grace() -> None:
+    c = _clock()
+    due = c.rederive_age + rolling.ALERT_GRACE
+    assert c.overdue(due) and not c.overdue(due - timedelta(seconds=1))
+    young = rolling.Clock(c.rolling, NOW - timedelta(days=1), c.margin, NOW)
+    assert not young.overdue(due)
+    # A strict source derives nothing again, so no copy says it fell behind.
+    assert not _clock(rederive=False).overdue(c.expire_age)
+
+
+@pytest.mark.parametrize("margin_h", [25, 26, 27, 28])
+def test_a_tight_margin_still_counts_a_copy_before_its_expire_age(margin_h: int) -> None:
+    """Fails when a margin the setting allows leaves no age at which a copy counts overdue
+    before the sweep removes it at its expire age: under four hours between the re-derive
+    and expire ages, a copy counts halfway, never before its re-derive age."""
+    c = _clock(margin_h=margin_h)
+    span = c.expire_age - c.rederive_age
+    halfway = c.rederive_age + min(rolling.ALERT_GRACE, span / 2)
+    assert c.rederive_age < halfway < c.expire_age
+    assert c.overdue(halfway) and not c.overdue(halfway - timedelta(seconds=1))
+    assert halfway - c.rederive_age == (span / 2 if margin_h < 28 else rolling.ALERT_GRACE)
+
+
+def test_a_strict_sources_removed_revisions_read_from_its_state() -> None:
+    stored = {rolling.EXPIRED_KEY: {"f1": "r1", "f2": 7, "f3": None}}
+    assert rolling.expired_map(stored, rolling.Rolling(14, False)) == {"f1": "r1"}
+    # One that derives again fetches a removed copy as a new file: no record is kept.
+    assert rolling.expired_map(stored, rolling.Rolling(14, True)) == {}
+    assert rolling.expired_map({rolling.EXPIRED_KEY: ["f1"]}, rolling.Rolling(14, False)) == {}
+    assert rolling.expired_map({}, rolling.Rolling(14, False)) == {}
+
+
+def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
+    keys = rolling.cleared()
+    assert keys[rolling.SINCE_KEY] == "" and keys[rolling.EXPIRY_SWEPT_KEY] == ""
+    assert keys[rolling.DECISIONS_DONE_KEY] is False and keys[rolling.DECISIONS_HELD_KEY] == []
+    assert keys[rolling.DECISIONS_AFTER_KEY] == []
+    assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
+    assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
+    # Each call answers fresh containers: a caller's write never reaches the next.
+    keys[rolling.EXPIRED_KEY]["f"] = "r"
+    assert rolling.cleared()[rolling.EXPIRED_KEY] == {}

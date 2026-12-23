@@ -80,6 +80,8 @@ const ATTRIBUTE_TYPES: RelationAttributeType[] = ["keyword", "enum", "number", "
 const NONE = "-";
 // The endpoint types a direction offers when its end allows any.
 const ANY_END = ["item", "entity"];
+// The shortest endpoint type the wire takes (`item`).
+const ENDPOINT_MIN = 4;
 const RELATION_FIELDS = Object.keys(RELATION_DEFAULTS) as (keyof RelationFields)[];
 // The order a name check names the terms it found in: the ones a register would refuse first.
 const STATUS_ORDER: Record<OntologyStatus, number> = { accepted: 0, pending: 1, tombstoned: 2 };
@@ -240,6 +242,39 @@ function takenWords(name: string, other: OntologyEntry): string {
   return heldBy(name, other) === "alias" ? t("ui.structure.taken_alias", words) : t("ui.structure.taken_fold", words);
 }
 
+/** Any of the seven relation fields away from its default: the register reads a relation
+ *  verb with none as a memory verb (`RelationDef.has_relation_fields`). */
+const hasRelationFields = (f: Partial<RelationFields>) =>
+  RELATION_FIELDS.some((k) => !same(f[k] ?? RELATION_DEFAULTS[k], RELATION_DEFAULTS[k]));
+
+/** Whether a relation's fields hold a value still being typed that the wire refuses with no
+ *  reason, an endpoint type shorter than any or an attribute with no name yet: a save of the
+ *  form is refused for it, so no line is asked until it is written out. */
+const beingTyped = (f: RelationFields) =>
+  [...f.from_types, ...f.to_types].some((v) => v.length < ENDPOINT_MIN) || f.attributes.some((a) => !a.name);
+
+/** The form relation spellings are compared in (server/identity/domain/relations.py::fold). */
+const foldSpelling = (s: string) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+/** Whether `relation` spells `name` as its name, its inverse or one of its aliases. */
+function spells(relation: OntologyEntry, name: string): boolean {
+  const key = foldSpelling(name);
+  return [relation.name, relation.inverse ?? "", ...(relation.aliases ?? [])].some(
+    (s) => s !== "" && foldSpelling(s) === key,
+  );
+}
+
+/** The words of a new relation name that `relation` already spells, with its status. */
+function spelledWords(name: string, relation: OntologyEntry): string {
+  if (!relation.inverse || foldSpelling(relation.inverse) !== foldSpelling(name)) return takenWords(name, relation);
+  const words = { name, kind: kindWord(relation.kind), other: relation.name, status: statusWord(relation) };
+  return t("ui.structure.taken_inverse", words);
+}
+
 /** Whether `a` sorts after `b` in the order the server delivers terms in: kind, then name. */
 const after = (a: Pick<OntologyEntry, "kind" | "name">, b: Pick<OntologyEntry, "kind" | "name">) =>
   a.kind === b.kind ? a.name > b.name : a.kind > b.kind;
@@ -357,6 +392,16 @@ export function TermDialog({
   const edit = (patch: Partial<TermForm>) => setForm((f) => ({ ...f, ...patch }));
   const editAttribute = (i: number, patch: Partial<RelationAttribute>) =>
     edit({ attributes: form.attributes.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
+  /** A relation's seven fields as the form holds them, the comma-separated ones parsed. */
+  const relationFields = (): RelationFields => ({
+    inverse: form.inverse.trim(),
+    direction: form.direction,
+    authority_class: form.authority_class,
+    from_types: list(fromTypes),
+    to_types: list(toTypes),
+    attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
+    aliases: list(aliases),
+  });
 
   useEffect(() => {
     let live = true;
@@ -370,7 +415,7 @@ export function TermDialog({
   }, [scope.org]);
 
   // Create mode: the exact name within the kind from the page's list, at once, and the
-  // folded name of any kind, name or alias, from the server after a pause. A failed or
+  // folded name or alias of any stored term, from the server after a pause. A failed or
   // not-applied answer adds no message: the exact check still holds, and the register
   // refuses a folded collision with an accepted term (a server a release behind does not).
   const name = form.name.trim();
@@ -395,6 +440,14 @@ export function TermDialog({
   }, [creating, name, scope]);
   const notOwn = (e: OntologyEntry) => termKey(e) !== ownKey;
   const exact = creating ? entries.find((e) => e.kind === kind && e.name === name && notOwn(e)) : undefined;
+  // A register refuses a new relation with a relation field set when another relation with
+  // fields, a seed relation the namespace never stored included, has its name as a name, an
+  // inverse or an alias (`relations._alias_conflict`); the page's list holds every relation,
+  // the seed ones too. Without a relation field it is a memory verb, which that check skips.
+  const spelledBy =
+    creating && kind === "relation_verb" && hasRelationFields(relationFields())
+      ? entries.find((e) => e.kind === "relation_verb" && e.name !== name && hasRelationFields(e) && spells(e, name))
+      : undefined;
   const foldedOther = folded?.name === name ? (folded.found.find(notOwn) ?? null) : null;
   const taken = !creating
     ? null
@@ -407,7 +460,9 @@ export function TermDialog({
             status: statusWord(exact),
           }),
         }
-      : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
+      : spelledBy
+        ? { other: spelledBy, words: spelledWords(name, spelledBy) }
+        : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
 
   // A stored description longer than the bound (written before it) is sent back unchanged.
   const descriptionLong = form.description.length > DESCRIPTION_MAX && form.description !== loaded.description;
@@ -425,36 +480,27 @@ export function TermDialog({
   const written = refs.filter((r) => r.text.trim());
   const refKeys = written.map((r) => r.key);
 
-  /** The fields of a save that make the line an agent reads: the description and status
-   *  always, and the usage notes, code refs, aliases and transitive only when the person
-   *  changed them. The line is asked of these, so it shows what a save stores. */
-  const lineChanges = (): Omit<TryTerm, "kind" | "name"> => {
+  /** The fields of a save that the line is asked of: the description and status always; the
+   *  usage notes, code refs, aliases and transitive, which make the line an agent reads, only
+   *  when the person changed them; and a relation's other fields the person changed, which
+   *  decide the aliases it serves (with every one at its default, a seed relation's). So the
+   *  line shows what a save stores, and refuses what a save would. */
+  const checkedChanges = (): Omit<TryTerm, "kind" | "name"> => {
     const out: Omit<TryTerm, "kind" | "name"> = { description: form.description, status: form.status };
     if (form.usage_notes !== loaded.usage_notes) out.usage_notes = form.usage_notes;
     const sentRefs = written.map(sentRef);
     if (!same(sentRefs, entry?.code_refs_declared ?? [])) out.code_refs = sentRefs;
-    if (kind !== "attribute" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
-    if (kind === "relation_verb" && form.transitive !== loaded.transitive) out.transitive = form.transitive;
-    return out;
-  };
-
-  /** Every field a save sends: the line's, the cardinality, and a relation's other fields
-   *  the person changed. */
-  const changes = (): TermChanges => {
-    const out: TermChanges = { ...lineChanges(), cardinality: form.cardinality };
+    // A relation's aliases are one of its relation fields, sent with the others below.
+    if (kind === "entity_type" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
     if (kind !== "relation_verb") return out;
-    const fields: RelationFields = {
-      inverse: form.inverse.trim(),
-      direction: form.direction,
-      authority_class: form.authority_class,
-      from_types: list(fromTypes),
-      to_types: list(toTypes),
-      attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
-      aliases: list(aliases),
-    };
+    if (form.transitive !== loaded.transitive) out.transitive = form.transitive;
+    const fields = relationFields();
     for (const k of RELATION_FIELDS) if (!same(fields[k], loaded[k])) Object.assign(out, { [k]: fields[k] });
     return out;
   };
+
+  /** Every field a save sends: the checked ones and the cardinality. */
+  const changes = (): TermChanges => ({ ...checkedChanges(), cardinality: form.cardinality });
 
   /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
    *  form keys of the refs `sent` holds, in order. */
@@ -478,8 +524,11 @@ export function TermDialog({
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
       const listed = entries.find((x) => x.kind === otherKind && x.name === other);
       const holder = { name: other, aliases: listed?.aliases ?? [] };
+      // The server names the alias: one the term serves after the save, which the save need
+      // not have sent (a relation that follows the seed serves the seed's). An older server
+      // names none and refuses only a sent alias, at its index.
       const alias = /^aliases\[(\d+)\]$/.exec(str(d.field));
-      const written = alias ? (sent.aliases?.[Number(alias[1])] ?? "") : "";
+      const written = alias ? str(d.alias) || (sent.aliases?.[Number(alias[1])] ?? "") : "";
       if (alias && written) {
         const held = heldBy(written, holder);
         const key =
@@ -514,14 +563,20 @@ export function TermDialog({
     return null;
   };
 
-  // The line an agent reads, asked of the fields of a save that make it. Its refusal of a
+  // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
   // field is placed as a save's would be; one that names no field is the line's own failure.
   // A taken name is not asked of: the server would render the term that holds it.
-  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...lineChanges() }, refKeys } : null;
-  const preview = useLinePreview(scope, ask, (e, a) => {
-    const r = refusalOf(e, a.entry, a.refKeys);
-    return r.line === undefined ? r : null;
-  });
+  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
+  const typing = kind === "relation_verb" && beingTyped(relationFields());
+  const preview = useLinePreview(
+    scope,
+    ask,
+    (e, a) => {
+      const r = refusalOf(e, a.entry, a.refKeys);
+      return r.line === undefined ? r : null;
+    },
+    typing,
+  );
   const checked: Refused = preview.refused ?? {};
   const checkedField = preview.refused && fieldOf(preview.refused);
   const fixField = taken ? t("ui.structure.name") : checkedField?.label;

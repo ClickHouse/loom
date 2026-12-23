@@ -73,7 +73,7 @@ export interface PreviewState<R> {
   gone: boolean;
   /** The last line rendered, kept while a newer ask runs or was refused. */
   good: Rendered | null;
-  /** The form changed since its last answer. */
+  /** The form changed since its last answer, and a line is asked of it. */
   updating: boolean;
   /** The last refusal of a field, as the caller placed it. Kept, as `good` is, until another
    *  answer renders a line or refuses again, since that answer checks the field again: an
@@ -87,12 +87,15 @@ export interface PreviewState<R> {
  * The line an agent reads for the term `ask` describes, rendered by the server from the form
  * as it stands, `PREVIEW_WAIT_MS` after its last change; an answer to an older ask is dropped.
  * `place` puts a refusal on the field it names, as a save's refusal is put (null for one that
- * names no field, shown as a failure); a 404 ends the previews for the dialog's life.
+ * names no field, shown as a failure); a 404 ends the previews for the dialog's life. While
+ * `typing` (the form holds a value still being typed, which a save would be refused for) no
+ * line is asked, and the last answer stays.
  */
 export function useLinePreview<R>(
   scope: { org: string; namespace: string },
   ask: PreviewAsk | null,
   place: (e: unknown, ask: PreviewAsk) => R | null,
+  typing: boolean,
 ): PreviewState<R> {
   const key = ask ? JSON.stringify(ask) : "";
   const [good, setGood] = useState<Rendered | null>(null);
@@ -107,7 +110,7 @@ export function useLinePreview<R>(
       setAnswered(null);
       return;
     }
-    if (gone) return;
+    if (gone || typing) return;
     const ctl = new AbortController();
     const wait = window.setTimeout(() => {
       previewOntologyEntry(scope, ask.entry, { signal: ctl.signal })
@@ -130,13 +133,13 @@ export function useLinePreview<R>(
       window.clearTimeout(wait);
       ctl.abort();
     };
-  }, [key, gone]);
+  }, [key, gone, typing]);
   const latest = answered?.key === key ? answered : null;
   return {
     idle: !ask,
     gone,
     good,
-    updating: ask !== null && latest === null,
+    updating: ask !== null && !typing && latest === null,
     refused,
     failed: latest?.failed ?? null,
   };

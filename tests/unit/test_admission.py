@@ -26,6 +26,7 @@ from server.memory.api.models_import import MemoryImportInput
 from server.settings import LITE_DEFAULTS, settings
 from server.tasks.api.ops_task import OPERATIONS as TASK_OPERATIONS
 from server.transport.body_limit import BodyLimitMiddleware
+from tests.unit.served_routes import flattened
 
 MIB = admission.MIB
 
@@ -273,6 +274,25 @@ def test_the_json_reservation_covers_the_parse_and_the_model(
     assert peak <= admission.json_reservation(body), (name, peak, len(body))
 
 
+def test_json_inside_a_string_of_the_body_is_reserved_on_top_of_it() -> None:
+    """A cursor's base64 holds no value the body's count sees: the JSON it decodes to is
+    reserved on top of the body's reservation, 413 past the unreserved pool, and given back
+    with the request."""
+    body = b'{"cursor": "' + b"A" * 4_000 + b'"}'
+    inner = b"[" + b"[]," * 1_000 + b"[]]"
+    with admission.admitted(admission.Admission()):
+        admission.reserve_json(body)
+        held = _in_use("body_bytes")
+        assert held == admission.json_reservation(body)
+        admission.reserve_inner_json(inner)
+        assert _in_use("body_bytes") == held + admission.json_reservation(inner)
+        past = b"[" + b"[]," * 30_000 + b"[]]"  # about 19 MB reserved, past the 4 MiB pool
+        assert admission.json_reservation(past) > admission.unreserved("body_bytes")
+        with pytest.raises(admission.PayloadTooLargeError):
+            admission.reserve_inner_json(past)
+    assert _in_use("body_bytes") == 0
+
+
 async def test_a_body_larger_than_the_whole_pool_gets_413_and_runs_nothing() -> None:
     gate = _Gate()
     body = b"[" + b"{}," * 30_000 + b"{}]"  # 90 KB of wire, about 5 MB once parsed
@@ -366,29 +386,30 @@ async def test_streams_take_held_slots_and_leave_the_request_pool() -> None:
         assert _in_use("held") == 0  # a closed stream frees its slot
 
 
-def _routes(routes: list[Any]) -> Iterator[Any]:
-    for route in routes:
-        included = getattr(route, "original_router", None)
-        yield from _routes(included.routes) if included is not None else (route,)
-
-
 def test_the_stream_paths_are_the_routes_that_stream() -> None:
-    """Every route of the server whose module answers with a streamed response is held."""
+    """Every route of the server whose module answers with a streamed response, or with a
+    class of its own derived from one, is held."""
     from fastapi.routing import APIRoute
 
     from server.main import app
 
     streaming = set()
-    for route in _routes(app.routes):
+    for route in flattened(app.routes):
         if not isinstance(route, APIRoute):
             continue
         tree = ast.parse(Path(inspect.getsourcefile(route.endpoint) or "").read_text())
+        streams = {"StreamingResponse"} | {
+            n.name
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ClassDef)
+            and any(isinstance(b, ast.Name) and b.id == "StreamingResponse" for b in n.bases)
+        }
         calls = {
             n.func.id
             for n in ast.walk(tree)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
         }
-        if calls & {"StreamingResponse", "_AnswerStream"}:
+        if calls & streams:
             streaming.add(route.path)
     assert streaming == admission.STREAM_PATHS
 

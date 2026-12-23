@@ -4,16 +4,20 @@ as one sent with no key: its handler answers, and the stored answer stays as it 
 
 The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`: probe
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted` and
-`authz.row_in_scope`; `blacklist.sweep` and `skill.fork` run there with their own
-handlers over stand-in stores. The grant read, the classification and the idempotency
-store are stand-ins. The token names `n`, `sealed` and `home` of org `o`; `n`, `sealed`
-and `vault` are restricted."""
+`authz.row_in_scope`; `blacklist.sweep`, `skill.fork` and `grants.accept_invite` run
+there with their own handlers over stand-in stores. The grant read, the classification
+and the idempotency store are stand-ins. The token names `n`, `sealed` and `home` of
+org `o`; `n`, `sealed` and `vault` are restricted."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import dataclasses
+import time
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,8 +34,11 @@ from server.auth.jwt import AuthInfo
 from server.core import idempotency, request_work
 from server.core.diagnostics import private_work
 from server.identity.api.models_skills import SkillForkedFrom, SkillSaveOutput
+from server.identity.app import invites as invites_app
 from server.identity.app import namespace as namespace_app
 from server.identity.app import skill_fork
+from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+from server.identity.domain import invites as invite_domain
 from server.memory.app import blacklist as blacklist_app
 from server.memory.app.blacklist_sweep import SweepResult
 from server.operations import registry
@@ -58,6 +65,7 @@ _TRANSPORTS = pytest.mark.parametrize("transport", ["http", "mcp"])
 _SERVER = Path(__file__).resolve().parents[2] / "server"
 # Without the op's own audit row, which is written to a store.
 _FORK = dataclasses.replace(OPERATIONS_BY_NAME["skill.fork"], audit=False)
+_ACCEPT = dataclasses.replace(OPERATIONS_BY_NAME["grants.accept_invite"], audit=False)
 
 
 class _Asks(BaseModel):
@@ -80,6 +88,7 @@ class _Served:
     asks: Operation  # a viewer op whose handler asks a role on another namespace
     writes: Operation  # the same handler behind a writer op
     registers: Operation  # the flags of `namespace.register`, and its admin check
+    registered: dict[str, Any]  # the registry row `registers` finds under the name it asks
 
 
 @pytest.fixture
@@ -93,11 +102,12 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         handled.append(inp.other)
         return _Out(found=await authz.row_in_scope("o", inp.other, Role[inp.role]))
 
+    registered = {"classification": "standard", "tags": [], "owner_email": ""}
+
     async def _registers(inp: Any) -> _Out:
         handled.append(inp.other)
-        existing = {"classification": "standard", "tags": [], "owner_email": ""}
         await namespace_app.require_admin_of_existing(
-            existing, "o", inp.other, "alice", visibility=None
+            registered, "o", inp.other, "alice", visibility=None
         )
         return _Out()
 
@@ -108,7 +118,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     registers = dataclasses.replace(
         probe("test.registers", _Asks, _Out, _registers), skip_namespace_authz=True
     )
-    env = _serve(monkeypatch, rows=rows, also=[asks, writes, registers, _FORK])
+    env = _serve(monkeypatch, rows=rows, also=[asks, writes, registers, _FORK, _ACCEPT])
 
     async def _grant(_org: str, namespace: str, _subject: str) -> Role | None:
         return grants.get(namespace, Role.ADMIN)
@@ -125,7 +135,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
     for op in (asks, writes, registers):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
-    return _Served(env, rows, reach, grants, handled, asks, writes, registers)
+    return _Served(env, rows, reach, grants, handled, asks, writes, registers, registered)
 
 
 def _the_grant_is_gone(served: _Served, _monkeypatch: pytest.MonkeyPatch, namespace: str) -> None:
@@ -295,6 +305,130 @@ def test_a_register_repeat_is_answered_by_its_handler(
     assert _status(served, served.registers, body, transport, key) == refused
     assert _status(served, served.registers, body, transport, "") == refused
     assert served.handled[runs:] == ["n", "n"]
+
+
+def _a_first_write_named_the_caller_owner(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, namespace: str
+) -> None:
+    """The registry row of `namespace` as a first write left it, naming the caller its
+    owner, where nobody holds a grant: the row `registers` finds. The caller is a person
+    on a token that does not name `namespace`."""
+    row = {
+        "namespace": namespace,
+        "classification": "standard",
+        "tags": [AUTO_REGISTER_TAG],
+        "owner_email": "alice",
+        "active": True,
+    }
+
+    async def _own_spelling(_org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def _held_by_others(_org: str, _asked: list[str], *_a: Any, **_k: Any) -> set[str]:
+        return set()
+
+    served.registered.update(row)
+    served.grants[namespace] = None
+    monkeypatch.setattr(namespace_app, "subject_aliases", _own_spelling)
+    monkeypatch.setattr(namespace_app.grants_repo, "held_by_others", _held_by_others)
+    _sign_in(served.env, monkeypatch, _token(person=True, role=Role.WRITER))
+
+
+@_TRANSPORTS
+def test_an_owners_completion_repeat_is_served_the_stored_answer(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when a keyed completion of a registration by the owner a first write named
+    is not served its stored answer on a repeat. The owner holds no role on the name (the
+    gate refuses the same caller there at viewer and at writer), and what admits them
+    is the row and the grants of others, which the answer does not record: a retry after
+    a lost reply is answered as the call that landed and runs no handler, also when the
+    completion handed the namespace to another owner, where the same call with no key
+    is refused."""
+    _a_first_write_named_the_caller_owner(served, monkeypatch, "owned")
+    for role in ("VIEWER", "WRITER"):
+        asked = {"org": "o", "namespace": "home", "other": "owned", "role": role}
+        assert _answer(served, served.asks, asked, transport) == (_MISSING, False)
+    key = f"key-{transport}"
+    body = {"org": "o", "namespace": "owned", "other": "owned"}
+    assert _status(served, served.registers, body, transport, key) == (_FOUND, False)
+    assert list(served.env.wired.checks.values()) == [{}]
+    runs = len(served.handled)
+    assert _status(served, served.registers, body, transport, key) == (_FOUND, True)
+    served.registered.update(tags=[], owner_email="bob")  # the completion named another owner
+    assert _status(served, served.registers, body, transport, key) == (_FOUND, True)
+    assert served.handled[runs:] == []
+    refused = (403, "AUTH_INSUFFICIENT") if transport == "http" else "AUTH_INSUFFICIENT"
+    assert _status(served, served.registers, body, transport, "") == refused
+
+
+@_TRANSPORTS
+def test_an_accept_repeat_is_answered_by_its_handler(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `grants.accept_invite`, repeated with its key, is answered a stored body
+    or the replay marker: its handler answers each call, with the role the accepter holds
+    then and with 404 once that grant is gone, as the same call with no key, and no answer
+    is stored."""
+    secret = "the-links-secret"
+    link = invite_domain.Invite(
+        org="o",
+        namespace="home",
+        invite_id=invite_domain.invite_id(secret),
+        email="alice@example.com",
+        role="writer",
+        created_by="ann",
+        created_at=datetime.now(UTC),
+        expires_at=int(time.time()) + 3600,
+    )
+    links = {link.invite_id: link}
+    granted: list[str] = []  # the role the accepter holds on the namespace, once granted
+    read_now: list[str] = []  # each read of the accepter's grant by a repeat
+
+    async def _get(_org: str, _namespace: str, invite_id: str, **_: Any) -> Any:
+        return links.get(invite_id)
+
+    async def _put(invite: invite_domain.Invite, **_: Any) -> None:
+        links[invite.invite_id] = invite
+
+    @contextlib.asynccontextmanager
+    async def _claimed(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield
+
+    async def _kind(*_a: Any, **_k: Any) -> str:
+        return "memory"
+
+    async def _stands(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _grant(_invite: Any, role: str, _subject: str) -> str:
+        granted.append(role)
+        return role
+
+    async def _grant_now(_invite: Any, subject: str) -> Any:
+        read_now.append(subject)
+        return SimpleNamespace(role=granted[-1]) if granted else None
+
+    monkeypatch.setattr(invites_app.invites_repo, "get", _get)
+    monkeypatch.setattr(invites_app.invites_repo, "put", _put)
+    monkeypatch.setattr(invites_app, "invite_change", _claimed)
+    monkeypatch.setattr(invites_app.namespaces_repo, "active_kind", _kind)
+    monkeypatch.setattr(invites_app, "_maker_stands", _stands)
+    monkeypatch.setattr(invites_app, "_grant", _grant)
+    monkeypatch.setattr(invites_app, "_grant_now", _grant_now)
+    _sign_in(served.env, monkeypatch, _token(person=True))
+    body = {"org": "o", "namespace": "home", "secret": secret}
+    accepted = {"namespace": "home", "role": "writer", "kind": "memory"}
+    key = f"key-{transport}"
+    assert _status(served, _ACCEPT, body, transport, key) == (accepted, False)
+    assert (granted, read_now) == (["writer"], [])
+    assert _status(served, _ACCEPT, body, transport, key) == (accepted, False)
+    assert (granted, read_now) == (["writer"], ["alice"])
+    granted.clear()
+    gone = (404, "RESOURCE_NOT_FOUND") if transport == "http" else "RESOURCE_NOT_FOUND"
+    assert _status(served, _ACCEPT, body, transport, key) == gone
+    assert _status(served, _ACCEPT, body, transport, "") == gone
+    assert served.env.wired.stored == {}
 
 
 @_TRANSPORTS
@@ -729,7 +863,6 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     its reason: a stored answer its verdict decided would be served with no check. Fails
     also when `CachedGate.admits_without_reach` keeps a check for a platform admin: it
     asks for a token lowered to writer, which no request carries."""
-    kept = {("o", "n"): ("WRITER", int(Role.WRITER))}
 
     async def _no_grants(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(rank=lambda _namespace: 0)
@@ -737,19 +870,32 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     async def _nobody(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def _reads_n() -> bool:
+        return await authz.readable_among("o", ["n"], unverified="test") == ["n"]
+
     monkeypatch.setattr("server.core.grant_cache.grant_map", _no_grants)
     monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _nobody)
     monkeypatch.setattr("server.auth.tenancy.acted_for_and_held", _nobody)
+    # each check, with the role its true verdict on `n` keeps
     notes = {
-        "check_authorized": lambda: authz.check_authorized(_caller(), Role.WRITER, "o", "n"),
-        "row_in_scope": lambda: authz.row_in_scope("o", "n", Role.WRITER),
-        "row_reach": lambda: authz.row_reach("o", "n", Role.WRITER),
-        "CachedGate": lambda: authz.CachedGate(_caller(), "o").admits("n", Role.WRITER),
+        "check_authorized": (
+            lambda: authz.check_authorized(_caller(), Role.WRITER, "o", "n"),
+            Role.WRITER,
+        ),
+        "row_in_scope": (lambda: authz.row_in_scope("o", "n", Role.WRITER), Role.WRITER),
+        "row_reach": (lambda: authz.row_reach("o", "n", Role.WRITER), Role.WRITER),
+        "CachedGate": (
+            lambda: authz.CachedGate(_caller(), "o").admits("n", Role.WRITER),
+            Role.WRITER,
+        ),
+        # asks `row_reach` at viewer for each namespace it is given
+        "readable_among": (_reads_n, Role.VIEWER),
     }
     assert set(notes) | set(_NOTES_NOTHING) == set(authz.__all__)
-    for name, check in notes.items():
-        assert _held(monkeypatch, check) == kept, name
+    for name, (check, role) in notes.items():
+        assert _held(monkeypatch, check) == {("o", "n"): (role.name, int(role))}, name
     lowered = authz.CachedGate(_caller(), "o").admits_without_reach
+    kept = {("o", "n"): (Role.WRITER.name, int(Role.WRITER))}
     assert _held(monkeypatch, lambda: lowered("n", Role.WRITER)) == kept
     platform = dataclasses.replace(_caller(), roles=(Role.PLATFORM_ADMIN,))
     monkeypatch.setattr(auth_context, "current_auth", lambda: platform)
@@ -766,12 +912,16 @@ _UNNOTED_CALLERS = {
     ("server/code/app/repos.py", "_my_role"): (
         "words `my_role` of a read-only listing, which stores no answer"
     ),
+    ("server/identity/app/caller_home.py", "first_home"): (
+        "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
+    ),
     ("server/identity/app/caller_home.py", "search_home"): (
         "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
     ),
     ("server/identity/app/invites.py", "_maker_admin"): (
-        "judges the maker of an invitation link: `grants.invite`, where the maker is the "
-        "caller, and `grants.accept_invite` store no answer; in `grants.list_invites` it "
+        "judges the maker of an invitation link, not the caller's role: `grants.invite`, "
+        "where the maker is the caller, and `grants.accept_invite`, which the maker's "
+        "standing admits, keep no answer (`replays=False`); in `grants.list_invites` it "
         "words `stopped` of a listed link and admits nobody"
     ),
     ("server/identity/app/namespace.py", "_delegated_role"): (
@@ -782,7 +932,9 @@ _UNNOTED_CALLERS = {
     ),
     ("server/identity/app/namespace.py", "admit_restrict"): "notes its verdict itself",
     ("server/identity/app/namespace.py", "require_admin_of_existing"): (
-        "asks `row_in_scope` at admin after the restricted gate"
+        "asks `row_in_scope` at admin after the restricted gate; the owner a first write "
+        "named, whom `owner_completes` admits by the row and the grants of others, records "
+        "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
     ("server/identity/app/org_admin.py", "own_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
@@ -804,6 +956,11 @@ _UNNOTED_CALLERS = {
     ),
     ("server/insights/app/admin_routes.py", "hidden_in"): (
         "filters the listings of admin routes, which store no answer"
+    ),
+    ("server/insights/app/reads.py", "_kept_unadministered"): (
+        "scopes the receipts of `audit.reads`, a read-only op, which stores no answer, and of "
+        "an evidence pack, whose op (`compliance.export`) keeps no answer (`replays=False`) and "
+        "whose route is no op"
     ),
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
@@ -840,6 +997,11 @@ _UNNOTED_CALLERS = {
     ("server/knowledge/app/originals.py", "deletes_namespace"): (
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
+    ),
+    ("server/code/app/repo_admin.py", "_inheritance_widening_refusal"): (
+        "asks the restricted gate at admin on the op's own namespace, which the role gate "
+        "(`authorize_op`) asked and noted before a stored answer is read; the org admin it "
+        "also needs is the token's own flat role, which a stored answer does not record"
     ),
     ("server/code/app/repo_admin.py", "handle_code_repo_remove"): (
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
@@ -879,7 +1041,9 @@ def test_every_handler_that_decides_with_a_check_that_keeps_nothing_is_listed() 
     The scan reads the calls a function of a handler package (`server/*/app/`) makes by
     name. It does not see a handler that admits by a flat org-wide or platform role read
     off the token (`authz.org_wide_admin`, `authz.is_platform_admin`,
-    `authz.require_platform_admin`), by the sharing reads (`sharing.readable`,
-    `sharing.roles`) or by `agents.owns`, nor a call a function outside the handler
-    packages makes."""
+    `authz.require_platform_admin`), by the token's own role map or write claim
+    (`effective_role`, `can_write`), by the sharing reads (`sharing.readable`,
+    `sharing.roles`), by `agents.owns`, by a collection's `owner` or by a rule of the
+    namespace (the join rule of `namespace.join`), nor a call a function outside the
+    handler packages makes."""
     assert _unnoted_callers() == set(_UNNOTED_CALLERS)

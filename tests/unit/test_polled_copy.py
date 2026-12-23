@@ -157,3 +157,26 @@ async def test_slow_refresh_waits_a_full_interval_before_reading_again(
     clock.advance(5)
     assert await copy.get(refresh_s=5, max_stale_s=60) == expected
     assert reads == 2
+
+
+async def test_a_suppressed_failure_warning_retries_once_on_the_next_public_read(
+    clock: ManualClock,
+) -> None:
+    from server.core.diagnostics import private_work
+
+    reads = 0
+
+    async def failing() -> str:
+        nonlocal reads
+        reads += 1
+        raise ConnectionError("clickhouse away")
+
+    copy = PolledCopy("t", failing, _LOG)
+    copy._reset_for_tests("last", read_age_s=61.0, due_in_s=0.0)
+    with private_work():
+        assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
+    assert reads == 1
+    assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
+    assert reads == 2
+    assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
+    assert reads == 2

@@ -202,7 +202,8 @@ def test_the_ledger_row_names_the_tier_and_the_pins() -> None:
             query="q",
             mid_model="claude-sonnet-5",
             mid_routes="uncertain",
-        ).model_dump(exclude_none=True)
+        ).model_dump(exclude_none=True),
+        None,
     )
     assert args["mid_model"] == "claude-sonnet-5" and args["mid_routes"] == "uncertain"
     out = project_result(

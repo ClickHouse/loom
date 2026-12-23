@@ -20,6 +20,9 @@ def test_cell_acceptance_has_a_daily_and_manual_entrypoint() -> None:
     assert job["timeout-minutes"] == 150
     steps = job["steps"]
     acceptance = next(step for step in steps if "real API writes" in step.get("name", ""))
+    client = next(step for step in steps if step.get("run") == "bash dev/ci_pg_repack.sh client")
+    assert str(client["env"]["PG_MAJOR"]) == "16"
+    assert steps.index(client) < steps.index(acceptance)
     assert "--clickhouse-image" in acceptance["run"]
     cleanup = next(step for step in steps if "--cleanup-only" in step.get("run", ""))
     assert cleanup["if"] == "always()"

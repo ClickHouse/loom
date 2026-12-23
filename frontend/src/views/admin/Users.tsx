@@ -6,10 +6,12 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
+import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
+import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
+import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
@@ -27,8 +29,11 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Alert, PageHeader, PathSteps, TipTarget, Unavailable } from "../../components/ui";
+import { Alert, PageHeader, PathSteps, TabTrigger, TipTarget, Unavailable } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
+import { oneOf } from "../../lib/oneOf";
+import { usePageTab } from "../../lib/usePageTab";
+import { Bots } from "./Bots";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -41,11 +46,26 @@ import {
 
 type Filter = "all" | "pending" | "active7d";
 
+// Users holds the people, their stored credentials and the registered bots, one tab each
+// (`?tab=credentials`, `?tab=bots`).
+const USERS_TABS = { people: "People", credentials: "Credentials", bots: "Bots" } as const;
+type UsersTab = keyof typeof USERS_TABS;
+const USERS_TAB_IDS = Object.keys(USERS_TABS) as UsersTab[];
+const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
+  people:
+    "See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
+  credentials:
+    "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
+  bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
+};
+
 /**
- * Users — org-admin view. Aggregates every subject with a grant or an owned
+ * Users — org-admin view. People aggregates every subject with a grant or an owned
  * namespace outside the restricted namespaces the caller cannot read, with those
  * namespaces, the role on each and the last activity. Service accounts hidden by
- * default; toggle to surface.
+ * default; toggle to surface. Credentials lists the stored credentials (`Credentials`)
+ * and Bots the registered bots (`Bots`), each mounted only while its tab is open, so
+ * People makes the calls it makes alone.
  *
  * Gated server-side via Role.ORG_ADMIN on the admin.users op. The
  * Sidebar gates the visibility client-side as a UX hint, but the
@@ -55,6 +75,7 @@ export function Users() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
+  const [tab, pickTab] = usePageTab(USERS_TAB_IDS, "people");
   const [data, setData] = useState<AdminUsersResult | null>(null);
   // Whether those accounts were read with service accounts: under the other setting they
   // are not the list's to page. Null before the first read, and after an answer that could
@@ -72,10 +93,14 @@ export function Users() {
 
   // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
   const operator = administersOrg(whoami);
+  // People reads its accounts once its tab first opens: a return from another tab keeps the
+  // accounts loaded, and the page shown, as they were.
+  const [peopleOpened, setPeopleOpened] = useState(tab === "people");
+  if (tab === "people" && !peopleOpened) setPeopleOpened(true);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
-    if (!identity || !operator) return;
+    if (!identity || !operator || !peopleOpened) return;
     setError(null);
     setRefreshing(true);
     adminListUsers(
@@ -105,7 +130,7 @@ export function Users() {
         if (live()) setRefreshing(false);
       });
   };
-  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
+  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator, peopleOpened]);
 
   // The next accounts after those loaded. They are added only to the read their cursor
   // came from: a refresh or a toggle in the meantime replaced it.
@@ -196,137 +221,168 @@ export function Users() {
       <div className="mb-6">
         <PageHeader
           title="Users"
-          description="See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active."
+          tab={USERS_TABS[tab]}
+          description={USERS_DESCRIPTIONS[tab]}
           actions={
-            <BusyButton
-              type="secondary"
-              htmlType="button"
-              iconLeft="refresh"
-              onClick={() => setReads((n) => n + 1)}
-              busy={refreshing}
-            >
-              Refresh
-            </BusyButton>
+            tab === "people" && (
+              <BusyButton
+                type="secondary"
+                htmlType="button"
+                iconLeft="refresh"
+                onClick={() => setReads((n) => n + 1)}
+                busy={refreshing}
+              >
+                Refresh
+              </BusyButton>
+            )
           }
         >
-          <ScopeBadge kind="org" value={identity.org} />
+          {/* A platform admin's bots are every org's. */}
+          {(tab !== "bots" || !hasPlatformAdminClaim(whoami)) && <ScopeBadge kind="org" value={identity.org} />}
         </PageHeader>
       </div>
 
-      {/* Mounted before the first read answers, so its count is announced when it lands; it
+      <Tabs
+        value={tab}
+        onValueChange={(v) => {
+          const picked = oneOf(USERS_TAB_IDS, v);
+          if (picked) pickTab(picked);
+        }}
+      >
+        <Tabs.TriggersList className="mb-5" aria-label="Users">
+          <TabTrigger value="people" icon="users">
+            {USERS_TABS.people}
+          </TabTrigger>
+          <TabTrigger value="credentials" icon="secure">
+            {USERS_TABS.credentials}
+          </TabTrigger>
+          <TabTrigger value="bots" icon="services">
+            {USERS_TABS.bots}
+          </TabTrigger>
+        </Tabs.TriggersList>
+        <Tabs.Content value="credentials">
+          <Credentials org={identity.org} whoami={whoami} />
+        </Tabs.Content>
+        <Tabs.Content value="people">
+          {/* Mounted before the first read answers, so its count is announced when it lands; it
           stays through a failed read, as its checkbox is how the reader got there. */}
-      <ListToolbar label="Filters and count" search={false} count={count}>
-        {/* Three filters with their counts are wider than a phone: there they are a select. */}
-        {data &&
-          (phone ? (
-            <Select
-              value={filter}
-              onSelect={pick}
-              triggerProps={{ "aria-label": "Filter users" }}
-              className="min-w-0 flex-1"
-            >
-              {options.map((o) => (
-                <Select.Item key={o.value} value={o.value}>
-                  {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
-                </Select.Item>
+          <ListToolbar label="Filters and count" search={false} count={count}>
+            {/* Three filters with their counts are wider than a phone: there they are a select. */}
+            {data &&
+              (phone ? (
+                <Select
+                  value={filter}
+                  onSelect={pick}
+                  triggerProps={{ "aria-label": "Filter users" }}
+                  className="min-w-0 flex-1"
+                >
+                  {options.map((o) => (
+                    <Select.Item key={o.value} value={o.value}>
+                      {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
+                    </Select.Item>
+                  ))}
+                </Select>
+              ) : (
+                <>
+                  <ButtonGroup
+                    aria-label="Filter users"
+                    selected={filter}
+                    onClick={pick}
+                    options={options.map((o) => ({
+                      value: o.value,
+                      label: <FilterLabel label={o.label} count={dataCurrent ? o.count : null} icon={o.icon} />,
+                    }))}
+                  />
+                  {serviceAccounts}
+                </>
               ))}
-            </Select>
-          ) : (
-            <>
-              <ButtonGroup
-                aria-label="Filter users"
-                selected={filter}
-                onClick={pick}
-                options={options.map((o) => ({
-                  value: o.value,
-                  label: <FilterLabel label={o.label} count={dataCurrent ? o.count : null} icon={o.icon} />,
-                }))}
-              />
-              {serviceAccounts}
-            </>
-          ))}
-      </ListToolbar>
-      {data && phone && <div className="mb-3">{serviceAccounts}</div>}
+          </ListToolbar>
+          {data && phone && <div className="mb-3">{serviceAccounts}</div>}
 
-      {!!error && <ListState kind="error" things="users" error={error} onRetry={() => setReads((n) => n + 1)} />}
-      {!error && data !== null && dataCurrent && <DegradedNotes notes={data.degraded ?? []} className="mb-3" />}
-      {!error && (data === null || !dataCurrent) && (
-        <Table
-          aria-label="Users"
-          aria-busy
-          size="sm"
-          headers={USER_HEADERS}
-          rows={[]}
-          noDataMessage={<TableSkeleton label="Loading users" />}
-        />
-      )}
-      {!error && data !== null && dataCurrent && data.users.length === 0 && (
-        <ListState
-          kind="empty"
-          icon="users"
-          title="No accounts to show"
-          description="People who own or are granted on a namespace you can read appear here."
-        />
-      )}
-      {!error && data !== null && dataCurrent && data.users.length > 0 && (
-        <div className="space-y-2" aria-busy={refreshing || undefined}>
-          {data.platform_admins_configured.length > 0 && (
-            <div className="mb-3 text-xs text-text-muted">
-              <span className="font-medium text-text">Configured platform admins (LOOM_PLATFORM_ADMINS):</span>{" "}
-              {data.platform_admins_configured.map((e, i) => (
-                <span key={e} className="font-mono">
-                  {i > 0 && ", "}
-                  {e}
-                </span>
-              ))}
+          {!!error && <ListState kind="error" things="users" error={error} onRetry={() => setReads((n) => n + 1)} />}
+          {!error && data !== null && dataCurrent && <DegradedNotes notes={data.degraded ?? []} className="mb-3" />}
+          {!error && (data === null || !dataCurrent) && (
+            <Table
+              aria-label="Users"
+              aria-busy
+              size="sm"
+              headers={USER_HEADERS}
+              rows={[]}
+              noDataMessage={<TableSkeleton label="Loading users" />}
+            />
+          )}
+          {!error && data !== null && dataCurrent && data.users.length === 0 && (
+            <ListState
+              kind="empty"
+              icon="users"
+              title="No accounts to show"
+              description="People who own or are granted on a namespace you can read appear here."
+            />
+          )}
+          {!error && data !== null && dataCurrent && data.users.length > 0 && (
+            <div className="space-y-2" aria-busy={refreshing || undefined}>
+              {data.platform_admins_configured.length > 0 && (
+                <div className="mb-3 text-xs text-text-muted">
+                  <span className="font-medium text-text">Configured platform admins (LOOM_PLATFORM_ADMINS):</span>{" "}
+                  {data.platform_admins_configured.map((e, i) => (
+                    <span key={e} className="font-mono">
+                      {i > 0 && ", "}
+                      {e}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <UserListTable
+                rows={pageRows}
+                filter={filter}
+                adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
+                orgAdminCount={data?.org_admin_count ?? null}
+                onUsersChanged={() => setReads((n) => n + 1)}
+                aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
+              />
+              <ListPager
+                label="Users pages"
+                page={page}
+                pageSize={pageSize}
+                shown={pageRows.length}
+                total={rows.length}
+                busy={refreshing}
+                onPage={setPage}
+                onPageSize={(n) => {
+                  setPageSize(n);
+                  setPage(0);
+                }}
+                topId="users-list"
+              />
+              {data.next_cursor && (
+                <BusyButton type="secondary" htmlType="button" onClick={loadMore} busy={loadingMore}>
+                  Load more accounts
+                </BusyButton>
+              )}
+
+              <div className="mt-3 text-xs text-text-muted">
+                To make someone a platform admin, an operator adds their login handle, or the email they sign in with
+                over SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's
+                environment, and they sign in again. With SSO, members of the identity provider's group named by{" "}
+                <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins
+                too; Loom does not record who is in that group, so they carry no badge here.
+              </div>
+              <div className="text-xs text-text-muted">
+                An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
+                namespaces and repositories stay out of their reach unless they hold a grant there.
+                {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
+                group of the org's own single sign-on sign in as org admins too, and carry no badge.
+              </div>
             </div>
           )}
 
-          <UserListTable
-            rows={pageRows}
-            filter={filter}
-            adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
-            orgAdminCount={data?.org_admin_count ?? null}
-            onUsersChanged={() => setReads((n) => n + 1)}
-            aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
-          />
-          <ListPager
-            label="Users pages"
-            page={page}
-            pageSize={pageSize}
-            shown={pageRows.length}
-            total={rows.length}
-            busy={refreshing}
-            onPage={setPage}
-            onPageSize={(n) => {
-              setPageSize(n);
-              setPage(0);
-            }}
-            topId="users-list"
-          />
-          {data.next_cursor && (
-            <BusyButton type="secondary" htmlType="button" onClick={loadMore} busy={loadingMore}>
-              Load more accounts
-            </BusyButton>
-          )}
-
-          <div className="mt-3 text-xs text-text-muted">
-            To make someone a platform admin, an operator adds their login handle, or the email they sign in with over
-            SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's environment,
-            and they sign in again. With SSO, members of the identity provider's group named by{" "}
-            <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins too;
-            Loom does not record who is in that group, so they carry no badge here.
-          </div>
-          <div className="text-xs text-text-muted">
-            An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
-            namespaces and repositories stay out of their reach unless they hold a grant there.
-            {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
-            group of the org's own single sign-on sign in as org admins too, and carry no badge.
-          </div>
-        </div>
-      )}
-
-      <ClaimReleaseSection />
+          <ClaimReleaseSection />
+        </Tabs.Content>
+        <Tabs.Content value="bots">
+          <Bots />
+        </Tabs.Content>
+      </Tabs>
     </PageContainer>
   );
 }
@@ -443,7 +499,7 @@ function FilterLabel({ label, count, icon }: { label: string; count: number | nu
 }
 
 const USER_HEADERS = [{ label: "Subject" }, { label: "Grants" }, { label: "Auth" }, { label: "Last active" }];
-const ADMIN_HEADERS = [...USER_HEADERS, { label: <span className="sr-only">Actions</span> }];
+const ACTIONS_HEADER = { label: <span className="sr-only">Actions</span> };
 
 /** Make an account an org admin of `org`, or remove one, after a confirm that says what the
  *  role does. True when the server took it. */
@@ -551,7 +607,7 @@ function UserListTable({
             ? "No users active in the last 7 days."
             : "No users to show."
       }
-      headers={adminsOf ? ADMIN_HEADERS : USER_HEADERS}
+      headers={[...USER_HEADERS, ...(adminsOf ? [ACTIONS_HEADER] : [])]}
       rows={rows.map((u: AdminUserRow) => ({
         id: u.subject,
         items: [

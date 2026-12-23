@@ -70,15 +70,24 @@ class ConsumersInput(BaseModel):
 
 
 class RatelimitSetInput(BaseModel):
-    """Exactly one of `namespace` or `org` must be set. `clear` toggles
-    install vs remove."""
+    """Exactly one of `namespace` with `op_class`, `org` with `op_class`, or `org` with
+    `subject` (a bot's own quota). `clear` toggles install vs remove."""
 
     namespace: str | None = None
     org: str | None = None
-    op_class: str
+    # A bot's subject (`sa:<name>`) or name; with `org`, the bot's own quota.
+    subject: str | None = Field(default=None, min_length=1, max_length=256)
+    # Required for the namespace and org shapes, refused with `subject`.
+    op_class: str = ""
     # Finite: stored and adopted by every process. At least the one token a call costs.
     capacity: float | None = Field(None, ge=1, allow_inf_nan=False)
     rate: float | None = Field(None, ge=0, allow_inf_nan=False)
+    # A bot's quota: its rate in calls a second and its burst (default: one second's calls,
+    # at least 1), its requests and its spend in USD in a rolling 24 hours (0: no bound).
+    rate_per_s: float | None = Field(default=None, gt=0, le=10_000, allow_inf_nan=False)
+    burst: float | None = Field(default=None, ge=1, le=100_000, allow_inf_nan=False)
+    daily_requests: int | None = Field(default=None, ge=0, le=10**9)
+    daily_cost_usd: float | None = Field(default=None, ge=0, le=10**6, allow_inf_nan=False)
     clear: bool = False
 
 
@@ -379,12 +388,20 @@ class ConsumersOutput(BaseModel):
 
 class RatelimitSetOutput(BaseModel):
     ok: bool
+    # `namespace`, `org`, or `subject` for a bot's own quota.
     scope: str
+    # The namespace, the org, or the bot's name.
     key: str
     op_class: str
     capacity: float | None = None
     rate: float | None = None
     cleared: bool | None = None
+    # A bot's quota as stored: its subject and the bounds it sets.
+    subject: str | None = None
+    rate_per_s: float | None = None
+    burst: float | None = None
+    daily_requests: int | None = None
+    daily_cost_usd: float | None = None
 
 
 class TenantQuotaSetOutput(BaseModel):
@@ -477,6 +494,8 @@ class SettingsListOutput(BaseModel):
     settings: list[SettingRow]
     # The ClickHouse version this deployment runs against Loom's floor.
     clickhouse: ClickHouseFloor | None = None
+    # What holds while a setting's value is in force, each beside its setting.
+    notices: list[SettingWarning] = []
 
 
 class CellSettingRow(SettingRow):
@@ -532,14 +551,28 @@ class SettingWarningSource(BaseModel):
 
 
 class SettingWarning(BaseModel):
-    """What a stored change means for sources already there. `bound_shorter_than_turns`:
-    a copy bound is now shorter than the time between the turns of `sources` and of
-    `more` others, so their copies are withheld or deleted between turns.
-    `interval_reaches_bound`: the full sync interval is now at or above a copy bound.
-    `advice_unavailable`: the change is stored and the sources could not be checked."""
+    """What a stored change means, or what holds while a value is in force.
+    `bound_shorter_than_turns`: a copy bound is now shorter than the time between the
+    turns of `sources` and of `more` others, so their copies are withheld or deleted
+    between turns. `interval_reaches_bound`: the full sync interval is now at or above a
+    copy bound. `receipts_refused_while_replica_down`: `audit_reads_required` covers reads
+    on a two-replica self-hosted ClickHouse, which refuses every covered read while one
+    replica is down. `fleet_not_ready`: `audit_reads_required` other than `off` is in
+    force before every live process is known to run the release that applies it.
+    `advice_unavailable`: what the change, or the value in force, means could not be
+    checked; a change is stored all the same."""
 
-    code: Literal["bound_shorter_than_turns", "interval_reaches_bound", "advice_unavailable"]
+    code: Literal[
+        "bound_shorter_than_turns",
+        "interval_reaches_bound",
+        "receipts_refused_while_replica_down",
+        "fleet_not_ready",
+        "advice_unavailable",
+    ]
     setting: str
+    # The notice in full, for a code whose sentence the server writes; "" where the client
+    # words the code itself.
+    text: str = ""
     # The value before the change and where it came from: undo by setting it back when
     # `previous_source` is `override`, by a reset when it is another source.
     previous: Any = None
@@ -599,3 +632,53 @@ class TokenMintOutput(BaseModel):
     saves_to: str = ""
     # Body fields this route ignores (`subject`, `is_service_account`).
     ignored_args: list[str] = Field(default_factory=list)
+
+
+# ============================================================
+# The security canary
+# ============================================================
+
+
+class CanaryRunOutput(BaseModel):
+    round_id: str
+    # False: the round already running in the deployment, which this call attached to.
+    started: bool
+    # The round's deadline, seconds.
+    timeout_s: int
+    # Whether scheduled rounds are on; a round asked for here runs either way.
+    enabled: bool
+
+
+class CanaryResultsInput(BaseModel):
+    # '' = the newest finished round of security_canary_org.
+    round_id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
+
+
+class CanaryCheck(BaseModel):
+    check: str
+    result: Literal["pass", "fail", "not_run"]
+    # The answer's status and refusal code, or why the check did not run.
+    detail: str = Field(max_length=200)
+
+
+class CanaryResultsOutput(BaseModel):
+    round_id: str
+    # `running` while the round holds its lease, `finished` once its rows exist, `unknown`
+    # when neither holds (the round stopped before its rows, or the id is not one).
+    state: Literal["running", "finished", "unknown"]
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    checks: list[CanaryCheck] = Field(default_factory=list, max_length=32)
+
+
+class CanaryRemoveOutput(BaseModel):
+    # False when the canary org holds no principal a round made: a member's bot of the
+    # canary's name is left alone.
+    principal_disabled: bool
+    # Deleted once their erasure completed; empty while it has not.
+    namespaces_removed: list[str]
+    # The namespace-list erasure of the canary's namespaces; '' when none was run.
+    erasure_id: str = ""
+    # Its status (`completed`, `failed` or `in_progress`, as `erasure.status` answers it);
+    # '' when none was run. Any but `completed` leaves the namespaces in place.
+    erasure_status: str = ""

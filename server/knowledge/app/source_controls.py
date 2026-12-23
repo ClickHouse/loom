@@ -22,9 +22,10 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from server.auth import authz, machines
+from server.auth.context import current_auth
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -57,9 +58,10 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
     unreadable_message,
 )
-from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
+from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
+    AUTHORED_KINDS,
     CHANGE_CAUSES,
     CHANGE_STATES,
     CHANGES_WINDOW,
@@ -91,9 +93,11 @@ from server.knowledge.domain.source_controls import (
     merge,
     merge_blocked,
     not_governable,
+    reads_people,
     restored_sentence,
     shortened,
     store_kind_refused,
+    store_scope_refused,
     utc_instant,
 )
 from server.knowledge.domain.sources import KnowledgeSource
@@ -117,7 +121,7 @@ log = logging.getLogger(__name__)
 # counts are lower bounds and `decisions_exact` false.
 # not a setting: it holds one preview to at most 30 statements
 DECISION_COUNT_MAX = 5_000
-CANDIDATE_PAGE = document_removals.MAX_CANDIDATES
+CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
@@ -519,6 +523,7 @@ class GovernanceView:
     store_check: StoreCheck | None = None  # a recording source's, for an admin only
     secret_policy: str = ""  # '' for the deployment default, and when unreadable
     secret_allow_pattern_count: int = 0
+    exclude_authors: list[str] | None = None  # a chat source's, for an admin only
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set."""
@@ -539,6 +544,7 @@ class GovernanceView:
             "store_check": self.store_check,
             "secret_policy": self.secret_policy,
             "secret_allow_pattern_count": self.secret_allow_pattern_count,
+            "exclude_authors": self.exclude_authors,
         }
 
 
@@ -697,12 +703,28 @@ def _view(
         store_check=check_view,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
+        exclude_authors=(
+            list(controls.exclude_authors) if admin and src.kind in AUTHORED_KINDS else None
+        ),
     )
 
 
 async def is_admin(org: str, namespace: str) -> bool:
     """One admin check per response; None counts as not admin."""
     return await authz.row_reach(org, namespace, Role.ADMIN) is True
+
+
+# How much of a tracker source's private teams a caller is shown; a chat source's
+# channels follow `source_items_view`.
+PrivateView = Literal["full", "names", "none"]
+
+
+async def private_view(src: KnowledgeSource) -> PrivateView:
+    """How much of `src`'s private teams the caller is shown: `full` for a platform
+    admin, `names` for an administrator of its namespace, `none` for anyone else."""
+    if authz.is_platform_admin(current_auth()):
+        return "full"
+    return "names" if await is_admin(src.org, src.namespace) else "none"
 
 
 # ======================================================================================
@@ -810,10 +832,13 @@ def _request(input: KnowledgeSourceSetRetentionInput) -> RetentionRequest:
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
-    """`follow_store` on a kind other than `recording`, or beside a retention field:
-    follow-the-store is a retention setting, saved in a change of its own."""
+    """`follow_store` on a kind other than `recording`, turned on for a recording source
+    that reads people's meetings, or beside a retention field: follow-the-store is a
+    retention setting, saved in a change of its own."""
     if input.follow_store is not None and src.kind != "recording":
         raise store_kind_refused(src.kind, "follow_store")
+    if input.follow_store and (refused := store_scope_refused(src.config, "follow_store")):
+        raise refused
     if input.follow_store is not None and (
         input.retention_days is not None or input.retention_scope
     ):
@@ -840,6 +865,35 @@ def _pending_check(state: SourceState) -> Change | None:
 
 def _follows(state: SourceState) -> bool:
     return state.stored is not None and state.stored.controls.follow_store
+
+
+async def require_unfollowed(src: KnowledgeSource, config: Mapping[str, Any]) -> None:
+    """Refuse moving `src` to a `config` that reads people's meetings while it follows the
+    store, or while a `store_check` change that turns following on is pending: the store
+    check asks about the meetings a source names by id (`store_scope_refused`). Controls or
+    changes that cannot be read refuse as well. An update runs it before its probe and
+    again under its sources lease, where `_follow_on` reads the config again: of a move to
+    people and following turned on, the one that lands second refuses."""
+    if not reads_people(config):
+        return
+    state = await read_state(src)
+    if state.stored is None:
+        raise PreconditionFailedError(
+            "Loom couldn't read this source's controls: save its retention again with "
+            "knowledge.source.set_retention, then change its config.",
+            reason=RETENTION_UNREADABLE,
+        )
+    if not state.changes_readable:
+        raise _change_unreadable(state)
+    if (waiting := _pending_check(state)) is not None:
+        raise _change_pending(waiting)
+    if _follows(state):
+        raise BadConfigError(
+            "This source deletes the transcripts Zoom deletes, which a source that reads "
+            "people's meetings does not: turn follow_store off with "
+            "knowledge.source.set_retention, then change its config.",
+            reason="follow_store_on",
+        )
 
 
 def _start_refusal(state: SourceState) -> Exception | None:
@@ -875,6 +929,8 @@ async def _start_store_check(
     require_retention_governable(src)
     if src.kind != "recording":
         raise store_kind_refused(src.kind, "start_store_check")
+    if refused := store_scope_refused(src.config, "start_store_check"):
+        raise refused
     if not settings.knowledge_source_sync_enabled:
         raise BadConfigError(_SYNC_OFF, reason="sync_off")
     await require_controls_fleet()
@@ -1012,6 +1068,10 @@ async def _follow_on(
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
+        # An update that moved the source to people's meetings since it was read
+        # (`require_unfollowed`, run under this lease too).
+        if refused := store_scope_refused(again.config, "follow_store"):
+            raise refused
         fresh = await read_state(again)
         now_check = await store_check.read_check(again)
         moved = (

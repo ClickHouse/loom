@@ -1,6 +1,7 @@
 /** `errorFromResponse` picks the class by HTTP status, as the Python SDK's `from_response` does for a code it does not register. */
 import { describe, expect, it } from "vitest";
 import {
+  AnswerAlreadyStarted,
   AuthError,
   BackendUnavailable,
   classed,
@@ -28,6 +29,7 @@ describe("errorFromResponse", () => {
     [409, "KEY_HOLDS_FACT", PreconditionFailed],
     [409, "IDEMPOTENT_CONFLICT", IdempotentConflict],
     [409, "WRONG_CELL", WrongCell],
+    [409, "ANSWER_ALREADY_STARTED", AnswerAlreadyStarted],
     [409, "OVERRIDE_NOT_STORED", LoomError],
     [423, "LOCKED", Locked],
     [503, "IDEMPOTENT_IN_PROGRESS", IdempotentInProgress],
@@ -48,6 +50,16 @@ describe("errorFromResponse", () => {
     expect([e.org, e.cell]).toEqual(["acme", "eu-2"]);
     const unnamed = errorFromResponse("memory.set", 409, { detail: { code: "WRONG_CELL" } }, "rid");
     expect((unnamed as WrongCell).cell).toBe("");
+  });
+
+  it("names the reason and the run on ANSWER_ALREADY_STARTED", () => {
+    const runId = `assistant-${"c".repeat(32)}`;
+    const detail = { code: "ANSWER_ALREADY_STARTED", message: "m", reason: "running", run_id: runId };
+    const e = errorFromResponse("assistant.ask", 409, { detail }, "rid") as AnswerAlreadyStarted;
+    expect(e).toBeInstanceOf(PreconditionFailed);
+    expect([e.reason, e.runId]).toEqual(["running", runId]);
+    const bare = errorFromResponse("assistant.ask", 409, { detail: { code: "ANSWER_ALREADY_STARTED" } }, "rid");
+    expect([(bare as AnswerAlreadyStarted).reason, (bare as AnswerAlreadyStarted).runId]).toEqual(["", ""]);
   });
 
   it("names what holds a LOCKED refusal", () => {

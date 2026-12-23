@@ -17,8 +17,8 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, governance_journal
-from server.core.ch import own_write_reads, plain_reads, sequential_reads
+from server.core import ch_params, governance_journal, label_scope
+from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -34,6 +34,7 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.domain import hidden_text, list_order
+from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.legal_holds import (
@@ -46,6 +47,8 @@ from server.knowledge.domain.legal_holds import (
 )
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.source_fields import CREATED_KEY
+from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
 from server.knowledge.store import document_parses
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -82,6 +85,10 @@ class DocumentRow(BaseModel):
     session_id: str = "-"
     actor: str = ""
     source_class: str = ""
+    # Who wrote the text (`provenance`: '' unknown, person, bot or agent) and how its
+    # writer knows it ('' unknown, firsthand, reported or inferred).
+    author_kind: str = ""
+    evidence_class: str = ""
     # The source's revision (1, 2, ... per source_uri; 0 on a row no write numbered)
     # and, for a file Loom parsed, its format, extraction artifact (a sha256 in
     # loom.document_blobs), parser, coverage JSON and the ingestion that published it.
@@ -115,6 +122,12 @@ class DocumentRow(BaseModel):
     # from an agent's draft ('' for a direct write). Neither passes to the next revision.
     change_note: str = ""
     published_by: str = ""
+    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`), sticky:
+    # every write takes it from the row it replaces; this build writes no other value.
+    input_namespaces: list[str] = Field(default_factory=list)
+    label_set_id: int = 0
+    reach_removed: list[str] = Field(default_factory=list)
+    derived_from_run: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -142,6 +155,8 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         session_id=row.get("session_id") or "-",
         actor=row.get("actor") or "",
         source_class=row.get("source_class") or "",
+        author_kind=row.get("author_kind") or "",
+        evidence_class=row.get("evidence_class") or "",
         revision=int(row.get("revision") or 0),
         format=row.get("format") or "",
         artifact_sha256=row.get("artifact_sha256") or "",
@@ -162,6 +177,7 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         protected_channel=row.get("protected_channel") or "",
         change_note=row.get("change_note") or "",
         published_by=row.get("published_by") or "",
+        **label_scope.carried(row),
     )
 
 
@@ -248,11 +264,13 @@ async def current_document_tally(
     """Current documents of the namespace (superseded versions left out), and the
     newest ingest among them (None when there is none)."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(ingested_at)) AS latest "
         "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL",
-        params={"org": org, "ns": namespace},
+        f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
+        params=params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
@@ -261,13 +279,30 @@ async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | No
     """Whether the namespace holds a current document written for no one user
     (`user_id` is '-')."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT 1 AS found FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND {names} "
         "AND superseded_at IS NULL AND user_id = '-' LIMIT 1",
-        params={"org": org, "ns": namespace},
+        params=params,
     )
     return row is not None
+
+
+async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many current documents the namespace holds written for no one user (`user_id`
+    is '-')."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.documents FINAL "
+        f"WHERE org = {{org:String}} AND {names} "
+        "AND superseded_at IS NULL AND user_id = '-'",
+        params=params,
+    )
+    return int((row or {}).get("n") or 0)
 
 
 async def current_document_counts(
@@ -277,13 +312,20 @@ async def current_document_counts(
     if not namespaces:
         return {}
     ch = ch or _default_client()
+    # One group per target and one per its shadow.
+    params: dict[str, Any] = {"org": org, "lim": 2 * len(namespaces)}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await ch.query_all(
         "SELECT namespace, count() AS n FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
+        f"WHERE org = {{org:String}} AND {names} "
         "AND superseded_at IS NULL GROUP BY namespace LIMIT {lim:UInt32}",
-        params={"org": org, "ns": namespaces, "lim": len(namespaces)},
+        params=params,
     )
-    return dict.fromkeys(namespaces, 0) | {str(r["namespace"]): int(r["n"]) for r in rows}
+    counts = dict.fromkeys(namespaces, 0)
+    for r in rows:
+        shown = label_scope.present(str(r["namespace"]))
+        counts[shown] = counts.get(shown, 0) + int(r["n"])
+    return counts
 
 
 async def get_many_by_uris(
@@ -316,8 +358,10 @@ async def get_many_by_uris(
     ]
 
 
-# What a read that only asks whether a source has a document selects.
+# What a read that only asks whether a source has a document selects; and with the label
+# columns, for a namespace the label condition narrows.
 _SOURCE_VERSION = ("source_uri", "version")
+_SOURCE_LABELS = (*_SOURCE_VERSION, *label_scope.DEPENDENT_COLUMNS)
 
 
 async def known_uris(
@@ -325,9 +369,13 @@ async def known_uris(
 ) -> set[str]:
     """The sources among `source_uris` that have a document, deleted ones included, as
     `get_many_by_uris` finds them but without reading any text: the version of each row
-    and head is all it reads. A head it finds erased is left in place, as in
-    `revision_heads`: the text read drops it."""
-    return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
+    and head is all it reads, and the label columns too while the label condition leaves
+    rows of the namespace out, so a head it leaves out is unknown. A head it finds erased
+    is left in place, as in `revision_heads`: the text read drops it."""
+    if not source_uris:
+        return set()
+    scope = await label_scope.scope(org, [namespace])
+    return (await _by_label(org, namespace, source_uris, scope, ch))[0]
 
 
 # What a reader that compares a stored reference with a document's head selects: no
@@ -355,8 +403,18 @@ async def head_facts(
     return await _newest(org, namespace, source_uris, True, ch, _HEAD_FACTS)
 
 
-# What a reader that labels a document it cites selects: its title and metadata, no text.
-_HEAD_LABELS = ("source_uri", "version", "superseded_at", "revision", "title", "tags", "metadata")
+# What a reader that labels a document it cites selects: its title and metadata, no text,
+# and the label columns a serving reader applies `label_scope.admits` to.
+_HEAD_LABELS = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "revision",
+    "title",
+    "tags",
+    "metadata",
+    *label_scope.DEPENDENT_COLUMNS,
+)
 
 
 async def head_labels(
@@ -368,12 +426,142 @@ async def head_labels(
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only; a
-    deleted head is left out unless `include_superseded`. Under the Postgres authority the
-    newer of the head and the ClickHouse row (`_newest`)."""
-    newest = await _newest(org, namespace, source_uris, include_superseded, ch, _HEAD_LABELS)
-    if include_superseded:
+    deleted head is left out unless `include_superseded` (`head_columns`)."""
+    return await head_columns(
+        org, namespace, source_uris, _HEAD_LABELS, deleted=include_superseded, ch=ch
+    )
+
+
+async def head_columns(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    columns: Sequence[str],
+    *,
+    deleted: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it: its address, version and
+    `superseded_at`, then `columns`; a deleted head is left out unless `deleted`. Under the
+    Postgres authority the newer of the head and the ClickHouse row (`_newest`)."""
+    selected = tuple(dict.fromkeys(("source_uri", "version", "superseded_at", *columns)))
+    newest = await _newest(org, namespace, source_uris, deleted, ch, selected)
+    if deleted:
         return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
+
+
+async def tags_of(
+    org: str, namespace: str, source_uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """{address: tags} of `source_uris`: every tag any stored row of the address carries,
+    of any version, a deleted one included, as `held_addresses_sql` reads them, so a read
+    that holds addresses alone leaves out what a statement leaves out. An address with no
+    row is absent. One statement for each list of addresses a parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, list[str]] = {}
+    for part in ch_params.chunks(sorted(set(source_uris))):
+        rows = await client.query_all(
+            "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
+            params={"org": org, "ns": namespace, "uris": part, "limit": len(part)},
+        )
+        out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
+    return out
+
+
+def held_addresses_sql(
+    params: dict[str, Any],
+    org: str,
+    tagged: Collection[tuple[str, str]],
+    unread_native: Collection[str],
+) -> str:
+    """A term over `namespace` and `source_uri` that holds for each address a native
+    withhold leaves out, its values set in `params`: an address of a namespace of
+    `tagged` that is no copy address and that a stored row of `org` carries the tag of
+    that namespace's pair on, or any `source:` tag in a namespace of `unread_native`;
+    '' when both are empty. Right over any table that names a document's address: the
+    held addresses are those `loom.documents` stores, read as one range of its key per
+    namespace and built once a statement. No FINAL: an address that any version row
+    tags with a withheld source stays held, which only leaves more out."""
+    if not tagged and not unread_native:
+        return ""
+    params.update(
+        wh_org=org,
+        wh_native_ns=sorted({namespace for namespace, _ in tagged} | set(unread_native)),
+        wh_tagged=sorted(tagged),
+        wh_unread_native=sorted(unread_native),
+        wh_source=SOURCE_TAG_PREFIX,
+    )
+    return (
+        "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        " WHERE org = {wh_org:String} AND namespace IN {wh_native_ns:Array(String)}"
+        f" AND {outside_copies_sql(params)} AND ("
+        "arrayExists(t -> has({wh_tagged:Array(Tuple(String, String))}, (namespace, t)), tags)"
+        " OR (namespace IN {wh_unread_native:Array(String)}"
+        " AND arrayExists(t -> startsWith(t, {wh_source:String}), tags))))"
+    )
+
+
+async def admitted_heads(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, dict[str, Any]]:
+    """`head_labels` less the heads the label condition leaves out: what a read that
+    serves a head's existence, revision or labels without its text answers from."""
+    if not source_uris:
+        return {}
+    heads = await head_labels(org, namespace, source_uris)
+    return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
+
+
+def _admitted(
+    rows: dict[str, dict[str, Any]], namespace: str, scope: label_scope.LabelScope
+) -> dict[str, dict[str, Any]]:
+    """Those of `rows`, read in `namespace` by source, that `scope` keeps; a row without
+    the label columns reads as one that carries no removal."""
+    return {
+        uri: row
+        for uri, row in rows.items()
+        if label_scope.admits({**row, "namespace": namespace}, scope)
+    }
+
+
+async def label_hidden(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The sources among `source_uris` whose newest row, a deleted one included, the label
+    condition leaves out: each answers as missing, at every time. Empty, with no read,
+    while the condition leaves no row of the namespace out. `own_write` is as in
+    `get_many_by_uris`."""
+    if not source_uris:
+        return set()
+    scope = await label_scope.scope(org, [namespace])
+    if not scope.leaves_out(namespace):
+        return set()
+    return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
+
+
+async def _by_label(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    scope: label_scope.LabelScope,
+    ch: _CHClient | None,
+    own_write: bool = False,
+) -> tuple[set[str], set[str]]:
+    """The sources among `source_uris` that have a document, deleted ones included, split
+    into those whose newest row `scope` keeps and those it leaves out. The label columns
+    are read only while `scope` leaves rows of the namespace out."""
+    columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
+    newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
+    kept = _admitted(newest, namespace, scope).keys()
+    return set(kept), set(newest.keys() - kept)
 
 
 _SOURCE_METADATA = (
@@ -557,11 +745,14 @@ async def _read(
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_sha256, blob_erased_at,
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
+               toString(author_kind) AS author_kind,
+               toString(evidence_class) AS evidence_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
                ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
                hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
                check_off, protected_by, protected_at, protected_channel, change_note,
-               published_by"""
+               published_by, input_namespaces, label_set_id, reach_removed,
+               derived_from_run"""
     )
     return await ch.query_all(
         f"""
@@ -629,6 +820,8 @@ async def page_documents(
     wanted = sorted(set(addresses))
     if not wanted:
         return []
+    params: dict[str, Any] = {"org": org, "addresses": wanted}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     rows = await query_all_sliced(
@@ -640,8 +833,8 @@ async def page_documents(
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
-        "AND superseded_at IS NULL",
-        {"org": org, "addresses": wanted},
+        f"AND {names} AND superseded_at IS NULL",
+        params,
         "addresses",
     )
     return [
@@ -665,6 +858,32 @@ async def page_documents(
         )
         for r in rows
     ]
+
+
+async def set_members(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What a document set holds of the live documents at these `(namespace,
+    source_uri)` addresses: `title`, `tags`, `source_link` and the creation time its
+    metadata records (`created`, '' for none), in keyed reads as `page_documents` makes
+    them. No text and no other metadata is read."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return []
+    params: dict[str, Any] = {"org": org, "addresses": wanted}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    # No LIMIT: the addresses bound the answer at one live row each.
+    return await query_all_sliced(
+        ch or _default_client(),
+        "SELECT namespace, source_uri, title, tags, source_link, "
+        f"JSONExtractString(metadata, '{CREATED_KEY}') AS created "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
+        f"AND {names} AND superseded_at IS NULL",
+        params,
+        "addresses",
+    )
 
 
 class SectionSlice(NamedTuple):
@@ -692,30 +911,39 @@ async def section_slice(
             org,
             namespace,
             [source_uri],
-            columns=("content", "superseded_at", "hidden_json", "hidden_visible"),
+            columns=(
+                "content",
+                "superseded_at",
+                "hidden_json",
+                "hidden_visible",
+                *label_scope.DEPENDENT_COLUMNS,
+            ),
         )
         head = heads.get(source_uri)
         if head is None or head.row.get("superseded_at") is not None:
             return None
         row = head.row
+        if not await label_scope.admits_row(org, namespace, {**row, "namespace": namespace}):
+            return None
         body = str(row.get("content") or "")[start:end]
         return SectionSlice(
             body, str(row.get("hidden_json") or ""), tuple(row.get("hidden_visible") or ())
         )
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "start": start,
+        "n": max(end - start, 0),
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     # No LIMIT: the key bounds the answer at one live row, as in `page_documents`.
     rows = await (ch or _default_client()).query_all(
         "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body, hidden_json, "
         "hidden_visible "
         "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        f"WHERE org = {{org:String}} AND {names} AND source_uri = {{uri:String}} "
         "AND superseded_at IS NULL",
-        params={
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "start": start,
-            "n": max(end - start, 0),
-        },
+        params=params,
     )
     if not rows:
         return None
@@ -807,6 +1035,17 @@ class StoredCopy(NamedTuple):
     path_segments: str = ""
 
 
+# One page of the live documents of a namespace whose address starts with a prefix,
+# whoever wrote them, in address order past a bound: one range of the sort key.
+_UNDER = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
+    "AND superseded_at IS NULL "
+    "ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+
+
 async def copies_under(
     org: str,
     namespace: str,
@@ -825,12 +1064,7 @@ async def copies_under(
         "source_link AS link, "
         "JSONExtractString(metadata, 'repo_commit') AS commit, "
         "JSONExtractString(metadata, 'source_created_at') AS created, "
-        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments "
-        "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
-        "AND superseded_at IS NULL "
-        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments " + _UNDER,
         params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
     )
     return [
@@ -842,6 +1076,53 @@ async def copies_under(
             commit=str(r.get("commit") or ""),
             created=str(r.get("created") or ""),
             path_segments=str(r.get("path_segments") or ""),
+        )
+        for r in rows
+    ]
+
+
+class StoredFields(NamedTuple):
+    """What a writer that rebuilds whole documents compares of one live document under
+    an address prefix, besides its text: its address, who wrote it, the title,
+    description, tags and `metadata` a write sets, and its live revision, which a
+    retirement names so that it deletes nothing another write stored since the read."""
+
+    source_uri: str
+    actor: str
+    title: str
+    description: str
+    tags: tuple[str, ...]
+    metadata: str
+    revision: int = 0
+
+
+async def fields_under(
+    org: str,
+    namespace: str,
+    prefix: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[StoredFields]:
+    """One page of the live documents under `prefix`, as `copies_under` pages them, each
+    with the fields a write sets beside its text rather than the keys of its `metadata`:
+    no document text is read. A decision statement: the page decides which documents a
+    writer that rebuilds them retires."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, actor, title, description, tags, metadata, revision " + _UNDER,
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
+        settings=decision_settings(),
+    )
+    return [
+        StoredFields(
+            source_uri=str(r["source_uri"]),
+            actor=str(r.get("actor") or ""),
+            title=str(r.get("title") or ""),
+            description=str(r.get("description") or ""),
+            tags=tuple(str(t) for t in r.get("tags") or ()),
+            metadata=str(r.get("metadata") or ""),
+            revision=int(r.get("revision") or 0),
         )
         for r in rows
     ]
@@ -900,10 +1181,13 @@ async def revision_heads(
     source_uris: list[str],
     *,
     own_write: bool = False,
+    hidden: Collection[str] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, RevisionHead]:
     """Each source's live document as a `RevisionHead`, read without its text; a source
-    with no live document is absent.
+    with no live document, or whose newest row the label condition leaves out
+    (`label_hidden`), is absent. `hidden` is that set when the caller already read it
+    over `source_uris`, so it is not read again.
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
@@ -937,7 +1221,10 @@ async def revision_heads(
             with sequential_reads():
                 confirmed = await _revision_rows(ch, org, namespace, headless, authority)
             _adopt(newest, headless, confirmed)
-    return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+    found = {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+    if hidden is None:
+        hidden = await label_hidden(org, namespace, list(found), own_write=own_write, ch=ch)
+    return {uri: head for uri, head in found.items() if uri not in hidden}
 
 
 async def _revision_rows(
@@ -1145,6 +1432,21 @@ async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) 
     return await pg_documents.owed_heads_at(org, namespace, uris, actor)
 
 
+async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[str]:
+    """Which of `uris` have a head, any writer's, whose own delivery to ClickHouse is owed
+    or parked under the Postgres authority (`pg_documents.heads`): ClickHouse still
+    serves an older version there. None under the ClickHouse authority, where a write
+    lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return set()
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(org, namespace, list(uris), columns=_SOURCE_VERSION)
+    return {uri for uri, head in heads.items() if head.owed}
+
+
 class DocumentOwnerRow(TypedDict):
     """A document's address, whether it is retired, what decides where its text is
     changed (`text_owner`), and who protected it, which decides whether an agent may."""
@@ -1153,6 +1455,8 @@ class DocumentOwnerRow(TypedDict):
     source_uri: str
     superseded_at: datetime | None
     tags: list[str]
+    # `imported` or `external` for text copied from outside Loom or read live.
+    source_class: str
     # What the document's `metadata` holds under `source_link` and `source_modified_at`,
     # '' for none: unchecked, so a read serves them through `source_fields.served`.
     source_link: str
@@ -1212,7 +1516,8 @@ class DocumentListRow(DocumentOwnerRow):
 
 
 # What `DocumentOwnerRow` reads of loom.documents.
-_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
+_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags,
+               toString(source_class) AS source_class, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
@@ -1365,7 +1670,7 @@ def addresses_term(
     return term
 
 
-def documents_term(
+async def documents_term(
     org: str,
     namespaces: Sequence[str],
     *,
@@ -1382,9 +1687,11 @@ def documents_term(
     a list with these filters keeps (`list_filters_sql`, `property_equals_sql`,
     `not_replaced_sql`, `hidden_sql`, `exclude`): the stale list's document filter, so a
     filter means one thing in every list."""
+    scope = await label_scope.scope(org, namespaces)
 
     def term(params: dict[str, Any]) -> str:
-        params["dt_org"], params["dt_ns"] = org, list(namespaces)
+        params["dt_org"] = org
+        names = label_scope.namespaces_sql(scope, params, prefix="dt")
         where = list_filters_sql(
             params,
             include_superseded=include_superseded,
@@ -1397,7 +1704,7 @@ def documents_term(
         where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
-            f" WHERE org = {{dt_org:String}} AND namespace IN {{dt_ns:Array(String)}}{where})"
+            f" WHERE org = {{dt_org:String}} AND {names}{where})"
         )
 
     return term
@@ -1451,11 +1758,8 @@ async def list_with_chunk_counts(
     """
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespaces,
-        "lim": int(limit),
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     extra_where = list_filters_sql(
         params,
         include_superseded=include_superseded,
@@ -1473,7 +1777,7 @@ async def list_with_chunk_counts(
         f"""
         SELECT {_LIST_COLUMNS}
         FROM loom.documents FINAL
-        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
               {extra_where}
         ORDER BY {" DESC, ".join(sort_keys)} DESC
         LIMIT {{lim:UInt32}}
@@ -1542,27 +1846,26 @@ async def list_deleted(
     first (then address, descending), from past `before` (deleted_at, source_uri); a
     mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
     no preview is read."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "window_start": window_start,
-        "lim": int(limit),
-    }
+    params: dict[str, Any] = {"org": org, "window_start": window_start, "lim": int(limit)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     where = prefixes_sql(params, uri_prefixes)
     if before is not None:
         params["c_at"], params["c_uri"] = before
         where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
     where += excluded_sql(params, exclude)
     return await (ch or _default_client()).query_all(
-        f"""SELECT namespace, source_uri, title, description, tags, ingested_at,
+        f"""SELECT namespace, source_uri, title, toString(source_class) AS source_class,
+               description, tags, ingested_at,
                superseded_at AS deleted_at, toString(doc_id) AS doc_id,
                blob_path != '' AS has_blob, blob_size,
                toString(blob_content_type) AS blob_content_type, original_filename,
                source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                JSONExtractString(metadata, 'source_item_type') AS source_item_type,
-               JSONExtractString(metadata, 'ingested_format') AS ingested_format
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format,
+               JSONExtractString(metadata, 'source_kind') AS source_kind,
+               JSONExtractString(metadata, 'source_created_at') AS source_created_at
         FROM loom.documents FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}
           AND NOT arrayExists(t -> startsWith(t, 'source-id:'), tags){where}
         ORDER BY superseded_at DESC, source_uri DESC
@@ -1606,12 +1909,8 @@ async def directory_entries(
 
     `substring` and `position` count bytes: `plen` is the prefix's UTF-8 length, and a
     cut at '/' (ASCII, never inside a multi-byte sequence) is on a character boundary."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespaces,
-        "plen": len(prefix.encode()),
-        "lim": int(limit),
-    }
+    params: dict[str, Any] = {"org": org, "plen": len(prefix.encode()), "lim": int(limit)}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
     where += list_filters_sql(
@@ -1633,7 +1932,7 @@ async def directory_entries(
                cut > 0 AS is_prefix,
                count() AS documents
         FROM loom.documents FINAL
-        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}{where}
+        WHERE org = {{org:String}} AND {names}{where}
         GROUP BY namespace, entry, is_prefix
         ORDER BY namespace, entry
         LIMIT {{lim:UInt32}}
@@ -1681,6 +1980,8 @@ async def _rows_at(
     if not wanted:
         return []
     current = " AND superseded_at IS NULL" if live else ""
+    params: dict[str, Any] = {"org": org, "addresses": wanted}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     return await ch.query_all(
@@ -1688,9 +1989,10 @@ async def _rows_at(
         SELECT {columns}
         FROM loom.documents FINAL
         WHERE org = {{org:String}}
-          AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}{current}
+          AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
+          AND {names}{current}
         """,
-        params={"org": org, "addresses": wanted},
+        params=params,
     )
 
 
@@ -1711,22 +2013,21 @@ async def _live_chunk_counts(
     """Live chunk count per (namespace, source_uri) of the page, reading only those sources."""
     if not keys:
         return {}
+    nss = sorted({namespace for namespace, _ in keys})
+    params: dict[str, Any] = {"org": org, "keys": keys, "nss": nss, "n": len(keys)}
+    names = await label_scope.where(params, org=org, targets=nss)
     rows = await ch.query_all(
         f"""
         SELECT namespace, source_uri, count() AS chunk_count
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+          AND {names}
           AND {live_chunk_sql(namespaces="nss")}
         GROUP BY namespace, source_uri
         LIMIT {{n:UInt32}}
         """,
-        params={
-            "org": org,
-            "keys": keys,
-            "nss": sorted({namespace for namespace, _ in keys}),
-            "n": len(keys),
-        },
+        params=params,
     )
     return {(r["namespace"], r["source_uri"]): int(r["chunk_count"]) for r in rows}
 
@@ -1777,6 +2078,9 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "protected_channel",
     "change_note",
     "published_by",
+    "author_kind",
+    "evidence_class",
+    *label_scope.HEAD_COLUMNS,
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1795,6 +2099,9 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "protected_by",
     "protected_at",
     "protected_channel",
+    # The row's label: a write in a shadow is a derived row's, whose label this build
+    # cannot compute, so it keeps the one it replaces.
+    *label_scope.HEAD_COLUMNS,
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
 # delete, a move) keeps them, a write of new text that sets none stores ''.
@@ -1852,6 +2159,12 @@ class DocumentInsertRow(TypedDict):
     protected_channel: str
     change_note: str
     published_by: str
+    author_kind: str
+    evidence_class: str
+    input_namespaces: list[str]
+    label_set_id: int
+    reach_removed: list[str]
+    derived_from_run: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1956,6 +2269,9 @@ def build_document_row(
         "protected_channel": "",
         "change_note": "",
         "published_by": "",
+        "author_kind": "",
+        "evidence_class": "",
+        **label_scope.head_defaults(),
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})
@@ -2277,8 +2593,10 @@ async def agent_opens(
     """Per document, the successful `knowledge.get` calls in the last `days`
     (the `agent_events` rows whose `args['source_uri']` names it): count,
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
-    left out; `source_uris` (when not empty) narrows to those documents. A
-    primary-key range on (org, namespace) and the window."""
+    left out, and so is a call that continues a cut reply (its `reply_offset`
+    recorded past 0: `knowledge.get` continues by no other position), a later page
+    of a read already counted; `source_uris` (when not empty) narrows to those
+    documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -2288,7 +2606,7 @@ async def agent_opens(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
-          AND args['source_uri'] != ''
+          AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri

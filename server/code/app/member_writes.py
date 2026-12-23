@@ -49,7 +49,8 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
 
     Member = a live grant on the namespace (the subject's own, or a service account's
     creator's — a join writes one; an org-readable read alone is not membership) AND the
-    ordinary read gate passes (a restricted namespace also needs a token that names it).
+    ordinary read gate passes on the namespace itself (a restricted namespace also needs a
+    token that names it; a read the branch's trunk admits does not count).
     Any other namespace kind or a missing identity is False. No widening for reads:
     `authorize_op` asks it only after the ordinary gate refused one of the member's
     writes, and a member writes only where the token's own write ceiling
@@ -63,9 +64,15 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
     if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
         return False
     try:
-        # The read is the member's own: a platform admin's repository read is not membership.
+        # The read is the member's own: a platform admin's repository read is not
+        # membership, nor is a read of the trunk whose readers read this branch.
         await check_authorized(
-            auth, Role.VIEWER, org=org, namespace=namespace, allow_repository_read=False
+            auth,
+            Role.VIEWER,
+            org=org,
+            namespace=namespace,
+            allow_repository_read=False,
+            allow_trunk_read=False,
         )
     except (PermissionError, IdentityIncompleteError):
         return False
@@ -80,14 +87,17 @@ async def authorize_op(
     refuses, the agent that owns the namespace is admitted to an owner's op
     (`agents.owns`), the owner a first write named to a read of the row it may
     complete (`namespace.owner_reads`: `namespace.get`), or the member rule admits the
-    call and the request is marked so its handler refuses another principal's row. A
-    read-only bot's token (`bot_flags`) is never admitted as a member's, so it writes no
+    call and the request is marked so its handler refuses another principal's row. None of
+    them admits a namespace the gate's label step hides (`namespace_labels.filter_reach`),
+    whichever check refused first.
+    A read-only bot's token (`bot_flags`) is never admitted as a member's, so it writes no
     team rule. A member whose token's claim leaves the repository out gets
     `_claim_refusal`, whatever their grant: the claim is what refuses them, where the
     ordinary refusal offers a grant or a token minted at the op's role."""
     from server.auth import agents
     from server.auth.authz import check_authorized
     from server.auth.delegation import write_ceiling
+    from server.auth.namespace_labels import filter_reach
 
     _member_write.set(False)
     name = str(getattr(op, "name", ""))
@@ -105,6 +115,9 @@ async def authorize_op(
     except PermissionError:
         from server.identity.app.namespace import owner_reads
 
+        # The caller's own check can refuse before the label step runs, and the owner's
+        # fallback checks the org alone: a namespace the label step refuses stays refused.
+        await filter_reach(auth, org, namespace, op.required_role)
         if await agents.owns(auth, name, org, namespace):
             return
         if await owner_reads(auth, name, org, namespace):
@@ -133,18 +146,20 @@ def _author(actor: str) -> str:
     return actor
 
 
-def refusal_hint(existing: Any, *, op: str) -> dict[str, Any]:
+def refusal_hint(existing: Any, *, op: str, hidden: bool = False) -> dict[str, Any]:
     """The structured `hint` a refused member write carries (the refusal says how to
     make it right), so any client can show who wrote the row and what a member can do
     instead. `kind` follows the pre-edit block (a row typed or tagged `decision` is a
     decision); only a typed decision changes the steps, since a newer rule supersedes a
-    tagged one."""
+    tagged one. `hidden`: the caller's label scope leaves the row out, and a read answers
+    it as missing, so the hint reads it as a row with no recorded author, type or tags."""
     key = str(getattr(existing, "memory_key", "") or "")
     ns = str(getattr(existing, "namespace", "") or "")
-    author = _author(str(getattr(existing, "actor", "") or "")) or "another member"
-    memory_type = str(getattr(existing, "memory_type", "") or "")
+    shown = None if hidden else existing
+    author = _author(str(getattr(shown, "actor", "") or "")) or "another member"
+    memory_type = str(getattr(shown, "memory_type", "") or "")
     typed_decision = memory_type == SCHEMA_NAME
-    decision = is_decision(memory_type, getattr(existing, "tags", None) or [])
+    decision = is_decision(memory_type, getattr(shown, "tags", None) or [])
     if typed_decision:
         # A member cannot call decision.record, and no rule is shown above a typed decision.
         # memory.update would not change the decision's record; decision.record does.
@@ -168,11 +183,12 @@ def refusal_hint(existing: Any, *, op: str) -> dict[str, Any]:
     }
 
 
-def assert_own_row(existing: Any, *, op: str) -> None:
+def assert_own_row(existing: Any, *, op: str, hidden: bool = False) -> None:
     """The second check: under the member rule, a row written by another principal (its
     server-stamped `actor`) is refused 403 — a member revises and deletes only their own
-    rows — with a `hint` naming the author, the key and what the member can do instead.
-    A no-op for a call the ordinary gate admitted (a maintainer), or when there is no row."""
+    rows — with a `hint` naming the author, the key and what the member can do instead
+    (`hidden` as for `refusal_hint`). A no-op for a call the ordinary gate admitted (a
+    maintainer), or when there is no row."""
     if existing is None or not _member_write.get():
         return
     from fastapi import HTTPException
@@ -182,7 +198,7 @@ def assert_own_row(existing: Any, *, op: str) -> None:
     mine = writer_actor()
     if mine and str(getattr(existing, "actor", "") or "") == mine:
         return
-    hint = refusal_hint(existing, op=op)
+    hint = refusal_hint(existing, op=op, hidden=hidden)
     raise HTTPException(
         status_code=403,
         detail={

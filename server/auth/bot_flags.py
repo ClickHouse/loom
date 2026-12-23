@@ -7,17 +7,26 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a key or value of the `bot_flags` claim refuses the token, so each is read from
 the bot's row (`for_subject`).
 
-This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`). A
-read-only bot's token is read with every role at viewer, whichever build minted it
-(`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for persons up
-to its maximum role (`check_grant_change`), its content read is answered as a missing
-namespace, and every other call is refused 403 `grants_only` (`refusal`). A strict bot
-acting for a person reads only what that person may read, within its own roles
-(`server.auth.gateway.effective_auth`). A token carrying any other flag, or a key or
-value this build cannot read, is refused when it is authenticated with 503
-`AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica never
-serves a bot wider than its flags allow. No flag is set before every replica enforces
-it (`state`).
+This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`
+(`ENFORCED`). A read-only bot's token is read with every role at viewer, whichever build
+minted it (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for
+persons up to its maximum role (`check_grant_change`), its content read is answered as a
+missing namespace but for the person erasure's preview and export, which are refused 403
+`grants_only` by name (`PERSON_ERASURE_OPS`), every other op is refused 403
+`grants_only` (`refuses_op`, `refusal`), and so is every route outside the op endpoint but
+`/v1/whoami` and `/v1/health` (`refuses`, `route_refusal`). A strict bot acting for a
+person reads only what that person may read, within its own roles
+(`server.auth.gateway.effective_auth`). A bot that
+requires an audience is refused a call that answers content and names none, 400
+`audience_required` (`server.auth.reach.resolve`), and 403 `audience_unsupported` on a
+route outside the op endpoint that serves content and cannot take one
+(`server.auth.bearer.verify_bearer_header`). One that is grants-only too is refused as
+grants-only first whatever it names, its audience unread by the op gate
+(`server.transport.gates.audience`). A token carrying any other flag, or a key or value
+this build cannot read, is refused when it is authenticated with 503 `AUTH_UNAVAILABLE`,
+reason `bot_flags_pending` (`check_enforced`), so a replica never serves a bot wider
+than its flags allow. No flag is set before every replica enforces it (`state`, and
+`REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
 """
 
 from __future__ import annotations
@@ -39,17 +48,37 @@ if TYPE_CHECKING:
 
 CLAIM: Final = "bot_flags"
 # schemas/migrations/323_bot_flags_gate.sql: once every live replica runs it, every
-# replica enforces the flags in ENFORCED, and a bot may be registered with them.
+# replica enforces read-only, grants-only and strict acting-for bots, and a bot may be
+# registered with those flags.
 BOT_FLAGS_MIGRATION: Final = 323
-# The narrowing flags this build enforces; a token with any other is refused.
-ENFORCED: Final[frozenset[str]] = frozenset({"read_only", "grants_only", "acting_for"})
+# schemas/migrations/349_require_audience_gate.sql: once every live replica runs it, every
+# replica refuses a call that answers content, by a bot that requires an audience, that
+# names none, and a bot may be registered with the flag; an earlier one refuses the bot's
+# tokens with 503.
+REQUIRE_AUDIENCE_MIGRATION: Final = 349
+# The narrowing flags this build enforces; a token with any other is refused. Kept apart
+# from the flags a token carries (`BotFlags.narrowing`) so a flag can be read (and its
+# tokens refused) a release before it is enforced.
+ENFORCED: Final[frozenset[str]] = frozenset(
+    {"read_only", "grants_only", "acting_for", "require_audience"}
+)
 # The `BotFlags` fields `bots.create` and `loom bot create` set in this build. A replace
 # that would drop another names it as a flag a later release sets (`dropped`).
 SETTABLE: Final[frozenset[str]] = frozenset(
-    {"read_only", "grants_only", "grants_only_max_role", "acting_for"}
+    {
+        "read_only",
+        "grants_only",
+        "grants_only_max_role",
+        "acting_for",
+        "require_audience",
+        "delegation",
+        "redirect_uris",
+        "reads_as",
+        "audience_groups",
+    }
 )
-# What a grants-only bot calls: it manages grants, and reads nothing.
-GRANT_OPS: Final = frozenset({"grants.list", "grants.create", "grants.revoke"})
+# What a grants-only bot calls: it reads and manages grants, and reads no content.
+GRANT_OPS: Final = frozenset({"grants.list", "grants.resolve", "grants.create", "grants.revoke"})
 # The person erasure's preview, request and export are decisions a grants-only bot never
 # takes. Refused by name, before any namespace is checked, so the answer says nothing of
 # the namespace a call names.
@@ -77,6 +106,7 @@ _MAX_ROLES: Final[Mapping[str, Role]] = {
     "viewer": Role.VIEWER,
     "writer": Role.WRITER,
 }
+MaxRole = Literal["viewer", "writer"]
 ActingFor = Literal["attribution", "strict"]
 _ACTING_FOR: Final[Mapping[str, ActingFor]] = {
     "": "attribution",
@@ -160,9 +190,15 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
     )
 
 
+def max_role_of(word: MaxRole) -> Role:
+    """The role a grants-only bot's maximum names, as `bots.create` takes it."""
+    return _MAX_ROLES[word]
+
+
 def to_row(flags: BotFlags) -> FlagColumns:
-    """The row columns of `flags`, `from_row`'s inverse: what a writer of the bot's row
-    stores, each default in the word the column's default spells."""
+    """The row columns of the flags this build reads, each default in the word the
+    column's default spells. `unknown` is never stored: a `from_row` result passed back
+    through it would drop a word this build cannot read."""
     max_role = flags.grants_only_max_role
     return {
         "read_only": flags.read_only,
@@ -241,6 +277,15 @@ def refuses(auth: AuthorizationClaims) -> bool:
     return auth.bot_flags.grants_only
 
 
+def refuses_op(auth: AuthorizationClaims, op: Operation) -> bool:
+    """Whether the op gate refuses `auth` calling `op` whatever the call names
+    (`refusal` words it): a grants-only bot's call of any op but the grant ops
+    (`GRANT_OPS`). `grants.list` and `grants.resolve` read a namespace's grants under the
+    op's own role there; `grants.create` and `grants.revoke` also check the subject and the
+    role themselves (`check_grant_change`)."""
+    return refuses(auth) and op.name not in GRANT_OPS
+
+
 def route_refusal(*, transport: str, surface: str = "other") -> BotFlagRefusal:
     """A grants-only bot's refusal on a route outside the op endpoint, counted in
     `loom.auth.refusals` as `grants_only`."""
@@ -252,13 +297,12 @@ def route_refusal(*, transport: str, surface: str = "other") -> BotFlagRefusal:
 def refusal(
     auth: AuthorizationClaims, op: Operation, org: str, namespace: str | None
 ) -> BotFlagRefusal | None:
-    """A grants-only bot's answer to `op`: None for the grant ops (`GRANT_OPS`), which
-    check the subject and the role themselves (`check_grant_change`); the person
+    """The op gate's answer to `op` when it refuses `auth` (`refuses_op`): the person
     erasure's ops 403 `grants_only` by name; a content read is refused in the words the
     gate gives a namespace that does not exist, with no reason, join hint or next step
-    that would tell the two apart; any other op 403 `grants_only`. None for every other
-    token."""
-    if not refuses(auth) or op.name in GRANT_OPS:
+    that would tell the two apart; any other op 403 `grants_only`. None for every call
+    it serves."""
+    if not refuses_op(auth, op):
         return None
     if op.returns_content and op.name not in PERSON_ERASURE_OPS:
         message = authz.missing_namespace_message(auth, op.required_role, org, namespace)
@@ -370,6 +414,8 @@ def label(flags: BotFlags) -> str:
         said.append("strict acting-for")
     if flags.require_audience:
         said.append("requires an audience")
+    if flags.delegation == "consented":
+        said.append("reads as consenting people")
     return ", ".join(said)
 
 
@@ -391,8 +437,10 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
 
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
-    enforces the flags this build sets; `pending` before, and when the fleet cannot be
-    read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later call."""
+    enforces read-only, grants-only and strict acting-for bots; `pending` before, and when
+    the fleet cannot be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read
+    for no later call. A bot that requires an audience waits for
+    `REQUIRE_AUDIENCE_MIGRATION` too (`account_admin.create_bot`)."""
     from server.auth import machines
 
     return "enforced" if await machines.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"

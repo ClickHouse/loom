@@ -18,12 +18,14 @@ import jwt
 import pytest
 from fastapi import HTTPException
 
-from server.auth import authz, context, delegation, revocation
+from server.auth import authz, context, delegation, fail_closed, revocation, sharing
 from server.auth.delegation import DEFAULT_TTL_DAYS, delegate
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
+from server.core.principals import EVERYONE, PUBLIC
 from server.operations.base import Role, grant_rank
+from tests.unit.delegation_tokens import CONSENT, delegation_token
 
 ORG, OTHER = "o", "other"
 # Taken before tests/unit/conftest.py stubs it out for the fakes that have no store.
@@ -44,6 +46,12 @@ class _Directory:
 
     def code_entry(self, org: str, ns: str) -> None:
         return None
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 class _CH:
@@ -219,6 +227,132 @@ async def test_a_child_of_a_ceiling_bound_call_stays_ceiling_bound(world, bound:
     assert claims.get("ceiling_bound") is (True if bound else None)
     assert verify_token(token).ceiling_bound is bound
     assert d.as_auth("sa:child-1").ceiling_bound is bound
+
+
+def _delegation_token(**over: Any) -> str:
+    """alice's delegation token for the bot `sa:helpdesk` under her consent, a writer in
+    `a`."""
+    return delegation_token("alice", ORG, ns_roles={"a": "writer"}, jti="deleg-1", **over)
+
+
+@pytest.mark.asyncio
+async def test_a_child_of_a_delegation_token_keeps_its_bot_and_consent_and_dies_with_it(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token minted from a delegation token drops its bot or its consent: the
+    child would skip the checks of every request and outlive a revoked consent."""
+    parent = verify_token(_delegation_token())
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+    )
+    raw = d.mint("alice")
+    child = verify_token(raw)
+    assert (child.act, child.delegation_id, child.ceiling_bound) == ("sa:helpdesk", CONSENT, True)
+    assert child.parents == (CONSENT, "deleg-1") and child.creator == "alice"
+    assert not child.reads_as_creator  # only the exchange mints a reader
+    assert d.as_auth("alice").act == "sa:helpdesk"
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
+    with pytest.raises(TokenError, match="parent"):
+        verify_token(raw)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_with_the_consent(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route serves a delegation token that outlives an answer: at its default
+    lifetime (300 s) it is refused `token_expires_soon` under the default answer lifetime
+    (600 s), and at 900 s the answer's token is minted. That token reads mirrored documents
+    as the person, keeps the bot, the consent and the ceiling, and ends with the consent.
+    Fails when the answer drops the bot (its tool calls would skip each request's checks)
+    or reads mirrors as nobody."""
+    from server.assistant.app import runtime
+    from server.auth.reader_identity import reader_subject
+    from server.core.errors import AuthInsufficientError
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    monkeypatch.setattr(settings, "assistant_answer_ttl_s", 600)
+    ttl = settings.auth_delegation_token_ttl_s
+    with pytest.raises(AuthInsufficientError) as soon:
+        await runtime.authorize(verify_token(_delegation_token(ttl_seconds=ttl)), ORG, "a")
+    assert soon.value.extra["reason"] == "token_expires_soon"
+
+    monkeypatch.setattr(settings, "auth_delegation_token_ttl_s", 900)
+    ttl = settings.auth_delegation_token_ttl_s
+    parent = verify_token(_delegation_token(ttl_seconds=ttl))
+    await runtime.authorize(parent, ORG, "a")
+    raw = await runtime.answer_token(parent, ORG, "a")
+    answer = verify_token(raw)
+    assert (answer.act, answer.delegation_id) == ("sa:helpdesk", CONSENT)
+    assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
+    assert answer.ns_roles == (("a", "viewer"),) and CONSENT in answer.parents
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
+    with pytest.raises(TokenError, match="parent"):
+        verify_token(raw)
+
+
+@pytest.mark.asyncio
+async def test_a_child_of_a_group_consent_token_keeps_its_group_and_dies_with_an_opt_out(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token minted from a group-consent token drops its group: the child
+    would read as the person after they left the group."""
+    opt_out = "f" * 32
+    parent = verify_token(
+        _delegation_token(parents=[CONSENT, opt_out], delegation_group="support-team")
+    )
+    assert parent.delegation_group == "support-team"
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+    )
+    raw = d.mint("alice")
+    child = verify_token(raw)
+    assert (child.delegation_id, child.delegation_group) == (CONSENT, "support-team")
+    assert d.as_auth("alice").delegation_group == "support-team"
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({opt_out}))
+    with pytest.raises(TokenError, match="parent"):
+        verify_token(raw)
+
+
+@pytest.mark.asyncio
+async def test_a_delegation_token_mints_no_service_account_token(world) -> None:
+    message = await _refused(verify_token(_delegation_token()), {"a": "viewer"})
+    assert "mints no service-account token" in message
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"act": "helpdesk"},  # not a bot's subject
+        {"act": "sa:"},
+        {"delegation_id": "not-a-consent"},
+        {"delegation_id": None},  # a bot without its consent
+        {"act": None},  # a consent without its bot
+        {"act": None, "delegation_id": None, "delegation_group": "support-team"},  # a group alone
+        {"parents": ["f" * 32]},  # the consent is not its parent
+        {"parent_subjects": ["sa:other"]},  # nor the bot its parent subject
+        {"creator": "bob"},  # reads as another than its subject
+        {"ceiling_bound": False},
+        {"delegation_group": 7},  # a group that is no name
+    ],
+)
+def test_malformed_delegation_claims_are_refused(over: dict[str, Any]) -> None:
+    """Fails when a token that names a bot or a consent without the rest of the delegation
+    shape is served: it would read past the checks the shape brings."""
+    verify_token(_delegation_token())
+    with pytest.raises(TokenError, match="malformed delegation claims"):
+        verify_token(_delegation_token(**over))
 
 
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:
@@ -423,6 +557,114 @@ async def test_the_subjects_own_grants_do_not_widen_a_delegated_token(world) -> 
     world["grants"][(ORG, "c", "sa:bot")] = Role.ADMIN
     child = await _child(_login(), {"a": None})
     assert not await _reaches(child, "c")
+
+
+# ------------------------------------------------------------------ collections
+
+# `col-a` sits under `col-top`; `col-p` holds `col-p-c`.
+TOP, COL, PUBLIC_COL, BELOW = "col-top", "col-a", "col-p", "col-p-c"
+
+
+@pytest.fixture
+def memberships(world, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """`world` with collections; grants on them go in `world["grants"]` as on any
+    namespace. Returns each subject's group memberships in the org, which start empty."""
+    groups: dict[str, list[str]] = {}
+
+    async def tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={TOP: "", COL: TOP, PUBLIC_COL: "", BELOW: PUBLIC_COL})
+
+    async def groups_of(org: str, subject: str) -> list[str]:
+        return groups.get(subject, []) if org == ORG else []
+
+    monkeypatch.setattr(sharing, "tree", tree)
+    monkeypatch.setattr(sharing, "groups_of", groups_of)
+    return groups
+
+
+async def _answer_child(requested: dict[str, str | None]) -> AuthInfo:
+    """A per-namespace child of alice's sign-in, minted for alice herself as the
+    assistant mints an answer's token."""
+    return await _child(_login(), requested, scoped=True, subject="alice", is_service_account=False)
+
+
+@pytest.mark.parametrize(
+    ("subject", "namespace"),
+    [("group:g", COL), (EVERYONE, COL), ("group:g", TOP)],
+    ids=["group", "everyone", "parent-collection"],
+)
+@pytest.mark.asyncio
+async def test_a_child_reaches_a_collection_its_creator_reads_through_another_principal(
+    world, memberships, subject: str, namespace: str
+) -> None:
+    """Fails when the mint or the gate's creator cap counts the creator's own grant rows
+    alone: alice reads `col-a` through her group, everyone or the collection above it,
+    and so does her child, no further than its claim."""
+    memberships["alice"] = ["group:g"]
+    world["grants"][(ORG, namespace, subject)] = Role.WRITER
+    child = await _answer_child({COL: "viewer"})
+    assert child.ns_roles == ((COL, "viewer"),)
+    assert await _reaches(child, COL) and not await _reaches(child, COL, Role.WRITER)
+
+
+@pytest.mark.asyncio
+async def test_a_creator_outside_the_group_delegates_nothing_on_its_collection(
+    world, memberships
+) -> None:
+    world["grants"][(ORG, COL, "group:g")] = Role.VIEWER
+    memberships["bob"] = ["group:g"]
+    refused = await _refused(_login(), {COL: "viewer"}, scoped=True)
+    assert "cannot delegate viewer on" in refused and COL in refused
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_group_refuses_the_collection_and_is_noted(
+    world, memberships, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed group read admits the collection, or is not counted as the
+    server's failure."""
+    world["grants"][(ORG, COL, "group:g")] = Role.VIEWER
+
+    async def down(org: str, subject: str) -> list[str]:
+        raise RuntimeError("the group memberships could not be read")
+
+    monkeypatch.setattr(sharing, "groups_of", down)
+    fail_closed.reset()
+    assert COL in await _refused(_login(), {COL: "viewer"}, scoped=True)
+    assert fail_closed.unreadable()
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_that_is_no_collection_takes_the_creators_direct_grant(
+    world, memberships, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace that is not a collection is read by the collection rule,
+    which would also count a service account's inheritance from its own creator: a
+    group grant there admits nothing."""
+    memberships["alice"] = ["group:g"]
+    world["grants"][(ORG, "team", "group:g")] = Role.VIEWER
+    asked: list[str] = []
+
+    async def subject_grant_role(org: str, ns: str, subject: str) -> Role | None:
+        asked.append(ns)
+        return Role.VIEWER
+
+    monkeypatch.setattr(authz, "subject_grant_role", subject_grant_role)
+    assert "team" in await _refused(_login(), {"team": "viewer"}, scoped=True)
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_public_grant_delegates_viewer_on_its_own_collection_alone(
+    world, memberships
+) -> None:
+    """A public row opens only the collection it names, at most to read, whatever role it
+    carries: a child of a creator holding nothing else reads `col-p` and no more."""
+    world["grants"][(ORG, PUBLIC_COL, PUBLIC)] = Role.ADMIN
+    child = await _answer_child({PUBLIC_COL: "viewer"})
+    assert await _reaches(child, PUBLIC_COL)
+    assert "writer" in await _refused(_login(), {PUBLIC_COL: "writer"}, scoped=True)
+    assert BELOW in await _refused(_login(), {BELOW: "viewer"}, scoped=True)
 
 
 async def context_namespaces(token: AuthInfo) -> list[str]:

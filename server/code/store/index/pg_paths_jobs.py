@@ -15,25 +15,33 @@ neither read nor written; the writes to a job its row lock holds scope by (org, 
 namespace's jobs are started one at a time under a transaction-scoped advisory lock, each
 created at `clock_timestamp()`, so (created_at, id) orders them as they were started. A job
 is `ready` and not due until it has recorded every part; it is then due at its
-`created_at`, so a claim would take a namespace's oldest created due job first (its serial
-key). An upload records a part under a lease of its own, kept in `fenced_until`, which an
-erasure's fence reports in every state. A start is held to what a namespace and an org may
-hold of the jobs that wait to be applied (`Limits`, `Room`), and ends the namespace's jobs
-their senders left (`_END_LEFT`); a started job is refused no part for room."""
+`created_at`, and the apply's claim takes a namespace's oldest created due job first (its
+serial key). The apply saves its cursor and the paths it applied in the payload under its
+claim's token (`JobBatches`), and a run that stops without settling the batch hands the job
+back (`hand_back`). An upload records a part under a lease of its own, kept in
+`fenced_until`, which an erasure's fence reports in every state. A start is held to what a
+namespace and an org may hold of the jobs that wait to be applied (`Limits`, `Room`), and
+ends the namespace's jobs their senders left (`_END_LEFT`); a started job is refused no part
+for room."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
-from collections.abc import Callable
+from bisect import bisect_left
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple, cast
 from uuid import UUID
 
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.paths_jobs import KIND, RETENTION_DAYS
 from server.code.domain.index.scip_jobs import job_id
-from server.code.store.index import upload_jobs
-from server.core import governance_journal, jobs, pg
+from server.code.store.index import pg_scip_jobs, scip_objects, upload_jobs
+from server.code.store.index.paths_staging import PathsBatch, PathsPart
+from server.code.store.index.repo import CodeRepo
+from server.core import governance_journal, jobs, org_registry, pg, rmt_carry
+from server.core.ch import get_client
 
 _KEEP_S = RETENTION_DAYS * 86400.0
 
@@ -151,6 +159,57 @@ WHERE NOT EXISTS (SELECT 1 FROM loom.job_part_hashes h
     WHERE h.org = $1 AND h.job_id = $2 AND h.seq = s)
 ORDER BY s LIMIT $4
 """
+# The job's creation and its header, which the apply reads as a batch row's.
+_BATCH = """
+SELECT j.created_at, coalesce(hd.header, '') AS header FROM loom.jobs j
+LEFT JOIN loom.job_headers hd ON hd.org = j.org AND hd.job_id = j.id
+WHERE j.org = $1 AND j.id = $2 AND j.kind = $3
+"""
+# Whether a job the namespace started later than the job $2 has been taken: its cursor stays
+# in its payload through done and failed.
+_OVERTAKEN = """
+SELECT EXISTS (
+    SELECT 1 FROM loom.jobs o JOIN loom.jobs j ON j.org = o.org AND j.id = $2
+    WHERE o.org = $1 AND o.kind = $3 AND o.namespace = $4 AND o.payload ? 'cursor'
+      AND (o.created_at, o.id) > (j.created_at, j.id))
+"""
+# The oldest job the namespace started before the job $2 that is ready to apply (complete,
+# or begun and handed back), and the seconds until it is due.
+_OLDER_READY = """
+SELECT o.created_at, greatest(extract(epoch FROM o.lease_until - now()), 0) AS due_in_s
+FROM loom.jobs o JOIN loom.jobs j ON j.org = o.org AND j.id = $2
+WHERE o.org = $1 AND o.kind = $3 AND o.namespace = $4 AND o.state = 'ready'
+  AND o.lease_until <> 'infinity' AND (o.created_at, o.id) < (j.created_at, j.id)
+ORDER BY o.created_at, o.id LIMIT 1
+"""
+# A run that stops without settling its batch: ready again $5 seconds from now at the cursor
+# its saves left, `handed_back` raised so the claim's attempt does not count toward the
+# cap. Its sends started before now, so an erasure waits them out (`fenced_until`), as
+# `jobs.fail`'s retry does.
+_HAND_BACK = """
+UPDATE loom.jobs j SET state = 'ready', last_error = $4,
+    fenced_until = GREATEST(j.fenced_until, LEAST(j.lease_until, clock_timestamp())),
+    lease_until = clock_timestamp() + make_interval(secs => $5),
+    payload = jsonb_set(j.payload, '{handed_back}',
+        to_jsonb(coalesce((j.payload->>'handed_back')::int, 0) + 1)),
+    updated_at = clock_timestamp()
+WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
+RETURNING 1
+"""
+# A job ready to apply: ready or running once every part is recorded (a start leaves its
+# job not due, at 'infinity', until then), of an org not listed in $3 and not deleted. A
+# job its sender left never counts.
+_READY_JOB = f"""j.kind = $1 AND j.state IN ('ready', 'running') AND j.lease_until <> 'infinity'
+  AND {org_registry.pg_refused_sql("j.org", 3)}"""
+# The jobs ready to apply, every namespace's, counted up to $2, and the seconds since the
+# last part of the oldest of them was recorded.
+_BACKLOG = f"""
+SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_READY_JOB} LIMIT $2) c)
+        AS pending,
+    (SELECT extract(epoch FROM clock_timestamp()
+            - min(coalesce((j.payload->>'touched')::timestamptz, j.created_at)))
+     FROM loom.jobs j WHERE {_READY_JOB}) AS oldest
+"""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -223,6 +282,14 @@ class Status:
     finished_at: datetime | None
     header: str
     missing: list[int]
+
+
+class Older(NamedTuple):
+    """An older batch of a namespace that is ready to apply: when it was started, and the
+    seconds until a claim may take it."""
+
+    created_at: datetime
+    due_in_s: float
 
 
 def _id(batch_id: str, namespace: str) -> UUID:
@@ -397,6 +464,36 @@ async def status(org: str, namespace: str, batch_id: str, *, missing_shown: int)
     )
 
 
+async def overtaken(job: jobs.Job) -> bool:
+    """Whether a run has taken a batch the job's namespace started after this one."""
+    return bool(await pg.fetchval(_OVERTAKEN, job.org, job.id, KIND, job.namespace))
+
+
+async def older_ready(job: jobs.Job) -> Older | None:
+    """The oldest batch the job's namespace started before this one that is ready to
+    apply, None for none."""
+    row = await pg.fetchrow(_OLDER_READY, job.org, job.id, KIND, job.namespace)
+    return None if row is None else Older(row["created_at"], float(row["due_in_s"]))
+
+
+async def hand_back(job: jobs.Job, reason: str, *, delay_s: float) -> None:
+    """End the run without settling the batch: ready again `delay_s` from now at its
+    saved cursor, `handed_back` raised. JobLost when the run no longer holds the job."""
+    args = (job.org, job.id, job.token, reason, float(delay_s))
+    if await pg.fetchval(_HAND_BACK, *args) is None:
+        raise jobs.JobLost(f"job {job.id} is no longer held under token {job.token}")
+
+
+async def backlog(cap: int, left_out: Sequence[str]) -> tuple[int, float | None]:
+    """The jobs ready to apply (`_BACKLOG`) of every org but the `left_out` ones and the
+    deleted ones, counted up to `cap` + 1 so that more than `cap` says the count stopped,
+    and how many seconds the oldest of them has waited since its last part was recorded
+    (None for none)."""
+    row = await pg.fetchrow(_BACKLOG, KIND, int(cap) + 1, list(left_out))
+    oldest = row["oldest"]
+    return int(row["pending"]), None if oldest is None else max(float(oldest), 0.0)
+
+
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete the jobs enqueued more than the retention ago (`upload_jobs.sweep`), a job
     counting itself, its header row and its hash rows."""
@@ -407,3 +504,124 @@ async def due_age(after: datetime | None) -> float:
     """Seconds since the first job `sweep` would delete from `after` passed the
     retention; 0 for none."""
     return await jobs.enqueued_due_age(KIND, _KEEP_S, after)
+
+
+class _LeasedWrites:
+    """The ClickHouse client methods the code store calls, its inserts and statements sent
+    under `leased` and its reads the client's own. It serves no other method, so a store
+    method that would write some other way fails rather than write past the lease."""
+
+    def __init__(
+        self, ch: Any, leased: Callable[[], contextlib.AbstractAsyncContextManager[None]]
+    ) -> None:
+        self._ch, self._leased = ch, leased
+
+    async def query_one(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_one(*args, **kwargs)
+
+    async def query_all(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_all(*args, **kwargs)
+
+    async def insert(self, *args: Any, **kwargs: Any) -> None:
+        async with self._leased():
+            await self._ch.insert(*args, **kwargs)
+
+    async def execute(self, *args: Any, **kwargs: Any) -> None:
+        async with self._leased():
+            await self._ch.execute(*args, **kwargs)
+
+
+def _index_store(leased: Callable[[], contextlib.AbstractAsyncContextManager[None]]) -> CodeRepo:
+    """The code store whose every ClickHouse insert and statement is sent under `leased`."""
+    return CodeRepo(cast(Any, _LeasedWrites(get_client(), leased)))
+
+
+class JobBatches:
+    """A claimed `code_paths` job as the apply reads and settles its batch
+    (`paths_apply.Batches`): its parts are the ones it recorded, read by the hash each
+    recorded, and its cursor and paths applied are saved in the job under its token; the
+    outcome the apply settles is kept in `ended` for the worker, which ends the job.
+    `index` is the code store the apply writes the index through, every ClickHouse write
+    sent under the run's lease, renewed right before it (`leased`)."""
+
+    def __init__(self, held: jobs.Held, lease_s: float) -> None:
+        self._held, self._lease_s = held, lease_s
+        self.index = _index_store(self.leased)
+        self._parts: dict[int, pg_scip_jobs.Recorded] | None = None
+        self._seqs: list[int] = []
+        self.ended: tuple[str, str] | None = None
+
+    @contextlib.asynccontextmanager
+    async def leased(self) -> AsyncIterator[None]:
+        """One write under the run's lease, renewed for it (`jobs.renew`, which raises
+        JobLost once a fence or another claim has raised the token), so an erasure that
+        fences the job waits for its last insert. Each write takes a lease of its own:
+        `rmt_carry.under_lease` keeps the earliest end of nested leases, so one taken
+        around a whole round would refuse the round's late inserts."""
+        self._held.job = await jobs.renew(self._held.job, self._lease_s)
+        with rmt_carry.under_lease(self._held.job.deadline):
+            yield
+
+    async def batch(self) -> PathsBatch:
+        """The job's batch as the apply reads a batch row."""
+        job = self._held.job
+        row = await pg.fetchrow(_BATCH, job.org, job.id, KIND)
+        p = job.payload
+        return PathsBatch(
+            org=job.org,
+            namespace=job.namespace,
+            batch_id=UUID(str(p["batch_id"])),
+            commit_sha=str(p["commit_sha"]),
+            base_sha=str(p["base_sha"]),
+            complete=bool(p["complete"]),
+            total_parts=int(p["total_parts"]),
+            header=str(row["header"]),
+            status="pending",
+            error="",
+            cursor=str(p.get("cursor", "")),
+            paths_applied=int(p.get("paths_applied") or 0),
+            applied_at=None,
+            created_at=row["created_at"],
+            version=0,
+        )
+
+    async def write_paths_batch(self, row: PathsBatch, **changes: Any) -> PathsBatch:
+        """The apply's cursor and paths applied, saved in the job under its token; an
+        outcome (`status`) is kept for the worker."""
+        if "status" in changes:
+            self.ended = (str(changes["status"]), str(changes.get("error") or ""))
+        else:
+            saved = {k: changes[k] for k in ("cursor", "paths_applied") if k in changes}
+            self._held.job = await jobs.save(self._held.job, self._held.job.payload | saved)
+        return cast(PathsBatch, {**row, **changes})
+
+    async def paths_parts(
+        self, org: str, ns: str, batch_id: str, first_seq: int, limit: int
+    ) -> list[PathsPart]:
+        """Up to `limit` of the job's recorded parts from part `first_seq` on, in order, as
+        their store still holds them: the object of the put each names in the bucket, or
+        the `code_paths_parts` row of its hash. Under this authority no part lease guards
+        an upload, so ClickHouse may hold two rows of one part; the recorded hash names
+        the one the job took."""
+        job = self._held.job
+        if self._parts is None:
+            self._parts = await pg_scip_jobs.recorded_parts(job)
+            self._seqs = sorted(self._parts)
+        first = bisect_left(self._seqs, first_seq)
+        wanted = {s: self._parts[s] for s in self._seqs[first : first + limit]}
+        if job.payload.get("parts_in") == "bucket":
+            puts = {s: p.put_id for s, p in wanted.items() if p.put_id is not None}
+            found = await scip_objects.read(str(job.payload["parts_at"]), puts)
+            return [
+                {"seq": s, "payload": payload, "payload_hash": wanted[s].payload_hash}
+                for s, payload in sorted(found.items())
+            ]
+        named = {s: p.payload_hash for s, p in wanted.items()}
+        return await self.index.paths_parts_named(org, ns, batch_id, named)
+
+    async def older_paths_batch_ready(self, org: str, ns: str, created_at: datetime) -> bool:
+        """Whether the namespace started a batch before this job's (`created_at`) that is
+        ready to apply (`older_ready`)."""
+        if (org, ns) != (self._held.job.org, self._held.job.namespace):
+            raise ValueError("the apply of a job reads its own namespace's batches")
+        return await older_ready(self._held.job) is not None

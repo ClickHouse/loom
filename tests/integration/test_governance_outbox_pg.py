@@ -28,6 +28,7 @@ from server.core import (
 from server.core.election_fence import UNFENCED
 from server.core.logging_config import request_id_var
 from server.knowledge.store import pg_documents
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory, pg_shared, rows
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -173,7 +174,8 @@ async def test_a_removal_that_fails_after_a_failed_commit_records_on_the_way_out
 
 
 async def _shared_head() -> None:
-    """A live shared head, as a promotion commits it."""
+    """A live shared head, as a promotion commits it: sealed under its content key."""
+    memory_id, key = uuid.uuid4(), b"k" * 32
     row = dict.fromkeys(rows.SHARED_PERSISTED_COLS, "")
     row.update(
         org="o",
@@ -191,11 +193,16 @@ async def _shared_head() -> None:
         version=1,
     )
     await pg.execute(
+        "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', 'ns', $1, $2)",
+        memory_id,
+        key,
+    )
+    await pg.execute(
         "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
         "content_sha256, row, actor, source_class, updated_at) "
         "VALUES ('o', 'ns', 'k', $1, 1, 'sha', $2, 'user:a', 'user', now())",
-        uuid.uuid4(),
-        pg_shared.encode_row(row),
+        memory_id,
+        seal_row(pg_shared.encode_row(row), key),
     )
 
 

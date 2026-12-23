@@ -449,7 +449,7 @@ def _fence_of(erasures: Iterable[tuple[str, str]], namespace: str) -> Fence:
                 fence = speaker_fence_of(value)
             except ValueError:
                 return Fence(whole=True)
-            extractor |= fence.decisions_reach == "org" or namespace in fence.namespaces
+            extractor |= fence.decisions_reach == "org" or fence.covers(namespace)
         elif may_cover(scope_type, value, namespace):
             return Fence(whole=True)
     return Fence(users=frozenset(users), extractor=extractor)

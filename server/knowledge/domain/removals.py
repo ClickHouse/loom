@@ -31,13 +31,20 @@ PRIVACY_CAUSES: Final = (
     "erasure",
     "credential_revoked",
     "source_removed",
+    "rolling_expired",
+    "excluded_author",
 )
+# The privacy causes a provider's terms decide. The terms bound everything the source's
+# text produced, so a decision deleted for one also takes, one hop, the rows any writer
+# derived from it (docs/architecture/decision-lineage.md, "Terms causes").
+TERMS_CAUSES: Final = ("rolling_expired",)
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
 # nothing holds it, so a hold's release cancels the record.
 RETIREMENT_QUEUE: Final = "retirement_queue"
 OPEN_STATES: Final = ("candidate", "deferred")  # at most one per address and cause
 PURGE_ACTOR: Final = "worker:knowledge-document-purge"
+MAX_CANDIDATES: Final = 10_000  # not a setting: the addresses one candidate count takes
 # not a setting: the record's transitions; set_state refuses any other. A deferred record
 # is deferred again with new hold numbers.
 TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
@@ -65,7 +72,8 @@ PRIVACY_REMOVAL_MIGRATION: Final = 289
 # How a removal was decided: absence from a complete listing, the item's own lookup, a
 # feed's or worker's report, the item leaving the source's scope, retention, a rule, an
 # exclusion list, a person's opt-out, the source's removal, a revoked or expired
-# credential, or a person erasure. The cause stays in its own column.
+# credential, or a person erasure. The cause stays in its own column; a rolling source's
+# copy removed at its window's end (`rolling_expired`) was decided by retention.
 Mechanism = Literal[
     "listing",
     "lookup",
@@ -93,6 +101,8 @@ MECHANISM_OF_CAUSE: Final[Mapping[str, Mechanism]] = {
     "erasure": "erasure",
     "credential_revoked": "revocation",
     "source_removed": "source_removed",
+    "rolling_expired": "retention",
+    "excluded_author": "privacy_exclusion",
     "source_retired": "source_removed",
     "store_retired": "lookup",
     "copy_expired": "revocation",

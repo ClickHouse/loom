@@ -146,6 +146,9 @@ class OtherClaim(BaseModel):
     # when the response already carries `RESPONSE_BODIES` bodies, or when the search
     # keeps reviewed rows only and no person other than the writer attested the text.
     body: str | None
+    # How the head's content entered memory, as the row stores it: a reader fences the
+    # body of an `imported` or `external` claim as data.
+    source_class: str = ""
 
 
 class DefinitionDisputeDetail(BaseModel):

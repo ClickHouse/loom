@@ -19,8 +19,8 @@ copy's list was brought up to date by a listing that searched everything.
 A source with more files lacking a list than a turn can read goes on from a cursor in the
 next turn, and the row of that cycle carries the start of the turn that began it. The
 turn's state (that cursor, its waits, counts and error) is under the mirror and the
-source's id, the namespace row keeping only the request, status and time. Its model
-calls are attributed to the mirror."""
+source's id, the namespace row keeping only the request, status, times and upstream
+hold. Its model calls are attributed to the mirror."""
 
 from __future__ import annotations
 
@@ -90,7 +90,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     """List every file of a mirrored source, bring every stored copy's list up to date,
     then write its new and changed files and retire the gone ones. `state` is the
     namespace row, which holds only the source's sync request; the turn's own state is
-    under the mirror (`sync.mirror_state`)."""
+    under the mirror (`sync.mirror_state`). A rolling source's due copies are derived
+    again as the listing reaches them (`sync.rolling_turn`), and the versions below each
+    address the turn wrote are purged (`sync.purging`)."""
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(src.org, src.namespace)
     detail = await own_state(src, known, asked)
@@ -111,17 +113,19 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         sync.start_waits(result, detail)
     result.mirror = mirror
     src = dataclasses.replace(src, mirror=mirror)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER):
+    await sync.rolling_turn(src, detail, result)
+    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
-        await _in_mirror(src, opened, detail, started, run, result)
+        async with sync.purging(src, result):
+            await _in_mirror(src, opened, detail, started, run, result)
     return result
 
 
 async def own_state(src: KnowledgeSource, mirror: str, asked: dict[str, Any]) -> dict[str, Any]:
     """The turn's state from under `mirror` ({} without one), with the namespace row's
-    sync request."""
+    sync request, a retry request's classes included."""
     own = json_object((await sync.mirror_state(src, mirror)).get("detail", "")) if mirror else {}
-    return own | {k: asked[k] for k in ("requested_at", "full") if k in asked}
+    return own | {k: asked[k] for k in sync.REQUEST_KEYS if k in asked}
 
 
 async def _in_mirror(
@@ -133,9 +137,11 @@ async def _in_mirror(
     result: sync.TurnResult,
 ) -> None:
     token, listing, files = opened
-    if result.complete and not listing.walk_cut:
-        listed_ids = {str(f["id"]) for f in files}
-        result.waits = {k: v for k, v in result.waits.items() if k in listed_ids}
+    revisions = {str(f["id"]): str(f.get("modifiedTime") or "") for f in files}
+    trusted = result.complete and not listing.walk_cut
+    sync.prune_expired(result, revisions, trusted=trusted)
+    if trusted:
+        result.waits = {k: v for k, v in result.waits.items() if k in revisions}
     # The listed files by the address their copy is stored at.
     listed = {u: f for f in files if (u := _address(src, f)).startswith("https://")}
     whole = listing.whole and not listing.lost_item
@@ -166,6 +172,8 @@ async def _in_mirror(
                 break
     except _Refused:
         pass  # every stored list is written: the listing row may still land
+    # A dependency failure is charged or held before the state's words are made below.
+    await sync.resolve_uncharged(src, result)
     # As in a folder turn, only a turn at the full interval looks up what the listing no
     # longer has: such a copy already reads `unread`, so the wait costs nothing.
     if result.full and result.complete:

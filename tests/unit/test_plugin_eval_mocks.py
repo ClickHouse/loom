@@ -303,7 +303,8 @@ def test_a_search_section_cuts_an_excerpt_where_its_op_does(name: str) -> None:
     """Fails when a search section states another excerpt length than its op
     serves a call that names no `bodies`. A session that reads more of a row in
     a hit than the server gives has less reason to read the row itself."""
-    bodies = OPERATIONS_BY_NAME[name].input_model.model_fields["bodies"].default
+    # An unset `bodies` serves the write-time clip, as `full` does.
+    bodies = OPERATIONS_BY_NAME[name].input_model.model_fields["bodies"].default or "full"
     assert f"first {_EXCERPT_CHARS[bodies]:,} characters" in _text(name)
 
 

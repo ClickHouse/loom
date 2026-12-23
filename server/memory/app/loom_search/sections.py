@@ -16,6 +16,11 @@ waits until every section answered runs under the same deadline (`finish_section
 the sections before it under one brought forward by the step's reserve (`Earlier`), so a
 section that runs to the deadline leaves the step its time. The built-in sections are
 registered by `fanout.py`.
+
+A request that names its namespaces runs its sections inside `named_scope`, so each
+reads the readable names alone, up to its own cap; with none readable, every section is
+skipped. At another time a section that reads only what is held now is skipped
+(`time_skip`).
 """
 
 from __future__ import annotations
@@ -23,15 +28,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from server.auth.fanout import named_scope
 from server.core import ch, cut_deadline
 from server.core.background import retrieve_task
 from server.core.errors import LoomServerError, caller_text, error_code
 from server.core.read_envelope import (
     Applied,
+    Coverage,
     CoverageNotes,
     CoverageView,
     LegCoverage,
@@ -44,9 +51,14 @@ from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 
 if TYPE_CHECKING:
+    from server.core.past_time import Instants
     from server.knowledge.api.models_docset import LiteralOutcome
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app.knowledge_search import SearchScope
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.search_order import Order
     from server.live.domain.model import LegResult
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
@@ -60,26 +72,53 @@ SEARCH_RESERVE_S = 0.3
 # spent the budget still serves the sections that answer at once.
 # not a setting: the op's latency budget is the knob; this only keeps the sections a window
 SECTION_MIN_WINDOW_S = 0.5
-# not a setting: how often the wait reads the deadline again, which provider waits extend
-_RECHECK_S = 0.25
 # not a setting: how long a cancelled section gets to unwind before the answer leaves
 _CANCEL_WAIT_S = 0.1
 
 
-# A literal filter of the request (`plan_filters`), which a section either honours or
-# reports itself skipped for (`filter_skip`).
-PlanFilter = Literal["contains", "contains_whole", "match_all", "uri_prefix"]
+# A literal or document filter of the request (`plan_filters`), which a section either
+# honours or reports itself skipped for (`filter_skip`).
+PlanFilter = Literal[
+    "contains",
+    "contains_whole",
+    "match_all",
+    "uri_prefix",
+    "session_ids",
+    "source_classes",
+    "formats",
+    "block_types",
+]
 
 
 def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal filters `input` sets. `contains_whole` without `contains` sets none."""
+    """The literal and document filters `input` sets. `contains_whole` without
+    `contains` sets none."""
     on: dict[PlanFilter, bool] = {
         "contains": input.contains is not None,
         "contains_whole": input.contains is not None and input.contains_whole,
         "match_all": input.match == "all",
         "uri_prefix": bool(input.uri_prefix),
+        "session_ids": bool(input.session_ids),
+        "source_classes": bool(input.source_classes),
+        "formats": bool(input.formats),
+        "block_types": bool(input.block_types),
     }
     return frozenset(name for name, set_ in on.items() if set_)
+
+
+@dataclass(frozen=True)
+class Seen:
+    """The refs a request's `exclude` names, by the section that serves them: document
+    hit refs, conversation turn refs, memory keys, and catalogue card addresses and hit
+    refs."""
+
+    documents: tuple[str, ...] = ()
+    turns: frozenset[str] = frozenset()
+    keys: tuple[str, ...] = ()
+    # The `catalog://` addresses a catalogue hit's `next` reads and the refs of catalogue
+    # hits (`card_ref`): a hit whose card the caller has read, or whose ref it names, is
+    # left out.
+    cards: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -93,7 +132,8 @@ class SearchPlan:
     agent: str
     query: str
     top_k: int
-    # `all_mine` unless the request or a failed namespace read narrowed it to `this`.
+    # The scope the fan-out was read under: the request's, else `all_mine`, or `this` at
+    # another time; `all_mine` for a named set, and `this` when the namespace read failed.
     namespace_scope: Literal["this", "all_mine"]
     # The readable namespaces the fan-out reads.
     namespaces: tuple[str, ...]
@@ -116,8 +156,8 @@ class SearchPlan:
     # The similarity under which the knowledge section leaves a hit out: `min_similarity`,
     # else `mcp_loom_search_knowledge_min_similarity`; 0 keeps every hit.
     min_similarity: float
-    # The literal filters the request sets (`plan_filters`), which each section honours
-    # or is skipped for (`filter_skip`).
+    # The literal and document filters the request sets (`plan_filters`), which each
+    # section honours or is skipped for (`filter_skip`).
     filters: frozenset[PlanFilter]
     # Seconds the live section may take: `live_deadline_ms`, else
     # `knowledge_live_search_timeout_s`, at most `knowledge_live_search_timeout_max_s`.
@@ -127,16 +167,75 @@ class SearchPlan:
     # The page `page` names, as the handler read it to check it before the plan; the
     # memory section serves it without reading it again. None on a first page.
     parked: ParkedPage | None = None
+    # The order the request is served in (`search_order.order_for`): relevance, or newest
+    # first, which a query with no word and a filter lists in (`listing`).
+    order: Order = "relevance"
+    # The query holds no word: the knowledge section lists what its filters keep.
+    listing: bool = False
+    # `order` as the rule served it otherwise than sent; None when served as sent.
+    order_applied: Applied | None = None
+    # `recheck_permissions` as the clamp served it (`permission_recheck.clamp`); None
+    # when served as sent.
+    recheck_applied: Applied | None = None
+    # The knowledge scope under `sources` and `kinds` (`resolve_scope`): the namespaces
+    # that hold the sources they select, and those sources. Resolved once for the
+    # sections that honour them; None when the request sends neither.
+    source_scope: SearchScope | None = None
+    # The refs `exclude` names, which the knowledge, conversation, memory and catalogue
+    # sections leave out.
+    exclude: Seen = Seen()
+    # The readable names of the request's `namespaces`, which every section reads instead
+    # of its fan-out, each up to its own cap (`named_scope`); None when it names none.
+    named: tuple[str, ...] | None = None
+    # How many names of the request's `namespaces` the caller cannot read or that do not
+    # exist, counted alike and never named; None when it names none.
+    unread_count: int | None = None
+    # The instants the request's time fields ask for; None for what is held now.
+    instants: Instants | None = None
+    # The `knowledge.search` input the knowledge section sends at the request's record
+    # time, checked before any section starts; None when it does not read then.
+    knowledge_at: KnowledgeSearchInput | None = None
+    # The request's audience cut the code scope's repository namespace, which
+    # `repo_namespace` then leaves out: no leg counts its documents or decisions.
+    repo_cut: bool = False
+
+    @property
+    def selection(self) -> SourceSelection | None:
+        """The sources `sources` and `kinds` select; None when the request sends neither."""
+        return None if self.source_scope is None else self.source_scope.sources
 
 
 def filter_skip(
-    name: str, plan: SearchPlan, honours: frozenset[PlanFilter] = frozenset()
+    name: str,
+    plan: SearchPlan,
+    honours: frozenset[PlanFilter] = frozenset(),
+    *,
+    sources: bool = False,
 ) -> LegCoverage | None:
-    """The skipped leg of section `name` when the request sets a literal filter outside
-    `honours`, the ones the section applies: it serves no hit lacking the literal. None
+    """The skipped leg of section `name` when the request sets a literal or document
+    filter outside `honours`, the ones the section applies, or a source filter the
+    section does not honour (`sources`): it serves no hit the filter leaves out. None
     when it honours every one the request sets."""
-    if plan.filters - honours:
+    if plan.filters - honours or (plan.selection is not None and not sources):
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
+    return None
+
+
+def time_skip(name: str, plan: SearchPlan) -> LegCoverage | None:
+    """The skipped leg of a section that reads only what is held now, for a request at
+    another time (`not_at_record_time`). None for a request of the present."""
+    if plan.instants is not None:
+        return LegCoverage(leg=name, state="skipped", reason="not_at_record_time")
+    return None
+
+
+def order_skip(name: str, plan: SearchPlan) -> LegCoverage | None:
+    """The skipped leg of a section that ranks by relevance alone: `no_query` for a
+    query with no word, `order_recent` for a search ordered by date. None otherwise."""
+    if plan.listing:
+        return LegCoverage(leg=name, state="skipped", reason="no_query")
+    if plan.order == "recent":
+        return LegCoverage(leg=name, state="skipped", reason="order_recent")
     return None
 
 
@@ -205,6 +304,17 @@ class SectionResult:
     # What the section's literal passes did, which its leg names once the answer-first
     # rules trimmed the answer; None for no literal.
     literal: LiteralOutcome | None = None
+    # The passages `collapse_documents` folded into each of the section's document hits,
+    # by hit ref, which the answer counts for the hits left after the trims.
+    documents_folded: Mapping[str, int] = field(default_factory=dict)
+    # The past-time block of a section read at the request's time, which the answer's
+    # coverage merges; None for a read of the present.
+    past: Coverage | None = None
+    # Whether part of what the request's audience cost the section went uncounted, for a
+    # section that counted it (`withheld`): its leg reads partly searched for the audience
+    # then alone. None for a section that counted nothing, whose leg reads so whenever the
+    # request lost a namespace to its audience.
+    audience_lost: bool | None = None
 
 
 class Section(Protocol):
@@ -272,24 +382,31 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
     """Run every section `plan` selects at once and wait for them until `deadline`.
 
     A section left out of `plan.sections` is not run and has no result. A section whose
-    `applies` gives a skipped leg is not started. One still running at the deadline is
+    `applies` gives a skipped leg is not started, nor is any under a named set the
+    caller reads none of (`filtered_out`). One still running at the deadline is
     cancelled and reported `cut_off` with reason `deadline`; one that raised is
     `failed`. A caller's cancellation cancels every section. Results come in the order
     the sections were registered."""
     results: dict[str, SectionResult] = {}
     runs: list[Section] = []
+    none_readable = plan.named == ()
     for name, section in _SECTIONS.items():
         if name not in plan.sections:
             continue
-        skipped = section.applies(plan)
+        skipped = (
+            LegCoverage(leg=name, state="skipped", reason="filtered_out")
+            if none_readable
+            else section.applies(plan)
+        )
         if skipped is None:
             runs.append(section)
         else:
             results[name] = SectionResult(name, None, skipped)
     # A cancelled section's reads stop on the server too, not only its wait; each task
     # takes the deadline in its context (`cut_deadline`), so a wait in it bounds itself by
-    # what is left.
-    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
+    # what is left, and the named set (`named_scope`), so its fan-out reads that set.
+    named = named_scope(plan.org, plan.named)
+    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left), named:
         tasks = {
             s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
             for s in runs
@@ -323,14 +440,15 @@ async def finish_section(
 async def _wait_until(
     tasks: Collection[asyncio.Task[SectionResult]], deadline: Deadline
 ) -> set[asyncio.Task[SectionResult]]:
-    """Wait for `tasks` until `deadline`, read again every `_RECHECK_S`, then stop the
-    ones still running and return them. A caller's cancellation stops every task and is
-    raised: `wait` leaves its tasks running."""
+    """Wait for `tasks` until `deadline`, read again every `cut_deadline.RECHECK_S` since
+    provider waits extend it, then stop the ones still running and return them. A
+    caller's cancellation stops every task and is raised: `wait` leaves its tasks
+    running."""
     # A step started eagerly may be done already, deadline or not.
     pending = {task for task in tasks if not task.done()}
     try:
         while pending and (left := deadline.left()) > 0:
-            _, pending = await asyncio.wait(pending, timeout=min(left, _RECHECK_S))
+            _, pending = await asyncio.wait(pending, timeout=min(left, cut_deadline.RECHECK_S))
     except BaseException:
         await _stop(tasks)
         raise

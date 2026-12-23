@@ -1,6 +1,8 @@
 """Parity replay, coverage and retrieval phases: a baseline search system's recorded queries
 replayed against a loaded Loom deployment under read-only tokens, from the SDK package's one
-implementation (`loom.parity`). No ClickHouse access and no model call.
+implementation (`loom.parity`). No ClickHouse access and no model call, but under `--op
+search.query` the server reranks with its default reranker, which may call a model, and
+both phases read at the present time without `known_as_of`.
 
     PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --recording r.jsonl \\
         --map m.csv --server "$LOOM_BASE_URL" --principal-token bot=env:BOT_TOKEN \\

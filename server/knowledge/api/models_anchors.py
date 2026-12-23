@@ -145,6 +145,10 @@ class DraftOut(BaseModel):
     namespace: str
     source_uri: str
     title: str
+    # The source class the draft's write declared, which its publish stores: `imported` or
+    # `external` for text copied from outside Loom, whose title, note and text an MCP reply
+    # fences; '' when it declared none.
+    source_class: str = ""
     # Who wrote the draft: `process:...` an agent, `human:...` a person.
     author: str
     author_kind: Literal["person", "agent"]
@@ -687,6 +691,11 @@ class DraftReviewOut(BaseModel):
     published_author: str = ""
     published_author_kind: Literal["person", "agent", "worker", ""] = ""
     published_at: datetime | None = None
+
+
+# `DraftOut` names `DraftReviewOut`, defined below it. Built here, a reader of its
+# fields finds their types and tags before the first call validates one.
+DraftOut.model_rebuild()
 
 
 class ConfirmResultOut(BaseModel):

@@ -17,10 +17,13 @@ loads. It reads no settings file, calls no Loom op and prints no upstream text b
 a field profile lets leave: a reason is a code. A spec with a field profile shows, after
 its offline report, the first record of its recording as it would leave the worker:
 the put's title, link, tags and text, control characters escaped, and what the profile
-dropped and redacted. Exit 0 when every claimed word is proven, a mapping with no block
-included, since it claims none; 1 when one failed; 2 for a usage error, a spec that
-cannot be read or is refused, a profile with no `conformance` block, or a mapping with a
-feature this worker does not run.
+dropped and redacted. A spec that declares a link pattern shows the pattern's check on
+its fixtures after the words, as a `link_pattern` line, and with `--json` as a top-level
+`link_pattern_check`: its rule and the fixture file it broke on, never a link or an id.
+Exit 0 when every claimed word is proven and a declared link pattern passed, a mapping
+with no block included, since it claims none; 1 when one failed; 2 for a usage error, a
+spec that cannot be read or is refused, a profile with no `conformance` block, or a
+mapping with a feature this worker does not run.
 """
 
 from __future__ import annotations
@@ -51,8 +54,9 @@ from .harness import QUALIFY_BUDGET_S, CapabilityResult, Stage, Subject, qualifi
 PROG = "loom-source-sync qualify"
 _DESCRIPTION = (
     "Prove the capability words a spec's conformance block claims: --offline on its "
-    "recorded fixtures, --live on them and then against its upstream. Exit 0 when every "
-    "claimed word is proven (a read mapping with no conformance block claims none), 1 when "
+    "recorded fixtures, --live on them and then against its upstream; a declared link "
+    "pattern is checked on the fixtures. Exit 0 when every claimed word is proven and the "
+    "link pattern passed (a read mapping with no conformance block claims none), 1 when "
     "one failed, 2 for a usage error, a spec that cannot be qualified here, or a profile "
     "with no conformance block."
 )
@@ -102,15 +106,31 @@ def _usage(*messages: str) -> int:
     return 2
 
 
+def _line(name: str, outcome: str, reason: str, fixture: str) -> str:
+    line = f"{name:<22} {outcome} {reason}".rstrip()
+    return f"{line}  ({fixture})" if fixture else line
+
+
 def _printed(result: CapabilityResult, as_json: bool) -> None:
+    check = result.link_pattern_check()
     if as_json:
-        print(json.dumps(result.wire(), sort_keys=True))
+        shown = result.wire()
+        if check is not None:
+            shown["link_pattern_check"] = check
+        print(json.dumps(shown, sort_keys=True))
         return
     print(f"spec {result.spec_digest}  stage {result.stage}")
     for word in result.results:
         if word.outcome != "not_claimed":
-            line = f"{word.word:<22} {word.outcome} {word.reason}".rstrip()
-            print(f"{line}  ({word.fixture})" if word.fixture else line)
+            print(_line(word.word, word.outcome, word.reason, word.fixture))
+    if check is not None:
+        print(_line("link_pattern", check["outcome"], check["reason"], check["fixture"]))
+
+
+def _passed(result: CapabilityResult) -> bool:
+    """Whether every claimed word is proven and a declared link pattern passed."""
+    check = result.link_pattern()
+    return result.declared_proven() and (check is None or check.outcome == "passed")
 
 
 def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBinding:
@@ -283,4 +303,4 @@ def run(args: argparse.Namespace) -> int:
     _printed(result.result, args.json)
     for line in result.leaving:
         print(line)
-    return 0 if result.result.declared_proven() else 1
+    return 0 if _passed(result.result) else 1

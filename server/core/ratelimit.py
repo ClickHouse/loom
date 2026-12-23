@@ -34,7 +34,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from server.core.errors import error_kind
+from server.core import bot_quota, limiter_errors
+from server.core.bot_quota import BOT_TIERS, DAY_S, BotQuota, BotTier
+from server.core.errors import RateLimitedError, error_kind
+from server.core.limiter_errors import PersonRead
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -289,12 +292,17 @@ def caller_org(auth: Any) -> str | None:
 
 
 def caller_credential(auth: Any) -> str | None:
-    """The credential a call's subject bucket is keyed on: the end-user issuer
-    (`impersonated_by`) when there is one, else the bearer's subject. None with no token,
-    and for a trusted caller (`LOOM_TRUSTED_CALLERS`)."""
+    """The credential a call's subject bucket is keyed on: a delegation token's bot
+    (`act`), the end-user issuer (`impersonated_by`) when there is one, else the bearer's
+    subject. None with no token, and for a trusted caller (`LOOM_TRUSTED_CALLERS`)."""
     if auth is None:
         return None
-    credential = str(getattr(auth, "impersonated_by", "") or getattr(auth, "subject", "") or "")
+    credential = str(
+        getattr(auth, "act", "")
+        or getattr(auth, "impersonated_by", "")
+        or getattr(auth, "subject", "")
+        or ""
+    )
     if not credential or credential in settings.trusted_callers_set:
         return None
     return credential
@@ -427,20 +435,23 @@ def _scale_for_class(limit: Limit, traffic_class: str) -> Limit:
     return Limit(capacity=max(1.0, limit.capacity * frac), rate=limit.rate * frac)
 
 
-def _scale_for_replicas(base: Limit, op_class: str, *, shared: bool = False) -> Limit:
+def _scale_for_replicas(
+    base: Limit, op_class: str, *, shared: bool = False, divide_capacity: bool = False
+) -> Limit:
     """Divide a deployment-wide rate by the processes that hold separate copies
     of the bucket: replicas × web workers with per-process buckets, replicas
     alone when the workers share one table.
 
     Each copy keeps the configured capacity: requests reach the copies at random,
     and a divided burst would refuse a caller inside its rate. A class in
-    `_DIVIDED_CAPACITY` divides the capacity too, never under one token.
+    `_DIVIDED_CAPACITY`, or `divide_capacity`, divides the capacity too, never
+    under one token.
     """
     n = effective_divisor(shared=shared)
     if n == 1:
         return base
     capacity = base.capacity
-    if op_class in _DIVIDED_CAPACITY:
+    if divide_capacity or op_class in _DIVIDED_CAPACITY:
         capacity = max(1.0, capacity / n)
     return Limit(capacity=capacity, rate=base.rate / n)
 
@@ -491,10 +502,22 @@ class TokenBucket:
 
 # The bucket that refused a call, as a 429 names it in `detail.tier`: a namespace's, a
 # slot's (a draw that names no namespace), the org's, an actor's within a namespace, a
-# credential's subject or an agent's trust domain's share of the org's.
-RateTier = Literal["namespace", "slot", "org", "actor", "subject", "trust_domain"]
+# credential's subject, an agent's trust domain's share of the org's, or a bot's own rate
+# or rolling daily requests (`server.core.bot_quota`).
+RateTier = Literal[
+    "namespace",
+    "slot",
+    "org",
+    "actor",
+    "subject",
+    "trust_domain",
+    "bot_rate",
+    "bot_daily_requests",
+]
 # A shared-table key's first component (`_shared_key`), and the tier each names.
-_KeyPrefix = Literal["ns", "slot", "org", "actor", "subject", "group"]
+_KeyPrefix = Literal[
+    "ns", "slot", "org", "actor", "subject", "group", "bot_rate", "bot_daily_requests", "named"
+]
 _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "ns": "namespace",
     "slot": "slot",
@@ -502,6 +525,10 @@ _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "actor": "actor",
     "subject": "subject",
     "group": "trust_domain",
+    "bot_rate": "bot_rate",
+    "bot_daily_requests": "bot_daily_requests",
+    # A handler's own limit on one caller (`Limiter.check_named`).
+    "named": "subject",
 }
 
 
@@ -609,6 +636,12 @@ class Limiter:
         self._subject_buckets: dict[tuple[str, ...], TokenBucket] = {}
         # (org, group, op_class): a trust domain's share of its org's bucket.
         self._group_buckets: dict[tuple[str, ...], TokenBucket] = {}
+        # (org, bot) -> the bot's own quota (`ratelimit.subject`), and (org, bot, tier) ->
+        # its buckets, drawn in every op class and traffic class alike.
+        self._bot_quotas: dict[tuple[str, str], BotQuota] = {}
+        self._bot_buckets: dict[tuple[str, ...], TokenBucket] = {}
+        # (org, key): a handler's own limit, keyed as the handler names it (`check_named`).
+        self._named_buckets: dict[tuple[str, ...], TokenBucket] = {}
         # (org, op_class), keyed as the buckets are -> group -> when the group last made
         # an attempt, on the limiter's clock. This process's own record under both
         # backends, rebuilt from traffic: it sizes a share and admits nothing by itself.
@@ -672,9 +705,11 @@ class Limiter:
     # -- overrides kept in loom.runtime_overrides --------------------------
 
     def adopt(self, snapshot: dict[str, dict[tuple[str, ...], Any]]) -> None:
-        """Take the deployment's namespace and org overrides (a
+        """Take the deployment's namespace, org and bot overrides (a
         `runtime_overrides.load()` snapshot) and resize the live buckets whose
-        limit changed."""
+        limit changed. A bot quota keyed other than (org, bot), or that
+        `bot_quota.parse_quota` refuses, is warned about once and leaves the bot to the
+        defaults."""
         from server.core import runtime_overrides as ro
 
         def warn_once(kind: str, k: tuple[str, ...], v: Any, note: str) -> None:
@@ -718,6 +753,16 @@ class Limiter:
         self._ns_overrides, self._org_overrides = ns, org
         if changed:
             _resize(self._subject_buckets)  # a share of the org's limit
+        quotas: dict[tuple[str, str], BotQuota] = {}
+        for k, v in snapshot.get(ro.RATELIMIT_SUBJECT, {}).items():
+            quota = bot_quota.parse_quota(v) if len(k) == 2 else None
+            if quota is None:
+                warn_once(ro.RATELIMIT_SUBJECT, k, v, "unusable; the defaults apply")
+                continue
+            quotas[(k[0], k[1])] = quota
+        if quotas != self._bot_quotas:
+            self._bot_quotas = quotas
+            _resize(self._bot_buckets)
 
     @property
     def shared_active(self) -> bool:
@@ -912,10 +957,17 @@ class Limiter:
             org, op_class, traffic_class, self._group_active(org, group, op_class, traffic_class)
         )
         key = self._key(org, group, op_class, traffic_class=traffic_class)
-        bucket = _lru_get(self._group_buckets, key)
+        return self._sized_bucket(self._group_buckets, key, share)
+
+    def _sized_bucket(
+        self, buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...], share: Limit
+    ) -> TokenBucket:
+        """The bucket at `key`, sized to `share`: a new one full, else its fill kept and
+        capped at the new size."""
+        bucket = _lru_get(buckets, key)
         if bucket is None:
             bucket = TokenBucket(share, clock=self._clock)
-            _lru_put(self._group_buckets, key, bucket)
+            _lru_put(buckets, key, bucket)
         else:
             bucket.capacity, bucket.rate = share.capacity, share.rate
             bucket.tokens = min(bucket.tokens, bucket.capacity)
@@ -927,6 +979,60 @@ class Limiter:
         active = self._group_active(org, group, op_class, cls)
         share = self._group_limit(org, op_class, cls, active)
         return _shared_key("group", org, group, op_class, cls=cls), share
+
+    def bot_quota(self, org: str, bot: str) -> BotQuota:
+        """The bot's quota as this process adopted it; `bot_quota.DEFAULT` for none."""
+        return self._bot_quotas.get((org, bot), bot_quota.DEFAULT)
+
+    def set_bot_quota(self, org: str, bot: str, quota: BotQuota | None) -> None:
+        """Install the bot's quota in this process, or with None remove it; its live
+        buckets take the new size and keep their fill."""
+        quotas = dict(self._bot_quotas)
+        if quota is None:
+            quotas.pop((org, bot), None)
+        else:
+            quotas[(org, bot)] = quota
+        self._bot_quotas = quotas
+        _resize(self._bot_buckets)
+
+    def _bot_limit(self, org: str, bot: str, tier: BotTier) -> Limit | None:
+        """The bot's own bucket of `tier` as its quota sizes it now, or None when the quota
+        sets no such bound. Each process's copy refills at its share of the rate, as every
+        tier's does. Unlike the other tiers, the daily bucket divides its size too, so the
+        copies together hold one day's requests rather than one day's each: a client pinned
+        to one copy is refused past that copy's share, and a bound below the number of
+        copies still admits one request a copy. No traffic class scales either: the quota
+        is the bot's in each."""
+        quota = self._bot_quotas.get((org, bot))
+        if quota is None:
+            return None
+        if tier == "bot_rate":
+            if quota.rate_per_s is None:
+                return None
+            return _scale_for_replicas(
+                Limit(quota.capacity, quota.rate_per_s), "default", shared=self.shared_active
+            )
+        if quota.daily_requests <= 0:
+            return None
+        day = float(quota.daily_requests)
+        return _scale_for_replicas(
+            Limit(day, day / DAY_S), "default", shared=self.shared_active, divide_capacity=True
+        )
+
+    def _bot_bucket(self, org: str, bot: str, tier: BotTier) -> TokenBucket | None:
+        limit = self._bot_limit(org, bot, tier)
+        if limit is None:
+            return None
+        key = (org, bot, tier)
+        bucket = _lru_get(self._bot_buckets, key)
+        if bucket is None:
+            bucket = TokenBucket(
+                limit,
+                clock=self._clock,
+                limit_of=functools.partial(self._bot_limit, org, bot, tier),
+            )
+            _lru_put(self._bot_buckets, key, bucket)
+        return bucket
 
     def check(
         self,
@@ -1009,16 +1115,21 @@ class Limiter:
         *,
         traffic_class: str = "",
         group: str = "",
+        bot: str = "",
     ) -> CheckResult | None:
         """The early charge, made from the token before any gate work: one token from the
-        org bucket, the credential's subject bucket and, for an agent's worker call, its
-        trust domain's (`group`, as `check` takes it), all or none. `org` is None for a
-        wildcard-org token, whose subject key names '*' and whose org bucket the
-        namespace tier draws once the target org is authorized. None when no tier
-        applies (no token)."""
+        org bucket, the credential's subject bucket, for an agent's worker call its trust
+        domain's (`group`, as `check` takes it) and, for a call a bot makes in `org`, the
+        bot's own rate and daily buckets where its quota sets them (`bot`), all or none.
+        `org` is None for a wildcard-org token, whose subject key names '*' and whose org
+        bucket the namespace tier draws once the target org is authorized. None when no
+        tier applies (no token)."""
         op_class = op_class_for(op_name)
         cls = bucket_class(traffic_class)
         share_of = org if group and op_class in GROUP_CLASSES else None
+        # The org whose quota of `bot` the call draws: '' when no bot with a quota is behind it.
+        bot_org = org if org and bot and (org, bot) in self._bot_quotas else ""
+        bot_tiers: tuple[BotTier, ...] = BOT_TIERS if bot_org else ()
         store = self._store()
         if store is not None:
             entries: list[tuple[str, Limit]] = []
@@ -1033,6 +1144,10 @@ class Limiter:
                 )
             if share_of:
                 entries.append(self._group_entry(share_of, group, op_class, cls))
+            for tier in bot_tiers:
+                limit = self._bot_limit(bot_org, bot, tier)
+                if limit is not None:
+                    entries.append((_shared_key(tier, bot_org, bot, cls=""), limit))
             return self._acquire_shared(store, entries) if entries else None
         self._follow_divisor()
         self._follow_subject_fraction()
@@ -1043,6 +1158,10 @@ class Limiter:
             buckets.append(("subject", self._subject_bucket(org or "*", credential, op_class, cls)))
         if share_of:
             buckets.append(("trust_domain", self._group_bucket(share_of, group, op_class, cls)))
+        for tier in bot_tiers:
+            own = self._bot_bucket(bot_org, bot, tier)
+            if own is not None:
+                buckets.append((tier, own))
         return self._acquire(buckets) if buckets else None
 
     def refund(self, org: str, op_name: str, *, traffic_class: str = "", group: str = "") -> None:
@@ -1121,6 +1240,7 @@ class Limiter:
             self._org_buckets,
             self._actor_buckets,
             self._subject_buckets,
+            self._bot_buckets,
         ):
             _resize(buckets)
 
@@ -1174,6 +1294,25 @@ class Limiter:
         if org and group:  # `check` names a group only where the tier applies
             entries.append(self._group_entry(org, group, op_class, cls))
         return self._acquire_shared(store, entries)
+
+    def check_named(self, org: str, key: str, limit: Limit) -> CheckResult:
+        """One token from the bucket `key` names in `org`, sized at `limit` across the
+        deployment: each copy of the bucket (one a replica in the host-shared table when
+        it is active, else one a process) holds its share of the capacity and the rate,
+        never under one token. Raises when the limiter cannot be read: a handler whose
+        limit protects something refuses then, where `admit_route` admits."""
+        # Such a limit makes probing cost something, so its burst too is divided among the
+        # copies, never the whole limit at each: a caller whose calls all reach one copy is
+        # refused past that copy's share.
+        store = self._store()
+        if store is not None:
+            share = _scale_for_replicas(limit, "default", shared=True, divide_capacity=True)
+            return self._acquire_shared(store, [(_shared_key("named", org, key, cls=""), share)])
+        # The limit is a live setting and the replica count moves: the bucket is sized to
+        # both at every check.
+        share = _scale_for_replicas(limit, "default", divide_capacity=True)
+        bucket = self._sized_bucket(self._named_buckets, (org, key), share)
+        return self._acquire([("subject", bucket)])
 
     def _org_entry(self, org: str, op_class: str, cls: str) -> tuple[str, Limit]:
         return _shared_key("org", org, op_class, cls=cls), self._org_limit_for(org, op_class, cls)
@@ -1269,7 +1408,9 @@ class Limiter:
         self._actor_buckets.clear()
         self._subject_buckets.clear()
         self._group_buckets.clear()
+        self._named_buckets.clear()
         self._group_seen.clear()
+        self._bot_buckets.clear()
         if self._shared is not None:
             self._shared.reset()
 
@@ -1281,10 +1422,13 @@ class Limiter:
         self._actor_buckets.clear()
         self._subject_buckets.clear()
         self._group_buckets.clear()
+        self._named_buckets.clear()
         self._group_seen.clear()
+        self._bot_buckets.clear()
         self._ns_overrides.clear()
         self._org_overrides.clear()
         self._actor_overrides.clear()
+        self._bot_quotas = {}
         if self._shared is not None:
             self._shared.reset()
 
@@ -1306,17 +1450,17 @@ def admit_route(
     traffic_class: str = "",
     org_tier: bool = True,
     group: str = "",
+    person_read: PersonRead = None,
 ) -> None:
     """The rate-limit buckets of `op_name`, drawn for a route that serves it outside
     the op dispatcher, as the transports draw them for the op in `traffic_class` (''
-    for a route that does not classify its calls): RATE_LIMITED when one is empty; a
-    limiter that fails admits the request, as it admits an op, and its log names `label`
-    (the route) or the op. `org_tier=False` when the request's early charge drew the org
-    bucket. `group` is the trust domain of a calling agent, whose share is drawn with
-    the org tier (`Limiter.check`). A route that names no namespace passes its `Slot`."""
-    from server.core import fail_open
-    from server.core.errors import RateLimitedError
-
+    for a route that does not classify its calls): RATE_LIMITED when one is empty. A
+    limiter that fails meets `ratelimit_on_error`, counted under the op and logged under
+    `label` (the route) or the op, `person_read` telling whether the call is a person's own
+    interactive read (`server.auth.agents.person_read`). `org_tier=False` when the
+    request's early charge drew the org bucket. `group` is the trust domain of a calling
+    agent, whose share is drawn with the org tier (`Limiter.check`). A route that names no
+    namespace passes its `Slot`."""
     try:
         rl = get_limiter().check(
             namespace,
@@ -1327,8 +1471,8 @@ def admit_route(
             org_tier=org_tier,
             group=group,
         )
-    except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
-        fail_open.note("rate_limit", label or op_name, e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error("route", op_name, e, person_read=person_read, label=label)
         return
     if not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
@@ -1336,21 +1480,27 @@ def admit_route(
 
 
 def admit_route_org(
-    op_name: str, auth: Any, org: str, *, label: str = "", traffic_class: str = ""
+    op_name: str,
+    auth: Any,
+    org: str,
+    *,
+    label: str = "",
+    traffic_class: str = "",
+    person_read: PersonRead = None,
 ) -> None:
     """The org bucket of `op_name` for a route call that names no namespace, when the
     request's early charge did not draw it (a wildcard-org token, or an early charge
-    that failed open): RATE_LIMITED when it is empty. Nothing with auth off; a limiter
-    that fails admits the call and its log names `label` (the route) or the op."""
+    whose limiter failed and that `ratelimit_on_error` admitted): RATE_LIMITED when it is
+    empty. Nothing with auth off; a limiter that fails meets `ratelimit_on_error` as
+    `admit_route`'s does."""
     if auth is None or not org or org_charged():
         return
-    from server.core import fail_open
-    from server.core.errors import RateLimitedError
-
     try:
         rl = get_limiter().check_caller(org, None, op_name, traffic_class=traffic_class)
-    except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
-        fail_open.note("rate_limit", label or op_name, e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error(
+            "route_org", op_name, e, person_read=person_read, label=label
+        )
         return
     if rl is not None and not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
@@ -1361,18 +1511,20 @@ def admit_route_org(
 class CallerCharge:
     """One request's early charge (`Limiter.check_caller`). When the call is refused before
     its handler starts, `settle` gives back the org token and the trust domain's (`group`),
-    but only when the charge also drew a subject token: the subject token, never given
-    back, pays for the gate work the refused call caused. A charge with no credential (a
-    trusted caller) keeps its org token. Once the handler starts, or a stored answer is
-    replayed, it is kept."""
+    but only when the charge also drew a subject token: the subject token and a bot's own
+    tokens, never given back, pay for the gate work the refused call caused. A charge with
+    no credential (a trusted caller) keeps its org token. Once the handler starts, or a
+    stored answer is replayed, it is kept."""
 
     org: str | None
     credential: str | None
     op_name: str
     traffic_class: str
-    result: CheckResult | None  # None: no tier applied, or the limiter failed (admitted)
+    # None: no tier applied, or the limiter failed and `ratelimit_on_error` admitted the call
+    result: CheckResult | None
     kept: bool = False
     group: str = ""
+    bot: str = ""  # the bot whose own buckets the charge drew with the others
 
     @property
     def refused(self) -> bool:
@@ -1392,6 +1544,16 @@ class CallerCharge:
         """Whether this charge took a token from the org bucket."""
         return bool(self.org) and self.result is not None and self.result.allowed
 
+    def refusal(self, message: str) -> RateLimitedError:
+        """The 429 of a refused charge: a bot's own bucket names the bot and its bound
+        (`bot_quota.bot_refusal`); any other tier says `message`."""
+        wait, tier = self.retry_after_s, self.tier
+        if tier is not None and self.org and self.bot:
+            quota = get_limiter().bot_quota(self.org, self.bot)
+            if (named := bot_quota.bot_refusal(tier, self.bot, quota, wait)) is not None:
+                return named
+        return RateLimitedError(message, retry_after_s=wait, tier=tier)
+
     def settle(self) -> None:
         """Give back the org token of a call refused before its handler started."""
         org = self.org if self.drew_org else None
@@ -1402,9 +1564,7 @@ class CallerCharge:
                 org, self.op_name, traffic_class=self.traffic_class, group=self.group
             )
         except Exception as e:  # noqa: BLE001 — a lost refund costs the org one token, never the call
-            from server.core import fail_open
-
-            fail_open.note("rate_limit", self.op_name, e)
+            limiter_errors.note("early", self.op_name, e)
 
 
 _CHARGE: contextvars.ContextVar[CallerCharge | None] = contextvars.ContextVar(
@@ -1419,20 +1579,21 @@ def charge_caller(
     credential: str | None,
     traffic_class: str = "",
     group: str = "",
+    bot: str = "",
+    person_read: PersonRead = None,
 ) -> CallerCharge:
     """Draw the early charge for a call to `op_name`, with the share of the calling
-    agent's trust domain (`group`). A limiter that fails admits the call, as the
-    namespace tier does."""
-    from server.core import fail_open
-
+    agent's trust domain (`group`) and the own buckets of the bot behind it (`bot`). A
+    limiter that fails meets `ratelimit_on_error`, `person_read` telling whether the call
+    is a person's own interactive read; an admitted call's charge holds no result."""
     try:
         result = get_limiter().check_caller(
-            org, credential, op_name, traffic_class=traffic_class, group=group
+            org, credential, op_name, traffic_class=traffic_class, group=group, bot=bot
         )
-    except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
-        fail_open.note("rate_limit", op_name, e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error("early", op_name, e, person_read=person_read)
         result = None
-    return CallerCharge(org, credential, op_name, traffic_class, result, group=group)
+    return CallerCharge(org, credential, op_name, traffic_class, result, group=group, bot=bot)
 
 
 @contextmanager
@@ -1462,21 +1623,25 @@ def org_charged() -> bool:
     return charge is not None and charge.drew_org
 
 
-def charge_route(op_name: str, auth: Any, *, traffic_class: str = "") -> CallerCharge:
+def charge_route(
+    op_name: str,
+    auth: Any,
+    *,
+    traffic_class: str = "",
+    bot: str = "",
+    person_read: PersonRead = None,
+) -> CallerCharge:
     """The early charge for a route served outside the op dispatcher, from its verified
-    token: RATE_LIMITED when the org or the credential's bucket is empty."""
-    from server.core.errors import RateLimitedError
-
+    token and the bot behind it (`server.auth.agents.bot_of`): RATE_LIMITED when the org,
+    the credential's or the bot's own bucket is empty."""
     charge = charge_caller(
         op_name,
         org=caller_org(auth),
         credential=caller_credential(auth),
         traffic_class=traffic_class,
+        bot=bot,
+        person_read=person_read,
     )
     if charge.refused:
-        raise RateLimitedError(
-            "rate limit exceeded; retry later",
-            retry_after_s=charge.retry_after_s,
-            tier=charge.tier,
-        )
+        raise charge.refusal("rate limit exceeded; retry later")
     return charge

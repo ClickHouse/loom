@@ -57,8 +57,34 @@ def _guards(model: type[BaseModel]) -> Iterator[tuple[str, str]]:
 def test_every_entry_names_real_fields() -> None:
     """Fails when the table names an op the registry does not serve, a request field the
     op's input (or each of its entries) does not have, or a proof its output does not
-    answer: the SDKs would then check a field nobody sends, or raise on every answer."""
-    assert applied_fields() == table.APPLIED_FIELDS
+    answer: the SDKs would then check a field nobody sends, or raise on every answer.
+    The generators' table is the server's with the continuation field of every op that
+    takes `ReplyResume`, and the audience echo of every content read, after it."""
+    generated = applied_fields()
+    added = {
+        name: fields
+        for name, fields in generated.items()
+        if fields != table.APPLIED_FIELDS.get(name)
+    }
+    assert {name: dict(table.APPLIED_FIELDS.get(name, {})) for name in added} == {
+        name: {k: v for k, v in fields.items() if k not in {"reply_offset", "audience"}}
+        for name, fields in added.items()
+    }
+    assert all(fields.get("reply_offset", "") == "" for fields in added.values())
+    assert list(generated)[: len(table.APPLIED_FIELDS)] == list(table.APPLIED_FIELDS)
+
+
+def test_every_content_read_checks_its_audience_echo() -> None:
+    """Fails when a content read's row lacks the audience, or another op's holds it: a
+    client that names an audience to a server a release behind would read an answer kept
+    to no audience as one kept to it, or raise on every answer of an op that takes none."""
+    from server.operations.content import returns_content
+
+    rows = applied_fields()
+    content = {op.name for op in ALL_OPERATIONS if returns_content(op)}
+    assert {name for name, fields in rows.items() if "audience" in fields} == content
+    assert all(rows[name]["audience"] == "audience" for name in content)
+    assert {name for name, fields in SDK_APPLIED_FIELDS.items() if "audience" in fields} == content
 
 
 @pytest.mark.parametrize(
@@ -129,9 +155,9 @@ def _block(path: str, start: str, end: str) -> str:
 
 
 def test_every_generated_sdk_carries_the_table() -> None:
-    """Fails when a generated SDK table drifts from the server's, its rows' order
+    """Fails when a generated SDK table drifts from the generators', its rows' order
     included, which is the order of an error's fields (run the generators)."""
-    want = {name: list(fields.items()) for name, fields in table.APPLIED_FIELDS.items()}
+    want = {name: list(fields.items()) for name, fields in applied_fields().items()}
     assert {name: list(fields.items()) for name, fields in SDK_APPLIED_FIELDS.items()} == want
     ops_ts = (ROOT / "sdk/typescript/src/generated/ops.ts").read_text(encoding="utf-8")
     in_ts = {
@@ -166,4 +192,11 @@ def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
         table.APPLIED_FIELDS["knowledge.source.update"]
     )
     for op in ("knowledge.source.add", "knowledge.source.update"):
-        assert SDK_APPLIED_FIELDS[op] == table.APPLIED_FIELDS[op]
+        assert SDK_APPLIED_FIELDS[op] == applied_fields()[op]
+
+
+def test_a_recording_source_s_new_config_is_checked() -> None:
+    """An older server stores a source update without `config`: the people it reads would
+    stay as they were while the caller reads the change as applied."""
+    assert "config" in table.APPLIED_FIELDS["knowledge.source.update"]
+    assert "config" in SDK_APPLIED_FIELDS["knowledge.source.update"]

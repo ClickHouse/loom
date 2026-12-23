@@ -11,6 +11,7 @@ import {
   syncBadge,
   type KnowledgeSourceSync,
   channelPhrase,
+  excludedAuthors,
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
@@ -339,5 +340,20 @@ describe("a slack source that follows Slack", () => {
     ).toBe(false);
     expect(slackErrorShown(sync({ error: "rate_limited" }), left)).toBe(true);
     expect(slackErrorShown(sync({ error: "not_in_channel: #design" }), [])).toBe(true);
+  });
+});
+
+describe("excludedAuthors", () => {
+  it("sends the loom_answer entry first, then each typed id once", () => {
+    expect(excludedAuthors(true, "U0123ABCD\n\nB0BUILD01\nU0123ABCD")).toEqual([
+      "answer_app",
+      "U0123ABCD",
+      "B0BUILD01",
+    ]);
+  });
+
+  it("sends an empty list when nothing is left out", () => {
+    expect(excludedAuthors(false, " \n")).toEqual([]);
+    expect(excludedAuthors(false, "answer_app")).toEqual([]);
   });
 });

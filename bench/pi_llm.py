@@ -170,8 +170,8 @@ import httpx
 try:
     from bench import supersession_audit
     from bench._gate import (
+        GATE_EXIT,
         GateResult,
-        Verdict,
         WithheldResult,
         add_gate_arguments,
         flip_rate,
@@ -190,8 +190,8 @@ try:
 except ModuleNotFoundError:  # `python bench/pi_llm.py` puts bench/ itself on sys.path
     import supersession_audit  # type: ignore[no-redef]
     from _gate import (  # type: ignore[no-redef]
+        GATE_EXIT,
         GateResult,
-        Verdict,
         WithheldResult,
         add_gate_arguments,
         flip_rate,
@@ -1041,10 +1041,6 @@ def _line(row: dict) -> str:
 
 # Confirms the registration of an episode's namespace: (namespace, episode, depth).
 Register = Callable[[str, int, int], Awaitable[bool]]
-
-# The exit code of a run by its gate's verdict. 3 and not 1 for a gate with no
-# verdict: a caller tells "the comparison failed" from "the run could not say".
-GATE_EXIT: dict[Verdict, int] = {"pass": 0, "fail": 1, "unresolved": 3, "withheld": 3}
 
 
 async def settle(poll: Callable[[Ingest], Awaitable[bool]], written: list[Ingest]) -> dict:

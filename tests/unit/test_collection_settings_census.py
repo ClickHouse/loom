@@ -1,5 +1,5 @@
 """Every namespace setting added since the archive is settable on a collection too, and
-both read it back.
+both read it back, unless `NAMESPACE_ONLY` says why not.
 
 `EARLIER_FIELDS` is the frozen list of `namespace.register` fields that came before the
 archive; every other input field is classified here: set on both subjects
@@ -40,7 +40,11 @@ SHARED_FIELDS: dict[str, str] = {
 # On both inputs, with no read-back: how the call itself runs.
 REQUEST_OPTIONS = frozenset({"dry_run", "preview_sha256"})
 # A namespace's own setting, which a collection does not take, with why.
-NAMESPACE_ONLY: dict[str, str] = {}
+NAMESPACE_ONLY: dict[str, str] = {
+    "classification": "restricts a registered namespace to a token that names it and a direct "
+    "grant of the caller's own; a collection is admitted by its grants alone, before the "
+    "restricted gate (authz.check_authorized), and namespace.register refuses its name",
+}
 # A field set on both that the settings dialogs show no row for, with why.
 NO_ROW: dict[str, str] = {
     "archived_down_rank_factor": "a search tuning factor set with `loom call`; the dialogs "

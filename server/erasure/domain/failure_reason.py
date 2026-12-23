@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 
-from server.code.domain.repo_groups import EDIT_OPS, scoped_audit_subject
+from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
 from server.core.errors import stored_caller_text
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -83,12 +83,13 @@ def caller_audit_subject(
     subject: str,
     *,
     readable_sources: frozenset[str] = frozenset(),
-    listed_members: frozenset[str] = frozenset(),
+    listed_namespaces: frozenset[str] = frozenset(),
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: an erasure's failure reason cut by `shown_reason`, a copy's
-    subject by who reads its source, a repository group edit's by which of its
-    members `code.repos` lists to the caller, any other subject as stored.
+    subject by who reads its source, a repository group edit's and a trunk access
+    change's by which of the namespaces it names `code.repos` lists to the caller, any
+    other subject as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -97,11 +98,11 @@ def caller_audit_subject(
     caller reads, and a save's or a copy's also when it names none. Otherwise the fields
     that name the source are blank (`unnamed_source`) and a run's counts are withheld
     (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
-    since its source cannot be read from it. A group edit's subject
-    names only the members in `listed_members` and counts the others
+    since its source cannot be read from it. A group edit's subject, and a trunk access
+    change's, names only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
-    if event_type in EDIT_OPS:
-        return scoped_audit_subject(subject, listed_members)
+    if event_type in NAMING_OPS:
+        return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
         return _copy_subject(event_type, subject, readable_sources)
     field = _REASON_FIELDS.get(event_type)

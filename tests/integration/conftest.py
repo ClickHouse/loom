@@ -14,6 +14,10 @@ A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHou
 release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
 more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
 
+A test marked `replicated_ch` runs against two or three ClickHouse replicas
+(`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
+compose stack is not running.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -62,6 +66,15 @@ from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables
 from tests.integration._redact import redact
+from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
+    three_replica_shape,
+    two_replica_shape,
+    two_replica_shape_pg,
+)
+from tests.integration._required_receipts import (  # noqa: F401 — fixtures
+    receipts_required,
+    refusing_receipts,
+)
 from tests.integration._resources import (
     NO_CH_TARGET,
     ch_client_from_env,
@@ -110,6 +123,12 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
         "CI runs it once more on the oldest release Loom runs on",
+    )
+    config.addinivalue_line(
+        "markers",
+        "replicated_ch: runs against two or three ClickHouse replicas "
+        "(dev/docker-compose.ch-replicas-2.yml, -3.yml); skips while that stack is not "
+        "running (tests/integration/_replica_shapes.py)",
     )
 
 
@@ -377,6 +396,16 @@ async def _store_state_on_the_shared_loop(
     await pg.close_pool()
     if forgotten:
         pytest.fail(forgotten, pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_dependency_held() -> Iterator[None]:
+    """A dependency outage an in-process job or turn confirmed (`dependency_holds`) would
+    hold every later pass this process runs: each test ends with none held."""
+    from server.knowledge.app import dependency_holds
+
+    yield
+    dependency_holds._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

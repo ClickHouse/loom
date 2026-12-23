@@ -17,6 +17,9 @@ List the tables `insights.query` can read: each column with its type and meaning
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
@@ -35,20 +38,26 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sql` | `str` | required | One SELECT or WITH statement over the tables insights.catalog lists; it reads only this namespace's rows. |
 | `limit` | `int` | `100` | Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. |
+| `doc_sets` | `dict[str, DocSetSpec] \| None` | `None` | Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `insights_doc_sets_max` sets (8 by default). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `columns` | `list[AnalysisColumn]` | The statement's result columns, each with its ClickHouse type. |
 | `rows` | `list[list[Any]]` | One list per row, in `columns` order, read from ClickHouse's copy, which can trail a commit under the Postgres memory authority; dates, UUIDs and decimals as strings. |
 | `row_count` | `int` | How many rows `rows` holds, at most `limit`. |
 | `truncated` | `bool` | More rows matched than `limit`; narrow the statement or aggregate. |
-| `sql_digest` | `str` | The digest the request ledger records for `sql` (`sha256:<hex>/<length>`), which a citation of the statement is checked against. |
+| `sql_digest` | `str` | The digest of `statement` (`sha256:<hex>/<length>`), which a citation of the statement is checked against; with no document set, the one the request ledger records for `sql`. |
+| `doc_sets` | `list[DocSetReport]` | The document sets the statement read, in name order; empty without `doc_sets`. |
+| `statement` | `str` | The statement that ran: the SQL headed by one comment line per document set naming what it selects; '' without `doc_sets`. |
+| `coverage` | `Coverage \| None` | What the document sets' reads covered; null without `doc_sets`. |
 
 ## `insights.sql_access`
 
@@ -59,6 +68,9 @@ List the SQL users whose `loom sql-access` grant covers this namespace: the view
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 

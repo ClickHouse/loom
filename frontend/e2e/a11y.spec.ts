@@ -2,10 +2,12 @@ import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
   boxOf,
+  catalogPages,
   codeReposFixture,
   HEALTH_WARNING,
   installApi,
   knowledgeSourcesFixture,
+  liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
   queuePage,
@@ -991,13 +993,52 @@ for (const width of [1400, 375]) {
 
     for (const query of ["sources=open", "sources=open&sources_tab=catalogue", "sources=open&sources_tab=live"]) {
       test(`/library?${query} has no WCAG A/AA violations`, async ({ page }) => {
-        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources });
+        // The Catalogue shows a namespace admin's cards: spend, rate and lint.
+        const catalog = [catalogPages().admin];
+        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources, catalog });
         await page.goto(`/library?${query}`);
         await expect(page.getByRole("tablist", { name: "Document sources" })).toBeVisible();
         await page.waitForLoadState("networkidle");
         expect(await violations(page)).toEqual([]);
       });
     }
+
+    test("the live sources with a source opened, and each of their dialogs", async ({ page }) => {
+      const pending = liveSourceRow({ name: "orders", source_id: "src-orders" });
+      await installApi(page, { knowledgeRows: 4, liveSources: [liveSourceRow({ serving: "ready" }), pending] });
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      // At phone width the list keeps Name and State; the details show the rest.
+      const headers = table.getByRole("columnheader");
+      if (width < 640) {
+        await expect(headers.filter({ visible: true })).toHaveText(["Name", "State"]);
+      }
+      await table.getByRole("button", { name: "orders", exact: true }).click();
+      await expect(page.getByRole("list", { name: "Checklist" })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      for (const [action, title] of [
+        ["Edit", "Edit live source"],
+        ["Set spec", "Set the spec of orders"],
+        ["Remove", "Remove live source"],
+      ]) {
+        await page.getByRole("button", { name: action, exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: title });
+        await expect(dialog).toBeVisible();
+        if (action === "Remove") await expect(dialog.getByLabel("Type orders to confirm")).toBeVisible();
+        expect(await violations(page), title).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+      }
+    });
+
+    test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const advice = page.getByRole("region", { name: "runbooks" }).getByRole("region", { name: "Mode advice" });
+      await advice.getByRole("button", { name: "Apply" }).click();
+      await expect(advice.getByRole("group", { name: /^Change documents from/ })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+    });
 
     test("a source's details", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
@@ -1008,6 +1049,19 @@ for (const width of [1400, 375]) {
       await page.getByRole("button", { name: "design-docs", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "design-docs" });
       await expect(dialog.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Edit card dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], card: { description: "Design notes.", tags: [] } } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
+      const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
+      await expect(card.getByLabel("Description")).toHaveValue("Design notes.");
       expect(await violations(page)).toEqual([]);
     });
 

@@ -49,6 +49,7 @@ from server.cli.code_scip import (
     _scip_full,
     _scip_retry,
 )
+from server.cli.code_ship import register_ship_cli
 from server.cli.ops import _positive_int
 from server.code.domain.index.tier_health import COMPILER_TIERS, TIERS
 
@@ -213,7 +214,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bf.add_argument(
         "--allow-fake-embedder",
         action="store_true",
-        help="dev only: permit --embed with the fake n-gram fallback embedder",
+        help="dev only: permit --embed with a fake-ngram-* embedder",
     )
     p_bf.add_argument(
         "--no-fetch",
@@ -605,6 +606,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
 
     _add_export_matrix_parser(csub)
     _add_lint_instructions_parser(csub)
+    register_ship_cli(csub)
 
 
 def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

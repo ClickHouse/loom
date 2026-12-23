@@ -18,6 +18,7 @@ from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search import fanout, handler, parked
+from server.memory.app.loom_search.sections import Seen
 from server.memory.app.search import output
 from server.memory.app.search.output import page_expired_output
 
@@ -34,7 +35,7 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     page it was asked for and the parked page it was handed."""
     ran: list[tuple[str, Any]] = []
 
-    async def plan(input: SearchInput, *, parked: Any = None) -> Any:
+    async def plan(input: SearchInput, *, parked: Any = None, served: Any = None) -> Any:
         ran.append((input.page, parked))
         raise _Ran
 
@@ -51,11 +52,20 @@ def _parked(found: Any):
     return read
 
 
-@pytest.mark.parametrize("found", [None, ("page/x", 10, {"v": 9, "hits": []})])
+@pytest.mark.parametrize(
+    "found",
+    [
+        None,
+        ("page/x", 10, {"v": 9, "hits": []}),
+        ("page/x", 10, {"v": search_pages.PAGE_VERSION, "op": "decision.precedents", "hits": []}),
+    ],
+    ids=["none", "unknown_version", "another_ops"],
+)
 async def test_an_expired_page_runs_no_section(
     monkeypatch: pytest.MonkeyPatch, legs: list[tuple[str, Any]], found: Any
 ) -> None:
-    """No page, or one of a version no reader of this build serves."""
+    """No page, one of a version no reader of this build serves, or a memory page another
+    op's cut parked, whose hits are that op's items."""
     monkeypatch.setattr(parked, "read_page", _parked(found))
     out = await handler.handle_search(
         SearchInput(org="acme", namespace="team", query="policy", page=HANDLE)
@@ -106,6 +116,8 @@ async def test_the_memory_section_serves_the_page_the_handler_read(
         top_k=5,
         namespace_scope="this",
         parked=page,
+        exclude=Seen(),
+        named=None,
     )
     asked = fanout._memory_input(plan)
     assert asked._parked is page

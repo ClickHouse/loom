@@ -927,8 +927,22 @@ function assistantStream(): string {
     support: "supported",
     unknown_names: [],
     steps: [
-      { op: "knowledge.search", text: "Searched documents", ok: true },
-      { op: "memory.search", text: "Searched memories", ok: true },
+      {
+        op: "memory.search",
+        ok: true,
+        origin: "host_context",
+        duration_ms: 40,
+        phase: "searching",
+        label: "Searching memories",
+      },
+      {
+        op: "knowledge.search",
+        ok: true,
+        origin: "model_tool",
+        duration_ms: 90,
+        phase: "searching",
+        label: "Searching Handbook",
+      },
     ],
   });
   return `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;

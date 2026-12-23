@@ -30,7 +30,7 @@ from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
 from server.memory.app import stack
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.test_knowledge_search_synced_from import _address, _copy, _state, _Store
+from tests.unit.synced_from_world import Reads, copy_address, sync_state, upload_row
 
 NS = "acl-" + "1" * 24
 SID = "11111111-1111-4111-8111-111111111111"
@@ -287,9 +287,9 @@ async def test_a_lost_proof_serves_the_ordinary_copy_with_its_source_state(world
     the ordinary one together. Fails when the read covers the mixed selection alone: a
     worker's copy only the ordinary selection holds reads `unknown` once the proof is
     lost."""
-    copy = replace(hit(_address("page-1")), source_class="imported")
+    copy = replace(hit(copy_address("page-1")), source_class="imported")
     world.state.first = [hit("first-a"), copy]
-    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    store = Reads([upload_row("docs", "page-1")], {"docs": {"notes": sync_state(status="blocked")}})
     monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
     monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
     reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])
@@ -324,9 +324,9 @@ async def test_a_copy_only_the_mixed_selection_holds_is_served_with_its_source_s
     copy ranked ahead of the rule is in the mixed selection alone. Fails when the read
     covers the ordinary selection alone: no document is read and the served copy reads
     `unknown`."""
-    copy = replace(hit(_address("page-1"), distance=0.2), source_class="imported")
+    copy = replace(hit(copy_address("page-1"), distance=0.2), source_class="imported")
     world.state.first = [copy, hit("rule", tags=("source-kind:assistant_turn", "agent:other"))]
-    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    store = Reads([upload_row("docs", "page-1")], {"docs": {"notes": sync_state(status="blocked")}})
     monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
     monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
     reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])

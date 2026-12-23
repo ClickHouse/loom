@@ -121,7 +121,7 @@ that works cases; [trace and resume](trace-and-resume.md) covers checkpoints.
   read from.
 - **Never launder an inference into a fact.** Write "Inferred from A and B: C" with
   `confidence` below 1.0.
-- **Resolve dates** ("on <YYYY-MM-DD>", not "yesterday") and set `valid_at` to when the
+- **Resolve dates** ("on `<YYYY-MM-DD>`", not "yesterday") and set `valid_at` to when the
   observation was made.
 - **No secrets.** For a class of thing the user never wants remembered, `blacklist.add` the
   pattern: matching writes are refused with 422 `BLACKLISTED`.

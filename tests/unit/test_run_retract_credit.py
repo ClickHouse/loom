@@ -72,7 +72,9 @@ def env(monkeypatch: pytest.MonkeyPatch):
     async def row_reach(org, namespace, role):
         return state["admin"]  # None: the grant read failed
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, *, verified=True, conn=None, with_aliases=False):
+        # The accounts alone: an alias row would widen whose labels a writer cancels.
+        assert not with_aliases
         if isinstance(state["directory"], Exception):
             raise state["directory"]
         return state["directory"]
@@ -196,6 +198,8 @@ async def test_a_callers_spellings_that_could_not_be_read_refuse_with_a_503(env,
     with pytest.raises(BackendUnavailableError) as refused:
         await h.handle_run_retract_credit(inp)
     assert refused.value.message == "the caller's spellings could not be read; retry"
+    # The directory's own failure, not a fake the reader could not call.
+    assert refused.value.__cause__ is state["directory"]
     assert calls == []
 
 
@@ -209,7 +213,7 @@ async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monke
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, *, verified=True, conn=None, with_aliases=False):
         return [{"owner_email": "Alice", "contact_email": "Alice@Example.test"}]
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -236,7 +240,7 @@ async def test_the_callers_directory_read_takes_the_tokens_own_spelling(monkeypa
     def ascii_lower(s: str) -> str:
         return "".join(c.lower() if c.isascii() else c for c in s)
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, *, verified=True, conn=None, with_aliases=False):
         spellings = {ascii_lower(stored["owner_email"]), ascii_lower(stored["contact_email"])}
         return [stored] if ascii_lower(subject) in spellings else []
 
@@ -266,7 +270,7 @@ async def test_a_label_is_among_the_principals_its_users_erasure_and_retraction_
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, *, verified=True, conn=None, with_aliases=False):
         return []
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -293,7 +297,7 @@ async def test_a_label_a_trusted_caller_posts_for_a_person_is_the_persons_to_era
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, *, verified=True, conn=None, with_aliases=False):
         return []
 
     monkeypatch.setattr(aliases, "_rows", directory)

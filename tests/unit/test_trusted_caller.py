@@ -190,7 +190,9 @@ def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
     )
 
 
-def test_an_attribution_caller_acts_for_a_person_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_attribution_caller_acts_for_a_person_with_its_own_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.auth import gateway
     from server.transport import http as http_mod
 
@@ -1115,3 +1117,19 @@ def test_a_bot_revoked_outright_refuses_acting_for_its_agents(
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({"sa:ci"}))
     with pytest.raises(authz.ActedForRefused):
         asyncio.run(authz.check_acted_for(_acting(subject, "acme"), "acme"))
+
+
+def test_a_ledger_row_names_the_party_acting_for_its_subject() -> None:
+    """Fails when a delegation token's row leaves its bot out of `impersonated_by`, or a
+    trusted caller's row names another party than the caller."""
+    from server.auth.jwt import AuthInfo
+    from server.observability.ledger import acting_party
+
+    def auth(subject: str, **kw: Any) -> AuthInfo:
+        return AuthInfo(
+            subject=subject, org="acme", namespaces=(), roles=(), is_service_account=False, **kw
+        )
+
+    assert acting_party(None) == "" and acting_party(auth("alice")) == ""
+    assert acting_party(auth("alice", impersonated_by="sa:gateway")) == "sa:gateway"
+    assert acting_party(auth("ada", act="sa:helpdesk", delegation_id="e" * 32)) == "sa:helpdesk"

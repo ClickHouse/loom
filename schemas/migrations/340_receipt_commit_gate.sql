@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- commits a read's receipts before its reply (RECEIPT_COMMIT_MIGRATION in
+-- server/memory/domain/read_receipts.py). `audit_reads_required` other than `off` is
+-- refused at save until no live process reports an older version (`machines.fleet_at`):
+-- an older build ignores the setting and serves the reads it covers with their receipts
+-- queued after the answer.

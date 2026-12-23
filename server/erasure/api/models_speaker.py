@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
@@ -133,7 +134,7 @@ def _check_upstream_ids(values: list[str]) -> None:
             )
 
 
-class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput):
+class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
     """Preview one person's words and items across the sources of one or more namespaces:
     the meeting, chat and issue documents and turns that match, each upstream id
     matched with the step that found it, a repository's change-history rows by the
@@ -221,7 +222,10 @@ class SpeakerUnchecked(BaseModel):
 
 
 class SpeakerMatchedId(BaseModel):
-    """One of the person's upstream ids, answered to the requester only and never stored."""
+    """One of the person's upstream ids, answered to the requester only.
+
+    The clear id is never stored: the preview record and the saga's ledger detail keep its
+    kind, hash and step."""
 
     kind: str
     id: str  # as the stored items write it
@@ -248,10 +252,10 @@ class SpeakerCodeRow(BaseModel):
 class SpeakerMirrorLine(BaseModel):
     """A mirror that keeps copies of a namespace's per-item sources.
 
-    Answered whether or not the person has items there. A person erasure leaves the
-    copies; removing the source or erasing the namespace removes them. The copies of a
-    source no longer at `mirrored` access are being retired by the switch and need no
-    action."""
+    Answered whether or not the person has items there. A person erasure erases the
+    person's words in those copies when its request includes the line (`mirrors`), and
+    leaves them otherwise. The copies of a source no longer at `mirrored` access are being
+    retired by the switch and need no action."""
 
     code: str  # the mirror's namespace
     sources: list[str]  # the namespace's sources whose copies it holds
@@ -337,7 +341,7 @@ class SpeakerPreviewNamespace(BaseModel):
     mirrors: list[SpeakerMirrorLine] = Field(default_factory=list)
 
 
-class ErasureSpeakerPreviewOutput(BaseModel):
+class ErasureSpeakerPreviewOutput(AudienceEcho):
     namespaces: list[SpeakerPreviewNamespace]
     # The preview record's id: the erasure request names it, with only the edits of the
     # selection; a request for a record more than 89 days old answers preview_stale.

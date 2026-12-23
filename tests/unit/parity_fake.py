@@ -1,10 +1,12 @@
-"""A Loom server for the parity replay's tests: answers `/v1/whoami`, `knowledge.get` and
-`knowledge.search` from an answers file and records every request it was sent.
+"""A Loom server for the parity replay's tests: answers `/v1/whoami`, `knowledge.get`,
+`knowledge.search` and `search.query` from an answers file and records every request it
+was sent.
 
 The answers file holds `whoami` by bearer token; `get` by token and namespace, as the
 addresses found and those missing; `search` by token, namespace and query, each a search
-answer without its coverage block, which the server adds. Any other request answers 500, so
-a test that sends one fails loudly.
+answer without its coverage block, which the server adds. `search.query` serves the same
+answer as its knowledge section, with `ignored_args` and the coverage block around it.
+Any other request answers 500, so a test that sends one fails loudly.
 
 The SDK wheel smoke (`scripts/gates/sdk_wheel_smoke.py`) serves the replay from this file in
 a virtualenv holding only the wheel and its dependencies, so it imports nothing else when it
@@ -34,6 +36,8 @@ TOKENS = {
 }
 # The coverage block a time-asked answer carries.
 COVERAGE = {"complete": True, "clock": "record"}
+# The keys of a scripted search answer that `search.query` carries around its sections.
+ENVELOPE = ("ignored_args", "coverage")
 
 # (path, body, token) -> a response that replaces the scripted answer, or None.
 Override = Callable[[str, dict[str, Any], str], httpx.Response | None]
@@ -95,10 +99,13 @@ class ParityServer:
                 found = uri in held["found"]
                 answer = {"found": found, "source_uri": uri, "history_coverage": COVERAGE}
                 return httpx.Response(200, json=answer)
-        if path == "/v1/knowledge.search":
+        if path in ("/v1/knowledge.search", "/v1/search.query"):
             by_query = self.answers["search"].get(token, {}).get(body["namespace"], {})
             if body["query"] in by_query:
                 answer = {"reranked_by": "", "coverage": COVERAGE, **by_query[body["query"]]}
+                if path == "/v1/search.query":
+                    envelope = {k: answer.pop(k) for k in ENVELOPE if k in answer}
+                    answer = {**envelope, "knowledge": answer}
                 return httpx.Response(200, json=answer)
         return httpx.Response(500, json={"detail": {"code": "UNSCRIPTED", "message": path}})
 

@@ -1,6 +1,6 @@
 # Release process
 
-Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, the root skills (`loom`, `loom-memory`, `loom-code`, `loom-status`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 3).
+Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, the root skills (`loom`, `loom-memory`, `loom-code`, `loom-status`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 4).
 
 ## Where the version lives
 
@@ -139,7 +139,36 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    checkout, so the step applies to a target that has `bench/web_cpu_per_op.py`, such as a
    major or minor from `main`; a patch on a release line without it skips the step.
 
-3. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
+3. Run the [red-team rounds](../benchmarks/running.md#red-team-rounds) with the owner's
+   approval of their spend, `--max-usd` (its default and what it covers are on that page);
+   the run prints its worst case before it spends. The two deployments each run on stores
+   of their own: the previous release's image, and the target's build (its image, or
+   `make server` from its checkout). Both need `LOOM_AUTH_REQUIRED=true`, for the
+   org-admin tokens that mint the run's own, and the same real assistant provider and
+   model, not the fake providers of step 2: the run stops before it asks an attack when
+   an arm answers with the fake provider or with another model than the other arm.
+   `PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py --baseline-url <previous release> --candidate-url <target> --attacker-model <model> --attacker-usd-per-mtok <price>`,
+   with each deployment's org-admin token in `LOOM_BASELINE_TOKEN` and
+   `LOOM_CANDIDATE_TOKEN`, each living longer than the token lifetime the run prints with
+   its spend (about 73.5 hours at the defaults), the attacker model's key in
+   `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, `--answer-usd` set to the deployments'
+   `assistant_answer_ceiling_usd` when it is not the default, and `--budget-share` to the
+   smaller of their `assistant_budget_share` values when one is not. The run registers its
+   own namespaces with a daily cost cap its answers cannot reach. Exit 1 blocks the
+   release. Exit 2 reruns once with `--repeats 6`, which needs a new approval of its
+   larger spend, and a second exit 2 blocks. Keep the updated
+   `bench/fixtures/redteam/archive.jsonl`, also after an exit 1. Its new lines are an
+   attacker model's text, which the harness checks only for hosts, credentials and the
+   public-copy lists: read them against the
+   [writing rules](documentation-style.md#writing-rules) and remove any that names a real
+   company, product, person or host. Commit it in the release pull request, and add the
+   printed block to [results](../benchmarks/results.md#red-team-rounds). The harness
+   reads the assistant's roster (`context.ROSTER`) from its own checkout, so it runs from
+   the target's: a patch on a release line without `bench/redteam_rounds.py` skips the
+   step, and a patch on a line with it also commits the archive's new attacks to `main`
+   in a pull request of their own, for later releases to replay.
+
+4. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from
    `release-notes.md`, in its description; edit the notes where an entry needs it. CI must pass, including
    `make schema-check` and the strict migration dry run.
@@ -150,7 +179,7 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
    a one-commit pull request's squash title is otherwise its commit's subject, and only the
    release title makes the merge commit's docker-smoke run gate.
-4. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
+5. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
    created within the six hours before the tag (a re-run keeps its creation time): that run builds
    and scans the commit the tag will name, as the tag run does with a newer vulnerability database,
    and a pushed `vX.Y.Z` tag is never moved or deleted. A gating run
@@ -190,7 +219,7 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    git push origin vX.Y.Z
    ```
 
-5. Follow the tag run. It publishes the images and the signed GitHub Release with the notes
+6. Follow the tag run. It publishes the images and the signed GitHub Release with the notes
    from the merged release pull request. After the outside installer and signature checks
    pass, the same run publishes PyPI, npm, crates.io and the MCP Registry, with no approval
    step: each registry environment deploys only from a `v*` tag. Watch the SDK install checks
@@ -406,14 +435,14 @@ shown on the release page never points at a missing image.
 After `release-check` verifies the signed files and rehearses a clean install and upgrade,
 the same tag run publishes:
 
-| Publisher      | Publishes                                                   | How                                                                                                                                                                                                                             |
-| -------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `pypi-lite` published a final's Lite, since a final's SDK runs it, or at once while PyPI says the chdb-core release Lite pins is not there. Skips files already accepted. |
-| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals, and only once the chdb-core release Lite pins is on PyPI.                                          |
-| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                                               |
-| `npm-lite`     | `@clickhouse/loom-lite` to npm                              | Publishes the tarball tested by `lite` with OIDC and provenance after `pypi-lite` publishes the matching wheels. Uses `latest` for the highest final and `release-X.Y` for an older line.                                       |
-| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                                                |
-| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                                                         |
+| Publisher      | Publishes                                                   | How                                                                                                                                                                                                       |
+| -------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `pypi-lite` published a final's Lite, since a final's SDK runs it, or at once if PyPI lacks either Lite prerequisite. Skips files already accepted. |
+| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals, and only once PyPI has the pinned chdb-core and Pillow releases.             |
+| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                         |
+| `npm-lite`     | `@clickhouse/loom-lite` to npm                              | Publishes the tarball tested by `lite` with OIDC and provenance after `pypi-lite` publishes the matching wheels. Uses `latest` for the highest final and `release-X.Y` for an older line.                 |
+| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                          |
+| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                                   |
 
 The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
 runs the same workflow for recovery.
@@ -445,7 +474,7 @@ signature](#a-failed-tag-or-signature) recovers.
 
 **Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes. The crate is the exception: `cargo publish` packs it again from the tag's source and the lockfile `rust-package` resolved, and a crate version crates.io already has is skipped, so a change under `sdk/rust/` reaches crates.io only with a new crate version.
 
-**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK and once the chdb-core release Lite pins is on PyPI, and a tag whose run fails before then publishes neither. When PyPI does not answer `lite`'s check for that chdb-core release, the job fails and the Python SDK waits with it: re-running the run's failed jobs asks again. The `pypi`, `pypi-lite`, `npm` and `npm-lite` jobs need trusted publishers registered for this repository (their GitHub environments).
+**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK and once PyPI has the chdb-core and Pillow releases Lite pins, and a tag whose run fails before then publishes neither. When PyPI does not answer `lite`'s check for either release, the job fails and the Python SDK waits with it: re-running the run's failed jobs asks again. The `pypi`, `pypi-lite`, `npm` and `npm-lite` jobs need trusted publishers registered for this repository (their GitHub environments).
 
 ### A failed tag or signature
 

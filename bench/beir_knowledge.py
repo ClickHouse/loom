@@ -1,4 +1,5 @@
-"""BEIR passage retrieval through `knowledge.search`: nDCG@10, recall@10/100, MRR@10.
+"""BEIR passage retrieval through `knowledge.search`, or the knowledge section of
+`search.query` (`--op`): nDCG@10, recall@10/100, MRR@10.
 
 A BEIR dataset is a corpus of passages, a set of queries and graded relevance
 judgements (qrels). Each passage is ingested as one document (`beir:<doc id>`,
@@ -27,13 +28,26 @@ the namespace does not hold yet, so a failed one is resumed by running it again.
 A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
-`knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-fixes; filters, scope, depth and order are refused. An arm that names no reranker
-runs with `rerank="none"`, whatever the deployment default. A run records the
-server's embedding model and build and the corpus, queries and judgements it
-scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg
-never fired, and an arm whose reranker did not run as it says
-(`check_reranked`), fail.
+`knowledge_retrieval.py` does, except `collapse_sections`, which the harness holds:
+false on `knowledge.search`, and on `search.query` at that op's default, so the section
+is judged as an agent gets it; filters, scope, depth, order and reply shape are refused.
+`--setting NAME` records the value in force of a runtime setting in the report, as
+`knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm on
+`knowledge.search` that leaves `rerank` out runs with `rerank="none"`, whatever the
+deployment default. A run records the server's embedding model and build and the corpus,
+queries and judgements it scored, and refuses a fake embedder; a hybrid or lexical arm
+whose lexical leg never fired fails, and so does a run whose reranker did not run as the
+arm says (`check_arm_reranked`) or whose answer names a field the arm sent in
+`ignored_args` or `applied`.
+
+`--op search.query` scores the knowledge section of `search.query` instead, as
+`knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
+op's own defaults and its knobs only. An arm that leaves `rerank` out runs at the
+deployment's default reranker, none unless one is set, which the report records in
+`settings`, and fails when its answers disagree with that default; one that names a
+reranker, or `none`, fails when it did not run as it says, as on `knowledge.search`. On
+either op, `literal_ran` counts the queries whose literal passes ran, and a query whose
+passes failed fails the run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
@@ -55,6 +69,7 @@ import math
 import os
 import sys
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -69,18 +84,24 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.knowledge_retrieval import (
+    OPS,
+    Op,
+    check_arm_reranked,
     check_corpus,
-    check_reranked,
     digest,
     listed_documents,
     parse_params,
+    read_settings,
     require_real_embedder,
     run_namespace,
+    search_hits,
+    sent_params,
+    settings_to_record,
 )
 from bench.quality import run_metadata
+from bench.retrieval_gate import QUERY_RERANK_SETTING
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 
 RELEASE = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
 # The small datasets and the MD5 the BEIR release publishes for each archive.
@@ -96,7 +117,7 @@ KEPT = ("corpus.jsonl", "queries.jsonl", "qrels/test.tsv")
 DATA_DIR = Path(__file__).parent / "datasets" / "beir"  # git-ignored
 PREFIX = "beir-"
 URI_PREFIX = "beir:"
-DEPTH = MAX_SEARCH_TOP_K  # hits a search asks for: the wire bound
+DEPTH = 100  # hits a search asks for: the default of `search_top_k_max`
 # Documents per knowledge.bulk_add (the op takes 500): each is embedded by its own call,
 # so a batch must finish inside the client timeout on a slow embedder.
 BATCH = 50
@@ -238,29 +259,34 @@ def search(
     queries: dict[str, str],
     qrels: dict[str, dict[str, int]],
     params: dict,
+    op: Op = "knowledge.search",
+    *,
+    rerank_default: str | None = None,
 ) -> dict:
+    """The report of `params` over `queries`, judged by `qrels`; `rerank_default` as in
+    `knowledge_retrieval.search`."""
     rows = []
-    reranked = lexical_fired = 0
-    # An arm that names no reranker runs without one, whatever the deployment default.
-    rerank = params.get("rerank") or "none"
+    reranked = lexical_fired = literal_ran = 0
+    in_force: Counter[str] = Counter()  # answers by the reranker in force, "" for none
+    sent = sent_params(op, params)
+    # Each document scores once already; `search.query` keeps its default, as an agent gets it.
+    fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
     for qid, text in queries.items():
         body = {
-            **params,
-            "rerank": rerank,
+            **sent,
+            **fixed,
             "org": org,
             "namespace": namespace,
             "namespace_scope": "this",
             "query": text,
             "top_k": DEPTH,
-            "collapse_sections": False,  # each document is scored once already
         }
-        out = post("/v1/knowledge.search", body)
-        if out.get("ignored_args"):
-            raise SystemExit(f"knowledge.search ignored {out['ignored_args']}: the arm did not run")
-        hits = out["results"]
-        reranked += bool(out.get("reranked_by"))
-        lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
-        ranked = ranked_docs(hits, qid)
+        found = search_hits(post, op, body)
+        in_force[found.reranker] += 1
+        reranked += found.reranked
+        lexical_fired += any(h.get("lexical_score", 0) > 0 for h in found.hits)
+        literal_ran += found.literal_ran
+        ranked = ranked_docs(found.hits, qid)
         metrics = {**score(ranked, qrels[qid]), "depth": float(len(ranked))}
         rows.append({"id": qid, "cluster": qid, "metrics": metrics})
     if not any(r["metrics"]["depth"] for r in rows):
@@ -268,23 +294,25 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    check_reranked(rerank, reranked)
+    check_arm_reranked(sent, in_force, reranked, rerank_default)
     keys = rows[0]["metrics"]
     means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
     return {
-        "params": {**params, "rerank": rerank},  # as sent
+        "params": sent,  # as sent
         "metrics": means,
         "reranked": reranked,
         "lexical_fired": lexical_fired,
+        "literal_ran": literal_ran,
         "queries": rows,
     }
 
 
-def arm_params(pairs: list[str]) -> dict:
-    """`parse_params`, refusing `collapse_sections` too: the harness scores documents."""
-    params = parse_params(pairs)
+def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
+    """`parse_params`, refusing `collapse_sections`, which the harness holds on either op."""
+    params = parse_params(pairs, op)
     if "collapse_sections" in params:
-        raise SystemExit("--param collapse_sections is refused: the harness fixes it")
+        held = "false" if op == "knowledge.search" else f"{op}'s default"
+        raise SystemExit(f"--param collapse_sections is refused: the harness holds it at {held}")
     return params
 
 
@@ -302,7 +330,21 @@ def main() -> int:
         "(default: a fresh one per run, erased at its end)",
     )
     ap.add_argument("--phase", choices=("ingest", "search", "both"), default="both")
+    ap.add_argument(
+        "--op",
+        choices=OPS,
+        default="knowledge.search",
+        help="the op searched: knowledge.search, or search.query's knowledge section",
+    )
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")
+    ap.add_argument(
+        "--setting",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="record the value in force of runtime setting NAME in the report (needs an "
+        "admin token), the arm `retrieval_gate.py --arm-setting` compares",
+    )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
     args = ap.parse_args()
     if args.fetch:
@@ -313,7 +355,7 @@ def main() -> int:
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 
-    params = arm_params(args.param)
+    params = arm_params(args.param, args.op)
     namespace, keep = run_namespace(args.namespace, PREFIX)
     docs, queries, qrels = load(args.data)
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
@@ -335,14 +377,26 @@ def main() -> int:
         instrument["corpus"] = tag
         instrument["queries"] = digest(queries)
         instrument["qrels"] = digest(qrels)
+        # `retrieval_gate.py` judges two reports only when they searched one op.
+        instrument["op"] = args.op
         with erase_on_exit_sync(post, org=args.org, keep=keep):
             if args.phase in ("ingest", "both"):
                 ingest(post, args.org, namespace, docs, tag, keep)
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs, tag)
-            report = search(post, args.org, namespace, queries, qrels, params)
-    report = {"instrument": instrument, **report}
+            recorded = read_settings(post, settings_to_record(args.setting, args.op))
+            report = search(
+                post,
+                args.org,
+                namespace,
+                queries,
+                qrels,
+                params,
+                args.op,
+                rerank_default=recorded.get(QUERY_RERANK_SETTING),
+            )
+    report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "queries"}, indent=1))

@@ -11,6 +11,7 @@ import {
   type KnowledgeSource,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
+import { contractMode } from "./sourceContract";
 
 export type SourceColumnKey = "name" | "kind" | "state" | "mode" | "progress" | "who_reads" | "last_success" | "rate";
 
@@ -53,8 +54,8 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
       label: "State",
       text: stateShown ? syncBadge(s.sync, s.credential_mode, s.max_documents, withheld).text : ABSENT,
     },
-    // How a source worker's registration reads ("read live") until the server sends a mode.
-    { key: "mode", label: "Mode", text: s.mode || workerModeWords(s) || ABSENT },
+    // How a source worker's registration reads ("read live"), else its contract's mode.
+    { key: "mode", label: "Mode", text: workerModeWords(s) || contractMode(s.contract) || ABSENT },
     { key: "progress", label: "Progress", text: progressText(s) },
     { key: "who_reads", label: "Who reads", text: readerPolicyShort(s.access_rule) },
     successText

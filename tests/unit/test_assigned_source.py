@@ -37,7 +37,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import mirrors
+from server.knowledge.app import conformance, mirrors
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -64,6 +64,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
 )
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -153,6 +154,8 @@ class _Registry:
         self.pages: list[list[str]] = []
         self.audited: list[dict[str, Any]] = []
         self.turn_busy = False
+        # The sync state by source name, as written or seeded.
+        self.states: dict[str, dict[str, str]] = {}
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -215,10 +218,12 @@ class _Registry:
     async def read_states(
         self, org: str, namespace: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
-        return {}
+        return {name: self.states[name] for name in names if name in self.states}
 
-    async def write_state(self, *args: Any, **kwargs: Any) -> None:
-        return None
+    async def write_state(
+        self, org: str, namespace: str, name: str, *, state_value: str, detail: Any, **_: Any
+    ) -> None:
+        self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
     async def directory_row(self, org: str, namespace: str) -> Any:
         from server.knowledge.store.sources import DirectoryRow
@@ -288,6 +293,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     async def no_push(src: KnowledgeSource) -> None:
         return None
 
+    async def no_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
@@ -303,6 +311,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
     monkeypatch.setattr("server.knowledge.app.source_push.retire", no_push)
+    # No source has a card unless a test gives it one.
+    monkeypatch.setattr(catalog_store, "read_cards", no_cards)
     return fake
 
 
@@ -373,6 +383,19 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "discover_org_wide",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
+    # The contract an admin sets on the source's card, never in its config: a rung name and
+    # whole numbers by data set name, whole seconds by clock, and terms of a closed storage
+    # word, whole days and a note a reader is shown as the card's description is; and the
+    # deletion action, one of two words.
+    "modes",
+    "lag_bounds",
+    "terms",
+    "deletion_lag_action",
+    # Which per-item content the answer serves: a bool or the word "own", never stored.
+    "include_per_item",
+    # Who reads the answer, which every content read takes: everyone, public, group:<id>
+    # or user:<person>, any other text refused 422 (`reach.parse_audience`); never stored.
+    "audience",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
@@ -521,8 +544,10 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
     assert (again.created, again.changed) == (False, False)
     assert again.source_id == first.source_id
     assert len(registry.written) == 1
-    # A change writes one version of the same registration and keeps its creation.
+    # A change writes one version of the same registration and keeps its creation. A new
+    # digest approves a revision whose qualification is recorded.
     registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], created_at=_CREATED)
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
     for change in (
         {"generation": 2},
         {"profile_digest": "cd" * 32},
@@ -541,6 +566,21 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         # Each change is applied to the first assignment, so the next one differs too.
         registry.rows["notes"] = registry.written[0]
         registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], created_at=_CREATED)
+        registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
+
+
+def _qualified(digest: str) -> dict[str, Any]:
+    """A sync state whose record holds a live report of the revision `digest`."""
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "api_version": "",
+        "results": [{"word": "listing", "outcome": "proven", "reason": "", "fixture": "f"}],
+        "checks": [],
+        "ran_at": "2026-01-02T03:04:05+00:00",
+    }
+    record = {"digest": digest, "report": report, "contract": None, "link_pattern": ""}
+    return {conformance.REVISION_RECORD_KEY: record}
 
 
 @pytest.mark.parametrize(

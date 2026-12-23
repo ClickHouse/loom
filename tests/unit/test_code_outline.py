@@ -211,7 +211,7 @@ def _outline(**kw) -> tuple[Any, _FakeRepo]:
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
         ):
             return await h.handle_code_outline(CodeOutlineInput(**kw))

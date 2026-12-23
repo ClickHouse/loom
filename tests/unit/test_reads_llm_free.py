@@ -282,9 +282,10 @@ async def test_a_read_runs_only_the_reranker_its_request_names(
 async def test_a_code_search_named_llm_reranker_keeps_the_fused_order(
     llm_attempts, monkeypatch
 ) -> None:
-    # Memory search drops builtin:openai before reranking; code search reaches rerank()
-    # with a request-named one, so the gate there is what keeps it from the model.
-    from server.memory.app.rerank import RerankCandidate, rerank
+    # Memory search drops builtin:openai before reranking; code search reaches
+    # rerank_outcome() with a request-named one, so the gate there is what keeps it from
+    # the model.
+    from server.memory.app.rerank import RerankCandidate, rerank_outcome
 
     candidates = [
         RerankCandidate(
@@ -297,10 +298,11 @@ async def test_a_code_search_named_llm_reranker_keeps_the_fused_order(
         for i in range(2)
     ]
     with _serving(_op("code.search"), monkeypatch):
-        out = await rerank(
-            endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates
+        out = await rerank_outcome(
+            endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates, org="o"
         )
-    assert out is candidates and llm_attempts == []
+    assert (out.state, out.reason) == ("skipped", "not_configured")
+    assert out.ordered is candidates and llm_attempts == []
 
 
 def test_a_code_search_runs_no_default_reranker(monkeypatch) -> None:
@@ -361,16 +363,16 @@ async def test_a_read_embeds_its_query_once(search_env, monkeypatch) -> None:
         assert set(embedded) == {query}, name
 
 
-def test_the_other_planes_read_the_mark(monkeypatch) -> None:
+async def test_the_other_planes_read_the_mark(monkeypatch) -> None:
     from server.code.app.search_legs import llm_legs_off
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search.query_spelling import _lookup_for
 
     search = MemorySearchInput(org="o", namespace="ns", query="DataLakeCatalog sizes")
-    assert llm_legs_off("auto") is False and _lookup_for(search, "m") is not None
+    assert llm_legs_off("auto") is False and await _lookup_for(search, "m") is not None
     with _serving(_op("code.search"), monkeypatch):
         assert llm_legs_off("auto") is True  # HyDE and model-named concept expansion
-        assert _lookup_for(search, "m") is None  # no spelling-fix embedding
+        assert await _lookup_for(search, "m") is None  # no spelling-fix embedding
 
 
 async def test_the_tracker_and_bisect_model_steps_keep_their_deterministic_answer(

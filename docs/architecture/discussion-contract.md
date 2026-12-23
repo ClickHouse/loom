@@ -196,7 +196,7 @@ fetched:
 | Fields                                                             | What they hold                                                                                                                                            |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day`, `issue_thread`, `email_thread` or `other_document` |
-| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                                                        |
+| `item_time`, `starts_at`                                           | when the item happened and a meeting instance's start; a meeting copy is created at its start                                                             |
 | `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                                                         |
 | `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                                                    |
 | `participants_known`                                               | whether the store has participant data for the item (below)                                                                                               |
@@ -211,11 +211,13 @@ participants.
 
 Who sets them: the recording source's listing (`listing_meta`) sets the item id, the
 address, the title `Meeting <meeting id> <start time>`, the meeting id, and the
-instance's start as `item_time` and `starts_at`; a listing names no topic and no
-participant, so `participants_known` is false. Before the transcript is read, the
-instance's own read (`ZoomDiscussionSource.describe`) adds its topic and, when the
+instance's start as `item_time` and `starts_at`; a listing names no participant, so
+`participants_known` is false. Before the transcript is read,
+`ZoomDiscussionSource.describe` adds the instance's topic, from the instance's own read
+for a source of listed meeting ids and from the dated listing, which already carries it
+with the share link and the transcript files, for a source read by scope; and, when the
 token holds a participants scope, its past participants (`participants_known` true,
-and false without the scope or on a refusal); a new instance is then titled
+and false without the scope or on a refusal). A new instance is then titled
 `<topic> · <start> UTC`, while a stored one keeps its title. A recognized Meet export's meta comes
 from its own map after the fetch: its topic, its attendees' names (`participants_known`
 when it names any) and its last change as `item_time`.
@@ -261,9 +263,11 @@ A map is written after its document row, at the revision the row landed as, by t
 write that stored the row:
 
 - A source sync writes a meeting item only through `discussion_writes.write_item`, which
-  hands the item's text, title, metadata and map to `source_sync.write_document`. The
-  item's time (a meeting's start; a Meet export's last change) is the document's source
-  date.
+  hands the item's text, title, metadata and map to `source_sync.write_document`. A
+  meeting copy is created at the meeting's start (`source_created_at`) and modified when
+  its last transcript file completed (`source_modified_at`, the start when no file says);
+  its revision stays the start, so a copy is rewritten only when it changes. A Meet
+  export's source date is its last change.
 - `writes.commit_text` writes the map once the row is in, under the source's claim. A
   commit that answers `PUBLICATION_PENDING`, or a row in whose older versions were not
   retired, has its row in: the map is written from the same row before the error goes
@@ -325,7 +329,9 @@ at once.
   transcript gets one try a lap, so none reads `section` before about four laps (121
   passes with 30 waiting). A rate limit or a 401 stops the source before the transcript
   and counts nothing. The map holds the recording link only once the source's sync
-  state says links may be stored.
+  state says links may be stored. The render and its map date the transcript at its
+  meeting's start: the copy's creation time, else, for a copy an older build wrote, its
+  source date.
 - A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
   `marker` when Loom recognizes the export, `section` otherwise.
 - The pending transcripts are read with sequential consistency, so a map the sync just
@@ -379,7 +385,9 @@ the cited text covers: the first and last, or every one up to 20 with `include_t
 (or the sentence window's with `narrow_spans`), `turn_count`, every speaker among them
 in the order they first speak (`speakers`) and where the first starts (`offset_text`).
 `tests/unit/test_discussion_reach.py` walks the op registry and fails when an op serves
-a chunk without the field.
+a chunk without the field. A hit's `alternates` carry none: each names, by its address,
+a passage folded into the hit and serves no text, and the hit's own `discussion` places
+the text it serves.
 
 A cited text is placed by where it stands in its document's text:
 

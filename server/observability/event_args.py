@@ -16,12 +16,18 @@ keeps. Three classes, by field NAME, independent of operation:
 * **free text** — never stored; replaced by `sha256:<16 hex>/<length>` so
   "the same query" or "the same value" is answerable (and exact repeats
   countable) without persisting the text. `value`, `query`, `content`, …
+* **counted** — a list stored as how many entries it holds, never what they
+  are: the source names and kinds a search filters by.
 * everything else — dropped. Identity fields are already columns; nested
   structures are neither identifiers nor text we can digest meaningfully.
 
 Every event also carries `_sha256`: a digest of the whole argument object
 with the identity fields removed, so an exact repeat of a call is one
-equality on the map.
+equality on the map. The fields the op marks as carrying a credential are
+left out first, and so are the fields it marks `LEDGER_HIDDEN`, whose value
+its other records hold only as a keyed hash, and an argument that could be
+either under another name (`read_args`): the digest and the entries are the
+same whatever such an argument holds.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -29,21 +35,25 @@ the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
-from server.auth.directory import DirectoryNotWired, directory
-from server.core.operation_privacy import PRIVATE_STATUSES
-from server.operations.toolsets import ASSISTANT_FOUND_FIELD
+from pydantic import BaseModel
 
-# Fields that already live in dedicated columns on the row; never duplicated
-# into the map.
-IDENTITY_KEYS: frozenset[str] = frozenset(
-    {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
-)
+from server.auth.directory import DirectoryNotWired, directory
+from server.core.credential_fields import alias_keys, without_credentials
+from server.core.fresh import outcome as fresh_outcome
+from server.core.operation_privacy import PRIVATE_STATUSES
+from server.observability.audit import marks_credential
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.base import LEDGER_HIDDEN
+from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
+from server.settings.catalog import DOC_SETS_CEILING
 
 # Copied verbatim (bounded). Names, not values — `pattern` is an
 # operator-authored regex, `path` a repo-relative file path, `name` a
@@ -105,13 +115,39 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
+        # A search's order and the date its window compares, each one of a fixed set of
+        # words.
+        "order",
+        "date",
         # A search's enum and numeric knobs, never text: whether a literal matched as a
         # whole identifier, whether every query word must match, whether the literal
-        # passes ran, and the similarity floor asked for.
+        # passes ran, the similarity floor asked for, whether copies fold and one hit
+        # per document is kept, the ranking preferences and whether the rewrite leg was
+        # asked for.
         "contains_whole",
         "match",
         "literal",
         "min_similarity",
+        "dedupe",
+        "collapse_documents",
+        "prefer",
+        "rewrite",
+        # Whether a knowledge.get read its documents from their sources too.
+        "fresh",
+        # A search's hit text window, a bounded number, and any op's `format`: the name
+        # of a reply's or a rendering's form (`table`, `csv`, `patch`, `markdown`) or of
+        # the format a file was extracted as. Most ops take one of a closed set;
+        # `profile.render` takes a plain string and refuses any but its two, so its row
+        # may hold other text a caller sent there, clipped as every identifier is.
+        "snippet_chars",
+        "format",
+        # The answer fields a read keeps (`fields`), by name: words of the op's own
+        # schema, so the row shows which projection the read was asked for. Only a list
+        # is kept (`NAME_LIST_KEYS`).
+        "fields",
+        # How many top per-item hits a search asked to recheck live, as sent; a bounded number.
+        # A request that rechecked a hit read mirrored copies, so its marked row drops it.
+        "recheck_permissions",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -135,6 +171,11 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "mid_model",
         "mid_routes",
         "offset",
+        # The position a call that continues a cut reply reads from, and how far into
+        # the item there, which only a `cut.next` sends: a count of a read's calls counts
+        # the first page alone.
+        "reply_offset",
+        "reply_item_offset",
         "char_limit",
         "ttl_seconds",
         "weight",
@@ -367,6 +408,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "consumer",
         "traffic_class",
         # How much was asked for.
+        "recheck_permissions",
         "limit",
         "offset",
         "page_offset",
@@ -374,6 +416,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "top_k_ceiling",
         "token_budget",
         "char_limit",
+        "snippet_chars",
         "depth",
         "ttl_seconds",
         "weight",
@@ -395,10 +438,18 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
+        "format",
+        "order",
+        "date",
         "contains_whole",
         "match",
         "literal",
         "min_similarity",
+        "dedupe",
+        "collapse_documents",
+        "prefer",
+        "rewrite",
+        "fresh",
         "read_scope",
         "namespace_scope",
         "as_of",
@@ -540,6 +591,20 @@ TEXT_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Stored as their count: the names a search filters by may name a customer or a team,
+# the refs it excludes name memory keys, and the namespaces a search names may be ones the
+# caller cannot read, which no row names. `items`, the entries a call of any op sends as
+# one list (the documents a `knowledge.get` reads, the rows of a bulk write or a push), is
+# how many it sends, and `live_sources`, the connected sources a `knowledge.search` asks,
+# how many it searched beside the documents.
+COUNTED_KEYS: frozenset[str] = frozenset(
+    {"sources", "kinds", "exclude", "namespaces", "items", "live_sources"}
+)
+
+# Identifier keys kept only as a list of names: `memory.record.write` takes `fields` as
+# a map of record values, which no row holds.
+NAME_LIST_KEYS: frozenset[str] = frozenset({"fields"})
+
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
 # A numeric map (`prompt_blocks`: up to 17 named blocks with
@@ -569,10 +634,10 @@ def _canonical(value: Any) -> str:
         return repr(value)
 
 
-def _clip(text: str) -> str:
-    if len(text) <= _MAX_IDENT_CHARS:
+def _clip(text: str, limit: int = _MAX_IDENT_CHARS) -> str:
+    if len(text) <= limit:
         return text
-    return text[: _MAX_IDENT_CHARS - 1] + "…"
+    return text[: limit - 1] + "…"
 
 
 def _identifier(value: Any) -> str | None:
@@ -602,6 +667,14 @@ def _identifier(value: Any) -> str | None:
         except Exception:  # noqa: BLE001 — a projection failure never drops the event
             return None
     return None
+
+
+def _identifier_of(key: str, value: Any) -> str | None:
+    """`value` rendered as the identifier `key` names, None for a key of
+    `NAME_LIST_KEYS` whose value is not a list."""
+    if key in NAME_LIST_KEYS and not isinstance(value, (list, tuple)):
+        return None
+    return _identifier(value)
 
 
 def _numeric_map(value: dict[Any, Any]) -> str | None:
@@ -637,37 +710,166 @@ def text_digest(value: Any) -> str:
     return _text(value) or ""
 
 
+# The mark `redact_args` adds to the arguments of a call addressed at a restricted
+# namespace.
+_RESTRICTED = "_restricted"
+
+
+def namespace_is_restricted(org: str, namespace: str) -> bool:
+    """Whether a ledger row of (`org`, `namespace`) keeps no text: the directory's cached
+    check (no I/O). A process with no directory wired cannot tell, and says True."""
+    try:
+        return directory().is_restricted_cached(org, namespace)
+    except DirectoryNotWired:
+        return True
+
+
 def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> dict[str, Any] | None:
     """The request arguments with every text-class value removed when the
     addressed namespace is restricted; unchanged otherwise. Identifiers
     (memory_key, path, pattern, …) stay: they are names, not content, and
-    the ledger needs them to attribute the read. The check is the
-    directory's cached one (no I/O); a process with no directory wired
-    cannot tell, and redacts."""
+    the ledger needs them to attribute the read. The check is
+    `namespace_is_restricted`."""
     if not raw_args or not org or not namespace:
         return raw_args
-    try:
-        restricted = directory().is_restricted_cached(str(org), str(namespace))
-    except DirectoryNotWired:
-        restricted = True
-    if not restricted:
+    if not namespace_is_restricted(str(org), str(namespace)):
         return raw_args
     out = {k: v for k, v in raw_args.items() if k not in TEXT_KEYS}
-    out["_restricted"] = 1
+    out[_RESTRICTED] = 1
     return out
 
 
-def project_args(raw: Any) -> dict[str, str]:
+# The keys a call carries whatever its op declares: its identity, the keys the transports
+# read, and the mark `redact_args` adds.
+_ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
+
+
+def _read_of_any_op(key: Any, value: Any) -> bool:
+    """Whether `value` under `key`, one of `_ANY_OP_KEYS`, is one the server reads there
+    whatever the op declares: under the key of the mark, the mark as `redact_args` writes
+    it; under an identity key or a key the transports read, text, a number, a switch or
+    nothing. Nothing reads an object or a list there, which can be a whole call,
+    credential and all: every input model that declares such a key refuses one."""
+    if key == _RESTRICTED:
+        return type(value) is int and value == 1
+    return value is None or isinstance(value, (str, int, float))
+
+
+def _declared(model: type[BaseModel]) -> frozenset[str]:
+    """The names `model` reads an argument under. A model that keeps undeclared arguments
+    declares none here: nothing says which of them is a credential."""
+    return known_fields(model, include_forbidden=True) or frozenset()
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
+    """The keys of the fields of `model` marked `LEDGER_HIDDEN`: each under its name and
+    each key an alias of it reads."""
+    return frozenset(
+        key
+        for name, info in model.model_fields.items()
+        if any(m is LEDGER_HIDDEN for m in info.metadata)
+        for key in (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+    )
+
+
+def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
+    """The arguments `raw` of a call that the map of its row is built from, `model` being
+    the input model of the op called. Left out: the fields `model` marks as carrying a
+    credential, at any depth, and the fields it marks `LEDGER_HIDDEN`, whose value the
+    op's other records hold only as a keyed hash; every argument `model` does not
+    declare, when it carries a credential or marks such a field; and, whatever `model`
+    carries, an argument it does not declare whose name marks a credential
+    (`audit.marks_credential`). The undeclared ones are where such a value sent under
+    another name than its field's lands. A key of `_ANY_OP_KEYS` stays, whether `model`
+    declares it or not, with a value the server reads there (`_read_of_any_op`), and is
+    left out with any other. With no `model`, `raw` as it is."""
+    sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
+    if model is None:
+        return sent
+    known = _declared(model)
+    hidden = _ledger_hidden(model)
+    return {
+        key: value
+        for key, value in sent.items()
+        if key not in hidden
+        and (
+            _read_of_any_op(key, value)
+            if key in _ANY_OP_KEYS
+            else key in known or not (hidden or (isinstance(key, str) and marks_credential(key)))
+        )
+    }
+
+
+def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
+    """`raw` without every argument `model` does not declare but the keys of
+    `_ANY_OP_KEYS`, which `read_args` keeps or leaves out by their value. For a call that
+    holds another call (`policy.check`): what it sends under a name its model does not
+    declare can be that call, credential and all, and no model reads it."""
+    known = _declared(model)
+    return {key: value for key, value in raw.items() if key in known or key in _ANY_OP_KEYS}
+
+
+def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
+    """`read_args` of a call that another call holds (the `args` of a `policy.check`),
+    without the keys of `_ANY_OP_KEYS` that `model` does not declare: the server reads
+    those of the call it serves, never of a call that one holds. One `model` declares
+    stays as `read_args` keeps it, with a value the server reads there."""
+    known = _declared(model)
+    return read_args(
+        {key: value for key, value in raw.items() if key in known or key not in _ANY_OP_KEYS},
+        model,
+    )
+
+
+# The fields of a links read (`knowledge.get` with `links`, a search's `expand.links`) its
+# row keeps: knobs, and how many relations it named; never a relation name, an address or
+# the cursor. A knob is kept only with a value `LinksRequest` takes, one of its choices or
+# a whole number, so a refused request's text never reaches the row.
+_LINKS_CHOICES: dict[str, tuple[str, ...]] = {
+    "authority": ("strong", "all"),
+    "direction": ("out", "in", "both"),
+}
+_LINKS_KNOBS = ("authority", "depth", "direction", "limit")
+
+
+def _links_knob(name: str, value: Any) -> bool:
+    """Whether `value` is one the `name` knob of a links request takes."""
+    if name in _LINKS_CHOICES:
+        return value in _LINKS_CHOICES[name]
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _links_arg(value: Any) -> str | None:
+    """A links request as `authority=..,depth=..,direction=..,limit=..,relations=<n>`,
+    each knob it sent with a value the request takes."""
+    if not isinstance(value, dict):
+        return None
+    parts = [
+        f"{k}={_clip(str(value[k]))}"
+        for k in _LINKS_KNOBS
+        if k in value and _links_knob(k, value[k])
+    ]
+    if isinstance(value.get("relations"), list):
+        parts.append(f"relations={len(value['relations'])}")
+    return ",".join(parts) or "default"
+
+
+def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
     Accepts anything (a dict body, a pydantic model already dumped, or
-    garbage) and always returns a plain `dict[str, str]`.
+    garbage) and always returns a plain `dict[str, str]`. `model` is the input
+    model of the op called, None for a name no op has: what `read_args` leaves
+    out of its arguments is left out before anything is digested or rendered.
     """
     if not isinstance(raw, dict) or not raw:
         return {}
     out: dict[str, str] = {}
     try:
-        stripped = {k: v for k, v in raw.items() if k not in IDENTITY_KEYS}
+        sent = read_args(raw, model)
+        # The identity keys are columns of the row, never part of the map.
+        stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
             out["_sha256"] = _digest(_canonical(stripped))
         for key in sorted(stripped):
@@ -675,10 +877,16 @@ def project_args(raw: Any) -> dict[str, str]:
                 break
             value = stripped[key]
             rendered: str | None
-            if key in IDENTIFIER_KEYS:
-                rendered = _identifier(value)
+            if key == "links":
+                rendered = _links_arg(value)
+            elif key == "expand":  # a search's links request, under `links`
+                rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
+            elif key in IDENTIFIER_KEYS:
+                rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
+            elif key in COUNTED_KEYS:
+                rendered = str(len(value)) if isinstance(value, (list, tuple)) else None
             else:
                 continue
             if rendered is not None:
@@ -786,6 +994,32 @@ def _retrieval_work_columns(work: Any) -> dict[str, str]:
     return out
 
 
+def _doc_set_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
+    """`out_doc_sets` of an `insights.query` answer: its document sets, at most
+    `DOC_SETS_CEILING`, as many as one request may name, as compact JSON `[{name,
+    documents, from_mirrors, form, truncated, cut, resolve_ms}]`, `cut` the reason it was
+    cut or null. Set names, counts and flags only; `names` False leaves the names out."""
+    sets = result.get("doc_sets")
+    entries: list[dict[str, Any]] = []
+    for report in sets[:DOC_SETS_CEILING] if isinstance(sets, list) else ():
+        if not isinstance(report, Mapping):
+            continue
+        cut = report.get("cut")
+        entry = {"name": report.get("name")} if names else {}
+        entry |= {
+            "documents": report.get("documents"),
+            "from_mirrors": report.get("from_mirrors"),
+            "form": report.get("form"),
+            "truncated": report.get("truncated"),
+            "cut": cut.get("reason") if isinstance(cut, Mapping) else None,
+            "resolve_ms": report.get("resolve_ms"),
+        }
+        entries.append(entry)
+    if not entries:
+        return {}
+    return {RESULT_PREFIX + "doc_sets": json.dumps(entries, separators=(",", ":"))}
+
+
 def _json_list(entries: list[Any]) -> str:
     return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
 
@@ -807,7 +1041,8 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
     JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
     answered it (`replayed`, `committed` or `refused`); `reply_chars` and `cut`, the reply
-    budget and its cut (`_reply_columns`); and, when the handler marked stages of its own
+    budget and its cut (`_reply_columns`); each of an assistant answer's facts as
+    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
     and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
     stage columns from the bag's partition. Pure; anything odd yields
     nothing; a bag that recorded nothing yields nothing."""
@@ -862,14 +1097,31 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
         out.update(_reply_columns(work))
+        out.update(_answer_fact_columns(work))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
 
 
+def _answer_fact_columns(work: Any) -> dict[str, str]:
+    """An assistant answer's facts (`RequestWork.answer_facts`), each `out_<key>`: a key
+    that is an identifier with a string value that is not empty, cut at `_MAX_MAP_CHARS`,
+    not at the identifier bound, so a coverage legs entry keeps its 400-character form and
+    its `,+N` tail."""
+    facts = getattr(work, "answer_facts", None)
+    if not isinstance(facts, dict):
+        return {}
+    return {
+        RESULT_PREFIX + key: _clip(value, _MAX_MAP_CHARS)
+        for key, value in facts.items()
+        if isinstance(key, str) and key.isidentifier() and isinstance(value, str) and value
+    }
+
+
 def _reply_columns(work: Any) -> dict[str, str]:
     """`reply_chars`, the reply budget the request ran under, and `cut`, how its reply was
-    cut (`<reason>:<dropped>:<clipped>`); each absent when there is none."""
+    cut (`<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left
+    out live hits, `reply_budget.ledger_cut`); each absent when there is none."""
     out: dict[str, str] = {}
     chars = getattr(work, "reply_chars", None)
     if isinstance(chars, int):
@@ -959,6 +1211,114 @@ def coverage_columns(result: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+# The ops whose knowledge leg names its reranker (`coverage.legs[].rerank`).
+_RERANK_OPS: frozenset[str] = frozenset({"search.query", "knowledge.search"})
+
+
+def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
+    """The knowledge leg's reranker on the ledger: `out_rerank_endpoint` (its configured
+    name or a builtin, never a URL), `out_rerank_state` (`applied` or `skipped`) and, for a
+    skip, `out_rerank_reason`. {} when the leg names none."""
+    coverage = result.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    for leg in legs or ():
+        if not isinstance(leg, Mapping) or leg.get("leg") != "knowledge":
+            continue
+        rerank = leg.get("rerank")
+        if not isinstance(rerank, Mapping) or not rerank.get("state"):
+            return {}
+        out = {
+            RESULT_PREFIX + "rerank_endpoint": str(rerank.get("endpoint") or "")[:_MAX_MAP_CHARS],
+            RESULT_PREFIX + "rerank_state": str(rerank["state"]),
+        }
+        if rerank.get("reason"):
+            out[RESULT_PREFIX + "rerank_reason"] = str(rerank["reason"])
+        return out
+    return {}
+
+
+# The ops whose document hits fold copies (`dedupe`), and where their answer counts them.
+_FOLDING_OPS: Mapping[str, str] = MappingProxyType(
+    {"knowledge.search": "dedupe_collapsed", "search.query": "knowledge.dedupe_collapsed"}
+)
+
+
+def _folded_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
+    """`out_dedupe_collapsed`: how many document hits folded into another hit's
+    `alternates`, summed over the reasons; nothing when none did."""
+    counts = _at(result, _FOLDING_OPS[op_name])
+    if not isinstance(counts, dict):
+        return {}
+    folded = sum(n for n in counts.values() if isinstance(n, int) and not isinstance(n, bool))
+    return {RESULT_PREFIX + "dedupe_collapsed": str(folded)} if folded else {}
+
+
+def _catalog_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_catalog_hits`: how many catalogue card hits a `search.query` answer served;
+    nothing for an answer without a catalogue section."""
+    hits = _at(result, "catalog.results")
+    return {RESULT_PREFIX + "catalog_hits": str(len(hits))} if isinstance(hits, list) else {}
+
+
+def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_deferred`: how many items of a `knowledge.get` of several documents the reply
+    budget deferred; nothing for a read of one document."""
+    items = result.get("items")
+    if not isinstance(items, list):
+        return {}
+    deferred = sum(1 for item in items if isinstance(item, dict) and item.get("deferred"))
+    return {RESULT_PREFIX + "deferred": str(deferred)}
+
+
+def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
+    of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
+    `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
+    source was not read. Counts only, never a value the source sent; nothing for a read
+    without `fresh`."""
+    items = result.get("items")
+    answers = items if isinstance(items, list) else [result]
+    counts: dict[str, int] = {}
+    for answer in answers:
+        if not isinstance(answer, dict):
+            continue
+        live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        if isinstance(live, dict):
+            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+        elif isinstance(reason, str):
+            outcome = reason
+        else:
+            continue
+        counts[outcome] = counts.get(outcome, 0) + 1
+    rendered = _numeric_map(counts)
+    return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
+
+
+def _fetch_range_columns(result: dict[str, Any]) -> dict[str, str]:
+    """The span a `knowledge.get` of one document served: `out_body_total`, the
+    characters of the whole text, `out_char_start` and `out_char_end`, the span its
+    `content` holds, and `out_complete`, whether the pages read cover the whole text.
+    Numbers and a flag only; nothing for an answer without `body_total`, such as a read of
+    several documents."""
+    total = result.get("body_total")
+    if not is_count(total):
+        return {}
+    out = {RESULT_PREFIX + "body_total": str(total)}
+    span = result.get("range")
+    if isinstance(span, dict):
+        for key in ("char_start", "char_end"):
+            if is_count(span.get(key)):
+                out[RESULT_PREFIX + key] = str(span[key])
+    if isinstance(complete := result.get("complete"), bool):
+        out[RESULT_PREFIX + "complete"] = "true" if complete else "false"
+    return out
+
+
+def is_count(value: Any) -> bool:
+    """Whether `value` is a count a row may hold: an int of 0 or more, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _joined_within(entries: list[str], limit: int) -> str:
     """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
     the rest."""
@@ -1012,6 +1372,18 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
         if isinstance(found, list)
     )
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
+
+
+def _graph_columns(graph: Any) -> dict[str, str]:
+    """The deepest hop a links read's graph reached and its nodes: `out_links_depth`
+    and `out_links_nodes`; none for an answer with no graph."""
+    if not isinstance(graph, dict) or not isinstance(nodes := graph.get("nodes"), list):
+        return {}
+    hops = [n["hop"] for n in nodes if isinstance(n, dict) and isinstance(n.get("hop"), int)]
+    return {
+        RESULT_PREFIX + "links_depth": str(max(hops, default=0)),
+        RESULT_PREFIX + "links_nodes": str(len(nodes)),
+    }
 
 
 def _documents_columns(result: dict[str, Any]) -> dict[str, str]:
@@ -1080,8 +1452,21 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
+        if op_name in _RERANK_OPS:
+            out.update(_rerank_columns(result))
+        if op_name in _FOLDING_OPS:
+            out.update(_folded_column(op_name, result))
+        if op_name == "search.query":
+            out.update(_catalog_column(result))
+        if op_name == "knowledge.get":
+            out.update(_deferred_column(result))
+            out.update(_fresh_column(result))
+            out.update(_fetch_range_columns(result))
+            out.update(_graph_columns(result.get("graph")))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
+        if op_name == "insights.query":
+            out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"
@@ -1102,7 +1487,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
                 continue
             if not names and key not in UNPLACED_ROW_KEYS:
                 continue
-            rendered = _identifier(result[key])
+            rendered = _identifier_of(key, result[key])
             if rendered is not None:
                 out[RESULT_PREFIX + str(key)] = rendered
             # The full entry budget, not half of it: memory.ask's result
@@ -1119,8 +1504,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work and a closed outcome status, never result
-    identifiers or error prose."""
+    """A marked row keeps numeric work, a closed outcome status and the MCP listing the
+    request came from (a closed label), never result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -1151,21 +1536,29 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
             kept[key] = ms
     if args.get("out_status") in PRIVATE_STATUSES:
         kept["out_status"] = args["out_status"]
+    if toolset := named_toolset(args.get("toolset")):
+        kept["toolset"] = toolset
     return kept
 
 
 __all__ = [
+    "COUNTED_KEYS",
     "COVERAGE_OPS",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
+    "NAME_LIST_KEYS",
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
     "bounded_error",
     "coverage_columns",
+    "declared_args",
+    "held_args",
+    "is_count",
     "marked_request_args",
     "project_args",
     "project_result",
+    "read_args",
     "request_work_columns",
     "request_work_stage_columns",
 ]

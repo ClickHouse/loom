@@ -23,7 +23,7 @@ _HOST = re.compile(
     r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$"
 )
 _FALLBACK_HOST = "localhost:7777"
-_DEFAULT_PORTS = {"http": 80, "https": 443}
+DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def public_base_url(request: Any, *, configured: str | None = None) -> str:
@@ -75,11 +75,13 @@ def host_header_allowed(host_header: str, public_base: str) -> bool:
     return bool(public_base) and hostname == urlsplit(public_base).hostname
 
 
-def _origin_parts(url: str) -> tuple[str, str, int] | None:
-    parts = urlsplit(url.strip())
-    scheme = parts.scheme.lower()
-    try:
-        port = parts.port or _DEFAULT_PORTS.get(scheme)
+def origin_parts(url: str) -> tuple[str, str, int] | None:
+    """`url`'s scheme and host name in lower case and its port, the scheme's default when
+    it names none; None without a host, or without a port for a scheme other than http(s)."""
+    try:  # an unclosed IPv6 bracket or a port out of range
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        port = parts.port or DEFAULT_PORTS.get(scheme)
     except ValueError:
         return None
     if not parts.hostname or port is None:
@@ -89,8 +91,8 @@ def _origin_parts(url: str) -> tuple[str, str, int] | None:
 
 def same_origin(origin: str, own_base: str) -> bool:
     """Whether a browser Origin is this server's own scheme, host and port."""
-    mine = _origin_parts(own_base)
-    return mine is not None and _origin_parts(origin) == mine
+    mine = origin_parts(own_base)
+    return mine is not None and origin_parts(origin) == mine
 
 
 def origin_matches_host(origin: str, host_header: str) -> bool:
@@ -99,13 +101,13 @@ def origin_matches_host(origin: str, host_header: str) -> bool:
     X-Forwarded-Proto isn't trusted the request looks like http, so the scheme
     is not compared. A Host without a port matches the Origin's default port."""
     host_header = host_header.strip()
-    theirs = _origin_parts(origin)
+    theirs = origin_parts(origin)
     if theirs is None or not _HOST.fullmatch(host_header):
         return False
     scheme, origin_host, origin_port = theirs
     parts = urlsplit(f"//{host_header}")
     try:
-        port = parts.port or _DEFAULT_PORTS.get(scheme)
+        port = parts.port or DEFAULT_PORTS.get(scheme)
     except ValueError:
         return False
     return parts.hostname == origin_host and port == origin_port

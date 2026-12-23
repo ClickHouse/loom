@@ -13,7 +13,7 @@ import {
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
-import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
+import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
@@ -139,10 +139,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
-  // The Audit log carries the filters of its Events tab: the period read, one actor and one
-  // event type. Boot rewrites the address to the keys its view owns, so a reload or a
-  // copied link keeps the filters only while they are listed here.
-  "admin:activity": ["period", "actor", "event"],
+  // The Audit log carries the filters of its Events tab: the period read, one actor, one
+  // event type and one team vocabulary term (`?term=<kind>/<name>`). Boot rewrites the
+  // address to the keys its view owns, so a reload or a copied link keeps the filters only
+  // while they are listed here.
+  "admin:activity": ["period", "actor", "event", "term"],
   // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filter
   // (`?filter=retired|stale`) and the term a worklist link opens at (`?term=<kind>/<name>`),
   // which Structure drops once the term's row has the focus.
@@ -208,7 +209,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_order",
     "passage_match",
     "passage_text",
+    "passage_whole",
     "passage_folder",
+    "passage_source",
+    "passage_date",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -857,7 +861,11 @@ export const useStore = create<AppState>((set, get) => ({
             myNamespaces:
               s.reachedNamespaces.length === 0
                 ? s.myNamespaces
-                : s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+                : s.myNamespaces &&
+                  sameAnswer(
+                    s.myNamespaces,
+                    s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+                  ),
           };
     }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The

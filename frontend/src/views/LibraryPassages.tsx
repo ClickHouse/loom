@@ -7,11 +7,14 @@
  * the document. Beside the count, an answer whose response carried a request id offers
  * "Report missing knowledge…", with passages or with none: the report names that response
  * and the documents it served, in the one place searched. An answer that left something
- * out lists the server's notes under the count and never reads as matching nothing. With
- * connected sources picked ("Live sources"), the same call searches them now: their hits
- * and one line per source show under the passages, and nothing of them is stored, on the
- * server or in the browser. One filter row narrows and orders the search
- * (LibraryPassageFilters.tsx); a change to it searches again from the first page.
+ * out lists the server's notes under the count and never reads as matching nothing; one
+ * whose coverage is not complete says why under the passages, in the server's sentence.
+ * Each hit says when its item was created at its source, where a copy was synced from
+ * and its source's grade. With connected sources picked ("Live sources"), the same call
+ * searches them now: their hits and one line per source show under the passages, and
+ * nothing of them is stored, on the server or in the browser. One filter row narrows and
+ * orders the search (LibraryPassageFilters.tsx); a change to it searches again from the
+ * first page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -20,6 +23,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import {
   type Coverage,
   type Identity,
+  type ReadCoverage,
   type KnowledgeHit,
   type KnowledgeLive,
   type KnowledgeSearchResult,
@@ -32,7 +36,9 @@ import {
 import { type NewReportSearch, searchReference } from "../api/reports";
 import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
+import { AuthorityBadge, CreatedAt, RerankScore } from "../components/ReadEvidence";
 import { BusyButton } from "../components/ui/BusyButton";
+import { CoverageNote } from "../components/ui/CoverageNote";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import {
   DiscussionCitation,
@@ -57,6 +63,7 @@ import {
   errorLine,
   humanizeError,
   refusedSearchControl,
+  topKLimit,
 } from "../lib/errorWords";
 import { citation } from "../lib/locator";
 import { isCollectionName } from "../lib/namespace";
@@ -70,7 +77,8 @@ import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
 
 // The passages a search lists first, and how many more each "Show more" adds.
 const TOP_K = 10;
-// The most knowledge.search lists (`MAX_SEARCH_TOP_K`, server/knowledge/domain/documents.py).
+// The most hits a Show more asks for. A server whose `search_top_k_max` setting is lower
+// refuses past it and names its limit (`topKLimit`), which bounds Show more from then on.
 const MAX_TOP_K = 100;
 
 // A change to the filter row is sent this long after the last one, so typing an exact text
@@ -105,9 +113,9 @@ interface Asked {
 /** The status line: what the hits on screen are. While more may be behind them (a read
  *  that asked for more has not come back with none new), they are the best so far. An
  *  answer that left something out (`partial`) and lists nothing is a count of none, never
- *  a claim that nothing matches. */
+ *  a claim that nothing matches; one that left a filter out counts nothing. */
 function countText(hits: KnowledgeHit[] | null, asked: Asked, partial: boolean): string {
-  if (hits === null) return "";
+  if (hits === null || asked.stale) return "";
   const passages = `${hits.length} passage${hits.length === 1 ? "" : "s"}`;
   if (hits.length === 0) return partial ? passages : asked.filtered ? NO_MATCH_FILTERED : NO_MATCH;
   if (asked.recent) return `${passages}, newest first`;
@@ -158,9 +166,19 @@ function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: strin
   return [
     methods.length ? `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.` : "",
     lexical.length ? `Lexical search method: ${andList(lexical)}.` : "",
+    rerankText(found),
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The reranker of the answer: who ordered its head, else the server's sentence for one it
+ *  skipped, shown as sent; "" when the answer names none. */
+function rerankText(found: KnowledgeSearchResult): string {
+  if (found.reranked_by) return `Reranked by ${found.reranked_by}.`;
+  const legs = found.coverage && "legs" in found.coverage ? found.coverage.legs : undefined;
+  const rerank = legs?.find((leg) => leg.leg === "knowledge")?.rerank;
+  return rerank?.state === "skipped" ? (rerank.words ?? "") : "";
 }
 
 /** A hit's name among the others: its document and its chunk. */
@@ -180,6 +198,11 @@ function shortName(uri: string): string {
   );
 }
 
+/** The block a search at a record time answers; null for any other. */
+function pastCoverage(coverage: Coverage | ReadCoverage | null | undefined): Coverage | null {
+  return coverage && "clock" in coverage ? coverage : null;
+}
+
 /** Where an imported copy is from and how old its text is at most: its source, and
  *  `synced_at` (an assigned source's last verified turn, an MCP worker copy's last read
  *  that matched its text), never later than now, whatever the two clocks say. A copy
@@ -188,7 +211,7 @@ function fromText(synced: SyncedFrom, notSyncing: boolean): string {
   const at = parseChTime(synced.synced_at);
   const checked = at ? relativeTime(new Date(Math.min(at.getTime(), Date.now())).toISOString()) : "";
   return [
-    synced.name && `from ${synced.name}`,
+    synced.name && `synced from ${synced.name}`,
     checked ? `checked ${checked}` : "last check unknown",
     notSyncing && "source not syncing",
   ]
@@ -279,6 +302,8 @@ export function LibraryPassages({
   onOpen: (sourceUri: string, namespace?: string) => void;
 }) {
   const { org, namespace: home } = identity;
+  // One object per place: the filter row is drawn again only when it changes.
+  const place = useMemo(() => ({ org, namespace: home }), [org, home]);
   const [query, setQuery] = useState("");
   // The answer on screen: its hits, how their legs were ranked, and what the live
   // sources it named answered (null: it named some and holds no live section).
@@ -310,6 +335,8 @@ export function LibraryPassages({
   const sentKey = JSON.stringify(passageFilterFields(sent));
   // The server's words for a refused search, and the control its code names.
   const [refused, setRefused] = useState<{ control: RefusedSearchControl; text: string } | null>(null);
+  // The most hits a search asks for: MAX_TOP_K, or the server's lower setting once it named it.
+  const [mostTopK, setMostTopK] = useState(MAX_TOP_K);
   const [busy, setBusy] = useState(false);
   // The search running names live sources.
   const [liveBusy, setLiveBusy] = useState(false);
@@ -435,9 +462,9 @@ export function LibraryPassages({
       // No block: today's passages from a server that did not read the time.
       if (knownAsOf && !found.coverage) throw new Error(NOT_ANSWERED);
       if (!ctrl.signal.aborted) {
-        onCoverage?.(found.coverage ?? null);
+        onCoverage?.(pastCoverage(found.coverage));
         // A server a release behind names the filters it did not read: its hits are not the
-        // filtered ones, and a page it answered is no next page.
+        // filtered ones, so none is shown, and a page it answered is no next page.
         const fields = passageFilterFields(sending);
         const stale = (found.ignored_args ?? []).some((name) => name in fields);
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
@@ -445,18 +472,21 @@ export function LibraryPassages({
         // A page added by cursor keeps the notes of the pages before it: the list on screen
         // is theirs too.
         setAnswer(
-          cursor && !stale
-            ? {
-                ...found,
-                results: [...(hits ?? []), ...found.results],
-                degraded: [...(answer?.degraded ?? []), ...(found.degraded ?? [])],
-              }
-            : found,
+          stale
+            ? { ...found, results: [] }
+            : cursor
+              ? {
+                  ...found,
+                  results: [...(hits ?? []), ...found.results],
+                  degraded: [...(answer?.degraded ?? []), ...(found.degraded ?? [])],
+                }
+              : found,
         );
         // The last response alone: after a page by cursor, that page's id, notes and hits.
         // A report is filed in this place, and a hit's address names no namespace: a hit of a
-        // collection inside would be read as this place's document of that address.
-        if (requestId && !knownAsOf)
+        // collection inside would be read as this place's document of that address. An
+        // answer that left a filter out is not reported.
+        if (requestId && !knownAsOf && !stale)
           setUnfound(
             searchReference(requestId, "knowledge.search", {
               ...found,
@@ -478,6 +508,14 @@ export function LibraryPassages({
       // The cursor was made for other filters: the list starts again from its first page.
       if (cursor && cursorFiltersChanged(e)) {
         void search(q, TOP_K);
+        return;
+      }
+      // A Show more past the server's setting: its most is asked for instead, if the hits on
+      // screen are fewer, and no more is offered after it.
+      const most = topKLimit(e);
+      if (most !== null && most < topK) {
+        setMostTopK(most);
+        if (most > asked.topK) void search(q, most);
         return;
       }
       // A report names a response, and the last one failed.
@@ -520,7 +558,7 @@ export function LibraryPassages({
   // asking for more adds none, up to the most the op lists. An answer that left a filter
   // out offers no more of itself.
   const nextCursor = asked.recent ? (answer?.next_cursor ?? null) : null;
-  const more = !asked.stale && (asked.recent ? !!nextCursor : !!hits?.length && !asked.done && asked.topK < MAX_TOP_K);
+  const more = !asked.stale && (asked.recent ? !!nextCursor : !!hits?.length && !asked.done && asked.topK < mostTopK);
   // The last Show more removes the button that held the focus: it goes to the first hit
   // that read added, else the last hit, else the field.
   const markShown = useLastPageFocus({
@@ -533,11 +571,11 @@ export function LibraryPassages({
       ]),
     fallback: () => fieldEl.current,
   });
-  // The answer carries a note: part of it is missing.
-  const partial = (answer?.degraded ?? []).length > 0;
+  // The answer carries a note, or its coverage is not complete: part of it is missing.
+  const partial = (answer?.degraded ?? []).length > 0 || answer?.coverage?.complete === false;
   const count = countText(hits, asked, partial);
-  // A partial answer with no hit blames no filter.
-  const noMatchFiltered = hits?.length === 0 && asked.filtered && !partial;
+  // A partial answer with no hit blames no filter, nor does one that left a filter out.
+  const noMatchFiltered = hits?.length === 0 && asked.filtered && !partial && !asked.stale;
   // Beside the count of the hits it ranked; a search that found none says only that.
   const method = shown && answer ? methodText(answer, placeOf) : "";
   // That the lexical leg's last score was a tie cut by meaning, which says why these hits:
@@ -646,6 +684,9 @@ export function LibraryPassages({
                         Source date <ListTime time={dated} quiet />
                       </span>
                     )}
+                    <CreatedAt time={h.created_at} />
+                    <AuthorityBadge authority={h.authority} />
+                    <RerankScore score={h.rerank_score} />
                     {said && <LowConfidenceLine content={h.content} discussion={said} />}
                     {said && (
                       <DiscussionCitationLink
@@ -733,6 +774,7 @@ export function LibraryPassages({
           </BusyButton>
         </form>
         <PassageFilterRow
+          place={place}
           state={filters.state}
           set={filters.set}
           tags={tags}
@@ -806,12 +848,14 @@ export function LibraryPassages({
             onClick={() => {
               markShown(hits.map(hitKey));
               if (nextCursor) void search(asked.query, TOP_K, nextCursor);
-              else void search(asked.query, Math.min(asked.topK + TOP_K, MAX_TOP_K));
+              else void search(asked.query, Math.min(asked.topK + TOP_K, mostTopK));
             }}
           >
             Show more
           </BusyButton>
         )}
+        {/* Under the passages. At a record time the time control shows the block. */}
+        {!knownAsOf && !asked.stale && <CoverageNote coverage={answer?.coverage} />}
         {answer?.live !== undefined && <LiveSourceResults live={answer.live} placeLabel={placeLabel} />}
       </div>
     </section>

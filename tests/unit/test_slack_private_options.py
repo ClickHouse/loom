@@ -1,8 +1,8 @@
 """A `slack` source of private channels: the deployment switch, the restricted namespace,
 one audience per workspace, member versus namespace access and the attestation the
-latter needs, access fixed at add, the gate, the person-only refusal over MCP, and the
-confirmation of a waiting private channel, over the in-memory registry and the fake
-Slack of `test_knowledge_source_slack`."""
+latter needs, access fixed at add, the gate, what MCP says instead of taking the
+attestation, and the confirmation of a waiting private channel, over the in-memory
+registry and the fake Slack of `test_knowledge_source_slack`."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import pytest
 
 from server.auth.directory import ClassificationUnavailable
 from server.core.hashing import sha256_text
-from server.knowledge.api import ops_sources
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceInspectInput,
@@ -374,15 +373,10 @@ def test_the_wire_takes_the_options_and_refuses_another_access() -> None:
         _add(kind_options={"private_channels": {"access": "all"}})
     keys = {o.key for o in kinds.SPECS["slack"].options}
     assert {"private_channels", "audience_attested"} <= keys
-    assert kinds.PERSON_ONLY == frozenset({"audience_attested"})
+    assert kinds.PERSON_ONLY == frozenset({"audience_attested", "private_repositories_attested"})
 
 
-def test_mcp_refuses_the_attestation_and_names_the_dashboard_and_the_cli() -> None:
-    op = ops_sources.knowledge_source_add
-    assert op.person_fields is not None
-    assert op.person_fields(_private_add(NAMESPACE)) == ("audience_attested",)
-    assert op.person_fields(_private_add(NAMESPACE, dry_run=True)) == ()
-    assert op.person_fields(_private_add(MEMBERS)) == ()
+def test_mcp_names_the_dashboard_and_the_cli_instead_of_taking_the_attestation() -> None:
     instead = mcp_op._PERSON_FIELD_INSTEAD["audience_attested"]
     assert "--namespace <ns> --name <source>" in instead
     assert "--private-channels namespace --audience-attested" in instead

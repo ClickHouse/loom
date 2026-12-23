@@ -751,6 +751,7 @@ def test_a_draft_leaves_the_row_of_the_restricted_namespace_it_writes_to(
     monkeypatch.setattr(draft_doc.machines, "fleet_at", _ready)
     monkeypatch.setattr(repo_scope, "anchor_targets", _nothing)
     monkeypatch.setattr(draft_doc, "index_as_of", _nothing)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _nothing)
     monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)

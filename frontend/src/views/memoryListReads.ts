@@ -325,7 +325,7 @@ export function useMemorySearch(
           }
         }
         // `explain: true` keeps `explanation` / `score_components` on the
-        // wire above the excerpt k, so the list can say why each hit ranked where it did.
+        // wire, so the list can say why each hit ranked where it did.
         // `legs: ["memory"]`: this page renders memory cards and never a session digest,
         // so the session-summary legs stay out.
         // The keyword list and the ranked search start together. The keyword rows paint as

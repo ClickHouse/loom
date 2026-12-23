@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.api.models_kinds import StatusSet
@@ -18,10 +19,10 @@ from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class MemoryLineageInput(_Identity, ReplyChars, PerItemInput):
+class MemoryLineageInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Assemble the provenance chain for a SHARED memory.
 
     Walks back-pointers loom.shared → loom.audit_log (on promotion_event UUID)
@@ -73,7 +74,7 @@ class _LineageAuditEvent(BaseModel):
     request_id: str
 
 
-class MemoryLineageOutput(BaseModel):
+class MemoryLineageOutput(AudienceEcho):
     # False when the key has no live row in `loom.shared` or `loom.memory`.
     found: bool
     # The requested key, echoed.
@@ -235,7 +236,7 @@ class MemoryDedupCollapseOutput(BaseModel):
     sample: list[_DedupCollapsePair] = Field(default_factory=list)
 
 
-class MemoryRelatedInput(_Identity, ReplyChars, PerItemInput):
+class MemoryRelatedInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Find memories sharing entities with the source memory.
 
     Entity-overlap recall for the indirect-connection case vector similarity
@@ -263,10 +264,11 @@ class _MemoryRelatedHit(DecisionTrustOptional):
     shared_entities: Annotated[list[str], CONTENT]
 
 
-class MemoryRelatedOutput(OmitsEmptyIdentity):
-    # Live memories sharing entities with the source (the source excluded), by overlap,
-    # without a match whose listed version was gone before its excerpt was read. Such a
-    # match's key was written again, or erased, while the read ran.
+class MemoryRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
+    # Memories sharing entities with the source, by overlap, that a search serves by default
+    # for status and time: active or conflicted, and past neither expires_at nor valid_to.
+    # The source is left out, and so is a match whose listed version was gone before its
+    # excerpt was read: its key was written again, or erased, while the read ran.
     results: list[_MemoryRelatedHit]
     # The entities on the source row; empty when it is missing or has none.
     source_entities: Annotated[list[str], CONTENT]

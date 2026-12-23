@@ -16,14 +16,20 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
 | `history` | `list[AssistantMessage]` | *(computed)* | Earlier turns of the conversation, oldest first, at most 50; empty by default. |
+| `answer_chars` | `int \| None` | `None` | About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. |
+| `turn_key` | `str \| None` | `None` | A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default. |
+| `history_budget_chars` | `int \| None` | `None` | Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. |
+| `effort` | `Literal['', 'low', 'medium', 'high']` | `''` | How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `mirrored` | `bool` | True when this answer is private to the caller's protected session; false by default. |
 | `answer` | `str` | The assistant's answer, with its citations as the agent wrote them. |
 | `run_id` | `str` | The answer's id: the run its tool calls are ledgered under (agent_events.run_id). |
@@ -31,5 +37,11 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `citations` | `list[AssistantCitation]` | Each citation in `answer`, checked when the answer ended. |
 | `support` | `str` | How far the answer rests on what Loom holds: supported, unsupported, unchecked or none (no claim, such as a greeting or an abstention); default unchecked. |
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
+| `searched` | `list[str]` | What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses. |
+| `coverage` | `Coverage \| None` | The union of the coverage blocks of the answer's searches; null when it made no search that reports one. |
+| `wrapped_up` | `bool` | True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. |
+| `not_checked` | `list[AssistantNotChecked]` | The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. |
+| `history_used` | `AssistantHistoryUsed` | How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
+| `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 
 <!-- prettier-ignore-end -->

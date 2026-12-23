@@ -29,6 +29,10 @@ STORED: dict[str, Any] = {
     "examples": '[{"query":"open incidents"}]',
     "archived_on": date(2026, 1, 31),
     "preferred_sources": ["new-wiki", "handbooks/handbook"],
+    "mode_choices": '{"documents":{"days":28,"name":"rolling","ttl_s":null}}',
+    "lag_bounds": '{"content":600}',
+    "terms_override": '{"bounded_days":30,"note":"","storage":"bounded"}',
+    "deletion_lag_action": "withhold",
 }
 
 

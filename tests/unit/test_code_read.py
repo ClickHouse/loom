@@ -153,7 +153,7 @@ async def test_read_keeps_file_commit_while_reconciliation_checks_head(
     monkeypatch.setattr(read, "require_code_intel", lambda: None)
     monkeypatch.setattr(read, "resolve_code_identity", lambda org, ns: (org, ns))
     monkeypatch.setattr(read, "repo_for_namespace", lambda *_: None)
-    monkeypatch.setattr(read, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(read, "present_dir", present)
     monkeypatch.setattr(read, "schedule_code_trace", lambda **row: traces.append(row))
     state = await find_stale_paths(Repo(), str(tmp_path / ".git"), "org", "source", head)

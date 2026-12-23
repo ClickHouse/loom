@@ -10,18 +10,18 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { LABEL, LEAD, readSeen, startVocabulary } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { lateLauncher } from "./late-launcher.mjs";
 import { CUSTOMER, MANIFEST } from "./vocabulary-manifest.mjs";
 
 const PROMPT_HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
 const SUBAGENT_HOOK = fileURLToPath(new URL("../hooks/loom-subagent-recall.mjs", import.meta.url));
 const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
-const CLIENT = fileURLToPath(new URL("../lib/loom-client.mjs", import.meta.url));
 const HEAD = `${LABEL}\n${LEAD}`;
 const CUSTOMER_ID = "entity_type/customer";
 const BY = "memory:n/definition/customer";
@@ -29,6 +29,12 @@ const SILENT = { code: 0, out: "", err: "" };
 const STATUS = Symbol("status");
 /** An answer with an HTTP status other than 200. */
 const reply = (status, body = {}) => ({ [STATUS]: status, body });
+/** The server's 401 to a revoked token, less its `message`; refusedToken reads only its status. */
+const REVOKED = reply(401, { detail: { code: "AUTH_INVALID", reason: "revoked", category: "auth", retryable: false } });
+/** The server's 403 to a token without the op's role, and to one whose grant check could
+ *  not read its store (`retryable`: the same request can pass once the store answers). */
+const FORBIDDEN = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "auth", retryable: false } });
+const UNVERIFIED = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "dependency", retryable: true } });
 /** The governed definition of `customer` as a pack prints a memory: its citation, then
  *  its text as a JSON string. */
 const definition = (text) => `- [${BY}] ${JSON.stringify(text)}`;
@@ -105,7 +111,7 @@ async function fixture(t, respond = () => ({}), env = {}) {
     /** The session start's answer `res`, as the hook keeps it. */
     started: (res) => inTmp(() => startVocabulary("session", res)),
     seen: (key = "main") => inTmp(() => readSeen("session", key)),
-    has: (kind) => fs.existsSync(sessionStatePath(kind, "session", { tmp })),
+    has: (kind, ext) => fs.existsSync(sessionStatePath(kind, "session", { tmp, ext })),
   };
 }
 
@@ -255,7 +261,56 @@ for (const [name, setup, text] of [
     assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
     assert.deepEqual(box.seen(), [CUSTOMER_ID]);
   });
+
+  test(`a shadowed term's line is told when its definition was ${name} on an earlier prompt`, async (t) => {
+    const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+    const linked = {
+      [BY]: [{ path: "src/accounts.py", name: "billing.accounts::Account", code_namespace: "code-app" }],
+    };
+    // Every pack prints the definition; the one for a prompt that names customer shadows it.
+    const box = await fixture(t, (url, body) =>
+      pack({
+        memories: { abstain: false, retrieval_confidence: 0.8, code_places: linked },
+        lines: [definition(text)],
+        cites: [BY],
+        vocabulary: { served_ids: [], shadowed: body.query.includes("customer") ? shadowed : [], matched: 1 },
+      }),
+    );
+    setup(box);
+    box.started({ vocabulary_manifest: MANIFEST });
+    const first = context(await box.prompt("why is the invoice total off?"));
+    assert.ok(first.includes(`[${BY}]`) && !first.includes(definition(text)), first);
+    // The recall has the definition as seen and prints nothing of it again.
+    const told = context(await box.prompt("why is the customer count off?"));
+    assert.ok(!told.includes(`[${BY}]`), told);
+    assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
+    assert.deepEqual(box.seen(), [CUSTOMER_ID]);
+  });
 }
+
+test("after a compaction the recall gives a definition again, and without it its term's line is told", async (t) => {
+  const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+  // The pack prints the definition for a prompt about a total alone.
+  const box = await fixture(t, (url, body) =>
+    pack({
+      ...(body.query.includes("total") && {
+        lines: [definition("customer: a paying account (definition)")],
+        cites: [BY],
+      }),
+      vocabulary: { served_ids: [], shadowed: body.query.includes("customer") ? shadowed : [], matched: 1 },
+    }),
+  );
+  box.started({ vocabulary_manifest: MANIFEST });
+  assert.match(context(await box.prompt("why is the invoice total off?")), /a paying account \(definition\)/);
+  assert.deepEqual(await box.start(FILE_HOOK, ["PreCompact"], {}), SILENT);
+  const again = context(await box.prompt("why is the customer total off?"));
+  assert.match(again, /a paying account \(definition\)/);
+  assert.ok(!again.includes(LABEL), again);
+  assert.deepEqual(await box.start(FILE_HOOK, ["PreCompact"], {}), SILENT);
+  const told = context(await box.prompt("why is the customer count off?"));
+  assert.ok(!told.includes("(definition)"), told);
+  assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
+});
 
 for (const [name, answer] of [
   ["a pack without the vocabulary meta", pack()],
@@ -321,6 +376,8 @@ test("a complete manifest never asks namespace.try_ontology, a cut one does", as
 for (const [name, answer] of [
   ["an answer of no entries", { matched: [], text: "", entries: 0 }],
   ["a server without the op", reply(404, { error: "not found" })],
+  ["a revoked token", REVOKED],
+  ["a token without the role", FORBIDDEN],
 ]) {
   test(`${name} removes the stub`, async (t) => {
     const box = await fixture(t, () => answer, { LOOM_PROMPT_RECALL: "off" });
@@ -332,25 +389,32 @@ for (const [name, answer] of [
   });
 }
 
-test("a prompt's terms are not held as told when the launcher stopped waiting for its answer", async (t) => {
-  // The recall's pack comes after the launcher's 50 ms: the block is never printed.
-  const box = await fixture(t, async () => {
-    await sleep(400);
-    return pack();
+// The recall's pack gives a definition whole. A match file with the terms asks no more; a
+// stub, with no vocabulary decision in the pack, also asks namespace.try_ontology.
+for (const [late, res, lateUrl, waitMs] of [
+  ["its recall's pack", { vocabulary_manifest: MANIFEST }, "/v1/context.pack", 50],
+  ["the try after its recall's pack", null, "/v1/namespace.try_ontology", 500],
+]) {
+  test(`a prompt's terms and records are not held when the launcher stopped waiting for ${late}`, async (t) => {
+    const answered = [];
+    const box = await fixture(t, async (url) => {
+      if (url === lateUrl) await sleep(waitMs + 350);
+      answered.push(url);
+      return url === "/v1/context.pack"
+        ? pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] })
+        : { matched: [{ id: CUSTOMER_ID }], text: `${HEAD}\n- customer — from try`, entries: 3 };
+    });
+    box.started(res);
+    const payload = { cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" };
+    const driver = lateLauncher(box.tmp, PROMPT_HOOK, payload, waitMs);
+    assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
+    assert.equal(answered.at(-1), lateUrl, "it came while the hook still ran");
+    assert.equal(box.has("shown-records", ".jsonl"), false);
+    assert.equal(box.has("file-context"), false);
+    assert.deepEqual(box.seen(), []);
+    assert.equal(box.has("vocabulary-held"), false);
   });
-  box.started({ vocabulary_manifest: MANIFEST });
-  const driver = path.join(box.tmp, "driver.mjs");
-  const raw = JSON.stringify({ cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" });
-  fs.writeFileSync(
-    driver,
-    `import { runHooksTogether } from ${JSON.stringify(pathToFileURL(CLIENT).href)};
-     const answers = await runHooksTogether(${JSON.stringify(raw)}, [${JSON.stringify(pathToFileURL(PROMPT_HOOK).href)}], undefined, [50]);
-     process.stdout.write(JSON.stringify(answers));\n`,
-  );
-  assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
-  assert.ok(box.has("prompt-recall"), "the hook ran on past the pack's answer");
-  assert.deepEqual(box.seen(), []);
-});
+}
 
 test("LOOM_VOCABULARY=off tells no term and sends no vocabulary field", async (t) => {
   const box = await fixture(t, () => pack(), { LOOM_VOCABULARY: "off" });
@@ -447,6 +511,61 @@ test("a 404 to the try op removes a stub's files, and beside a manifest is no an
   box.started(null);
   assert.deepEqual(await subagent(box), SILENT);
   assert.equal(box.has("vocabulary-match"), false);
+});
+
+for (const [who, ask] of [
+  ["prompt", (box) => box.prompt("why is the customer count off?")],
+  ["subagent", subagent],
+]) {
+  test(`a ${who}'s try refused for the token removes a cut manifest's files, and nothing asks again`, async (t) => {
+    const box = await fixture(t, () => FORBIDDEN, { LOOM_PROMPT_RECALL: "off" });
+    box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+    assert.deepEqual(await ask(box), SILENT);
+    assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
+    assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
+    assert.deepEqual(await subagent(box), SILENT);
+    assert.equal(box.requests.length, 1, "no file, no request");
+  });
+}
+
+// Each hook reads its own recall's refusal, so each is tested with both statuses.
+for (const [who, ask] of [
+  ["prompt", (box) => box.prompt("why is the customer count off?")],
+  ["subagent", subagent],
+]) {
+  for (const [token, refusal] of [
+    ["a revoked token", REVOKED],
+    ["a token without the role", FORBIDDEN],
+  ]) {
+    test(`a ${who}'s recall refused for ${token} removes a complete manifest's files: no term is told from them again`, async (t) => {
+      const box = await fixture(t, () => refusal);
+      box.started({ vocabulary_manifest: MANIFEST });
+      assert.deepEqual(await ask(box), SILENT);
+      assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
+      assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
+      assert.equal("include_vocabulary" in box.requests.at(-1).body, false, "no file, no vocabulary field");
+    });
+  }
+}
+
+test("a recall refused because the grant check could not run is no answer: the files stay, and the local block is told", async (t) => {
+  const box = await fixture(t, () => UNVERIFIED);
+  box.started({ vocabulary_manifest: MANIFEST });
+  assert.ok(context(await box.prompt("why is the customer count off?")).includes(`- ${CUSTOMER}\n`));
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+});
+
+test("a try refused because the grant check could not run is no answer: the files stay, and the next prompt asks", async (t) => {
+  const box = await fixture(t, () => UNVERIFIED, { LOOM_PROMPT_RECALL: "off" });
+  box.started(null);
+  assert.deepEqual(await box.prompt("why is the customer count off?"), SILENT);
+  assert.equal(box.has("vocabulary-match"), true);
+  box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+  assert.deepEqual(await subagent(box), SILENT);
+  // The cut manifest is told what it matched on the machine.
+  assert.ok(context(await box.prompt("why is the customer count off?")).includes(`- ${CUSTOMER}\n`));
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+  assert.equal(box.requests.length, 3);
 });
 
 test("a subagent of a session without terms sends its recall as before", async (t) => {

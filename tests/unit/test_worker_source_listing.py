@@ -16,7 +16,7 @@ import pytest
 
 from server.auth import authz
 from server.core import request_work
-from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -52,7 +52,11 @@ def _no_card_retirements_or_access_count_reads(monkeypatch: pytest.MonkeyPatch) 
     # tested in test_catalog_admin.py, test_connected_source_operations.py,
     # test_knowledge_sources.py and test_source_access_counts.py, so the grants these
     # tests count are the worker entry's.
-    monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        source_ops.catalog_admin,
+        "cards_of",
+        AsyncMock(return_value=source_ops.catalog_admin.Cards()),
+    )
     monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(source_ops, "_fill_access_counts", AsyncMock())
 
@@ -252,7 +256,7 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         (_Caller(admin=True, subject="admin@example.com"), _OPERATOR),
         (_Caller(), _PUBLIC),
         (
-            _Caller(subject=AuthInsufficientError("a personal signed-in identity is required")),
+            _Caller(subject=connected_accounts.no_own_session()),
             _PUBLIC,
         ),
         (_Caller(subject=OWNER, writer=False), _PUBLIC),

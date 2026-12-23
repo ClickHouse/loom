@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store import removal_markers
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -70,6 +72,7 @@ from server.erasure.store.steps_pg import (
 )
 from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
@@ -477,10 +480,29 @@ async def delete_memory_exposures_by_user(
 # runs both steps unbounded; a re-verify of a completed erasure runs them bounded, so a
 # receipt written after the erasure stays, and its count reads the same predicate. Each
 # step covers both stores: the ordinary one and the private one, which holds the receipts
-# of mirrored and reserved items and of reads made while diagnostics were private. The
-# erasure store may not import the memory store: the names are literals, which a unit test
-# ties to `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
-RECEIPT_TABLES = ("loom.read_receipts", "loom.read_receipts_private")
+# of mirrored and reserved items and of reads made while diagnostics were private. Every
+# delete writes the audit chain's erased markers first (`_delete_receipts`). The names are
+# the audit chain's (`audit_chain.RECEIPT_TABLES`).
+
+
+async def _delete_receipts(
+    org: str, where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Each receipt table's rows of the org that `where` takes, deleted once the audit
+    chain's erased markers for them are written (`removal_markers.mark_erased`, run only
+    when the count finds a row), so a recount of a sealed window reads the removal as an
+    erasure. A failed marker insert raises before the delete."""
+    total = 0
+    for table in RECEIPT_TABLES:
+        total += await delete_scoped(
+            table,
+            org=org,
+            scope_where=where,
+            params=params,
+            ch=ch,
+            before_delete=partial(removal_markers.mark_erased, table, ch=ch),
+        )
+    return total
 
 
 def _namespace_receipts(
@@ -509,10 +531,7 @@ async def delete_read_receipts_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     where, params = _namespace_receipts(namespace, before)
-    total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    return total
+    return await _delete_receipts(org, where, params, ch)
 
 
 async def delete_read_receipts_by_user(
@@ -532,11 +551,8 @@ async def delete_read_receipts_by_user(
     # of the org: it takes the DDL class's deadline, as the delete after it does, where
     # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
     # scope sets nothing and the read deadline stands.
-    total = 0
     with statement_timeout(class_timeout_s("ddl")):
-        for table in RECEIPT_TABLES:
-            total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    return total
+        return await _delete_receipts(org, where, params, ch)
 
 
 async def count_late_read_receipts(
@@ -670,12 +686,7 @@ async def delete_speaker_receipts(
     if not spellings or not namespaces:
         return 0
     params = {"ns": list(namespaces), "sp": list(spellings)}
-    total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(
-            table, org=org, scope_where=_SPEAKER_RECEIPTS, params=params, ch=ch
-        )
-    return total
+    return await _delete_receipts(org, _SPEAKER_RECEIPTS, params, ch)
 
 
 # What a person erasure's census counts of them: the rows stamped up to the second the
@@ -1079,6 +1090,20 @@ async def delete_source_stats_by_namespace(
     are under the mirror, which a scope holding it erases."""
     return await delete_scoped(
         "loom.knowledge_source_stats",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
+async def delete_catalog_index_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The catalogue index's rows of the namespace: its cards' lines and tombstones, and
+    its refresh marker."""
+    return await delete_scoped(
+        "loom.knowledge_catalog_index",
         org=org,
         scope_where=NS_EQ,
         params={"ns": namespace},
@@ -1822,14 +1847,15 @@ async def scrub_released_holds_by_namespace(
     *,
     placed_before: datetime,
     ch: _CHClient | None = None,
-) -> int:
+) -> list[dict[str, Any]]:
     """Each released legal hold placed in or before the second `placed_before`, scrubbed
     to its number and times: a newer version with no matter name, targets or subjects,
     then its older versions deleted. Per hold, never per row: deleting only the released
     versions would let FINAL bring back an active one, and deleting every version would
     let the number be taken again. An active hold is never in the list (it outlives the
     erasure, marked `erased_at`), and a released one never changes again. A resumed run
-    writes the holds again with a newer version and deletes the older: the same end."""
+    writes the holds again with a newer version and deletes the older: the same end.
+    Answers the scrubbed rows it inserted, one per hold."""
     client = ch or _default_client()
     names = namespaces_of(namespace)
     with sequential_reads():
@@ -1841,34 +1867,32 @@ async def scrub_released_holds_by_namespace(
             params={"org": org, "ns": names, "cut": placed_before},
         )
     if not rows:
-        return 0
+        return []
     version = max(time.time_ns(), max(int(r["version"]) for r in rows) + 1)
     now = naive_utc_now_ms()
-    await client.insert(
-        "loom.legal_holds",
-        [
-            {
-                "org": org,
-                "namespace": str(r["namespace"]),
-                "hold_no": int(r["hold_no"]),
-                "agent": "-",
-                "user_id": "-",
-                "session_id": "-",
-                "state": "released",
-                "reason": "",
-                "targets": [],
-                "placed_by": "",
-                "placed_at": r["placed_at"],
-                "updated_by": "",
-                "updated_at": now,
-                "released_by": "",
-                "released_at": r["released_at"],
-                "erased_at": r["erased_at"],
-                "version": version,
-            }
-            for r in rows
-        ],
-    )
+    scrubbed: list[dict[str, Any]] = [
+        {
+            "org": org,
+            "namespace": str(r["namespace"]),
+            "hold_no": int(r["hold_no"]),
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "state": "released",
+            "reason": "",
+            "targets": [],
+            "placed_by": "",
+            "placed_at": r["placed_at"],
+            "updated_by": "",
+            "updated_at": now,
+            "released_by": "",
+            "released_at": r["released_at"],
+            "erased_at": r["erased_at"],
+            "version": version,
+        }
+        for r in rows
+    ]
+    await client.insert("loom.legal_holds", scrubbed)
     held = [(str(r["namespace"]), int(r["hold_no"])) for r in rows]
     for chunk in chunks(held):
         await delete_scoped(
@@ -1881,4 +1905,4 @@ async def scrub_released_holds_by_namespace(
             params={"ns": names, "nos": chunk, "v": version},
             ch=ch,
         )
-    return len(rows)
+    return scrubbed

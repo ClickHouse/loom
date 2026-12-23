@@ -17,7 +17,7 @@ from typing import Any
 from server.core import pg
 from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import not_reserved_sql
+from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
@@ -456,8 +456,8 @@ def hold_slack_follow(rows: list[tuple[str, str, str]]) -> None:
 def _slack_follow_fresh() -> bool:
     """Whether this process holds a reading of the source sync worker's no older than
     twice the longest gap between the ends of two passes: the longer of the sync interval
-    and the idle interval, plus a whole pass. Only the process that runs the worker does
-    (the workers child by default)."""
+    and the idle interval, plus a whole pass. Only a process that runs the worker does:
+    every workers pod, else the workers child, each reading every Slack source."""
     held = _slack_follow
     gap = max(
         settings.knowledge_source_sync_interval_seconds,
@@ -495,6 +495,57 @@ def _probe_slack_follow(now: Any = None) -> _Series:
     rows = list(_probe_client().query(_SLACK_FOLLOW_SQL).result_rows)
     now = now or _dt.datetime.now(_dt.UTC)
     return {"slack_follow_lag_s": _slack_follow_series(rows, now, notice_bound_s=_notice_bound_s())}
+
+
+# not a setting: a bound on one gauge's read, far above any deployment's recording sources.
+_RECORDING_STALL_LIMIT = 100_000
+# How long the active recording sources that read by scope have listed no window to its
+# end, in full-listing intervals. An id list walks no windows, and its config names no
+# scope. ClickHouse-only, as the Slack follow lag: under the Postgres authority both tables'
+# rows are the first boot's frozen copy, so no gauge is registered there.
+_RECORDING_STALL_SQL = f"""
+        SELECT JSONExtractString(detail, 'window_advanced_at') AS advanced
+        FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'knowledge_source:')
+          AND (org, namespace, state_key) IN (
+              SELECT org, namespace, concat('knowledge_source:', name)
+              FROM loom.knowledge_sources FINAL
+              WHERE active AND source_kind = 'recording'
+                AND JSONExtractString(config_json, 'scope') NOT IN ('', 'ids'))
+        LIMIT {_RECORDING_STALL_LIMIT}
+"""
+
+
+def _recording_stall_series(
+    rows: list[tuple[Any, ...]], now: Any, *, interval_s: float
+) -> list[tuple[float, dict[str, str]]]:
+    """The largest time since a row's `window_advanced_at`, in `interval_s` units; no point
+    when no row holds a readable time."""
+    import datetime as _dt
+
+    ratios: list[float] = []
+    for (advanced,) in rows:
+        try:
+            at = _dt.datetime.fromisoformat(str(advanced or ""))
+        except ValueError:
+            continue
+        if at.tzinfo is not None:
+            ratios.append(max(0.0, (now - at).total_seconds()) / interval_s)
+    return [(max(ratios), {})] if ratios else []
+
+
+def _probe_recording_stall(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.recording_window_stall_ratio` from the
+    sources' rows and sync state, against `now` and the live full-listing interval; nothing
+    while source sync is off."""
+    import datetime as _dt
+
+    if not settings.knowledge_source_sync_enabled:
+        return {"recording_window_stall": []}
+    rows = list(_probe_client().query(_RECORDING_STALL_SQL).result_rows)
+    now = now or _dt.datetime.now(_dt.UTC)
+    interval_s = float(settings.knowledge_source_sync_full_interval_seconds)
+    return {"recording_window_stall": _recording_stall_series(rows, now, interval_s=interval_s)}
 
 
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -680,6 +731,92 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# The sources whose newest catalogue contract row says a qualification run lost a word.
+# A contract row is written on a change, and rewritten daily while it is set, so a row
+# older than REQUALIFY_FRESH_S is a source the catalogue no longer refreshes: removed, or
+# no longer assigned. ClickHouse-only also keeps to the active registry rows, so a removed
+# source stops counting at once; under the Postgres authority that table's rows are the
+# first boot's frozen copy, and the age alone decides.
+# not a setting: twice the daily rewrite of a set contract row.
+REQUALIFY_FRESH_S = 2 * 86_400
+
+
+def _requalify_sql(active: str) -> str:
+    """The count, of the newest contract rows that `active`, a further filter, keeps."""
+    return f"""
+        SELECT countIf(JSONExtractRaw(body, 'requalify') NOT IN ('', 'null')) AS sources
+        FROM (
+            SELECT argMax(body, computed_at) AS body
+            FROM loom.knowledge_source_stats
+            WHERE kind = 'contract'{active}
+            GROUP BY org, namespace, source_id
+            HAVING max(computed_at) >= now64(3) - toIntervalSecond({REQUALIFY_FRESH_S})
+        )
+"""
+
+
+_REQUALIFY_PG_SQL = _requalify_sql("")
+_REQUALIFY_SQL = (
+    _requalify_sql(
+        """
+              AND (org, namespace, source_id) IN (
+                  SELECT org, namespace, toString(source_id)
+                  FROM loom.knowledge_sources FINAL
+                  WHERE active)"""
+    )
+    + f"        SETTINGS {integrity_census.FINAL_SINGLE_PASS}\n"
+)
+
+
+def _probe_requalify() -> _Series:
+    """The sources whose qualification lost a word, deployment-wide; cached five
+    minutes."""
+    sql = _REQUALIFY_PG_SQL if pg.enabled() else _REQUALIFY_SQL
+    rows = _probe_client().query(sql).result_rows
+    return {"requalify_sources": [(float(rows[0][0] if rows else 0), {})]}
+
+
+# The permission rechecks of the last 15 minutes by source kind: the verify legs' live.leg
+# rows, which only a recheck files under a mirror. A leg ends other than `searched` when
+# the upstream failed and when the caller's access could not be verified, since the access
+# step runs inside the leg. Legs that say the kind cannot be rechecked for the caller are
+# left out, and a kind with fewer than `min_legs` legs gives no row, so the gauge carries a
+# share and never a volume.
+_PERMISSION_RECHECK_SQL = f"""
+SELECT JSONExtractString(subject, 'operation_id') AS kind,
+       countIf(JSONExtractString(subject, 'state') != 'searched') / count() AS unavailable
+FROM loom.audit_log
+WHERE ts > now() - INTERVAL 15 MINUTE
+  AND event_type = 'live.leg'
+  AND {mirror_name_sql("namespace")}
+  AND JSONExtractString(subject, 'engine') = 'native'
+  AND JSONExtractString(subject, 'state') != 'not_found'
+  AND NOT (JSONExtractString(subject, 'state') = 'skipped'
+           AND JSONExtractString(subject, 'reason') = 'identity')
+GROUP BY kind
+HAVING count() >= {{min_legs:UInt32}}
+ORDER BY kind
+LIMIT 1000
+"""
+# not a setting: below it a share says nothing (the live leg alert's floor)
+RECHECK_SHARE_MIN_LEGS = 20
+
+
+def _probe_permission_recheck() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The share of permission rechecks that could not be checked live, by source kind;
+    cached five minutes."""
+    rows = (
+        _probe_client()
+        .query(_PERMISSION_RECHECK_SQL, parameters={"min_legs": RECHECK_SHARE_MIN_LEGS})
+        .result_rows
+    )
+    return {
+        "permission_recheck_unavailable": [
+            (float(share), {"kind": str(kind)}) for kind, share in rows
+        ]
+    }
+
+
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
 # cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
 # build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
@@ -718,6 +855,18 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Each table group's age from its newest restorable backup, and its recovery point:
+    one read of loom.backup_points (`backup_groups.restorable_set`)."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+
+    result = _probe_client().query(backup_points.RESTORABLE_SQL)
+    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
+    return backup_groups.age_series(reading, naive_utc_now())
+
+
 def _state_gauge_probes() -> dict[str, Any]:
     """The probe callables `register_state_gauges` wires, named once."""
     # The fast probe (per-replica counters, 30 s) runs in every process; the whole-table
@@ -732,11 +881,17 @@ def _state_gauge_probes() -> dict[str, Any]:
             _agent_trusts_read if pg.enabled() else _census_only(_probe_agent_trusts)
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
+        "backup_probe": _census_only(_probe_backups),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
         "slack_follow_probe": (
             _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
         ),
+        # Both tables stay in ClickHouse under either authority.
+        "requalify_probe": _census_only(_probe_requalify),
+        "recording_stall_probe": None if pg.enabled() else _census_only(_probe_recording_stall),
+        # The audit log is in ClickHouse under either authority.
+        "permission_recheck_probe": _census_only(_probe_permission_recheck),
     }
 
 

@@ -6,10 +6,11 @@ row of every org it minted when the session ends, straight from ClickHouse
 across every MergeTree table with an `org` column, then counts again to prove
 nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
-memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
-fresh org and a writer token for it. `remove_worker_sources` deletes the source
-registry rows a test wrote for a source worker, which the restore drills would verify,
-remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+memory rows for a check that an op wrote nothing, and `settled_audit_rows` its audit
+rows. `minted_identity` gives a test a fresh org and a writer token for it.
+`remove_worker_sources` deletes the source registry rows a test wrote for a source
+worker, which the restore drills would verify, remove or refuse, and
+`worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
@@ -17,8 +18,8 @@ refuses it as contended. `as_person` runs an in-process handler call as a person
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
 namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
-sync test seeding an org no server has read. `in_postgres` runs a Postgres call from a
-sync helper.
+sync test seeding an org no server has read. `grant_row` builds a live grant row for
+`grant_rows` to write. `in_postgres` runs a Postgres call from a sync helper.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -298,6 +300,19 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
 GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
 
 
+def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
+    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` to write."""
+    return {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": role,
+        "granted_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
+        "granted_by": "it",
+        "version": time.time_ns(),
+    }
+
+
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Grant rows as a server stores them: under the Postgres authority in the head, in a
     transaction that moves each org's grants generation; else in `loom.namespace_grants`
@@ -413,6 +428,31 @@ def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
             parameters={"org": org},
         ).result_rows
     ]
+
+
+def _audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+    """The org's loom.audit_log rows as `(event_type, request_id)`, in order, for a "wrote
+    nothing" check that compares two of these."""
+    rows = client.query(
+        "SELECT event_type, request_id FROM loom.audit_log WHERE org = {org:String}"
+        " ORDER BY event_type, request_id",
+        parameters={"org": org},
+    ).result_rows
+    return [(str(e), str(r)) for e, r in rows]
+
+
+async def settled_audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+    """`_audit_rows` once two reads a second apart agree: a row lands after the answer of
+    the call that wrote it."""
+    from tests.integration._eventually import eventually
+
+    async def settled() -> tuple[list[tuple[str, str]]] | None:
+        first = _audit_rows(client, org)
+        await asyncio.sleep(1)
+        return (first,) if first == _audit_rows(client, org) else None
+
+    (rows,) = await eventually(settled, max_wait=30, description="the audit rows settle")
+    return rows
 
 
 _REFRESH_TARGET = r"\bREFRESH\b[^(]*?\bTO\s+`?\w+`?\.`?(\w+)"

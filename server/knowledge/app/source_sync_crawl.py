@@ -135,7 +135,10 @@ async def turn(
     state: dict[str, str],
     run: sync.Pass,
 ) -> sync.TurnResult:
-    """Publish only a complete observation under the exact retained registration."""
+    """Publish only a complete observation under the exact retained registration. A
+    rolling source's due copies are derived again as the listing reaches them
+    (`sync.rolling_turn`), and the versions below each address the turn wrote are purged
+    (`sync.purging`)."""
     set_query_tag("knowledge.crawl.sync")
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run.
@@ -187,17 +190,21 @@ async def turn(
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)
         result.mirror = mirror
-        async with private_sync.mirror_costs(source.org, mirror, sync.WORKER):
-            await _publish(
-                source,
-                authority,
-                expansion,
-                files,
-                observations,
-                started,
-                run,
-                result,
-            )
+        await sync.rolling_turn(source, detail, result)
+        async with private_sync.mirror_costs(
+            source.org, mirror, sync.WORKER, source_id=source.source_id
+        ):
+            async with sync.purging(source, result):
+                await _publish(
+                    source,
+                    authority,
+                    expansion,
+                    files,
+                    observations,
+                    started,
+                    run,
+                    result,
+                )
     return result
 
 
@@ -239,6 +246,9 @@ async def _publish(
     result: sync.TurnResult,
 ) -> None:
     result.documents_seen = len(files)
+    # The union is complete: a removed revision of a file it lacks says nothing any more.
+    revisions = {file.id: str(file.metadata.get("modifiedTime") or "") for file in files}
+    sync.prune_expired(result, revisions, trusted=True)
     # A head ClickHouse does not have yet is not among the copies read, so one owed when
     # they are read leaves the listing vouching for nothing.
     suffix = mirror_uri_suffix(source.source_id)
@@ -247,8 +257,10 @@ async def _publish(
         copies = await store.every_copy(source.org, *home(source))
     stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
+    # Newest first, as every kind's turn writes: a turn cut at its bound leaves the oldest.
     listed = {
-        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
+        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file
+        for file in sync.newest_first(files, key=lambda f: f.metadata)
     }
     # Narrow every old ACL before fresh content or a complete-listing proof can land,
     # against the list the storage authority holds, a commit not yet published included.
@@ -259,14 +271,19 @@ async def _publish(
         return
     for uri, file in listed.items():
         prior = stored.get(file.id)
+        revision = str(file.metadata.get("modifiedTime") or "")
         if (
             prior is not None
-            and prior["source_revision"] == str(file.metadata.get("modifiedTime") or "")
+            and prior["source_revision"] == revision
             and prior["source_uri"] == uri
+            and not sync.rederive_due(result, prior, uri, revision)
         ):
-            # Unchanged: `sync_item` would skip it, so it needs no checkout or Drive grant.
+            # Unchanged, and not due to be derived again: `sync_item` would skip it, so it
+            # needs no checkout or Drive grant.
             result.waits.pop(file.id, None)
             continue
+        if sync.expired_skip(result, file.id, revision):
+            continue  # removed at its window's end in strict mode: no checkout either
         selected = tuple(people[person_id] for person_id in file.presenters)
         async with authority.using(selected):
             token = await authority.drive(selected[0])
@@ -282,6 +299,9 @@ async def _publish(
                 read_access=read_access,
             ):
                 break
+    # A dependency failure is charged or held before the turn's completeness decides what
+    # it retires and whether its listing is recorded, as in a mirrored folder turn.
+    await sync.resolve_uncharged(source, result)
     if run.budget.exhausted():
         result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return

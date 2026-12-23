@@ -23,6 +23,8 @@ CAUSE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "held_purge": "held value purged",
         "credential_revoked": "credential revoked",
         "source_removed": "source removed",
+        "rolling_expired": "rolling window expired",
+        "excluded_author": "author excluded",
         "source_retired": "source retired",
         "store_retired": "gone from {store}",
         "copy_expired": "copy expired",

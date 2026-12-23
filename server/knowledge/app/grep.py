@@ -1,8 +1,8 @@
 """knowledge.grep (FR-69): every line of the readable namespaces' documents that matches a
 pattern, in path and line order, a bounded page at a time. Reads the namespaces' own live
-documents, leaving out withheld copies and, under the Postgres authority, rows their heads
-do not serve. A private source's copies live in mirror namespaces, which no token reads, so
-grep never runs the checked mirror leg.
+documents, leaving out withheld copies and native sources' withheld documents and, under
+the Postgres authority, rows their heads do not serve. A private source's copies live in
+mirror namespaces, which no token reads, so grep never runs the checked mirror leg.
 
 A page reads documents in batches: the keys first (Q-G1), then the batch's sizes and
 whether each text satisfies the matcher's condition (Q-G2), then the text of the hits, a
@@ -212,6 +212,7 @@ def _grep_line(f: Found) -> GrepLine:
         context_before=list(f.before),
         context_after=list(f.after),
         hidden=f.hidden,
+        source_class=f.source_class,
     )
 
 
@@ -414,13 +415,16 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False)
     if text is None or text[0] != row.revision:
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
+    cls = row.source_class
     if not row.hidden_json:
-        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
+        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True, source_class=cls)
     s = hidden_reads.served(
         text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
     )
     hidden = _passage_lines(s.text, s.passages)
-    return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
+    return DocText(
+        row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden, source_class=cls
+    )
 
 
 def _passage_lines(

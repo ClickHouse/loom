@@ -77,13 +77,24 @@ when the deployment indexes more than one repository.
   the host's `loom code` commands both read. A mirror or checkout directory Loom
   creates in that group is mode 2770; every other one is 0700, open to the server's
   user only, so nothing is shared until the setting names the group. With the
-  setting, the server and every `loom code` command run with umask 007: the
-  directories and lock files they create are writable by the group, git's files give
-  the group what they give the owner (its objects stay read-only), and other users get
-  nothing. Run a harness by hand on a checkout under the root through
+  setting, the server and every `loom code` command run with umask 007. The group
+  can write the directories. Git's files give the group what they give the owner
+  (its objects stay read-only), and other users get nothing. Run a harness by hand
+  on a checkout under the root through
   `loom code entry-lock`, which runs it under the same umask. Loom changes an existing
   directory's mode only for a restricted entry: run the commands again for files an
   older build or another tool created.
+
+  Keep shared locks on a local filesystem where the group can take an exclusive
+  `flock` with read access alone. Loom creates lock files with mode 0640 where they
+  inherit the configured group and 0600 elsewhere. Existing permissions stay in
+  place. After the recursive permission change above, apply `chmod 0640` to each
+  existing shared lock file.
+
+  - `.clone-lock`, `.fetch-lock` and `.gc-lock` beside each mirror
+  - `.sweep-lock` in `LOOM_CODE_REPOS_ROOT` and each shared tier cache root
+  - `scip.*.lock` in `LOOM_CODE_SCIP_LOCK_DIR`
+  - `lock` inside each shipment spool
 
   The group reads every mirror, restricted ones included, so it must hold only the
   users that run Loom: the host operator and the containers' user (`getent group 999`).
@@ -91,10 +102,9 @@ when the deployment indexes more than one repository.
   distributions), run the containers with a dedicated group instead (Compose
   `user: "999:<gid>"`) and use that gid in the commands and the setting. Keep every
   path the host and the containers share (`code_repos_root`, `code_scip_checkout_dir`
-  and each entry's `git_dir` and `scip_checkout_dir`) inside the prepared directory: a
-  directory or lock file Loom creates elsewhere takes its parent's group under a
-  setgid parent and the creating process's group otherwise, and with the umask that
-  group could write it.
+  and each entry's `git_dir` and `scip_checkout_dir`) inside the prepared directory.
+  A directory Loom creates elsewhere takes its parent's group under a setgid parent
+  and the creating process's group otherwise. With the umask that group could write it.
 
   The umask covers every file those processes write, outside the root too, where a
   file takes the writer's primary group: the host operator's primary group must be
@@ -152,9 +162,30 @@ LOOM_CODE_REPOS_JSON='[
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                                                                    |
 | `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                                                                    |
+| `trunk`                              | `true` makes the entry its repository's trunk, before one on `master` or `main`: its readers read the branches. With two marked, its branches have no trunk (`several_trunks`)                                                                |
+| `inherits_trunk_access`              | whether a branch entry takes its trunk's readers ([branch inheritance](../architecture/branch-inheritance.md)); unset: true, unless the entry is restricted or its join rule is stricter than the trunk's                                     |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
+
+An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
+`code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
+password under `ssh://`, no query, no fragment and no character that does not print (a
+tab among them; percent-encoded where a URL's path holds one). A token goes in
+`github_token` or
+`LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
+and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
+non-printing character in them, written or percent-encoded, and the URL is shown with
+them to the viewers of the entry's namespace. For any other remote that is no path and
+no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
+as `local/<10 hex>/<name>`, the name of a
+[repository added by path](#repositories-added-by-path), no clone and no fetch starts:
+`loom code init` prints
+`repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
+and exits 1. `loom doctor` and Health name an entry whose mirror the worker holds
+under `code_tier_failing` with the fix ([when a tier fails](#when-a-tier-fails)). An
+entry not indexed yet shows the reason as its stage, and an indexed entry on a worker
+without its mirror shows it in the worker log and the mirror counts.
 
 A git server under a private certificate authority needs `LOOM_CODE_GIT_CA_FILE`: a PEM
 bundle git verifies https remotes with in place of the image's default roots. The bundle
@@ -262,6 +293,20 @@ own token reads the repository on its host can still add another of its branches
 `code.repo.add`, into a new standard namespace; that person can already read the
 repository. Set up each configured branch of a private repository in the order above.
 
+`code.repo.add` takes an optional `name`, the stem of the namespace it makes:
+`code-<name>` for a `main` or `master` branch and `code-<name>-<branch>` for any other,
+in place of the last segment of the repository's path. Two repositories whose paths end
+alike (`team-a/api` and `team-b/api`) can then both be added. It is lowercase letters,
+digits and single hyphens between them, at most 56 characters, so a branch's namespace
+stays distinct from the stem's own. The stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
+restart read it back; a branch takes it only while it gives the entry's own namespace.
+Without a name the namespace is derived as before. A name that makes
+a namespace already in use is refused as `REPO_EXISTS`. For an external index, give
+either `name` to derive the namespace or `index_namespace` to specify it in full.
+During a rollout, a named add or a branch that inherits a name can return
+`rollout_incomplete`. Retry once all servers support named adds. Check `skipped` for
+extra branches to add separately with `code.repo.add_branch`.
+
 An entry that names no `scip_producer` keeps `scip_checkout_dir` for C/C++ (see
 [Compiler tier](#compiler-tier)), so name the producer when you prepare that tree for
 another language.
@@ -303,11 +348,18 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
+An org can register such an entry itself, with no change to the configuration:
+`code.repo.add` with `indexer: external`
+([self-service repositories](../features/code-index/repositories.md#an-index-another-loom-instance-builds)).
+The add needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` and no sandbox, and changing an entry's
+`indexer` means removing it and adding it again.
+
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
-mirror of it. This build stages the index another instance ships for it
-([shipped index uploads](#shipped-index-uploads)) and applies none of it, so the entry has
-no index: `code.index_status` reports `indexer: external` and, in `quality_warnings`, "No
-index of this entry has been received from its indexer yet."
+mirror of it. Its index is the one another instance ships for it
+([shipped index uploads](#shipped-index-uploads)), which the `code_paths_apply` worker
+applies ([the apply](#the-apply-of-a-shipped-index)). Until the first shipment is applied
+the entry has no index: `code.index_status` reports `indexer: external` and, in
+`quality_warnings`, "No index of this entry has been received from its indexer yet."
 
 - A read that needs git history answers
   `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
@@ -342,18 +394,22 @@ reads it; an older build ignores it and clones the entry's remote
 
 The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
 entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
-of the body (base64 of gzip, one JSON record a line). The operation is off until
-`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
-for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+of the body (base64 of gzip, one JSON record a line);
+[`loom code ship`](../features/code-index/shipping.md) is that sender. The operation is off
+until `LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A
+part for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 - **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
   its format version is not the one this build reads or its shape differs from the entry's:
   the repository (host and path of its remote), namespace, branch, path prefixes, excludes,
   contrib paths, generated-file rule and ignore file. The refusal names the first
   difference, and is recorded on the entry's ingest tier (`kind: shipment`). The indexer's
-  build, extractor stamps and row-shaping settings travel in the header and are not
-  compared. `code.paths_status` without a `batch_id` shows the format version and the shape
-  this deployment holds the entry to, the stamps recorded on it and its newest batch.
+  build, extractor stamps and row-shaping settings travel in the header, and the upload
+  does not compare them: the apply holds a delta to the stamps and settings the entry
+  records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
+  `batch_id` shows the format version and the shape this deployment holds the entry to,
+  the stamps and settings recorded on it, the batch it applied last (`index_shipment`) and
+  its newest batch.
 - **A stored header or part never changes.** An upload of the same content again is taken
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
@@ -372,7 +428,9 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   of the namespace that was left is marked `failed`, with an `error` that names the new
   batch, and its parts are deleted. An uploader that lost its parts frees their room by
   starting over, and left parts never count against a start. A left batch that no later
-  batch ends keeps its parts until they expire.
+  batch ends keeps its parts until they expire, each 7 days after it was stored. Under the
+  Postgres authority its job and the hash row of each part it recorded stay until the
+  retention sweep deletes the job.
 - **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
   days in `code_paths_parts`, by their TTLs. Under the Postgres authority a batch is a
   `code_paths` job instead, which `code_pg_retention_sweep` deletes 30 days after its part
@@ -384,6 +442,51 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
 ([MCP](../reference/mcp.md)).
+
+#### The apply of a shipped index
+
+The `code_paths_apply` worker runs while `LOOM_CODE_PATHS_APPLY_ENABLED=true`, every 60
+seconds. It takes each namespace's ready batches (every part stored, or the apply begun)
+in the order they were started and merges them into the entry's index with the key-diffs
+the built-in ingest uses: a chunk that only moved keeps its row and its vector, a chunk
+the entry lacks is embedded here, and a replayed batch writes nothing. A batch larger than
+one pass, such as a first index, continues at its cursor in the next pass;
+`code.paths_status` shows `paths_applied`.
+
+- **Who runs it.** ClickHouse-only, the leader runs it, one namespace at a time under the
+  namespace's lease. Under the Postgres authority every workers pod runs it and claims the
+  `code_paths` jobs of its [shard group's](#shard-groups) namespaces, one job of a
+  namespace at a time; a pass hands back a job it did not finish at its cursor, a round
+  still running 30 seconds before the pass's deadline included, and a job whose runs
+  stopped three times without a hand-back (a lost lease, a process that stopped) is failed.
+- **What a delta needs.** A delta applies only on the commit it follows, while no other
+  shipment is half applied, and at the extractor stamps and row-shaping settings the entry
+  records, which the last complete snapshot set from its header. Otherwise it fails with
+  "ship a complete snapshot". A complete snapshot applies at any head and any stamps, and
+  records its header's; this deployment's own build and extractor decide nothing, so a
+  release that moves a stamp leaves an external entry taking deltas. `code.paths_status`
+  without a `batch_id` returns the recorded stamps and `settings`, and no stage or
+  language stamps while no delta applies (before a complete snapshot, or after a pass of
+  this deployment recorded its own stamps), so a sender picks a complete snapshot before a
+  delta would fail.
+- **When the extractors differ.** While the entry's recorded stamps are not this
+  deployment's, `code.index_status` names the stages and language families that differ in
+  `quality_warnings`. The index serves as the indexer built it; constructor coverage, which
+  needs this deployment's parser, answers partial until the indexer ships at its stamps.
+- **What a failure leaves.** A batch that fails part way leaves the rounds it applied
+  under the head before it, and the entry answers `stale_reason: shipment_unfinished`
+  ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships))
+  until a complete snapshot is applied. The failure is recorded on the entry's `ingest`
+  tier with kind `shipment`. An org that takes no work on the cell, an erasure under way
+  and an org whose model calls are switched off leave the batch waiting, not failed.
+
+`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog
+every pass, and [`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires
+when the oldest ready batch has waited more than 15 minutes for 15 minutes. The batches of
+an org that takes no work on the cell, or whose model calls are switched off, wait for
+the org and are left out of both. One pod applies a namespace's batches one after another
+and embeds their new chunks inline, so its rate is bounded by the embedder: under the
+Postgres authority add workers pods to apply more namespaces at once.
 
 ## First index
 
@@ -443,6 +546,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   streams, so a file of many chunks is embedded across all
   of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
   model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
+  `local:qwen3-0.6b` takes no streams: each stream would hold up to a 2048-token text's
+  activations, so it embeds batches within its token budget, one inference at a time on
+  the process's share of the CPUs, and logs why at the start. Each worker process holds
+  its own copy of the model: `local:qwen3-0.6b` about 1.7 GB in a bare process and up to
+  0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB in a worker on Arm and up
+  to 3.1 GB while 8 streams embed long chunks, about 106 MB a stream. The sized count
+  below counts arctic's copies and streams.
   `--phase embed` and a hosted model embed as before: one batched call at a time for
   each file or page.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -484,7 +594,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
   holds. Where such a run still embeds most of its chunks (that namespace holds few of
   them, or the embedding model changed since the namespace was indexed), pass
-  `--workers 1` below 16 CPUs.
+  `--workers 1` below 16 CPUs. It stays at one with `local:qwen3-0.6b`, whatever the
+  run embeds: the model already runs one inference at a time on every CPU, and each
+  worker would hold another copy of it. With `local:arctic-m-v2`, whatever the run
+  embeds, it is at most the copies of the model (2.25 GB each: a worker's 3.1 GB peak
+  above, less its 8 streams at 110 MB, rounded up) that the memory still free holds once
+  the streams' activations are set aside, one stream per CPU at 110 MB however many
+  workers share them: 2 workers on 32 CPUs with 8 GiB free, 4 with 12 GiB.
   It stays at one where free memory cannot be read (no `/proc/meminfo` and
   no cgroup memory limit, as on a host that is not Linux): nothing there says a second
   worker fits, so `--workers N` or the setting names the count. It stays at one when a
@@ -657,6 +773,14 @@ worker's per-repository lease, with no model call, so link state does not wait f
 `memory_code_links` interval; a busy lease or a failed recheck is logged and left to
 that worker.
 
+`loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
+namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
+resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
+a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
+exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
+mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
+loses the lease stops; run it again to resume.
+
 Open pull requests are not indexed; the working tree stays the client's own.
 
 ### Entry shards
@@ -667,12 +791,13 @@ workers whose work is per entry and reads the entry's git mirror over the code e
 owns, whether or not it holds the workers lease: `code_ingest`, the compiler tiers and the
 per-repository code passes
 ([which process runs the workers](../reference/workers.md#which-process-runs-the-workers)).
-Every other worker runs on the leader alone. An entry's owner is the rendezvous-hash winner
-of its mirror among the member pods, so the branches of one repository share a pod, and a
-pod that joins or leaves moves only the entries it wins or won. Two pods whose reads of the
-members differ may both start one entry: each run takes the entry's or the repository's
-lease, or writes what a second run repeats harmlessly. An operator command run in a workers
-pod (`kubectl exec`) runs every entry it is asked to.
+Every workers pod also runs the document source sync, each turn under its source's turn
+lease; every other worker runs on the leader alone. An entry's owner is the rendezvous-hash
+winner of its mirror among the member pods, so the branches of one repository share a pod,
+and a pod that joins or leaves moves only the entries it wins or won. Two pods whose reads
+of the members differ may both start one entry: each run takes the entry's or the
+repository's lease, or writes what a second run repeats harmlessly. An operator command run
+in a workers pod (`kubectl exec`) runs every entry it is asked to.
 
 A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
 keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
@@ -721,6 +846,11 @@ entries on pods of their own, list them per group:
 
 Changing the list and restarting moves an entry to the pods of its new group.
 
+Groups place code entries alone. Document sources sync on every workers pod of every group
+([document sources](../architecture/document-sources.md)), so a group's pods also run source
+turns, with their model, embedder and upstream calls: size a group for its share of those
+too.
+
 ## Compiler tier
 
 The parser tier answers from tree-sitter. Where a compiler-grade (SCIP) index exists, its
@@ -762,6 +892,65 @@ switched off is noted with the variable that turns it on, with or without a wate
 `code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
 switched-off tier with a watermark gets no note, and one without is noted as having no
 applied upload, with `code.scip_status` named for a batch already sent.
+
+**Node heaps.** The Python and TypeScript tiers run their indexer under node:
+
+| Setting                          | Default | What it does                |
+| -------------------------------- | ------- | --------------------------- |
+| `LOOM_CODE_SCIP_PY_HEAP_MB`      | 16384   | scip-python's node heap     |
+| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | 8192    | scip-typescript's node heap |
+
+Inside the [repository-job sandbox](#repository-job-sandbox) on Linux,
+`LOOM_CODE_SANDBOX_MEMORY_MB` (16384) is the data limit of each process of a job. A heap at
+that limit is never reached: the kernel refuses node's memory first, and node aborts with a
+message that names neither setting. So there the worker passes at most three quarters of
+the limit, leaving the rest for what node allocates beside its heap, and logs the cap once
+at info: at the defaults the Python tier's heap is 12288. Without the sandbox, and under
+macOS's Seatbelt, which sets no memory limit, the heap is passed as set. When scip-python
+fails with one of node's or V8's out-of-memory messages, the harness ends its output with
+`>> scip-python ran out of memory: heap <n> MiB`, which the tier's record shows as the line
+that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
+sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
+
+**Python deltas.** The harness narrows a Python delta to its window. It writes a temporary
+window config, `scip-pyrightconfig.json`, which scip-python reads before
+`pyrightconfig.json`: the checkout's `pyrightconfig.json` with `include` set to the window's
+changed `.py` files. The window config is removed when the pass ends, and a pass removes one
+a killed pass left behind before it indexes. scip-python indexes the changed files and the
+files they import, directly or through other files, so a pass's memory and time follow that
+import closure rather than the size of the tree, and a window with a file whose imports
+reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
+checkout's `exclude` as it is, so pyright applies it, or its defaults when it names none, as
+in a whole-tree pass. With no `exclude` entry pyright reads (a relative path in a list),
+pyright also leaves out each virtual environment directory it walks into, but not a file
+`include` names inside one, so the window config leaves out the changed files inside one. So
+a window leaves out what a whole-tree pass leaves out, and a changed file under `exclude` is
+indexed only when a window file imports it. One that only unchanged files import keeps its
+old rows, which a whole-tree pass would replace, and they read as current: `code.callers`
+and `code.callees` serve its old edges and do not name it in `scip_stale_files`. They stay
+until a window that changes it again, and in which a window file imports it, directly or
+through other files, indexes it again, or until a first run does.
+
+A first run indexes the whole tree, with a whole-tree pass's memory and time. Where that may
+not fit `LOOM_CODE_SCIP_PY_HEAP_MB`, raise the heap first, and inside the sandbox
+`LOOM_CODE_SANDBOX_MEMORY_MB` with it: a run that does not fit fails on every pass and
+leaves the watermark unset, so no delta runs again. Then delete the entry's watermark, and
+the next pass starts the first run:
+
+```sql
+DELETE FROM loom.code_index_state
+WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
+```
+
+Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
+C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
+tier has run after the change, though its compiler rows are still the old ones.
+
+A delta indexes the whole tree too when the checkout has its own `scip-pyrightconfig.json`,
+when its `pyrightconfig.json` names an `include`, or when the harness cannot read that file
+as one plain JSON object of the checkout, as with a link to a shared config; the pass's
+output names which. A list of changed files cannot stand in for what such a config selects.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
@@ -1312,15 +1501,15 @@ sbt never runs: run the [install script](#jvm-toolchain) again, or point
 root (_Notes_ below). Mill builds (`build.mill`, `build.sc`) are not built: their sources
 lie under no root and are retired.
 
-| Setting                                     | Default        | What it does                                                                                                 |
-| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
-| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                    |
-| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                       |
-| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                              |
-| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written |
-| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn`, `scip-java` and `sbt`, searched before `PATH`                    |
-| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`             |
-| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories, which keep each entry's dependency caches                      |
+| Setting                                     | Default        | What it does                                                                                                        |
+| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                           |
+| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                              |
+| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                                     |
+| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written        |
+| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn`, `scip-java` and `sbt`, searched before `PATH`                           |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, inside the sandbox capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` |
+| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories, which keep each entry's dependency caches                             |
 
 The worker runs on Linux only and skips the entry elsewhere. It needs a JDK 17 or later
 with `javac` beside its `java` (a JRE is a skip), Maven and scip-java, and for an sbt
@@ -1353,13 +1542,13 @@ through the worker's harness, moves and cleans the checkout to the next commit, 
 a one-file window. The smoke writes the Gradle build's wrapper from the distribution it
 downloads and checks against its published SHA-256.
 
-Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
-quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
-JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build JVM in a root
-whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets `-Xmx` or
-whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run at once
-(Maven's, the javac it forks and scip-java's; under Gradle its client, its build JVM,
-which compiles Kotlin too, and scip-java's), so a pass
+Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped inside the
+sandbox at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged once at info),
+except Maven's own JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build
+JVM in a root whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets
+`-Xmx` or whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run
+at once (Maven's, the javac it forks and scip-java's; under Gradle its client, its build
+JVM, which compiles Kotlin too, and scip-java's), so a pass
 needs about three heaps plus each JVM's metaspace and code cache: about 14 GiB at the
 default 4 GiB heap. A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
 
@@ -1433,7 +1622,7 @@ pass, the last line is a download's, and the record's kind is `jvm_dependency`.
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                                                                                                                                                                                                                             |
 | `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config`, `org.gradle.jvmargs`, or `.jvmopts` for sbt) lowers it there                                                                                                                                                                       |
-| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                                             |
+| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held inside the sandbox to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                          |
 | `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                                                                                                                                                                                                                                   |
 | `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks or Gradle's build JVM ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                 |
 | `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                                                                                                                                                                                                                         |
@@ -1470,9 +1659,9 @@ The rerun is a full run without the entry's kept list (`JVM_KEPT`), so it builds
 root that owns a source, including roots the entry's `path_prefixes` or denylist leave
 out, which the worker's pass never builds: read the log of the root that the record's
 `error_line` names. `<commit>` is the tier checkout's `HEAD`, where the failed pass moved
-it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
-`LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is Loom's
-environment, which the converter needs; a source install runs
+it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped inside the sandbox at
+three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is
+Loom's environment, which the converter needs; a source install runs
 `<loom checkout>/scripts/scip_harness/run_jvm_delta.sh` with
 `PYTHON=<its virtual environment>/bin/python` and `PATH=<prefix>/bin:$PATH`. With
 `JVM_HEAP_MB` set, every JVM gets the worker's heap, `maxmem` and `java.io.tmpdir`, in
@@ -2139,6 +2328,118 @@ Each Go entry has its own module cache under `LOOM_CODE_SCIP_GO_MODCACHE`
 does not re-check the sums of modules already in its cache, so a cache one repository's
 job wrote is never another's.
 
+### Repositories added by path
+
+On a single-user server only this machine reaches, the user adds a checkout under a
+directory `LOOM_CODE_LOCAL_ROOTS` lists
+([adding a checkout](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+The setting is read at start: list a directory in the server's environment or env file
+and restart. Of two listed directories where one is under the other, the server keeps
+the outer one. The path is taken as written under a listed directory, in the spelling
+the server resolved the list to at start, and through no link. Its entry's name starts
+with `local/`, and its remote is the path. Every job that reads the path mounts the
+listed directory read-only and has no network.
+
+Such an entry is cloned and fetched only while its rule holds, which every worker, every
+serving process and the `loom code` commands ask before they read the path. Where it
+does not, the ingest pass skips the entry and names the reason on the pass note, as
+`workers.status` shows it, a host's mirror round does not fetch it, a history read does
+not clone it, and no compiler tier runs. The mirror and the index it has stay readable.
+The reasons, in the order they are asked:
+
+| Reason                                                                                                                        | What changed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | To resume                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `repository added by path, no clone or fetch without the sandbox`                                                             | this host cannot run the repository-job sandbox; `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` does not lift it                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | make the sandbox available (`loom doctor` says why it is not)                      |
+| `repository added by path, no clone or fetch unless the server is single-user and only this machine reaches it`               | sign-in is on, or the bind, listen or public address or a trusted proxy lets another machine reach the server                                                                                                                                                                                                                                                                                                                                                                                                                                                              | add the repository by its remote, or return the server to one user                 |
+| `repository added by path, no clone or fetch: no repository job reads its path under a directory LOOM_CODE_LOCAL_ROOTS lists` | the directory was taken off `LOOM_CODE_LOCAL_ROOTS`, the process runs without the setting, the listed directory is one no job mounts (the home of the account the process runs as or a directory above it, a system path, one inside Loom's data, one that is not there, one the process cannot resolve or look at, one under which a place every job hides is a link or passes through one), or the path is in a place every job hides under the listed directory (its `var`, the `var` of the process's working directory or install root, Loom's mirrors and checkouts) | list a directory under which a job reads the path and restart, or remove the entry |
+
+`loom code init`, when it would clone the mirror, and `loom code reconcile` and
+`loom code backfill`, when they would fetch, exit with `<org>/<namespace>: <reason>`.
+A `loom code` process reads the same settings and launch environment as the server, so
+it answers as the server does. `loom code reconcile --no-fetch`, a backfill pinned with
+`--commit` or run with `--no-fetch`, and the commands that read only the mirror
+(`loom code repack`) run. `loom code scip-full` on the entry prints
+`skip <namespace>: <reason>` and exits 0, and its span carries
+`loom.cli.skipped: path_entry`. `code.repo.add_branch` on the entry answers
+`REMOTE_REFUSED`: to the one user with the reason, and to any other caller from the
+settings alone, with nothing read from the disk and the sandbox not asked. On a
+single-user server only this machine reaches that caller reads
+`repository added by path, a branch of it is added only by a call without a token over HTTP from this machine`,
+and on any other server the second reason.
+
+The name form `local/<10 hex>/<name>` is kept for these entries. An entry of
+`LOOM_CODE_REPOS_JSON` over a path that is named so is indexed as any operator entry,
+and `code.repo.add_branch` on it answers `REMOTE_REFUSED` with
+`the name form local/<10 hex>/<name> is kept for repositories added by path, so an operator entry named so takes no added branch; rename it in LOOM_CODE_REPOS_JSON`.
+
+A failed clone or fetch of such an entry is recorded on the `fetch` tier's health as
+the step, the entry's name and git's exit code
+(`fetch local/<10 hex>/<name>: git exited 128 (the server log has its words)`), and the
+`repo_remote` state and the detail of the `cloning` stage hold the entry's name: the
+path is in the registry row and git's words are in the server log. The record stays
+while the entry is skipped.
+
+A local remote of any entry that a job reads under a listed directory is read with
+that directory mounted, not the path. So an operator entry whose remote is a link
+under a listed directory to a repository outside it is not read: write such an entry's
+remote as the repository's own path. An add by path refuses a path that is a link or
+passes through one. Under a listed directory no job mounts (the server's home or a
+directory above it, a system path, one inside Loom's data, one that is not there, one
+the server cannot resolve or look at), and in a place a job hides under the listed
+directory it mounts (the directory's `var`, the `var` of the server's working
+directory or install root, Loom's mirrors and checkouts), an operator entry is read
+with its own path mounted, as an entry under no listed directory is, and an entry
+added by path is not read. A job hides such a place where it leads, so a listed
+directory under which one of them is a link, or passes through one, is one no job
+mounts either: remove the link, or list another directory. A job of an entry added by
+path asks again when it starts. Where no listed directory is mounted over the path
+by then, the job does not start and the clone or fetch ends with the third reason of
+the table: the path of such an entry is never a job's mount. A listed directory the
+server cannot resolve or look at stops only the entries added by path under it: the
+pass goes on with the others.
+
+Two kinds of place a job hides are named by no answer. One is the `var` of each of
+its other read-only mounts that sits under a listed directory, a toolchain directory
+on the server's `PATH` and the prefix of the server's Python among them: a path there
+is taken, and its read finds an empty directory. The other is one of Loom's own
+directories written through a link that stands outside the listed directories and
+leads into one, such as a `LOOM_CODE_REPOS_ROOT` whose path passes through such a
+link: an answer compares each place as written, and the job hides it where it leads.
+Keep toolchains, the server's Python and Loom's own directories out of the listed
+directories.
+
+Keep a listed directory, and
+each directory above it, writable only by the account that runs the server: a job
+that mounts the listed directory still follows a link under it to what every job
+mounts, the host's system paths, the server's Python and the toolchains on its `PATH`.
+
+A checkout has a git config of its own, which can name programs. What bounds a read
+of a local remote:
+
+- On a host with the sandbox, each read runs git's `upload-pack` on the repository
+  inside a job that has no network and writes one directory at most: the clone's
+  target, or the mirror for a fetch. The job mounts the listed directory read-only
+  where it reads the path under one, which every read of an entry added by path
+  does. It mounts the path itself for an operator entry under no listed directory,
+  under one no job mounts, or in a place a job hides.
+- On a host without the sandbox an entry added by path is not read. An operator
+  entry's read runs there as a plain process, with the network and the disk of the
+  account that runs the server, unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which
+  refuses it.
+- The server's git reads a mirror outside any job, as a plain process. A program that
+  ran inside a clone or a fetch could leave configuration or a hook in the mirror,
+  which would run there.
+- What keeps the repository's config from starting a program inside the job is git's
+  own behaviour: the host's git must be a release whose `upload-pack` fetches no
+  object the repository lacks from a promisor remote. Each such job also sets
+  `GIT_NO_LAZY_FETCH=1`, which asks the same of a git that knows the variable. Loom
+  checks the host's git for neither.
+- So keep the host's git at such a release, and list only directories whose checkouts
+  the account that runs the server would run git in itself.
+
+[Why a path is taken from the one user only](../architecture/security.md#a-path-the-one-user-names)
+gives the reasons.
+
 ### Git through a forward proxy
 
 A deployment whose pods reach git remotes only through a forward proxy sets
@@ -2618,8 +2919,8 @@ has a gold question set; it is never run in CI, whose embedder is fake
   confirmation names that the maintainer administers, and lists any it could not, or
   retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
-  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  `code.repo.remove` and `code.repo.remove_all` are still served, over HTTP or an
+  SDK; the other replicas then sweep their copy of the mirror
   only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
@@ -2636,11 +2937,15 @@ has a gold question set; it is never run in CI, whose embedder is fake
   still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
-  too. On Loom Lite only the code workers its one process runs count, since no other
-  process opens its data directory. The recovery worker retries the erasure; once it has
-  given up, repeat the request. This is best effort: a statement already sent, or a
-  writer of an older build, can still leave rows, and `verify.residue` then fails the
-  saga so it is repeated.
+  too. A worker held under `LOOM_LLM_PROVIDER=none` (`code_summary`) holds no purge,
+  since no pass of it starts. On Loom Lite only the code workers its one process runs
+  count, since no other process opens its data directory. The recovery worker retries
+  the erasure; once it has given up, repeat the request. This is best effort: a statement
+  already sent, a writer of an older build, or a `code_summary` pass begun before `none`
+  was in force on the process that runs the purge (on a server, also one on a workers
+  pod that has not applied it yet, or one a workers pod starts once it has applied an
+  LLM configuration that process has not) can still write the namespace, and
+  `verify.residue` then fails the saga so it is repeated.
 
 ## When a tier fails
 

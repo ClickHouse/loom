@@ -288,10 +288,19 @@ describe("a starter that asks the assistant", () => {
         object: "loom.step",
         id: "",
         choices: [],
-        steps: [{ op: "namespace.audit", text: "Read the audit", ok: true }],
+        steps: [
+          {
+            op: "namespace.audit",
+            ok: true,
+            origin: "host_context",
+            duration_ms: 3,
+            phase: "reading",
+            label: "Reading the audit",
+          },
+        ],
       }),
     );
-    expect(await screen.findByText("Read the audit")).toBeInTheDocument();
+    expect(await screen.findByText("Reading the audit")).toBeInTheDocument();
     expect(status()).toBe("Audit: 1 critical, 2 warnings, 0 info.");
     await act(async () => {
       answer?.send({ id: "msg-1", choices: [{ delta: { content: "Three exact-key reads." } }] });
@@ -302,8 +311,22 @@ describe("a starter that asks the assistant", () => {
         citations: [],
         support: "unchecked",
         steps: [
-          { op: "namespace.audit", text: "Read the audit", ok: true },
-          { op: "memory.search", text: "Couldn't search memories", ok: false },
+          {
+            op: "namespace.audit",
+            ok: true,
+            origin: "host_context",
+            duration_ms: 3,
+            phase: "reading",
+            label: "Reading the audit",
+          },
+          {
+            op: "memory.search",
+            ok: false,
+            origin: "model_tool",
+            duration_ms: 4,
+            phase: "searching",
+            label: "A search failed",
+          },
         ],
         steps_cut: true,
       });
@@ -320,9 +343,9 @@ describe("a starter that asks the assistant", () => {
       within(list)
         .getAllByRole("listitem")
         .map((li) => li.textContent),
-    ).toEqual(["Read the audit", "Couldn't search memories", "and more"]);
-    // A refused step is muted, not an error.
-    expect(within(list).getByText("Couldn't search memories")).toHaveClass("text-text-muted");
+    ).toEqual(["Reading the audit", "A search failed", "and more"]);
+    // A failed step is muted, not an error.
+    expect(within(list).getByText("A search failed")).toHaveClass("text-text-muted");
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -729,10 +752,19 @@ describe("an answer's steps", () => {
         object: "loom.step",
         id: "",
         choices: [],
-        steps: [{ op: "namespace.audit", text: "Read the audit", ok: true }],
+        steps: [
+          {
+            op: "namespace.audit",
+            ok: true,
+            origin: "host_context",
+            duration_ms: 3,
+            phase: "reading",
+            label: "Reading the audit",
+          },
+        ],
       }),
     );
-    expect(await screen.findByText("Read the audit")).toBeInTheDocument();
+    expect(await screen.findByText("Reading the audit")).toBeInTheDocument();
     await act(async () => {
       answer?.send({ id: "msg-1", choices: [{ delta: { content: "Three exact-key reads." } }] });
       // The server's read of the run failed or ran past its bound: the event carries no steps.
@@ -740,7 +772,7 @@ describe("an answer's steps", () => {
       answer?.done();
     });
     await userEvent.click(await screen.findByRole("button", { name: "What it read (1)" }));
-    expect(within(screen.getByTestId("assistant-steps")).getByText("Read the audit")).toBeInTheDocument();
+    expect(within(screen.getByTestId("assistant-steps")).getByText("Reading the audit")).toBeInTheDocument();
   });
 
   it("drops the live steps when the last read of the run finds no call", async () => {
@@ -753,10 +785,19 @@ describe("an answer's steps", () => {
         id: "",
         choices: [],
         // Another tab's answer, read before this one's run id was known.
-        steps: [{ op: "memory.search", text: "Searched memories", ok: true }],
+        steps: [
+          {
+            op: "memory.search",
+            ok: true,
+            origin: "model_tool",
+            duration_ms: 3,
+            phase: "searching",
+            label: "Searching memories",
+          },
+        ],
       }),
     );
-    expect(await screen.findByText("Searched memories")).toBeInTheDocument();
+    expect(await screen.findByText("Searching memories")).toBeInTheDocument();
     await act(async () => {
       answer?.send({ id: "msg-1", choices: [{ delta: { content: "Nothing to read." } }] });
       answer?.send({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", steps: [] });

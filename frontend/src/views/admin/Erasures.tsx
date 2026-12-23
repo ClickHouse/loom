@@ -56,6 +56,7 @@ import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
+import { SourcePurges } from "./SourcePurges";
 import { useOpReason } from "../../lib/useOpReason";
 import { speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 import { actorText } from "./auditGroups";
@@ -264,6 +265,7 @@ export function ErasuresPanel() {
       )}
       {body}
       <SpeakerSuppressions onErasure={setDetails} />
+      <SourcePurges />
       {dialog && (
         <ScopeDialog
           mode={dialog}
@@ -885,6 +887,65 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
           {outside === 1 ? "it" : "them"}
         </MetaRow>
       )}
+      <SpeakerReceipt status={status} />
+    </>
+  );
+}
+
+// The copies of a person's words a speaker erasure's receipt names as held outside Loom.
+const HELD_OUTSIDE: Record<string, string> = {
+  owner_raw_copy: "a table source owner's raw copy",
+  chat_app_answers: "answers the chat app posted",
+  ask_ai_browser_conversations: "Ask AI conversations a browser keeps",
+  caller_kept_results: "results callers kept",
+};
+
+/** A speaker erasure's receipt past its counts: the listed documents already gone, the
+ *  change history stripped, the accounts and mirrors it reached, the copies it cannot
+ *  reach, and the fixed words for what it leaves and covers. Each field is absent from a
+ *  server a release behind, and then shows nothing. */
+function SpeakerReceipt({ status }: { status: ErasureStatus }) {
+  const n = (v: number | null | undefined) => v ?? 0;
+  const listed = [
+    n(status.copies_purged) > 0 ? `${n(status.copies_purged).toLocaleString()} erased from older versions` : "",
+    n(status.already_removed) > 0 ? `${n(status.already_removed).toLocaleString()} already removed everywhere` : "",
+    n(status.left_out) > 0 ? `${n(status.left_out).toLocaleString()} left out` : "",
+  ].filter(Boolean);
+  const ids = status.matched_ids ?? [];
+  const holders = status.upstream_holders ?? [];
+  const outside = status.held_outside ?? [];
+  return (
+    <>
+      {listed.length > 0 && <MetaRow label="Listed documents">{listed.join(" · ")}</MetaRow>}
+      {n(status.code_rows_stripped) > 0 && (
+        <MetaRow label="Change history">
+          {n(status.code_rows_stripped).toLocaleString()} rows without their text, each keeping its number, files and
+          merge commit
+        </MetaRow>
+      )}
+      {ids.length > 0 && (
+        <MetaRow label="Accounts matched">
+          {ids.length.toLocaleString()} ({[...new Set(ids.map((i) => kindLabel(i.kind)))].sort().join(", ")})
+        </MetaRow>
+      )}
+      {(status.mirror_lines ?? []).map((m) => (
+        <MetaRow key={m.code} label={`Mirror ${m.code}`}>
+          {m.choice === "include" ? "included" : "left"}
+          {m.count == null ? "" : ` · ${m.count.toLocaleString()} ${m.count === 1 ? "document" : "documents"}`}
+        </MetaRow>
+      ))}
+      {holders.length > 0 && (
+        <MetaRow label="Kept upstream">
+          The upstream system keeps its original: {holders.map(kindLabel).join(", ")}
+        </MetaRow>
+      )}
+      {outside.length > 0 && (
+        <MetaRow label="Not reached">
+          Loom holds no record of these: {outside.map((k) => HELD_OUTSIDE[k] ?? k).join(", ")}
+        </MetaRow>
+      )}
+      {status.unattributed && <MetaRow label="Left in others' units">{status.unattributed}</MetaRow>}
+      {status.scope_sentence && <MetaRow label="Covers">{status.scope_sentence}</MetaRow>}
     </>
   );
 }

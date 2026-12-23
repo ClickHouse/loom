@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
@@ -329,7 +330,9 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     as_of = _as_of()
-    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60)
+    sql, params = store.vector_leg(
+        as_of, "o", "n", "m", [0.1, 0.2], 60, label=LabelScope(targets=("n",))
+    )
     assert "FROM loom.memory_embeddings AS e FINAL" in sql
     assert "ORDER BY value_distance ASC" in sql and "LIMIT {leg_limit:UInt32}" in sql
     assert as_of.by_hash() in sql and params["leg_limit"] == 60
@@ -512,6 +515,32 @@ async def test_a_query_that_counts_is_served_every_row_of_a_key(
     with degradations.unit():
         out = await past_time.search_at(asked, INSTANTS)
     assert [h.session_id for h in out.results] == ["s1", "s2", "s3", "s4", "s5"]
+
+
+@pytest.mark.parametrize("explain", [None, False, True])
+async def test_a_past_time_hit_sends_its_ranking_terms_only_under_explain(
+    monkeypatch: pytest.MonkeyPatch, explain: bool | None
+) -> None:
+    """The newest row the cap seats carries the components that say so. They and the
+    explanation ride the wire only under `explain: true`, as with no time field; the hit
+    in process keeps them. Fails when the search at another time serves its hits
+    unelided."""
+    from server.settings import settings
+
+    _sessions_held(monkeypatch, _session_rows(_days(5)))
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", 3)
+    sent = {} if explain is None else {"explain": explain}
+    asked = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="where is it", top_k=3, **sent
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert out.results[2].score_components["newest_of_key"] == 1.0
+    newest = out.model_dump(mode="json")["results"][2]
+    if explain:
+        assert newest["score_components"]["newest_of_key"] == 1.0 and "explanation" in newest
+    else:
+        assert "score_components" not in newest and "explanation" not in newest
 
 
 async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(

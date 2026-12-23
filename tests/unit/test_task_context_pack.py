@@ -476,7 +476,7 @@ def test_enclosing_resolves_a_document_line_to_its_section(monkeypatch: pytest.M
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=as_of),
+            patch("server.code.app.common.index_as_of", new=as_of),
         ):
             return await h.handle_code_enclosing(
                 CodeEnclosingInput(

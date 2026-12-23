@@ -90,8 +90,7 @@ export interface SearchHit {
   version?: number;
   version_text?: string;
   /** Server provenance note for the hit ("fact hit from namespace x;
-   *  similarity=0.62; ..."). Rides at k ≤ 15 by default and at any k under
-   * `explain: true`. */
+   *  similarity=0.62; ..."). Rides only under `explain: true`. */
   explanation?: string;
   /** Signed ranking terms (key_match, date_proximity_boost, entity, ...)
    *  beside the base `rank_score`; same gating as `explanation`. */
@@ -139,8 +138,8 @@ export async function searchMemory(
     // chars, a decision or constraint as stored (the Graph panel clamps to two
     // lines); the server default is "full".
     bodies?: "full" | "excerpt" | "none";
-    // Pin the per-hit `explanation` / `score_components` on (or off) at any
-    // k; unset follows the server's k ≤ 15 default.
+    // `true` carries the per-hit `explanation` / `score_components`; unset and
+    // `false` carry neither.
     explain?: boolean;
     // The legs the caller can show. Unset = every leg. The Memories page passes
     // ["memory"]: it renders memory cards and never a session digest, and the

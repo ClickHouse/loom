@@ -76,7 +76,9 @@ fn status(id: &str, state: &str) -> Value {
         },
         "cancel_requested": state == "cancelled",
         "created_at": "2030-01-01T00:00:00Z",
-        "updated_at": "2030-01-01T00:01:00Z"
+        "updated_at": "2030-01-01T00:01:00Z",
+        "media": null,
+        "next_attempt_at": null
     })
 }
 
@@ -87,7 +89,8 @@ fn missing(id: &str) -> Value {
         "attempts": 0, "error_code": "", "error_message": "", "format": "",
         "coverage": null, "warnings": [], "chunks": 0, "revision": 0,
         "expected_revision": null, "filename": "", "retrieval": "",
-        "cancel_requested": false, "created_at": null, "updated_at": null
+        "cancel_requested": false, "created_at": null, "updated_at": null,
+        "media": null, "next_attempt_at": null
     })
 }
 

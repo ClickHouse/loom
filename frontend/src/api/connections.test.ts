@@ -47,7 +47,13 @@ describe("connected account API", () => {
       vi.fn(
         async () =>
           new Response(
-            JSON.stringify({ detail: { code: "AUTH_INSUFFICIENT", message: "a primary sign-in session is required" } }),
+            JSON.stringify({
+              detail: {
+                code: "AUTH_INSUFFICIENT",
+                reason: "sign_in_session_required",
+                message: "connecting an account needs your own single sign-on session in the dashboard",
+              },
+            }),
             { status: 403, headers: { "X-Request-Id": "connect-refusal" } },
           ),
       ),
@@ -56,6 +62,7 @@ describe("connected account API", () => {
       status: 403,
       code: "AUTH_INSUFFICIENT",
       requestId: "connect-refusal",
+      detail: expect.objectContaining({ reason: "sign_in_session_required" }),
     } satisfies Partial<ApiError>);
   });
 });

@@ -112,6 +112,26 @@ async def test_the_user_saga_runs_exactly_the_owner_steps_plus_the_documented_st
     assert calls[-1] == "verify.residue"
 
 
+@pytest.mark.parametrize(
+    ("residue", "skipped"),
+    [
+        (None, {"documents.tombstone", "grants.revoke"}),
+        ({"loom.documents": 1}, {"grants.revoke"}),
+    ],
+)
+async def test_a_run_never_skips_a_checkpointed_rewrite_of_a_users_name_on_documents(
+    residue: dict[str, int] | None, skipped: set[str]
+) -> None:
+    """Fails when a run skips a checkpointed `document_people.scrub`: `loom.documents`
+    is owned in the census by `documents.tombstone`, which rewrites no name, so a name
+    stored after the checkpoint would be counted by every later census with no step
+    left to rewrite it. With or without residue the step runs again, beside the census."""
+    done = {"documents.tombstone", "document_people.scrub", "verify.residue", "grants.revoke"}
+    assert await h._reopen_checkpointed_steps("o", "e1", done, residue, "user_id") == skipped
+    assert erasure_census.STEP_ONLY_TABLES["document_people.scrub"] == ()
+    assert "documents.tombstone" in erasure_census.steps_to_reopen({"loom.documents": 1}, "user_id")
+
+
 def test_step_only_tables_are_not_census_tables() -> None:
     """A table is either counted (and owned) or documented as uncounted — the
     same table cannot be both, or the registry lies about coverage."""
@@ -404,7 +424,7 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         return dict(_OPERATOR_RESIDUE)
 
     async def fake_counts(*, ch=None):
@@ -501,7 +521,7 @@ async def test_the_cli_resume_also_reopens_what_the_ledgers_census_found(monkeyp
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         return {"loom.memory": 3, "loom.shared": 0}, {"postgres": ConnectionError("down")}
 
     async def fake_run_saga(**kw):
@@ -607,6 +627,15 @@ async def test_a_resume_always_runs_the_census_again(monkeypatch) -> None:
         and out.verified_at is not None
         and out.purge is True
     )
+
+
+async def test_a_resume_always_records_the_held_documents_again(monkeypatch) -> None:
+    """A run leaves `erasure_hold_waits.record` out of the checkpointed names, so the
+    record runs again: a step that runs again beside a hold placed since the last run
+    skips a document, and the record writes its `waiting` row."""
+    done = {"memory.tombstone", "erasure_hold_waits.record"}
+    _, seen = await _drive(monkeypatch, previously_completed=done, residue=None)
+    assert seen["completed_at_entry"] == {"memory.tombstone"}
 
 
 def _speaker_row() -> dict[str, Any]:

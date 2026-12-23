@@ -1,8 +1,8 @@
-"""`order: "recent"` on knowledge.search without a ClickHouse server: what it refuses,
-that it embeds nothing and reads no statistics, the columns its order statement names,
-the keyed read that fetches the hit columns, the head check before the one-per-document
-cut, the mirrored pass, and what the statement keeps when it runs on clickhouse-local
-against the real `loom.chunks`.
+"""`order: "recent"` on knowledge.search without a ClickHouse server: what it serves
+otherwise than sent and what it refuses, that it embeds nothing and reads no statistics,
+the columns its order statement names, the keyed read that fetches the hit columns, the
+head check before the one-per-document cut, the mirrored pass, and what the statement
+keeps when it runs on clickhouse-local against the real `loom.chunks`.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.fanout import Fanout
 from server.core import errors
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -28,11 +29,13 @@ from server.knowledge.app.search import ChunkHit, HybridSearchQuery, recent_page
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.search_order import LISTING_FILTERS
 from server.knowledge.store import source_candidates
 from server.memory.app import rerank as rerank_mod
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -129,28 +132,48 @@ def _world(monkeypatch: pytest.MonkeyPatch, page: list[dict[str, Any]]) -> Recor
 
 
 @pytest.mark.parametrize("mode", ["hybrid", "semantic"])
-async def test_recent_with_a_vector_leg_is_refused_and_names_the_fix_first(
+async def test_recent_with_a_vector_leg_is_served_by_words_and_says_so(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    """Fails when a mode with a vector leg is served by relevance, or the message opens
-    with the reason and not with what to send."""
-    ch = _world(monkeypatch, [])
-    with pytest.raises(errors.OrderRecentNeedsLexicalError) as refused:
-        await ks.handle_knowledge_search(_input(search_mode=mode))
-    assert refused.value.code == "ORDER_RECENT_NEEDS_LEXICAL" and refused.value.status_code == 422
-    assert refused.value.message.startswith('Set search_mode to "lexical" to order by date.')
-    assert "the distance is the one sort key" in refused.value.message
-    assert ch.calls == []  # refused before any read
+    """Fails when a mode with a vector leg is refused, embeds the query (`_Embedder`
+    raises), is served by relevance, or the answer does not name the mode it served."""
+    _world(monkeypatch, [_page_row("new", 9), _page_row("old", 3)])
+    out = await ks.handle_knowledge_search(_input(search_mode=mode))
+    assert [h.source_uri for h in out.results] == ["new", "old"]
+    assert [a.model_dump(exclude_none=True) for a in out.applied] == [
+        {"field": "search_mode", "requested": mode, "served": "lexical", "reason": "order_recent"}
+    ]
 
 
-async def test_a_reranker_and_span_narrowing_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    ch = _world(monkeypatch, [])
-    for fields in ({"rerank": "builtin:cohere"}, {"narrow_spans": True}):
-        with pytest.raises(errors.OrderRecentNoRerankError) as refused:
-            await ks.handle_knowledge_search(_input(**fields))
-        assert refused.value.code == "ORDER_RECENT_NO_RERANK" and refused.value.status_code == 422
-        assert refused.value.message.startswith("Leave out rerank and narrow_spans")
-    assert ch.calls == []
+async def test_a_reranker_and_span_narrowing_are_served_off_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a named reranker or `narrow_spans` is refused or applied to a page in
+    date order, or `applied` does not name what was served instead."""
+
+    async def no_rerank(**_k: Any) -> Any:
+        raise AssertionError("a search ordered by date called a reranker")
+
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", no_rerank)
+    _world(monkeypatch, [_page_row("new", 9), _page_row("old", 3)])
+    out = await ks.handle_knowledge_search(
+        _input(rerank="builtin:cohere", narrow_spans=True, coverage="full")
+    )
+    assert [h.source_uri for h in out.results] == ["new", "old"]
+    assert all(h.span == "" for h in out.results)
+    assert [(a.field, a.requested, a.served, a.reason) for a in out.applied] == [
+        ("rerank", "builtin:cohere", "none", "order_recent"),
+        ("narrow_spans", True, False, "order_recent"),
+    ]
+    assert out.reranked_by == ""
+    assert out.coverage is not None
+    [leg] = out.coverage.legs
+    assert leg.rerank is not None
+    assert (leg.rerank.endpoint, leg.rerank.state, leg.rerank.reason) == (
+        "builtin:cohere",
+        "skipped",
+        "order_recent",
+    )
 
 
 async def test_an_empty_rerank_and_the_default_narrow_spans_are_not_refused(
@@ -164,12 +187,22 @@ async def test_an_empty_rerank_and_the_default_narrow_spans_are_not_refused(
         raise AssertionError("a search ordered by date called a reranker")
 
     monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:openai")
-    monkeypatch.setattr(rerank_mod, "rerank", no_rerank)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", no_rerank)
     _world(monkeypatch, [_page_row("old", 3), _page_row("new", 9)][::-1])
     for fields in ({}, {"rerank": ""}, {"rerank": "none"}, {"narrow_spans": False}):
-        out = await ks.handle_knowledge_search(_input(**fields))
+        out = await ks.handle_knowledge_search(_input(coverage="full", **fields))
         assert [h.source_uri for h in out.results] == ["new", "old"]
-        assert out.reranked_by == ""
+        assert out.reranked_by == "" and out.applied == []
+        # The deployment's default would have reranked: the leg says it was skipped.
+        assert out.coverage is not None
+        rerank = out.coverage.legs[0].rerank
+        if fields.get("rerank") == "none":
+            assert rerank is None
+        else:
+            assert rerank is not None and (rerank.state, rerank.reason) == (
+                "skipped",
+                "order_recent",
+            )
 
 
 async def test_recent_embeds_nothing_and_reads_no_statistics(
@@ -180,15 +213,15 @@ async def test_recent_embeds_nothing_and_reads_no_statistics(
     BM25 statistics are read (`_world` raises on both), the namespaces are read in a
     private pass and a public one, or a hit carries a score."""
 
-    async def fan_out(*_a: Any, **_k: Any) -> tuple[list[str], list[str]]:
-        return ["n", "m"], []
+    async def fan_out(org: str, *_a: Any, **_k: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("n", "m"), cap=8)
 
     async def no_visibility(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a search ordered by date split its namespaces into two passes")
 
     page = [_page_row("b", 9, ns="m"), _page_row("a", 5), _page_row("c", 2, ns="m")]
     ch = _world(monkeypatch, page)
-    monkeypatch.setattr(ks, "namespaces_to_search", fan_out)
+    monkeypatch.setattr(ks.fanout, "resolve_fanout", fan_out)
     monkeypatch.setattr(ks.namespace_visibility, "visibility_map", no_visibility)
     out = await ks.handle_knowledge_search(_input(namespaces=[], top_k=4))
 
@@ -358,18 +391,55 @@ async def test_the_fetch_runs_through_source_candidates_chunks(
     assert hits[0].dated_at == datetime(2024, 3, 28, 9)
 
 
-async def test_recent_without_a_token_points_to_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A query with no word the lexical leg can match is refused, not answered with an
-    empty page that reads as "no document": the message names what to send instead."""
+async def test_recent_without_a_token_or_a_filter_points_to_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A query with no word (no run of letters or digits) and no filter is refused, not
+    answered with an empty page that reads as "no document": the message and `detail`
+    name what to send instead."""
     ch = _world(monkeypatch, [])
-    for query in ("", "? !", "a"):
+    for query in ("", "? !", "- / -"):
         with pytest.raises(errors.OrderRecentNeedsAWordError) as refused:
             await ks.handle_knowledge_search(_input(query=query))
         assert refused.value.code == "ORDER_RECENT_NEEDS_A_WORD"
         assert refused.value.status_code == 422
         assert refused.value.message.startswith("Put a word to match in the query")
         assert "knowledge.list" in refused.value.message
+        detail = refused.value.to_detail()
+        assert detail["list_op"] == "knowledge.list"
+        assert detail["admits"] == list(LISTING_FILTERS)
     assert ch.calls == []
+
+
+@pytest.mark.parametrize(
+    ("query", "words"), [("UI", ["ui"]), ("a", ["a"]), ("UI design", ["design"])]
+)
+async def test_a_short_word_is_matched_when_the_query_holds_no_longer_one(
+    monkeypatch: pytest.MonkeyPatch, query: str, words: list[str]
+) -> None:
+    """Fails when a query whose words are all shorter than the lexical leg's is refused as
+    one with no word, or read as a listing, or when its short words are matched beside a
+    longer one the lexical leg matches alone."""
+    ch = _world(monkeypatch, [_page_row("ui-guide", 9)])
+    out = await ks.handle_knowledge_search(_input(query=query))
+    assert [h.source_uri for h in out.results] == ["ui-guide"]
+    [order] = ch.statements(CUT)
+    assert order.params["toks"] == words
+    assert "hasAnyTokens(content_lc, {toks:Array(String)})" in order.sql
+
+
+async def test_a_listing_with_a_filter_reads_every_document_it_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search ordered by date with no word but a filter is refused, or its
+    order statement asks for a text term instead of listing every chunk the filter
+    keeps."""
+    ch = _world(monkeypatch, [_page_row("new", 9), _page_row("old", 3)])
+    out = await ks.handle_knowledge_search(_input(query="", uri_prefix=["docs/"]))
+    assert [h.source_uri for h in out.results] == ["new", "old"]
+    [order] = ch.statements(CUT)
+    prewhere = order.sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
+    assert prewhere.strip() == "1" and "toks" not in order.params
 
 
 def _copy(uri: str, day: int, *, original: str = "docs") -> Hydrated:
@@ -411,6 +481,7 @@ async def test_the_mirrored_pass_orders_the_same_way(monkeypatch: pytest.MonkeyP
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),
@@ -438,6 +509,7 @@ async def test_the_mirrored_pass_orders_the_same_way(monkeypatch: pytest.MonkeyP
         legs=("recent",),
         fallback=pool,
         top_k=3,
+        fusion=DEFAULT_FUSION,
     )
     # The copy of `wharf` is shadowed by the ordinary document at that address.
     assert [(r.chunk.namespace, r.chunk.source_uri, r.mirrored) for r in ranked] == [

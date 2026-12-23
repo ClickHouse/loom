@@ -842,7 +842,7 @@ def _wire_owed(
 
     from server.code.app.index import dependents
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     monkeypatch.setattr(reconcile, "symbol_keys", symbol_keys)
     monkeypatch.setattr(reconcile, "resolve_heal_dependents", step)
     monkeypatch.setattr(dependents, "settle_owed", settle)
@@ -936,7 +936,7 @@ def _wire_drain(
 
     from server.embedding import embedder
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(w, "_maybe_reconcile", reconciled)

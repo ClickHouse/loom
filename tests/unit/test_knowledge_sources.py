@@ -11,7 +11,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -50,10 +50,13 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
+from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
+from server.knowledge.store.revocation_queue import Revocation
 from server.observability import degradations
 from server.observability.event_args import bounded_error
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -66,6 +69,7 @@ from tests.unit.single_user import serve
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
 SECRET = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
+REAL_PROBE = source_probes.probe
 
 
 class _Store:
@@ -96,6 +100,8 @@ class _Store:
         # removed (none: the worker removes them) and each notice to the administrators.
         self.changes: list[dict[str, Any]] = []
         self.removed_now = 0
+        # The revocation purge entries by source id.
+        self.revocations: dict[str, Revocation] = {}
         self.mailed: list[dict[str, Any]] = []
 
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -135,6 +141,16 @@ class _Store:
     async def insert_source(self, src: KnowledgeSource) -> None:
         self.rows[(src.org, src.namespace, src.name)] = src
 
+    async def retire_mapped(self, org: str, names: list[str]) -> int:
+        mapped = [
+            s
+            for (o, n, _), s in self.rows.items()
+            if o == org and n in names and not s.active and s.reads_as
+        ]
+        for src in mapped:
+            await self.insert_source(domain.retired(src, src.pending_delete))
+        return len(mapped)
+
     async def read_states(
         self, org: str, ns: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
@@ -146,10 +162,8 @@ class _Store:
         details = {
             n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
         }
-        return {
-            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
-            for n, d in details.items()
-        }
+        # The members the store answers, as its Postgres path takes them from `detail`.
+        return {n: store._follow_members(d) for n, d in details.items()}
 
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
@@ -228,6 +242,21 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     from server.erasure.app import ledger_reads
 
     monkeypatch.setattr(ledger_reads, "open_namespace_erasures", _open)
+
+    async def _revocations(org: str, ns: str, ids: list[str]) -> dict[str, Revocation]:
+        return {i: fake.revocations[i] for i in ids if i in fake.revocations}
+
+    monkeypatch.setattr(app.revocation_queue, "of_sources", _revocations)
+
+    async def _pending(org: str, ns: str, *, listed: list[str]) -> list[Revocation]:
+        found = (
+            e
+            for e in fake.revocations.values()
+            if e.state == "pending" and e.source_id not in listed
+        )
+        return sorted(found, key=lambda e: (e.name, e.key))
+
+    monkeypatch.setattr(app.revocation_queue, "pending_in", _pending)
     _removal_for_good(fake, monkeypatch)
     return fake
 
@@ -274,6 +303,17 @@ def _add(**kw: Any) -> KnowledgeSourceAddInput:
     return KnowledgeSourceAddInput(**body)
 
 
+# A terms attestation with no `rolling_days`: the Drive source keeps its copies as any
+# source does, so it is not rolling and may be mined.
+ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
+
+
+def _mined(fake: _Store, name: str = "design-decks") -> None:
+    """The source as one stored attested, with mining on."""
+    key = (ORG, NS, name)
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind_options=ATTESTED, mine_decisions=True)
+
+
 def _after_first_read(fake: _Store, change: Any) -> None:
     """Run `change` right after the next read of a source, as a concurrent call would."""
     read = fake.get_source
@@ -285,6 +325,16 @@ def _after_first_read(fake: _Store, change: Any) -> None:
         return src
 
     fake.get_source = _read_then_change  # type: ignore[method-assign]
+
+
+def _unmarked(fake: _Store, name: str) -> dict[str, str]:
+    """`name`'s sync state once its removal's mark, which names the retired row, is taken
+    out of it: a removal adds the mark and leaves the rest of the state as it was."""
+    state = dict(fake.states[name])
+    detail = json.loads(state["detail"])
+    mark = detail.pop(domain.REMOVAL_MARK)
+    assert domain.removal_mark(mark, fake.rows[(ORG, NS, name)].source_id) is not None
+    return {**state, "detail": json.dumps(detail)}
 
 
 def _code(call: Any) -> str:
@@ -364,7 +414,7 @@ def test_add_refuses_a_taken_name_and_a_full_namespace(
 
 
 def test_add_without_a_root_secret_refuses(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret", "")
     assert _code(app.handle_knowledge_source_add(_add())) == "NO_ROOT_SECRET"
     assert fake.rows == {}
 
@@ -397,10 +447,149 @@ def test_a_folder_config_naming_docx_is_stored_in_the_table_s_order_and_probed(
     assert fake.probes[-1][1]["include"] == ["pdf", "docx"]
 
 
+def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, when its
+    deferring holds are shown to a caller who is not an admin of the namespace, or when
+    a mirrored source's counts are shown to anyone but such an admin."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    fake.revocations[src.source_id] = Revocation(
+        org=ORG,
+        namespace=NS,
+        name=src.name,
+        source_id=src.source_id,
+        kind="gdrive",
+        homes=(NS,),
+        tag="source:design-decks",
+        prefix="",
+        cause="credential_revoked",
+        learned_at=learned,
+        due_by=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+        state="done",
+        removed=14,
+        purged=12,
+        deferred=2,
+        hold_ids=(3,),
+        done_at=datetime(2026, 4, 1, 9, 40, tzinfo=UTC),
+    )
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+    for admin in (True, False):
+        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        for sync in (entry.sync, shown.sync):
+            assert sync.revocation is not None
+            got = sync.revocation.model_dump()
+            assert got == {
+                "state": "done",
+                "learned_at": "2026-04-01T09:00:00+00:00",
+                "due_by": "2026-04-01T10:00:00+00:00",
+                "done_at": "2026-04-01T09:40:00+00:00",
+                "removed": 14,
+                "purged": 12,
+                "deferred": 2,
+                "hold_ids": ["H-3"] if admin else None,
+            }
+    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
+    for admin, counts in ((False, (0, 0, 0)), (True, (14, 12, 2))):
+        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+        revocation = (
+            asyncio.run(app.handle_knowledge_source_list(listed)).sources[0].sync.revocation
+        )
+        assert revocation is not None
+        assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+
+
+def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the revocation purge of a connected source, whose sync block only its
+    owner with standing is shown, is shown to a reader of the namespace who is neither
+    that owner nor an admin of the namespace."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(
+        src, credential_mode="connected", owner_subject="someone-else"
+    )
+    learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    fake.revocations[src.source_id] = Revocation(
+        org=ORG,
+        namespace=NS,
+        name=src.name,
+        source_id=src.source_id,
+        kind="gdrive",
+        homes=(NS,),
+        tag="source:design-decks",
+        prefix="",
+        cause="credential_revoked",
+        learned_at=learned,
+        due_by=learned + timedelta(hours=1),
+    )
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+    for admin in (False, True):
+        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        for sync in (entry.sync, shown.sync):
+            assert (sync.revocation is not None) is admin, admin
+
+
+def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pending revocation purge of a source no longer listed, such as a
+    connected source whose account was disconnected, is answered by no list, when a listed
+    source's entry is answered there too, or when a stopped source's entry is shown to a
+    reader who is not an admin of the namespace, but for an assigned source's."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+
+    def entry(name: str, source_id: str, **more: Any) -> Revocation:
+        fields: dict[str, Any] = {
+            "org": ORG,
+            "namespace": NS,
+            "name": name,
+            "source_id": source_id,
+            "kind": "gdrive",
+            "homes": (NS,),
+            "tag": domain.source_id_tag(source_id),
+            "prefix": "",
+            "cause": "credential_revoked",
+            "learned_at": learned,
+            "due_by": learned + timedelta(hours=1),
+        }
+        return Revocation(**(fields | more))
+
+    fake.revocations = {
+        src.source_id: entry(src.name, src.source_id),
+        "s-stopped": entry("old-drive", "s-stopped"),
+        "s-pages": entry("old-pages", "s-pages", tag="", prefix=assigned_prefix("s-pages")),
+    }
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    for admin, names in ((True, ["old-drive", "old-pages"]), (False, ["old-pages"])):
+        monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=admin))
+        out = asyncio.run(app.handle_knowledge_source_list(listed))
+        assert [r.name for r in out.revoked_sources] == names
+        shown = out.revoked_sources[-1].revocation
+        assert (shown.state, shown.due_by, shown.hold_ids) == (
+            "pending",
+            "2026-04-01T10:00:00+00:00",
+            [] if admin else None,
+        )
+        assert out.sources[0].sync.revocation is not None
+
+
 def test_list_and_inspect_return_config_and_sync_never_the_credential(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    _mined(fake)
     fake.states["design-decks"] = {
         "state_value": "stamp",
         "detail": json.dumps(
@@ -430,13 +619,21 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
     assigned_only |= {"profile_changed", "fields"}
-    # Derived from the setting when shown, never stored; empty with no revoked token.
-    derived = {"revoked_purge_at"}
-    # Counted by the list from the source's held values, never stored.
-    counted = {"held_now"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted
+    # Derived from the setting when shown, never stored; empty with no revoked token. A
+    # recording source read by scope shows its window from its stored cursor.
+    derived = {"revoked_purge_at", "window_phase", "window_end"}
+    # A github source's, from each repository's state; empty for any other kind.
+    derived.add("repositories")
+    # Counted by the list from the source's held values, and when read from its waits;
+    # never stored.
+    counted = {"held_now", "failed_counts"}
+    # Judged by the list from the stored state, as the org-wide list judges it.
+    judged = {"health", "last_success_age_s", "lag_bound_s"}
+    # Read from the revocation purge queue; null with no entry.
+    queued = {"revocation"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived)
+    assert not any(sync[field] for field in assigned_only | derived | queued)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,
@@ -519,6 +716,7 @@ def test_every_source_answer_states_its_access_rule(
             "limits": [],
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
+            "recheck_after_s": None,  # only a source read per item takes one
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -579,8 +777,7 @@ def test_check_with_a_credential_that_no_longer_opens_fails_closed(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
     out = asyncio.run(
         app.handle_knowledge_source_check(
             KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")
@@ -611,9 +808,11 @@ def test_remove_needs_the_name_and_keeps_documents_by_default(fake: _Store) -> N
     out = asyncio.run(app.handle_knowledge_source_remove(body))
     assert out.documents_pending == 0
     assert fake.rows[(ORG, NS, "design-decks")].active is False
-    assert fake.states == {"design-decks": {"state_value": "", "detail": "{}"}}  # add's reset only
-    # The name is free again.
+    # the add's reset, and the removal's mark
+    assert _unmarked(fake, "design-decks") == {"state_value": "", "detail": "{}"}
+    # The name is free again, and the add's fresh state carries no removal's mark.
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert domain.REMOVAL_MARK not in json.loads(fake.states["design-decks"]["detail"])
 
 
 @pytest.mark.parametrize(
@@ -640,6 +839,80 @@ def test_a_mirrored_source_is_refused(fake: _Store, call: Any) -> None:
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
     assert _code(call()) == "SOURCE_NOT_SERVED"
+
+
+def _refused(call: Any) -> tuple[str, str, str]:
+    with pytest.raises(ValidationError) as e:
+        asyncio.run(call)
+    detail = e.value.to_detail()
+    return str(detail["code"]), str(detail.get("reason", "")), str(e.value)
+
+
+def test_a_rolling_drive_source_is_never_mined(fake: _Store, fleet: Any) -> None:
+    """Fails when a decision is mined from a copy derived again within a window: a Drive
+    source stores mining off when the add leaves it out, refuses it sent on at the add
+    and at an update, and a row that still says on lists it off."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    assert fake.rows[key].mine_decisions is False
+    code, reason, text = _refused(
+        app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True))
+    )
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and "rolling_days" in text
+    assert (ORG, NS, "plans") not in fake.rows
+    asyncio.run(app.handle_knowledge_source_add(_add(name="notes", mine_decisions=False)))
+    assert fake.rows[(ORG, NS, "notes")].mine_decisions is False
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and fake.rows == before
+    # A row stored before the window applied, with mining on, is not mined.
+    fake.rows[key] = dataclasses.replace(fake.rows[key], mine_decisions=True)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is False
+    # Kept as any source (a terms attestation and no `rolling_days`), it is mined.
+    _mined(fake)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is True
+
+
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+def test_a_connected_or_crawl_drive_source_is_rolling_with_the_defaults(mode: str) -> None:
+    """Fails when a mirrored Drive source is not rolling with the type's defaults: it
+    takes no `kind_options`, so its window is 28 days with re-derivation on."""
+    src = KnowledgeSource(ORG, NS, "drive", "gdrive", "id-drive", credential_mode=mode)
+    assert rolling.rolling_of(src) == rolling.Rolling(28, True)
+
+
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+@pytest.mark.parametrize("options", [{"rolling_days": 10}, {"rolling_rederive": False}])
+def test_a_connected_or_crawl_drive_source_takes_no_rolling_option(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, mode: str, options: dict[str, Any]
+) -> None:
+    """Fails when a connected or crawl Drive source takes a window or a strict mode of its
+    own: it keeps the type's defaults, so `rolling_days` and `rolling_rederive` are
+    refused at its add and at its update, before the mode's own handler, and nothing is
+    written."""
+    from server.knowledge.app import connected_sources, crawl_sources
+
+    async def _must_not_run(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the call reached the mode's own handler")
+
+    for handler in ("add", "update"):
+        monkeypatch.setattr(crawl_sources, handler, _must_not_run)
+        monkeypatch.setattr(connected_sources, handler, _must_not_run)
+    body = _add(name="drive", credential_mode=mode, kind_options=options)
+    assert _refused(app.handle_knowledge_source_add(body))[:2] == ("BAD_CONFIG", "kind_options")
+    assert (ORG, NS, "drive") not in fake.rows
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode=mode)
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(kind_options=options)))
+    assert (code, reason) == ("BAD_CONFIG", "kind_options") and fake.rows == before
 
 
 def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
@@ -1209,9 +1482,12 @@ def test_remove_with_documents_marks_them_for_the_worker(fake: _Store) -> None:
     assert asyncio.run(app.handle_knowledge_source_remove(body)).documents_pending == 7
     row = fake.rows[(ORG, NS, "design-decks")]
     assert (row.active, row.pending_delete, row.credential_enc) == (False, True, "")
-    # The request is on the registry row; the sync state is left as it was.
-    assert fake.states["design-decks"]["state_value"] == "stamp"
-    assert json.loads(fake.states["design-decks"]["detail"]) == {"status": "ok"}
+    # The request is on the registry row; the sync state is left as it was, but for the
+    # removal's mark.
+    assert _unmarked(fake, "design-decks") == {
+        "state_value": "stamp",
+        "detail": json.dumps({"status": "ok"}),
+    }
 
 
 def test_a_source_retired_with_its_namespace_can_still_have_its_documents_retired(
@@ -1307,11 +1583,12 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
-        "mine_decisions": True,
+        # As stored: a Drive source is rolling, and a rolling source is not mined.
+        "mine_decisions": False,
         "dry_run": False,
     }
     unmined = add.audit_subject(_add(mine_decisions=False), response)  # type: ignore[misc]
-    assert unmined == {**subject, "mine_decisions": False}
+    assert unmined == subject
     rotate = OPERATIONS_BY_NAME["knowledge.source.rotate"]
     body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="design-decks", credential=SECRET)
     assert SECRET not in json.dumps(rotate.audit_subject(body, {"name": "design-decks"}))  # type: ignore[misc]
@@ -1555,7 +1832,7 @@ def test_a_sync_now_after_a_remove_leaves_the_delete_request(
     states = dict(fake.states)
     sync = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
     assert _code(app.handle_knowledge_source_sync_now(sync)) == "SOURCE_NOT_FOUND"
-    assert fake.states == states
+    assert {**fake.states, "design-decks": _unmarked(fake, "design-decks")} == states
     row = fake.rows[(ORG, NS, "design-decks")]
     assert (row.active, row.pending_delete) == (False, True)
 
@@ -1805,12 +2082,16 @@ def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
 
 
 def test_the_call_ledger_keeps_no_credential() -> None:
-    # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike).
+    # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike), and
+    # the map is built through the op's input model: its digest covers no credential.
     from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
 
     assert "credential" not in IDENTIFIER_KEYS | TEXT_KEYS
-    args = project_args(_add().model_dump())
+    body = _add().model_dump()
+    args = project_args(body, KnowledgeSourceAddInput)
     assert "credential" not in args and SECRET not in json.dumps(args)
+    assert "_sha256" in args
+    assert args == project_args({**body, "credential": "another"}, KnowledgeSourceAddInput)
 
 
 def test_rotate_refuses_a_source_removed_and_added_again_during_its_probe(
@@ -2172,6 +2453,23 @@ def test_a_namespace_erasure_retires_the_sources_of_every_namespace(fake: _Store
         f"knowledge-source-sync:{ORG}/team-a/design-decks",
         f"knowledge-source-sync:{ORG}/team-b/design-decks",
     ]
+
+
+def test_a_namespace_erasure_clears_the_mapping_an_inactive_row_kept(fake: _Store) -> None:
+    """Fails when an inactive row that still holds a reads_as mapping, as a build that
+    does not know the key leaves a retired assigned row, keeps it past the erasure."""
+    from server.erasure.app import saga_steps
+
+    asyncio.run(app.handle_knowledge_source_add(_add(namespace="team-a")))
+    key = (ORG, "team-a", "kept")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[(ORG, "team-a", "design-decks")],
+        name="kept",
+        active=False,
+        reads_as={"desk": ("user:ann@example.com",)},
+    )
+    assert asyncio.run(saga_steps._step_retire_knowledge_sources_by_ns(ORG, ["team-a"])) == 2
+    assert fake.rows[key].reads_as == {} and not fake.rows[key].active
 
 
 def _turn(name: str, namespace: str = "team-a") -> str:
@@ -2888,15 +3186,18 @@ def test_every_request_stamp_has_microseconds(
     assert _asked(fake) == "2026-01-01T12:00:00.000000+00:00"
 
 
-@pytest.mark.parametrize(("kind", "most"), [("linear", 20), ("notion", 20), ("gdrive", 300)])
-def test_a_source_holds_as_many_items_as_its_kind_reads(kind: str, most: int) -> None:
+@pytest.mark.parametrize(
+    ("kind", "most", "items"),
+    [("linear", 20, "project items"), ("notion", 20, "items"), ("gdrive", 300, "items")],
+)
+def test_a_source_holds_as_many_items_as_its_kind_reads(kind: str, most: int, items: str) -> None:
     item = {
         "linear": lambda n: {"type": "project", "id": f"{n:08d}-0000-4000-8000-000000000000"},
         "notion": lambda n: {"type": "page", "id": f"{n:032x}"},
         "gdrive": lambda n: {"type": "file", "id": f"{FILE}{n:03d}"},
     }[kind]
     app._require_count(kind, [item(n) for n in range(most)], ["items"])
-    with pytest.raises(BadConfigError, match=f"^items: at most {most} items"):
+    with pytest.raises(BadConfigError, match=f"^items: at most {most} {items}"):
         app._require_count(kind, [item(n) for n in range(most + 1)], ["items"])
 
 
@@ -2959,7 +3260,7 @@ def test_update_refuses_a_tracker_source_grown_past_its_twenty(fake: _Store, fle
     more = [
         {"type": "project", "id": f"{n:08d}-0000-4000-8000-000000000000"} for n in range(15, 21)
     ]
-    with pytest.raises(BadConfigError, match="at most 20 items"):
+    with pytest.raises(BadConfigError, match="at most 20 project items"):
         asyncio.run(app.handle_knowledge_source_update(_update(add_items=more)))
 
 
@@ -3916,6 +4217,7 @@ class _Governed:
             "optout_reaction": "",
             "secret_policy": "",
             "secret_allow_patterns": [],
+            "exclude_authors": ["answer_app"],
             "version": 3,
             **over,
         }
@@ -4564,6 +4866,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
         "version": 1,
     }
 
@@ -4737,3 +5040,411 @@ def test_a_links_change_the_update_refuses_under_the_lease_is_not_written(
     with pytest.raises(ErasureRunningError):
         asyncio.run(app.handle_knowledge_source_update(body))
     assert links["writes"] == [] and _stored(fake, "weekly").mine_decisions is True
+
+
+# ------------------------------------------------------------------ a recording source read by scope
+
+PEOPLE = ["ada@example.com", "grace@example.com", "u-alan"]
+BY_SCOPE = {"provider": "zoom", "scope": "users", "users": PEOPLE, "backfill_days": 90}
+
+
+@pytest.fixture
+def scoped(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The namespace title a notice names, the fleet's gate (whether every process reads a
+    scope, and each migration it was asked about), and the sources' controls rows."""
+    from server.auth import machines
+    from server.knowledge.app import source_notices
+    from server.knowledge.store import source_controls as controls_store
+
+    state: dict[str, Any] = {"ready": True, "asked": [], "controls": {}}
+
+    async def _title(org: str, namespace: str) -> str:
+        return "Engineering"
+
+    async def _fleet_at(ch: Any, migration: int) -> bool:
+        state["asked"].append(migration)
+        return bool(state["ready"])
+
+    async def _read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        return {n: state["controls"][n] for n in names if n in state["controls"]}
+
+    async def _read_changes(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(source_notices, "namespace_title", _title)
+    monkeypatch.setattr(machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr(controls_store, "read_controls", _read_controls)
+    monkeypatch.setattr(controls_store, "read_changes", _read_changes)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    return state
+
+
+def _scope_notice(config: dict[str, Any] = BY_SCOPE) -> str:
+    from server.knowledge.domain import recording_scope
+
+    scope = recording_scope.parse(config)[0]
+    return recording_scope.notice_text(scope, namespace_title="Engineering")
+
+
+def _add_calls(config: dict[str, Any] = BY_SCOPE, **kw: Any) -> KnowledgeSourceAddInput:
+    return _add(name="calls", kind="recording", config=config, **kw)
+
+
+def test_a_scoped_add_without_the_statement_is_refused_with_its_notice(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_calls()))
+    detail = refused.value.to_detail()
+    assert detail["reason"] == "notice_required" and detail["notice"] == _scope_notice()
+    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    # A dry run answers the notice without refusing, and stores nothing.
+    dry = asyncio.run(app.handle_knowledge_source_add(_add_calls(dry_run=True)))
+    assert dry.notice == _scope_notice() and (ORG, NS, "calls") not in fake.rows
+
+
+def test_a_scoped_add_with_the_statement_is_stored_out_of_an_older_build_s_reach(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    assert out.notice == _scope_notice() and out.config == BY_SCOPE
+    src = fake.rows[(ORG, NS, "calls")]
+    assert src.config == BY_SCOPE and domain.id_list_config(src) is None
+    assert recording_scope.RECORDING_SCOPE_MIGRATION in scoped["asked"]
+    op = OPERATIONS_BY_NAME["knowledge.source.add"]
+    body = _add_calls(BY_SCOPE | {"participants_notified": True})
+    subject = op.audit_subject(body, out.model_dump())  # type: ignore[misc]
+    assert subject["notice_sha256"] == source_notices_sha(out.notice)
+    assert subject["participants_notified"] is True
+    assert subject["config"]["users"]["count"] == 3
+    assert not any(p in json.dumps(subject) for p in PEOPLE)
+    # An id list is stored as the exact list an older build reads.
+    ids = asyncio.run(
+        app.handle_knowledge_source_add(
+            _add(
+                name="weekly", kind="recording", config={"provider": "zoom", "ids": ["84512345678"]}
+            )
+        )
+    )
+    assert ids.notice == "" and domain.id_list_config(fake.rows[(ORG, NS, "weekly")]) is not None
+
+
+def source_notices_sha(notice: str) -> str:
+    from server.knowledge.app import source_notices
+
+    return source_notices.notice_sha256(notice)
+
+
+def test_a_scoped_add_waits_for_the_fleet_before_any_probe(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    scoped["ready"] = False
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+        )
+    assert refused.value.to_detail()["retry_after_s"] == 30
+    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    # An id list needs no fleet.
+    asyncio.run(
+        app.handle_knowledge_source_add(
+            _add(
+                name="weekly", kind="recording", config={"provider": "zoom", "ids": ["84512345678"]}
+            )
+        )
+    )
+    assert (ORG, NS, "weekly") in fake.rows
+
+
+def test_a_recording_option_sent_in_kind_options_is_refused_by_the_transport(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recording source's options live in `config`: one sent in `kind_options` is a field
+    the closed model does not take, refused by name before the handler runs."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.transport.http as http
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(http, "emit_agent_event", lambda **kw: None)
+    served = FastAPI()
+    http.attach(served)
+    body = _add_calls().model_dump(mode="json", exclude_none=True)
+    body["kind_options"] = {"scope": "users"}
+    answer = TestClient(served, raise_server_exceptions=False).post(
+        "/v1/knowledge.source.add", json=body
+    )
+    assert answer.status_code == 422, answer.text
+    detail = answer.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert [(e["type"], e["loc"]) for e in detail["errors"]] == [
+        ("extra_forbidden", ["kind_options", "scope"])
+    ]
+    assert fake.rows == {} and fake.probes == []
+
+
+@pytest.mark.parametrize("field", [{"backfill_days": 30}, {"members_notified": True}])
+def test_a_recording_add_takes_its_window_and_statement_in_config(
+    fake: _Store, scoped: dict[str, Any], field: dict[str, Any]
+) -> None:
+    with pytest.raises(BadConfigError, match="backfill_days and participants_notified in config"):
+        asyncio.run(app.handle_knowledge_source_add(_add_calls(**field)))
+
+
+def _update_calls(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="calls", **kw)
+
+
+def test_a_widening_update_needs_the_statement_and_a_narrowing_one_does_not(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    wider = BY_SCOPE | {"users": [*PEOPLE, "linus@example.com"]}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=wider)))
+    assert refused.value.to_detail()["notice"] == _scope_notice(wider)
+    assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
+    narrower = BY_SCOPE | {"users": PEOPLE[:2]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=narrower)))
+    assert out.notice == "" and fake.rows[(ORG, NS, "calls")].config == narrower
+    attested = wider | {"participants_notified": True}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    stored = wider | {"users": sorted(wider["users"])}
+    assert out.notice == _scope_notice(wider) and fake.rows[(ORG, NS, "calls")].config == stored
+    # The same people in another order change nothing.
+    reordered = stored | {"users": stored["users"][::-1]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=reordered)))
+    assert out.config == stored and fake.rows[(ORG, NS, "calls")].config == stored
+
+
+def test_an_update_from_meeting_ids_to_people_reseals_the_credential_a_turn_reads(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
+    before = fake.rows[(ORG, NS, "calls")]
+    assert before.credential_enc and not before.secret_enc
+    attested = BY_SCOPE | {"participants_notified": True}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    after = fake.rows[(ORG, NS, "calls")]
+    assert out.notice == _scope_notice() and after.source_id == before.source_id
+    # Out of an older build's reach, its credential moved with it: a sync turn reads the
+    # scope and opens the credential.
+    assert domain.id_list_config(after) is None and after.config == BY_SCOPE
+    assert after.secret_enc and not after.credential_enc and app.credential_of(after) == SECRET
+    assert recording_scope.stored_or_none(after.config) is not None
+
+
+def test_a_source_moved_from_people_to_meeting_ids_shows_no_walk(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    walk = recording_scope.WindowCursor("full", datetime.now(UTC), 1, "k", None)
+    fake.states["calls"] = {
+        "state_value": "",
+        "detail": json.dumps(
+            dict.fromkeys(recording_scope.WALK_KEYS, 1)
+            | {"window_cursor": walk.encoded(), "window_advanced_at": "t", "status": "ok"}
+        ),
+    }
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_update(_update_calls(config=ids)))
+    detail = json.loads(fake.states["calls"]["detail"])
+    assert detail["status"] == "ok" and detail["full"] is True
+    assert not set(recording_scope.WALK_KEYS) & set(detail)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    sync = listed.sources[0].sync.model_dump()
+    walked = {"window_phase", "window_end", "days_listed", "days_total", "users_walked"}
+    walked |= {"users_total", "window_advanced_at", "page_token_expired", "users_not_found"}
+    assert {k: sync[k] for k in walked} == dict.fromkeys(walked)
+
+
+def test_a_source_that_reads_people_does_not_follow_the_store(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    """The store check lists the meetings a source names by id: an add that reads people
+    refuses following the store, and a source that follows it is not moved to people."""
+    from server.knowledge.domain import source_controls as controls_domain
+    from server.knowledge.store import source_controls as controls_store
+
+    attested = BY_SCOPE | {"participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add_calls(attested, retention={"follow_store": True}))
+        )
+    assert refused.value.to_detail()["reason"] == "store_check_scope"
+    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
+    src = fake.rows[(ORG, NS, "calls")]
+    following = dataclasses.replace(
+        controls_domain.defaults("recording", src.source_id), follow_store=True
+    )
+    row = controls_store.controls_row(src, following, "", actor="x", version=1)
+    scoped["controls"]["calls"] = row
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert refused.value.to_detail()["reason"] == "follow_store_on"
+    assert fake.rows[(ORG, NS, "calls")].config == ids
+    # Moved to people once following is off.
+    scoped["controls"]["calls"] = row | {"follow_store": 0, "version": 2}
+    asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
+
+
+def test_following_turned_on_during_the_probe_refuses_the_move_under_the_lease(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set_retention that turns following on while an update to people is probed lands
+    first under the sources lease: the update refuses there and stores nothing."""
+    from server.knowledge.domain import source_controls as controls_domain
+    from server.knowledge.store import source_controls as controls_store
+
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
+    src = fake.rows[(ORG, NS, "calls")]
+    following = dataclasses.replace(
+        controls_domain.defaults("recording", src.source_id), follow_store=True
+    )
+    probe = source_probes.probe
+
+    async def _turned_on(*args: Any, **kw: Any) -> source_probes.Probe:
+        row = controls_store.controls_row(src, following, "", actor="x", version=1)
+        scoped["controls"]["calls"] = row
+        return await probe(*args, **kw)
+
+    monkeypatch.setattr(source_probes, "probe", _turned_on)
+    attested = BY_SCOPE | {"participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert refused.value.to_detail()["reason"] == "follow_store_on"
+    assert fake.rows[(ORG, NS, "calls")].config == ids
+
+
+def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update(config={"folder_ids": [FOLDER]})))
+    assert refused.value.to_detail()["reason"] == "config"
+
+
+def test_a_scoped_check_says_how_many_people_it_reads(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+
+    async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=4, sample=["Weekly sync"], users=3)
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    checked = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+        )
+    )
+    assert checked.users == 3
+    assert (
+        checked.summary
+        == "reads the meetings of 3 people; 4 documents in the newest month of the first of them"
+    )
+
+
+def test_a_check_answers_a_user_the_store_does_not_know_and_raises_any_other_refusal(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    refusal: dict[str, Exception | None] = {"raised": None}
+
+    async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        if refusal["raised"] is not None:
+            raise refusal["raised"]
+        return source_probes.Probe(documents=4, users=3, unknown_user=1)
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert not checked.reachable and "config.users[1]" in checked.summary
+    refusal["raised"] = BadConfigError("config.provider: one of zoom")
+    with pytest.raises(BadConfigError, match="config.provider"):
+        asyncio.run(app.handle_knowledge_source_check(check))
+
+
+def test_a_scoped_source_rotates_past_a_person_the_store_no_longer_knows(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new credential is probed against the stored config, and a person who left the
+    store account, whom the walk counts, does not refuse it: an update could not drop that
+    person while the stored credential is revoked, so a refusal here would leave no way
+    out but removing the source."""
+    import httpx
+
+    from server.clients import recording
+    from tests.fixtures.recording_store import RecordingStore
+
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    store = RecordingStore()
+    store.add_user("u-ada", PEOPLE[0])  # the other two have left the account
+    client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    monkeypatch.setattr(source_probes, "probe", REAL_PROBE)
+    new = json.dumps({"account_id": "acc", "client_id": "zc", "client_secret": "rotated"})
+    body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="calls", credential=new)
+    out = asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert out.probe.users == 3
+    assert app.credential_of(fake.rows[(ORG, NS, "calls")]) == new
+    assert [user for user, *_ in store.listings()] == [PEOPLE[0]]
+    # An add of the same people is refused, naming the first unknown one by index.
+    config = BY_SCOPE | {"participants_notified": True}
+    again = _add(name="calls-2", kind="recording", config=config, credential=new)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(again))
+    assert refused.value.to_detail()["index"] == 1
+
+
+def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(
+    fake: _Store, scoped: dict[str, Any], no_grant_reads: None
+) -> None:
+    """Every reader of a namespace is shown a shared source's details; the people its
+    config reads and leaves out go only to an administrator of the namespace."""
+    from tests.unit.principals import acting_as
+
+    config = BY_SCOPE | {"exclude_users": ["linus@example.com"]}
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(config | {"participants_notified": True}))
+    )
+
+    async def answers() -> list[dict[str, Any]]:
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        seen = await app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="calls")
+        )
+        return [listed.sources[0].config, seen.config]
+
+    with acting_as(_auth(Role.VIEWER)):
+        shown = asyncio.run(answers())
+    assert shown == [{"provider": "zoom", "scope": "users", "backfill_days": 90}] * 2
+    with acting_as(_auth(Role.ADMIN)):
+        assert asyncio.run(answers()) == [config] * 2

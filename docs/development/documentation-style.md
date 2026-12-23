@@ -75,6 +75,7 @@ Use these spellings everywhere; the [glossary](../glossary.md) defines them.
 - Markdown, formatted by Prettier (`make format`; CI runs `make format-check`). Python code blocks are formatted by `ruff format`, which CI also checks.
 - Sentence-case headings. One `#` title per page.
 - Code, op names, settings, paths and table names in backticks. Write settings as their environment variable (`LOOM_CONFLICT_THRESHOLD`); architecture pages may use the field name (`settings.conflict_threshold`).
+- A placeholder in angle brackets goes in a code span (`--org <org>`), and a literal `<` that no space follows is written `&lt;`. Outside code, the site shows nothing for `<org>`, or fails its build on a page it compiles as MDX (`tests/unit/test_doc_links.py`).
 - Source references are `path/to/file.py` plus the symbol: `server/workers/registry.py` (`_WORKERS`). No line numbers.
 - Diagrams are Mermaid, only where a flow is clearer drawn than written, under ~20 nodes.
 - Tables for options and comparisons; prose for reasoning.

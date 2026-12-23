@@ -31,6 +31,7 @@ _CASE_FILES = {
     "notion": "test_notion_source_sync.py",
     "linear": "test_knowledge_source_sync_linear.py",
     "recording": "test_knowledge_source_recordings.py",
+    "recording_users": "test_recording_discovery.py",
     "slack": "test_knowledge_source_slack.py",
     "crawl": "test_crawl_composed_flow.py",
     "snapshot": "test_worker_source_copies.py",
@@ -70,11 +71,13 @@ def test_the_sources_a_pass_polls_is_derived_from_the_defaults() -> None:
 
 
 def test_every_kind_has_its_case() -> None:
-    """Fails when a kind of source, a crawl or a stored worker mode has no stated number,
-    or when the file beside a kind's fixture no longer defines the case that counts it."""
+    """Fails when a kind of source, a recording source read by scope, a crawl or a stored
+    worker mode has no stated number, or when the file beside a kind's fixture no longer
+    defines the case that counts it."""
     stored_modes = set(get_args(WorkerMode.__value__)) - {"live"}
     assert [kind.name for kind in KINDS] == list(_CASE_FILES)
-    assert set(_CASE_FILES) == set(domain_sources.KINDS) | {"crawl"} | stored_modes
+    scoped = {"recording_users"}
+    assert set(_CASE_FILES) == set(domain_sources.KINDS) | {"crawl"} | scoped | stored_modes
     for name in sorted(set(_CASE_FILES.values())):
         tree = ast.parse((_REPO / "tests" / "unit" / name).read_text())
         defined = {

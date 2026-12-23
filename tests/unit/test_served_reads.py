@@ -251,6 +251,114 @@ def test_each_agent_read_op_records_what_its_answer_returned(
     assert [w["ns_keys"] for w in written] == [{"n": ["k"]}]
 
 
+def _continued_recall_ops() -> list[str]:
+    """The recall ops a cut continues by replaying the call (`ReplyResume`)."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.operations.reply_shape import ReplyResume
+
+    ops = OPERATIONS_BY_NAME
+    return [n for n in served_reads.RECALL_OPS if issubclass(ops[n].input_model, ReplyResume)]
+
+
+@pytest.mark.parametrize("name", _continued_recall_ops())
+def test_a_continued_call_records_no_key_its_first_page_recorded(
+    monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]], name: str
+) -> None:
+    """A `next` replays the call from the position earlier pages served, a `reply_offset`
+    past 0 or characters into the item there: the first page wrote a served row for every
+    key of the answer, so a later page writes none. A `reply_offset` of 0 alone names no
+    position, so its call writes the row a first call does."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    input, answer = _answers()[name]
+
+    async def _answer(_input: Any) -> Any:
+        return answer
+
+    handler = OPERATIONS_BY_NAME[name].handler
+    monkeypatch.setattr(handler, "__wrapped__", _answer)
+    _run(handler, input)
+    assert [w["ns_keys"] for w in written] == [{"n": ["k"]}]
+    written.clear()
+    for later in ({"reply_offset": 1}, {"reply_offset": 0, "reply_item_offset": 40}):
+        assert _run(handler, input.model_copy(update=later)) is answer
+    assert written == []
+    assert _run(handler, input.model_copy(update={"reply_offset": 0})) is answer
+    assert [w["ns_keys"] for w in written] == [{"n": ["k"]}]
+
+
+def test_a_recall_op_continues_by_replay() -> None:
+    # The test above runs over at least one op.
+    assert _continued_recall_ops()
+
+
+def test_a_cut_search_walked_to_its_parked_page_records_each_key_once(
+    monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """A reply budget's cut of a `memory.search` answer parks the hits it dropped, and the
+    cut's `next` reads them as a page: the first call wrote a served row for every hit of
+    its answer, so neither that page nor a page of its own cut writes one again. A page of
+    the ranked tail, whose hits the first answer never held, records them."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+    from server.transport.reply_budget import PARKERS
+    from tests.unit._memory_search_pkg import patch_handler_name
+    from tests.unit._search_pages_fakes import (
+        PageStore,
+        callers_namespaces,
+        cut_answer,
+        search_hit,
+    )
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {key: {"version": 7, "status": "active"} for key in keys}
+
+    store = PageStore()
+    monkeypatch.setattr(search_pages, "get_client", lambda: store)
+    patch_handler_name(monkeypatch, "get_client", lambda: store)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    callers_namespaces(monkeypatch, ["n"])
+    search = served_reads.records_served(served_reads.search_keys)
+    first = cut_answer("a", "b", "c", "d")
+    call = MemorySearchInput(org="o", namespace="n", agent="codex", query="q", top_k=4)
+
+    async def answer(_input: Any) -> Any:
+        return first
+
+    def park(out: Any, call: Any, kept: int) -> MemorySearchInput:
+        dropped = [hit.model_dump() for hit in out.results[kept:]]
+        cut = asyncio.run(PARKERS["memory.search"](out, None, call)(dropped, kept))
+        assert cut is not None
+        return MemorySearchInput(**cut.arguments)
+
+    _run(search(answer), call)
+    second_call = park(first, call, 1)
+    second = _run(search(h.handle_memory_search), second_call)
+    third = _run(search(h.handle_memory_search), park(second, second_call, 1))
+    assert [[hit.memory_key for hit in out.results] for out in (second, third)] == [
+        ["b", "c", "d"],
+        ["c", "d"],
+    ]
+    assert [w["ns_keys"] for w in written] == [{"n": ["a", "b", "c", "d"]}]
+
+    written.clear()
+    tail = search_pages.encode_page(
+        query="q",
+        top_k=4,
+        candidates_total=2,
+        tail=[search_hit("e", 0.5, ns="n")],
+        namespaces_searched=["n"],
+        namespaces_skipped=[],
+    )
+    key = search_pages.page_blob_key(tail)
+    store.by_key[key] = tail
+    page = {**call.model_dump(exclude_unset=True), "page": search_pages.make_handle(key, 0)}
+    _run(search(h.handle_memory_search), MemorySearchInput(**page))
+    assert [w["ns_keys"] for w in written] == [{"n": ["e"]}]
+
+
 def _records_served(handler: Any) -> bool:
     """True when `records_served` is among the handler's wrappers (a wrapper keeps the
     handler's name, so it is told by the file its code is in)."""

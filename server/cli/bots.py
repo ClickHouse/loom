@@ -10,13 +10,17 @@ import getpass
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import reads, revokes, run_connected
 
+if TYPE_CHECKING:
+    from server.auth.machines import Machine
+
 
 def register_bot_cli(sub: Any) -> None:
-    from server.auth import machines
+    from server.auth import machines, oauth
+    from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
         "bot", help="Bots and CI jobs that sign in with a key or their CI's identity."
@@ -56,7 +60,7 @@ def register_bot_cli(sub: Any) -> None:
         "--issuer", default="", help="CI trust: the platform's OIDC issuer (https)"
     )
     p_create.add_argument(
-        "--audience", default="", help="CI trust: the audience its token must name"
+        "--audience", default="", help="CI trust: the OIDC audience its token must name"
     )
     p_create.add_argument(
         "--claim",
@@ -123,6 +127,49 @@ def register_bot_cli(sub: Any) -> None:
         "bot's roles",
     )
     p_create.add_argument(
+        "--require-audience",
+        action="store_true",
+        help="Answer audience: refuse this bot's calls that answer content and name no audience",
+    )
+    p_create.add_argument(
+        "--delegation",
+        choices=["consented"],
+        default="",
+        help="It may ask people for consent to read as them, through a link it sends each; "
+        "it needs a key and at least one --redirect-uri",
+    )
+    p_create.add_argument(
+        "--redirect-uri",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="With --delegation: where a person who answers is sent back, an https URL "
+        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
+        "exactly",
+    )
+    p_create.add_argument(
+        "--reads-as",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="An identity label a namespace admin may map, on a mirrored source, to "
+        f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
+    )
+    p_create.add_argument(
+        "--audience-groups",
+        action="append",
+        default=[],
+        metavar="GROUP",
+        help="Group audience: a group whose membership this bot may check with "
+        "identity.members_in; repeatable",
+    )
+    p_create.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Save nothing: print, for each --reads-as label, each source that maps it, the "
+        "principals it maps to there and how many of the source's copies each list names",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -136,7 +183,10 @@ def register_bot_cli(sub: Any) -> None:
     p_create.set_defaults(func=_cmd_create)
     p_list = bot.add_parser("list", help="Every bot, active or disabled.")
     p_list.set_defaults(func=_cmd_list)
-    p_disable = bot.add_parser("disable", help="Refuse its proofs and revoke the tokens it holds.")
+    p_disable = bot.add_parser(
+        "disable",
+        help="Refuse its proofs, and revoke the tokens it holds and the consents people gave it.",
+    )
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
 
@@ -146,38 +196,90 @@ def _fail(message: str, code: int = 2) -> int:
     return code
 
 
-def _cmd_create(args: argparse.Namespace) -> int:
-    from server.auth import bot_flags, machines, revocation
-    from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+def _bot_from_args(args: argparse.Namespace) -> tuple[bytes, Machine]:
+    """(the new private key to write, b"" without --generate-key; the bot row the
+    arguments describe). Raises OSError for an unreadable --public-key and ValueError
+    for a bot the arguments cannot make."""
+    from server.auth import machines
     from server.identity.app import account_admin
+
+    private, public = machines.generate_key() if args.generate_key else (b"", b"")
+    if args.public_key:
+        public = Path(args.public_key).read_bytes()
+    bot = account_admin.bot_from(
+        name=args.name,
+        org=args.org,
+        namespace_roles=args.namespace_role,
+        public_key_pem=public.decode(),
+        issuer=args.issuer,
+        audience=args.audience,
+        claims=args.claim,
+        agent_claim=args.agent_claim,
+        jwks_uri=args.jwks_uri,
+        max_token_s=args.max_token_age,
+        max_agents=args.max_agents,
+        max_access_token_s=args.max_access_token_ttl,
+        platform_admin=args.platform_admin,
+        read_only=args.read_only,
+        grants_only=args.grants_only is not None,
+        grants_only_max_role=args.grants_only or "viewer",
+        acting_for=args.acting_for,
+        require_audience=args.require_audience,
+        delegation=args.delegation,
+        redirect_uris=args.redirect_uri,
+        reads_as=args.reads_as,
+        audience_groups=args.audience_groups,
+    )
+    return private, bot
+
+
+def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | None) -> None:
+    """Prints what the saved `bot` signs in with, what it carries, and what replacing
+    `replaced` (None: nothing replaced) ended."""
+    from server.auth import bot_flags, machines
     from server.settings import settings
 
     subject = machines.subject(args.name)
+    print(f"bot {args.name}: tokens for {subject} in {args.org}")
+    if bot.get("platform_admin", False):
+        print("  ! platform_admin: its tokens act in every org")
+    if bot["public_keys"]:
+        key_file = args.generate_key or "<its private key>"
+        print(f"  key:  LOOM_CLIENT_ID={args.name} LOOM_CLIENT_KEY_FILE={key_file}")
+    if bot["issuer"]:
+        print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
+    if flags := bot_flags.label(bot_flags.from_row(bot)):
+        print(f"  flags: {flags}")
+    if bot["delegation"]:
+        print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
+    if bot["reads_as"]:
+        print(f"  labels: {', '.join(bot['reads_as'])}")
+    if bot["audience_groups"]:
+        print(f"  audience groups: {', '.join(bot['audience_groups'])}")
+    if replaced is not None:
+        # A key rotation says what it cut; a delegating bot opens new tokens itself.
+        again = (
+            ", its delegation tokens included; it exchanges each person's grant again"
+            if bot_flags.from_row(replaced).delegation == "consented"
+            else ""
+        )
+        print(f"  earlier tokens of {subject} ended{again}")
+    if args.acting_for == "strict" and subject not in settings.trusted_callers_set:
+        print(f"  ! acting_for strict: add {subject} to trusted_callers for it to act for people")
+
+
+def _cmd_create(args: argparse.Namespace) -> int:
+    return _dry_run(args) if args.dry_run else _create(args)
+
+
+def _create(args: argparse.Namespace) -> int:
+    from server.auth import revocation
+    from server.auth.grant_claims import NotClaimed
+    from server.core.errors import GrantBusyError
+    from server.identity.app import account_admin
 
     try:
-        private, public = machines.generate_key() if args.generate_key else (b"", b"")
-        if args.public_key:
-            public = Path(args.public_key).read_bytes()
-        bot = account_admin.bot_from(
-            name=args.name,
-            org=args.org,
-            namespace_roles=args.namespace_role,
-            public_key_pem=public.decode(),
-            issuer=args.issuer,
-            audience=args.audience,
-            claims=args.claim,
-            agent_claim=args.agent_claim,
-            jwks_uri=args.jwks_uri,
-            max_token_s=args.max_token_age,
-            max_agents=args.max_agents,
-            max_access_token_s=args.max_access_token_ttl,
-            platform_admin=args.platform_admin,
-            read_only=args.read_only,
-            grants_only=args.grants_only is not None,
-            grants_only_max_role=args.grants_only or "viewer",
-            acting_for=args.acting_for,
-        )
+        private, bot = _bot_from_args(args)
     except (OSError, ValueError) as e:
         return _fail(str(e))
 
@@ -213,31 +315,56 @@ def _cmd_create(args: argparse.Namespace) -> int:
         except Exception:
             _drop(args.generate_key)
             raise
-        print(f"bot {args.name}: tokens for {subject} in {args.org}")
-        if bot.get("platform_admin", False):
-            print("  ! platform_admin: its tokens act in every org")
-        if bot["public_keys"]:
-            key_file = args.generate_key or "<its private key>"
-            print(f"  key:  LOOM_CLIENT_ID={args.name} LOOM_CLIENT_KEY_FILE={key_file}")
-        if bot["issuer"]:
-            print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
-        if flags := bot_flags.label(bot_flags.from_row(bot)):
-            print(f"  flags: {flags}")
-        if replaced is not None:
-            # A key rotation says what it cut; a delegating bot opens new tokens itself.
-            again = (
-                ", its delegation tokens included; it exchanges each person's grant again"
-                if bot_flags.from_row(replaced).delegation == "consented"
-                else ""
-            )
-            print(f"  earlier tokens of {subject} ended{again}")
-        if args.acting_for == "strict" and subject not in settings.trusted_callers_set:
-            print(
-                f"  ! acting_for strict: add {subject} to trusted_callers for it to act for people"
-            )
+        _print_created(args, bot, replaced)
         return 0
 
     return run_connected(_run, orgs=(args.org,))
+
+
+def _dry_run(args: argparse.Namespace) -> int:
+    """What the bot's --reads-as labels would read as, as `bots.create`'s dry run answers
+    it with no view to cut; nothing is saved."""
+    from server.identity.app import account_admin
+    from server.knowledge.app import source_reads_as
+
+    try:
+        labels = account_admin.labels_checked(args.reads_as)
+    except ValueError as e:
+        return _fail(str(e))
+    if not labels:
+        return _fail("--dry-run shows what --reads-as labels read as: name at least one")
+
+    async def _run(ch: Any) -> int:
+        mapped, complete = await source_reads_as.preview(
+            args.org, labels, hidden=[], scope="", scope_params={}
+        )
+        for row in mapped:
+            print(f"  {row['label']}:" + ("" if row["sources"] else " mapped on no source"))
+            for src in row["sources"]:
+                print(f"    {src['namespace']}/{src['name']}")
+                for t in src["targets"]:
+                    print(f"      {t['target']}  {_counted(t)}")
+        if not complete:
+            print("  ! more sources map these labels than this lists")
+        return 0
+
+    return run_connected(_run, orgs=(args.org,))
+
+
+# Why a dry run counts no copy for a target, by its `refused`: it admits nothing.
+_REFUSED = {
+    "reads_as_person": "a person: admits nothing",
+    "unchecked": "not checked: admits nothing until its lookup answers",
+}
+
+
+def _counted(target: dict[str, Any]) -> str:
+    """A dry run's target as printed: its copies, or why it has none or was not counted."""
+    if refused := target.get("refused"):
+        return _REFUSED[refused]
+    if (n := target["items"]) is None:
+        return "not counted: past what one dry run reads"
+    return f"{n} item" if n == 1 else f"{n} items"
 
 
 def _drop(key_file: str | None) -> None:
@@ -257,8 +384,13 @@ def _cmd_list(args: argparse.Namespace) -> int:
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            flags = bot_flags.label(bot_flags.from_row(r))
+            row_flags = bot_flags.from_row(r)
+            flags = bot_flags.label(row_flags)
+            labels = ", ".join(row_flags.reads_as)
+            groups = ", ".join(row_flags.audience_groups)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
+            shown += f"  labels: {labels}" if labels else ""
+            shown += f"  audience groups: {groups}" if groups else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 
@@ -273,9 +405,10 @@ def _cmd_disable(args: argparse.Namespace) -> int:
         await revocation.require_copied()  # a disable writes a cutoff among them
         if not await account_admin.disable_bot(args.name, by=f"cli:{getpass.getuser()}"):
             return _fail(f"no bot {args.name!r}")
-        print(f"bot {args.name} disabled; its tokens are revoked")
+        print(f"bot {args.name} disabled; its tokens and the consents people gave it are revoked")
         return 0
 
     return run_connected(
-        _run, org_free=revokes("disables a bot of this cell and revokes its tokens")
+        _run,
+        org_free=revokes("disables a bot of this cell and revokes its tokens and consents"),
     )

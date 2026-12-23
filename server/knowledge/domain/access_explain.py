@@ -33,9 +33,10 @@ AccessCode = Literal[
     "identity_ambiguous",
     # The person has no verified email: email, domain and group entries cannot match.
     "no_verified_email",
-    # Reads leave the copy out: it is a copy of a source assigned to a worker whose
-    # connection nobody verified within the bound, or whose copies a switch to mirrored
-    # access left in the namespace. Nobody reads it, whatever its list says.
+    # Reads leave the item out: a copy of a source assigned to a worker whose connection
+    # nobody verified within the bound, or whose copies a switch to mirrored access left in
+    # the namespace, or a document of a source set to withhold whose deletion clock is past
+    # its bound. Nobody reads it, whatever its list says.
     "copy_withheld",
     # The copy has no current access list: nobody reads it.
     "list_unread",

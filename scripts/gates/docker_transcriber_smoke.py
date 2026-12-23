@@ -57,6 +57,10 @@ sys.stdout.buffer.write(record.to_json())
 
 def _docker(*args: str, check: bool = True) -> str:
     done = subprocess.run(["docker", *args], check=check, capture_output=True, text=True)
+    # Docker forwards the service's startup refusals on stderr. Other commands
+    # return a port, a state or a record that must contain only stdout.
+    if args[0] == "logs":
+        return (done.stdout + done.stderr).strip()
     return done.stdout.strip()
 
 
@@ -64,7 +68,7 @@ def _wait_healthy(base: str, name: str) -> None:
     deadline = time.monotonic() + START_S
     while time.monotonic() < deadline:
         if _docker("inspect", "-f", "{{.State.Running}}", name) != "true":
-            raise SystemExit(f"the transcriber stopped:\n{_docker('logs', name)}")
+            raise SystemExit(f"the transcriber stopped:\n{_docker('logs', '--tail', '50', name)}")
         try:
             with urllib.request.urlopen(f"{base}/healthz", timeout=5) as r:
                 if r.status == 200:
@@ -72,7 +76,9 @@ def _wait_healthy(base: str, name: str) -> None:
         except OSError:
             pass
         time.sleep(5)
-    raise SystemExit(f"the transcriber was not healthy in {START_S} s:\n{_docker('logs', name)}")
+    raise SystemExit(
+        f"the transcriber was not healthy in {START_S} s:\n{_docker('logs', '--tail', '50', name)}"
+    )
 
 
 def _declared(base: str, token: str) -> dict[str, dict[str, Any]]:

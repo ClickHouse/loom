@@ -11,15 +11,18 @@ import base64
 import re
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.errors import ValidationError as Refused
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
+    MemoryProposal,
     MemoryProposalsInput,
     MemoryProposalsOutput,
     ProposalCitationCheck,
@@ -559,17 +562,23 @@ async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> No
     [locate] = ch.statements(_LOCATE)
     [fetch] = ch.statements(_PAIRS)
     [same] = ch.statements(_SAME_TEXT)
-    for statement in (locate, fetch, same):
+    # The locate takes the label scope's condition, the fetch of the located versions its
+    # names alone.
+    for statement, names, name, bound in (
+        (locate, "(namespace = {ls_t0:String})", "ls_t0", "n"),
+        (fetch, "namespace IN {lk_n:Array(String)}", "lk_n", ["n"]),
+        (same, "(namespace = {ls_t0:String})", "ls_t0", "n"),
+    ):
         for predicate in (
             "org = {org:String}",
-            "namespace = {ns:String}",
+            names,
             "user_id = {scope_uid:String}",
             "session_id = {scope_sid:String}",
         ):
             assert predicate in statement.sql
-        assert {k: statement.params[k] for k in ("org", "ns", "scope_uid", "scope_sid")} == {
+        assert {k: statement.params[k] for k in ("org", name, "scope_uid", "scope_sid")} == {
             "org": "o",
-            "ns": "n",
+            name: bound,
             "scope_uid": "u",
             "scope_sid": "s1",
         }
@@ -883,10 +892,14 @@ async def test_seven_keys_list_five_others_in_key_order_and_count_six(listing: A
 
 @needs_clickhouse
 async def test_an_unset_hash_is_never_compared(listing: Any) -> None:
-    """Fails when two rows with the column default for a hash name each other, or a page
-    with no set hash sends the comparison."""
+    """Fails when two rows with the column default for a hash name each other."""
     rows = [_same(1, "a", "unset", sha="0"), _same(2, "b", "unset", sha="0")]
     assert await _marks(listing, "unset", rows) == {"a@a": _UNMARKED, "b@a": _UNMARKED}
+
+
+async def test_a_page_of_unset_hashes_sends_no_comparison(listing: Any) -> None:
+    """Fails when a page with no set hash, padded or not, sends the same-text comparison
+    or marks a row."""
 
     def _every_hash(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"hash": h, "n": 2, "first_keys": ["a", "b"]} for h in params["hashes"]]
@@ -895,6 +908,8 @@ async def test_an_unset_hash_is_never_compared(listing: Any) -> None:
         _located(_DEPLOY, "a", 1) | {"content_sha256": "0"},
         _located(_TEA, "b", 1) | {"content_sha256": ""},
         _located(_SECRET, "c", 1, sensitivity="high"),
+        _located(_LONG, "d", 1) | {"content_sha256": "0".ljust(64, "\x00")},
+        _located(_MINE, "e", 1) | {"content_sha256": "\x00" * 64},
     ]
     ch = (
         RecordingCH()
@@ -907,7 +922,7 @@ async def test_an_unset_hash_is_never_compared(listing: Any) -> None:
     )
     out = await listing(ch, graded={})
     assert ch.statements(_SAME_TEXT) == []
-    assert [(p.same_text_keys, p.same_text_total) for p in out.proposals] == [([], 0)] * 3
+    assert [(p.same_text_keys, p.same_text_total) for p in out.proposals] == [([], 0)] * 5
 
 
 def _one_group(*keys: str) -> RecordingCH:
@@ -1340,53 +1355,57 @@ async def test_each_proposal_says_who_said_it_and_the_page_explains_its_labels(
     assert "said=assistant" not in alone.legend
 
 
+_WRITER, _OTHER = "process:sa:agent", "process:sa:other"
+
+
+def _live_peer(mid: str, actor: str, **over: Any) -> SimpleNamespace:
+    """A live row of the namespace under the base key `deploy_day`, as `peer_heads` reads
+    it."""
+    row: dict[str, Any] = {
+        "memory_id": mid,
+        "namespace": "n",
+        "memory_key": "deploy_day",
+        "actor": actor,
+        "status": "active",
+        "superseded_by": "",
+        "pinned": False,
+        "lock_mode": "",
+        "memory_type": "semantic",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "s1",
+        "sensitivity": "",
+        "value": f"text of {mid}",
+        "content_sha256": _sha(mid),
+        "tags": [],
+        "reach_removed": [],
+    }
+    return SimpleNamespace(**(row | over))
+
+
+def _proposed(mid: str, key: str, *peers: str, capture: bool = True) -> dict[str, Any]:
+    """The writer's proposal under `key` that contradicted `peers` on trial: a session
+    memory captured in session `s2`, or a proposal of no session."""
+    session = {"source_class": "extracted", "session_id": "s2"} if capture else {}
+    return {**_located(mid, key, 1), "actor": _WRITER, "conflict_with": list(peers), **session}
+
+
 async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_conflict(
     listing: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a session memory whose keep replaces its writer's older row and flags
     nothing beside it carries `contradicts_fact`, or when one whose keep also flags
     another writer's row, or a proposal that is not a session memory, loses it."""
-    from types import SimpleNamespace
-
-    writer, other = "process:sa:agent", "process:sa:other"
-
-    def live(mid: str, actor: str) -> SimpleNamespace:
-        """A live row under the base key `deploy_day`, as `peer_heads` reads it."""
-        return SimpleNamespace(
-            memory_id=mid,
-            memory_key="deploy_day",
-            actor=actor,
-            status="active",
-            superseded_by="",
-            pinned=False,
-            lock_mode="",
-            memory_type="semantic",
-            agent="a",
-            user_id="-",
-            session_id="s1",
-            sensitivity="",
-            value=f"text of {mid}",
-            content_sha256=_sha(mid),
-            tags=[],
-        )
-
-    heads = {_MINE: live(_MINE, writer), _THEIRS: live(_THEIRS, other)}
+    heads = {_MINE: _live_peer(_MINE, _WRITER), _THEIRS: _live_peer(_THEIRS, _OTHER)}
 
     async def peer_heads(*_a: Any, **_k: Any) -> dict[str, Any]:
         return heads
 
     monkeypatch.setattr(capture_review, "peer_heads", peer_heads)
-
-    def located(mid: str, key: str, *peers: str, capture: bool = True) -> dict[str, Any]:
-        """The writer's proposal under `key` that contradicted `peers` on trial: a
-        session memory captured in session `s2`, or a proposal of no session."""
-        session = {"source_class": "extracted", "session_id": "s2"} if capture else {}
-        return {**_located(mid, key, 1), "actor": writer, "conflict_with": list(peers), **session}
-
     rows = [
-        located(_DEPLOY, "deploy_day_r0a1b2c", _MINE),
-        located(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
-        located(_LONG, "deploy_day_plain", _MINE, capture=False),
+        _proposed(_DEPLOY, "deploy_day_r0a1b2c", _MINE),
+        _proposed(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
+        _proposed(_LONG, "deploy_day_plain", _MINE, capture=False),
     ]
     out = await listing(_pending(*rows), graded={})
 
@@ -1403,3 +1422,34 @@ async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_con
         "deploy_day_r3d4e5f": ([_MINE], 1, ["contradicts_fact", "untested", "stale"]),
         "deploy_day_plain": ([], 1, ["contradicts_fact", "untested", "stale"]),
     }
+
+
+async def test_a_peer_the_caller_cannot_read_is_counted_and_never_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the listing names a row a keep replaces that the caller's label scope
+    leaves out, or leaves such a row out of the counts: an accept replaces and flags it
+    all the same."""
+    entry = "finance#0:default_label"
+    heads = {
+        _MINE: _live_peer(_MINE, _WRITER, reach_removed=[entry]),
+        _THEIRS: _live_peer(_THEIRS, _OTHER, reach_removed=[entry]),
+    }
+
+    async def peer_heads(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return heads
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (entry,) for t in targets or ()})
+
+    monkeypatch.setattr(capture_review, "peer_heads", peer_heads)
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    rows = [
+        _proposed(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
+        _proposed(_LONG, "deploy_day_plain", _THEIRS, capture=False),
+    ]
+    page = [MemoryProposal(memory_key=r["memory_key"], memory_id=r["mid"]) for r in rows]
+    await proposals_ops._name_replaced("o", "n", page, rows, WHOLE_NAMESPACE, own=True)
+    capture, plain = page
+    assert (capture.replaces, capture.replaces_total, capture.flagged_total) == ([], 1, 1)
+    assert (plain.replaces, plain.flagged_total) == ([], 1)

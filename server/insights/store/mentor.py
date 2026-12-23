@@ -44,8 +44,8 @@ _LEDGER_NS = (
 # conventions row by their keys under the session's agent, whatever that agent does
 # (`HOOK_READ_KEYS`): counted among the agent's exact-key reads they would grade the agent
 # by the plugin it runs. A read is known by the key it names, as in `namespace.audit`: the
-# column over HTTP, the argument over MCP. The hook names no session, so the reads grouped
-# by session do not hold it.
+# column over HTTP, the argument over MCP. It is filed under the conversation the hook
+# declares, so the reads grouped by session leave it out too.
 _NOT_HOOK_READ = (
     "NOT (operation = 'memory.get' "
     "AND match(if(memory_key != '', memory_key, args['memory_key']), {hook_keys:String}))"
@@ -58,9 +58,10 @@ _NOT_HOOK_READ = (
 # whatever the model does: counted, they would hide that the model never asks the code
 # index.
 _CODE_CALL = "startsWith(operation, 'code.') AND transport = 'mcp'"
-# A session the client named. '-' and '*' are what the transports write
-# when a call names none; a week of such calls is not one session.
-_REAL_SESSION = "session_id NOT IN ('', '-', '*')"
+# A call in a session the client named, a plugin hook's reads of its rows left out. '-' and
+# '*' are what the transports write when a call names no session; a week of such calls is not
+# one session.
+_SESSION_CALL = f"session_id NOT IN ('', '-', '*') AND {_NOT_HOOK_READ}"
 # A row the embedder indexes as prose: not a non-searchable type, not a type
 # that is structured by design (procedures are graphs).
 _SEARCHABLE_ROW = (
@@ -185,7 +186,7 @@ class ProfileReads:
 
     async def named_sessions(self) -> int:
         r = await self._one(
-            f"SELECT uniqExact(session_id) AS sessions {_LEDGER_AGENT} AND {_REAL_SESSION}"
+            f"SELECT uniqExact(session_id) AS sessions {_LEDGER_AGENT} AND {_SESSION_CALL}"
         )
         return int(r.get("sessions") or 0)
 
@@ -214,7 +215,7 @@ class ProfileReads:
                    countIf(first_op IN {_in(self.packs)}) AS pack_first
             FROM (
                 SELECT session_id, argMin(operation, ts) AS first_op
-                {_LEDGER_AGENT} AND {_REAL_SESSION}
+                {_LEDGER_AGENT} AND {_SESSION_CALL}
                 GROUP BY session_id
                 HAVING uniqExact(operation) >= 2
             )
@@ -311,7 +312,7 @@ class ProfileReads:
                        if(operation IN {_in(self.sets)}, 'set', 'get') AS op_class,
                        count() AS n
                 {_LEDGER_AGENT} AND success = 1
-                  AND memory_key NOT IN ('', {{erased:String}}) AND {_REAL_SESSION}
+                  AND memory_key NOT IN ('', {{erased:String}}) AND {_SESSION_CALL}
                   AND operation IN {_in(self.sets + self.gets)}
                 GROUP BY session_id, memory_key, op_class
             )
@@ -485,7 +486,8 @@ async def hints_shown(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(session_id, code, first_ts) per client-named session and hint code that
-    reached the agent in the window, newest first, at most `cap`."""
+    reached the agent in the window, newest first, at most `cap`. A hint on a plugin
+    hook's read of its row reached no agent."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
@@ -494,8 +496,7 @@ async def hints_shown(
             FROM {MASKED_EVENTS}
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
               AND ts >= now() - INTERVAL {{win:UInt32}} SECOND
-              AND args['out_hint_code'] != '' AND session_id NOT IN ('', '-', '*')
-              AND {_AGENT_CALL}
+              AND args['out_hint_code'] != '' AND {_SESSION_CALL} AND {_AGENT_CALL}
             GROUP BY session_id, code
             ORDER BY first_ts DESC
             LIMIT {{cap:UInt32}}
@@ -507,6 +508,7 @@ async def hints_shown(
                 "win": int(window_seconds),
                 "cap": int(cap),
                 "inspectors": list(INSPECTOR_CONSUMERS),
+                "hook_keys": HOOK_READ_KEYS,
             },
         )
     )
@@ -522,7 +524,7 @@ async def last_calls(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(session_id, operation, last_ts): each op's latest call in each of
-    these sessions within the window."""
+    these sessions within the window, a plugin hook's reads of its rows left out."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
@@ -532,6 +534,7 @@ async def last_calls(
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
               AND ts >= now() - INTERVAL {{win:UInt32}} SECOND
               AND session_id IN {{sessions:Array(String)}} AND {_AGENT_CALL}
+              AND {_NOT_HOOK_READ}
             GROUP BY session_id, operation
             """,
             params={
@@ -541,6 +544,7 @@ async def last_calls(
                 "win": int(window_seconds),
                 "sessions": sessions,
                 "inspectors": list(INSPECTOR_CONSUMERS),
+                "hook_keys": HOOK_READ_KEYS,
             },
         )
     )

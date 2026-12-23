@@ -77,7 +77,7 @@ A group read notes the budget shape `group` (`server.observability.budget_shape`
 
 `code.repo_group.set` and `code.repo_group.delete` write one `loom.audit_log` row each: the org, the group, its sorted members, the members added and removed, whether it was created or deleted, and, for a set, the version it wrote. The description is recorded as a digest, never as text. The table itself holds no user identifier: who changed a group is in the audit log.
 
-The row names several namespaces, so it is filed under namespace `-`, as an erasure that spans namespaces is. No member's scope reaches it: `audit.list` over the org serves it only to a caller that reads the org whole (`context.reads_every_namespace`: a platform admin, or an org admin of the org that uses its token itself or holds a `*` claim on a token neither scoped nor delegated). Even such a caller may not list every member: a restricted namespace answers a caller with no grant there as an absent name. So `audit.list` and `erasure.export` answer each row with only the members `code.repos` lists to the caller named (`groups.listed_members`, one directory read for the page); the others are left out of `members`, `added` and `removed` and counted in `hidden_members` (`scoped_audit_subject`). A row whose members the caller all lists is answered as stored.
+The row names several namespaces, so it is filed under namespace `-`, as an erasure that spans namespaces is. No member's scope reaches it: `audit.list` over the org serves it only to a caller that reads the org whole (`context.reads_every_namespace`: a platform admin, or an org admin of the org that uses its token itself or holds a `*` claim on a token neither scoped nor delegated). Even such a caller may not list every member: a restricted namespace answers a caller with no grant there as an absent name. So `audit.list` and `erasure.export` answer each row with only the members `code.repos` lists to the caller named (`audit_names.listed_namespaces`, one directory read for the page); the others are left out of `members`, `added` and `removed` and counted in `hidden_members` (`scoped_audit_subject`). A row whose members the caller all lists is answered as stored.
 
 ## The cross-repository leg
 
@@ -115,9 +115,10 @@ The table holds group names, member namespaces and a short description: no memor
 
 ## Source entry points
 
-- `server/code/domain/repo_groups.py`: the limits, `normalise_members`, `member_diff`, `next_version`, `refusal_text`, `scoped_audit_subject`.
+- `server/code/domain/repo_groups.py`: the limits, `normalise_members`, `member_diff`, `next_version`, `refusal_text`.
 - `server/code/app/repo_groups.py`: the three handlers, the lease (`_claim`), `_check_version`, `_require_admin`, the audit subject and namespace.
-- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`, `lead_of`, `scope_of`, `listed_members`.
+- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`, `lead_of`, `scope_of`.
+- `server/code/domain/audit_names.py` and `server/code/app/audit_names.py`: `NAMING_OPS`, `scoped_audit_subject` and `listed_namespaces`, an edit's audit row as its reader gets it.
 - `server/code/app/search_fanout.py`: `fan_out` with `group`, `fanout_cap`, `bounded`, `run_all`.
 - `server/code/app/presence.py`: `_scope`, `run` with `group`.
 - `server/erasure/domain/failure_reason.py`: `caller_audit_subject`, which `audit.list`, `erasure.export` and `namespace.snapshot` answer each audit row through.

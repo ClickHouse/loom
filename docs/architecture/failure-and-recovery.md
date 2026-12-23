@@ -60,6 +60,13 @@ is logged and counted (`store_failed`), and one resend runs the call again, exce
 ops that record their key with what they write
 ([idempotency](../reference/http-api.md#idempotency)).
 
+**What a stored answer asks again:** each role the first call's handler was admitted at
+on a namespace, and for a call addressed by a row's id the op's role on the namespace
+that held the row. Some admissions record nothing, and a handler that decides one itself
+records it: [row-scoped operations](security.md#row-scoped-operations) lists both.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat.
+
 ### The write deadline
 
 A call's write deadline is drawn as a check admits the call for an org, just before that
@@ -101,14 +108,17 @@ answers a `next_cursor` at the last memory it embedded or left out, so the next 
 on from there instead of failing the same page again; one that neither embedded nor left
 out a memory answers 504.
 
-Three writes are not held to the deadline (`write_deadline.lifted`):
+Four writes are not held to the deadline (`write_deadline.lifted`):
 
 - the registration of the purge `code.repo.remove` or `code.repo.remove_all` starts after
   retiring the repository or its branches, since a retry would find no repository to
   purge; it writes only the erasure's ledger rows and audit row, which an org's deletion
   keeps;
 - a marked call's own ledger row, which its answer waits for;
-- the process's carry acknowledgement, a row of the process rather than of the call.
+- the process's carry acknowledgement, a row of the process rather than of the call;
+- a completed answer's turn-key marker ([turn keys](assistant.md#turn-keys)), since an
+  answer's own deadline counts from its start and may end after the call's; it holds no
+  content, expires with its window, and an org's or user's erasure deletes it.
 
 A call's other ledger rows, read receipts and exposures go out through per-process batches
 outside the deadline.
@@ -116,7 +126,7 @@ outside the deadline.
 The deadline gives an erasure or an org deletion a bound to wait for. A process refuses a
 stopped org's calls once its view of the org catches up, within the stale bound ([the org
 registry](cells.md#the-org-registry)), so the last write of a call admitted before the stop,
-but for the three above, lands within that bound plus the deadline plus the insert bound.
+but for the four above, lands within that bound plus the deadline plus the insert bound.
 Such a wait relies on every process keeping to 600 s, so it is not a setting. A worker pass,
 the boot and a CLI command draw none: a pass is bounded by its own pass deadline. A task
 started with `background.detached_task` belongs to no request and carries none.
@@ -211,6 +221,14 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
   `loom.worker.partial_failures`.
 - **Status.** Each pass writes a `loom.worker_status` row (`GET /v1/admin/workers.status`);
   a resume cursor lets a new colour continue a long scan.
+- **Freshness objective.** A worker's objective is the bound past which its status reads
+  `stalled`: three waits, or one wait and one whole pass when that is longer. The process
+  that runs it exports `loom.worker.success_age_seconds{worker}`, the time since its last
+  pass that ended ok or idle (a pass with a failed leg is no success), beside the objective;
+  `LoomWorkerSuccessOld` fires past it. The age starts at the last such pass recorded in the
+  deployment, or at the process start when none is, and a process that stops running the
+  worker stops exporting it. A worker held for an LLM under `LOOM_LLM_PROVIDER=none`
+  exports none until its first look once an LLM is in force, where its age starts.
 - **Shutdown.** `stop_all` cancels the tasks, waits up to 10 s, then flushes status rows.
 
 A worker's exceptions stay in its task. Workers write absolute values or new versions, so
@@ -253,10 +271,11 @@ deletion or apply a write twice:
   conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the rate limiter, the audit insert (except
-the two restores in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the
-embedding caches and every telemetry write. The store of an idempotency answer fails open
-too, since its call has already applied
+availability control: traffic classification, the audit insert (except the two restores
+in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the embedding caches
+and every telemetry write. A rate limiter that raises refuses the call unless
+`ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an idempotency
+answer fails open too, since its call has already applied
 ([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
@@ -266,7 +285,7 @@ too, since its call has already applied
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ClickHouse            | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds` (under the Postgres authority both are read from Postgres, so a Postgres outage stales them, not a ClickHouse one), with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Tokens verify on the last revocation snapshot, past `jwt_revocation_max_stale_seconds` every bearer is refused (503) until a read lands. Workers fail their passes and back off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Embedding provider    | `memory.set`, `memory.bulk_set`, `memory.copy_to` and `memory.cross_promote` fail with 503 `PROVIDER_UNAVAILABLE` once the client's retries are spent, or with 503 `RETRY_BUDGET_EXHAUSTED` past the provider's retry share: no fact is stored without its vector. Paths that can wait store a stub for `embedding_worker` in the same call: `memory.promote`, chunk embeds, and the writes that store a memory without its vector (a copy rule's run, `namespace.restore`). `embedding_worker` and `code_embed_recovery` wait the outage out with no attempt spent: a text the provider does not answer alone after a probe it answered waits on its own while its neighbours embed, and a pass whose probe goes unanswered makes no other call; memory rows wait 30 seconds, and code chunk stubs are read again at a later pass. A conversation turn is stored with its embed error recorded and stays unembedded (nothing retries it); `conversation.compact` writes no summary and tombstones no turn (`embed-failed`). Unless the query's vector is in the embedding cache, `memory.search` and `knowledge.search` fail with 503 `EMBED_TIMEOUT` when the provider hangs past the search's bound and with 503 `PROVIDER_UNAVAILABLE` when it answers errors, and `memory.ask` answers without its knowledge read. A hung provider sets no health flag (the log shows `search embed exceeded`); one that answers errors shows `provider_failing:<name>` on `/v1/health`. |
-| Embedding key missing | The process serves the fake embedder, with an error log and a `problems` entry; searches match only rows written under the fake model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Embedding key missing | The server and workers refuse to start and name the missing key, except while model work is held: the gateway check refuses the saved configuration, or it is sealed under a sealing root the process does not hold (the key manager has not unwrapped it, or the root it answered is refused), when `/v1/health` reports it as a warn, as it does while a server holds that configuration and it opens under no root; a running process (its saved configuration replaced by one without the key on it) answers every embedding call with `PROVIDER_REFUSED` and reports `embedder_key_missing`, an error. `loom doctor` lists it too: an error for the embedder that serves, the environment's or the saved configuration's, which it opens with its sealing roots, and a warn for the environment's embedder while a saved configuration whose embedder has its key serves, or one the doctor cannot open, when it cannot read which configuration serves, and while the gateway check refuses the saved configuration. A knowledge ingest job or document sync that reaches it waits as through an embedder outage, charging no item, and embeds once the key is set.                                                                                                                                                                                                                                                                                                     |
 | LLM provider          | Each call retries within `LOOM_LLM_RETRY_TOTAL_S` and the provider's retry share ([model providers](#errors-retries-and-idempotency)). Fail-open stages (HyDE, rerank, the extraction verifier, titles) are skipped; extraction and `memory.ask` synthesis have no substitute, and the ask answers 503 `PROVIDER_UNAVAILABLE`. `LOOM_LLM_FALLBACK_MODEL` hands an outage to a second model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Document bucket       | Uploads and downloads of originals kept in the bucket answer 503 `BACKEND_UNAVAILABLE`, and a download of one that is gone 410. An erasure step that reaches the bucket fails closed and `erasure_recovery` retries it. The originals sweep records the pass's failure and its bucket walk resumes from its cursor on the next pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Langfuse, ClickStack  | Tracing and export drop; requests are unaffected. A configured erasure backend that is down fails its saga step, and recovery retries it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -274,6 +293,269 @@ too, since its call has already applied
 **Why `memory.set` fails instead of storing a stub:** a stub is invisible to every search
 leg until embedded, so a caller told "stored" would not find its own write. Failing lets it
 retry with its idempotency key.
+
+### Document ingest and source sync while a dependency is down
+
+A failure in an ingest job or a sync item is one of two classes: `item`, the item's own
+fault, and `dependency`, when the embedder, an extractor, a store or the source's upstream
+did not answer. The class comes from the failure itself (`server/knowledge/domain/failures.py`):
+a provider, store or extractor outage, or an upstream answer of `5xx` or none, is a
+dependency's; an upstream answer the fetch cannot use (a body that is not JSON) is the
+item's own. A timeout or a failed connection is the upstream's only where an item's
+fetch met it; met by its write, it is the item's own. A dependency failure is confirmed
+before it is charged (`server/knowledge/app/dependency_checks.py`): the process asks
+the dependency once (the embedder with a probe, the extractor service the failure came
+from for its capabilities, the stores under a short deadline: ClickHouse, and Postgres
+when it is the authority, with `SELECT 1`, and the document bucket with a one-key
+listing; the upstream with the source's own probe and credential). A dependency that
+answers makes the failure the item's after all, as for a write that runs past its
+deadline on one large document, and it is charged as before; one that does not starts a
+hold, and no item is charged for it. An embedder probe refused for one org (its model
+calls switched off or held, its key refused) is that org's state, not an outage: the item
+is charged as before and nothing is held. An extractor service that refuses the server's
+credential answered too: that is the deployment's configuration, charged to the item as a
+format no extractor takes is. An embedder this process cannot build, without its key or the
+local embedder's package (`EmbedderKeyMissing`, `EmbedderExtraMissing`), is the exception:
+every item would fail on it, so it holds as an outage does, and the items embed once the
+key is set or the package installed.
+
+- **The hold.** It lasts 30 seconds, doubles each time the dependency is found down after
+  the last hold ended, and stops at 5 minutes; a failure confirmed while a hold runs
+  keeps that hold, and a hold that ended more than 5 minutes before starts the backoff
+  over. The embedder, store and extractor holds belong to the process
+  (`server/knowledge/app/dependency_holds.py`), like the embedding worker's provider
+  hold: each process learns of an outage itself, so nothing replica-wide is kept. The
+  embedder and the stores are held whole; an extractor is held by its service's URL
+  (`dependency_holds.hold_service`), a document extractor and a transcriber alike,
+  since one service's outage says nothing of another's. A hold ends when its dependency
+  answers again: at a check, when an embedding call returns, when the extractor service
+  returns an extraction or a transcript to any caller, or, for the stores, when an
+  ingest job or a sync item commits its write. A write whose vectors were all reused
+  asked the embedder nothing, so it ends no embedder hold. An upstream hold belongs to
+  the source and is stored in its sync state (`sync.dependency_hold`).
+- **What a hold stops.** An embedder or store hold stops every ingest and sync pass of
+  the process: the passes read the hold before they take work. An extractor service's
+  hold stops only the work routed to it: the ingest and transcribe workers read a queued
+  job's route (`ingest_run.route_of`) before they lease it, a run reads it again before
+  it reads its original (`ingest_run._route_held`), and a sync file before its fetch
+  (`source_sync._service_held`), so one whose service is held waits for it with no call,
+  and every other job and file goes on, so one optional route that stays down never
+  stalls the rest. An outage costs one dependency check per failed run: each ingest run
+  that fails on a dependency asks one (`ingest_run._after_failure`), so jobs that fail
+  together each ask, and a sync turn asks after three such failures in a row and at its
+  end. A hold ends at most 5 minutes after its dependency answers again, so the work it
+  stops is delayed by the outage. It charges nothing, except a call that reached the
+  extractor service it failed on, which may be what knocked the service out (an upload
+  that makes it exit): such a call keeps its job's attempt or counts one of its sync
+  item's passes, so a job or an item that knocks its own service out ends failed instead
+  of holding its route for good. Nothing else bounds a hold: work routed to a service
+  that stays down waits for as long as it is down.
+- **An ingest job** that a hold stops goes back to `pending` with `error_code`
+  `dependency_hold`, its next try at the hold's end, and its attempt refunded unless its
+  call reached the service: a document job's extraction whose body went out
+  (`ExtractorUnavailable.sent`), or a transcription whose call reached its transcriber,
+  which may also be paid for whatever became of it. `knowledge_ingest_max_attempts`
+  bounds such calls, and holds after them can end a job `retries_exhausted`, class
+  `dependency`. A job whose service could not be reached sent nothing and is refunded.
+  Each transcription run books its call under its own name, so a run after
+  `knowledge.ingest_retry` is never taken for a repeat of an earlier one. The ingest
+  worker takes no job while an embedder or store hold lasts. Both workers go on taking
+  jobs while an extractor service is held, and a job routed to it waits for that hold
+  with no call and no attempt counted. Each job is queued with the format its run routes
+  it by (`route_format`, `job_routes.route_format`; '' for a job no service takes), and
+  the queue read leaves out the jobs routed to a held service
+  (`ingest_jobs.held_routes`): by that format, or by the job's media type where a route
+  keyed by a media type takes a format with no route of its own, as
+  `extractors.endpoint_for` routes it; the media type is read as routing reads it
+  (`routing_media_type`: parameters dropped, spaces and tabs trimmed, ASCII letters
+  lowercased). A pass reads the queue in one statement under either store, the held
+  routes bound as four short lists of formats and format and media type pairs
+  (`ingestions.held_sql`, `pg_jobs._up`), none while no route is held. Such a job is
+  left out after its source's pick, so its source's later jobs still wait behind it, and
+  its namespace offers its next due job on a route that is up, in the same pass however
+  many of its jobs, or of other namespaces', wait for the held one. A job the read could
+  not leave out is passed over with no run (`ingest_jobs.offered`). One read before the
+  hold began stays as it was. One an earlier build queued with no route format
+  ([rolling upgrades](rolling-upgrades.md) rule 642) is written the one it lacks, under
+  its lease and with nothing else changed (`ingest_jobs.fill_route_format`), so the next
+  read leaves it out and its namespace offers its next job, however many namespaces such
+  jobs lead. The pass's outcome counts the jobs passed over
+  (`passed_over`) and names the held routes' hosts (`held_route`). Once a hold ends, the
+  queue offers the route's jobs again and each process starts one of them, which asks
+  the service. Any answer of the service ends that release and the rest follow: its
+  capabilities, which a transcription reads before its call, an extraction, or a
+  refusal, a busy answer or a refused credential (`extractors._refuse_unless_ok`); a 5xx
+  or a timeout on the way is none. A run that finds the service still down, at its call
+  or at that capabilities read, holds it again for twice as long once the outage check
+  confirms it (`ingest_run._route_unread_until`), and that check gives the service 5 s
+  (`dependency_checks._SERVICE_CHECK_S`). The ingest worker runs one job a pass; the
+  transcribe lane, which runs several at once, leaves the route's jobs out of its queue
+  reads while that one runs (`ingest_jobs.due`'s `probing`), so another route's due job
+  still takes a free slot. So while a service stays down, each process asks it once per
+  hold period: one job's run, then the outage check. A run that read its job before the
+  hold began puts it back (`dependency_hold` for a document job, `extractor_unavailable`
+  for a transcription).
+- **A sync turn** sets a dependency failure aside uncharged. A later item that writes
+  shows that the store and the upstream answered, so the failures set aside for those
+  are charged; the embedder's and the extractor's wait, since that item may have reused
+  its vectors or needed no extraction. After three dependency failures in a row the turn
+  asks their dependencies at once: down, the turn stops, unless only extractor services
+  are down, whose files wait while the turn goes on with the rest; up, the failures are
+  charged and the turn goes on, so a few items that fail on their own never stop it. At
+  the turn's end each dependency still unanswered is asked once, the embedder and the
+  stores first: down, the turn ends `dependency_hold` and its items keep their tries;
+  up, the items are charged. The embedder or the stores down stops the pass, so the
+  dependencies after them are not asked, and their items keep their tries as well. A
+  turn an embedder, store or upstream hold stops, its own or one another turn or job of
+  the process confirmed, fetches no more items in any of its legs. A turn that left
+  files for an extractor service's hold ends `dependency_hold` too, with the files it
+  wrote, unless a file failed on its own: it then ends `failed` with that file's error.
+  A turn that cannot read the capabilities of the service a format is routed to
+  (`source_sync._fetchable`) asks that service's outage check: down, the service is held
+  as after a failed extraction, again by each pass that finds it still down, and the
+  format's files wait, and a file the pass reaches after the hold ends reads the
+  capabilities again; up, the turn ends `failed`, and the pass asks no more of that
+  format. Only item failures, dependency failures while the dependency served other
+  items, and calls that reached a held extractor service count toward the three passes
+  after which an item is given up.
+- **The sync pass** a shared hold stops starts no other source and marks itself behind,
+  so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
+  the sync interval or its idle interval. A pass that left files for an extractor
+  service's hold keeps the sync interval: the pass runs over every org's sources, and a
+  hold lasts at most 5 minutes, under the interval's default of 15, so the next pass
+  fetches them. A source with an upstream hold is skipped until the hold ends or a sync
+  request other than the one the held turn read is recorded, so a request the held turn
+  already tried does not end it (a call that finds a full request waiting that already
+  covers it records none; `sync_now` with `full`, and a configuration change that asks
+  for a sync, always record one).
+- **Recovery.** A clean turn after a dependency recovered (the one the source's last
+  turn was held on, or one whose hold of the process ended since that turn: a shared
+  one, or the extractor services' once a held one answered and no service's hold is left
+  running, the last ended by its service's answer or run out), on a source holding items
+  given up because that dependency failed, records the request
+  `knowledge.source.sync_now` with `retry: ["dependency"]` records, so the next turns
+  list the source in full and give the items given up for a dependency one more try. A
+  turn that ends held or failing records no request and keeps the recovery in the
+  source's sync state, so the next clean turn records it. A namespace admin re-queues
+  either class the same way, and a failed ingest job with `knowledge.ingest_retry`
+  ([document ingest](../features/knowledge.md#retrying-a-failed-job)).
+- **During a rolling upgrade.** The turn status `dependency_hold` and the job
+  `error_code` `dependency_hold` are plain strings, which the previous build reads
+  without failing a request, as [rolling upgrades](rolling-upgrades.md) rule 3 allows.
+  Until every replica runs this build, the previous one misreads them: it counts a held
+  source among the failing sources, reads its health as `unknown`, classes a held job
+  `bad_content` in `knowledge.inspect`, and its dashboard shows the raw status. Nothing
+  is charged or lost; the reads are right once the previous build is gone.
+
+### Source freshness and an upstream that turned its API off
+
+Each source has a freshness bound: its sync interval times
+`LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR`, or for a source assigned to a worker subject
+the time its copies may go unverified. A source's freshness is dated by its last successful
+turn (`last_ok_at` in its sync state, since every turn stamps `last_synced_at`), or by its
+registration before any. Each pass over every source publishes, per kind, the oldest last
+success and each source's deadline from the states it already read
+(`server/knowledge/app/source_freshness.py`); the process counts the deadlines passed at
+scrape (`loom.knowledge.source.behind{kind}`), so a pass that stops publishing still lets a
+source read behind, and `LoomSourceSyncBehind` fires on any. Sources an admin paused export
+nothing. A process that stops running the sync worker stops exporting the count.
+
+An upstream answer that its admin turned the API off (a `403` whose error reason says so)
+ends the turn at once with status `upstream_disabled`, charges no item and records
+`disabled: {reason, action, at}`; a source worker's commit sends the same with the action
+its reader's mapping names. An API that only some items need, as a deck's read of the
+slides API, is not watched: its answer gives that item up alone, as any refused file. The
+sync pass then gives the source no turn, and no claim offers it to a worker, until an
+admin acts or a probe finds the API back:
+
+- **An update or a sync request** after the answer lets the next pass run the source; the
+  status stays until that turn writes the source's real one.
+- **A passing check** (`knowledge.source.check`) whose probe reads the API the source's
+  turns call clears the status, records the check as the source's probe and records a
+  sync request in the same write; a request already waiting stands as it is, so an
+  update's full request or a retry request is never narrowed. The release writes a
+  `knowledge.source.disabled_released` audit row naming the caller, since the check op is
+  not audited. That is the check of a source with a stored credential, and of a connected
+  source by its owner. A crawl source's check, and an administrator's check of another
+  person's connected source, try the credential alone: they release nothing, and their
+  answer says to sync the source now. A check that meets the API still off writes nothing
+  and says so.
+- **A passing scheduled probe** clears the status and records a sync request in the same
+  write, with no one acting ([scheduled probes](#scheduled-probes)).
+
+A check of any credential mode, and the probes of `add`, `update` and `rotate`, word a
+disabled API as "the upstream API is turned off" with what an admin does (422
+`SOURCE_UNREACHABLE`, reason `upstream_disabled`, for a request), never as a refused
+credential. The default action asks for a sync, which releases a source of every mode.
+An unreadable `at` releases the source, so a corrupt record never stops it for good.
+
+### Scheduled probes
+
+The `knowledge_source_probes` worker probes each document source whose last turn failed
+(`failed`) or whose upstream API is turned off (`upstream_disabled`), so such a source
+finds its upstream back without waiting for a person
+(`server/knowledge/app/scheduled_probes.py`). It keeps the one probe schedule:
+`LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 s; 60 to 86,400) spaces two probes of one source
+as it spaces two golden-parameter probes of one live operation
+([probes](../features/live-queries.md#probes)), and a source's probe is due once its last
+record is 0.9 of the interval old. The `live_registration_check` worker alone probes live
+operations on that schedule, and this worker alone probes document sources on it, so
+nothing is probed twice by the schedule; a check, `add`, `update` or `rotate` still probes
+a source when a person calls it.
+
+- **Which sources.** A source whose credential Loom holds: shown to its whole namespace,
+  with a stored credential, in an active namespace of an org that takes work on the cell,
+  and held by no governance block. A connected source's check needs its owner, and crawl,
+  mirrored and worker sources read with their owner's or their worker's credential, so
+  none of those is probed; neither is a source whose status waits for a person (a refused
+  or revoked credential) or for its budget (`rate_limited`). One read answers the
+  status, block, last record and Slack config copy of those sources' sync states: one
+  ClickHouse statement, or under the Postgres memory authority one Postgres read. ClickHouse reads each state's
+  whole `detail` to answer it, so a pass makes the read only once a source can be due:
+  the pass keeps the oldest record among the sources it read (a source whose probe
+  started at the time the probe ended, whether it wrote a record, met the source's turn
+  running or met an error of Loom's own), or the pass's end when that is earlier or it
+  found none, as its cursor, and the next read waits until that time is 0.9 of the
+  interval old. A source whose turn fails meanwhile is found by that read, about an
+  interval later at most.
+- **Bounds.** A pass every 60 s, while `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` is on, starts
+  at most 200 probes, the oldest record first and a source never probed before any, 8 at
+  once, and none after 45 s; the due sources it did not start are its outcome's `left`,
+  which the next pass takes first. A probe holds the source's turn lease, so it never runs
+  beside the source's own turn (a source whose turn runs waits for the next read), draws
+  on the source's own upstream budget and ends within `LOOM_SOURCE_PROBE_TIMEOUT_S` (120
+  s; 1 to 600). A request's probe (`add`, `update`, `check`, `rotate`) keeps
+  `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`. The pass's outcome in `/v1/admin/workers.status`
+  counts `planned`, `probed`, `failed`, `skipped` and `left`.
+- **The record.** A probe's outcome is the source's `sync.probe`: its `status`, `at`,
+  `failures` and `reason`, written under the sources lease over the state read again, and
+  only while the status is still `failed` or `upstream_disabled`, so a turn that ended
+  the failure meanwhile is never written over, and while the record read again is still
+  due, so of two passes that overlap (a leader handover, two colours during a deploy)
+  only one records a probe of the interval. `failures` counts the failed and timed-out
+  probes since the last passing probe or the last turn that ended ok, whichever is later,
+  and the source's sync answer shows it by the same rule. The reason is a fixed code,
+  never the upstream's text.
+
+| `status`       | What the probe met                                                                                                                                                                                                                                                                                                                | `failures` |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `ok`           | the upstream answered                                                                                                                                                                                                                                                                                                             | set to 0   |
+| `failed`       | the upstream refused the credential (`credential_refused`), did not answer (`unreachable`), does not know a person a recording source reads (`unknown_user`, which a check answers as unreachable) or still has the API off (`upstream_disabled`); or the credential no longer opens (`credential_invalid`), and no call went out | one more   |
+| `timeout`      | the probe ran past its bound (`timeout`)                                                                                                                                                                                                                                                                                          | one more   |
+| `skipped`      | nothing of whether the upstream works: the budget refused the call or the upstream throttled it (`rate_limited`), or the budget's store did not answer and no call went out (`budget_unavailable`)                                                                                                                                | kept       |
+| `unconfigured` | the source's kind has no probe (`kind_unsupported`)                                                                                                                                                                                                                                                                               | kept       |
+
+- **Clearing.** A passing probe of a source whose API was turned off clears
+  `upstream_disabled` and records a sync request in the same write, as a passing check
+  does, and a request already waiting stands; the next sync pass gives the source its
+  turn. A passing probe of a failed source records itself alone, since the sync pass
+  tries a failed source again anyway.
+- **A live registration.** The `live_registration_check` worker counts the failing probes
+  in a row of each operation. While one active operation of a ready registration counts 3
+  or more, the registration's catalogue card and its operations' search hits read
+  `failed` as their `state`, whether or not the reader is shown that operation; a passing
+  probe resets the count, and the card reads `current` again. The counts come with the
+  operations the card already reads, so the catalogue reads no more statements.
 
 ## Blue/green rollback
 
@@ -483,7 +765,47 @@ org's bucket in the late charge, beside the namespace's where the gate checks th
 namespace and alone where it does not, and one that names none draws no bucket.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
-`task.updates`, once per stream) and the assistant's chat route take the same two charges.
+`task.updates`, once per stream) and the assistant's chat route take the same two charges,
+and check a bot's daily cost as an op does.
+
+**A bot's own quota.** A platform admin sets one per (org, bot) with
+`/v1/admin/ratelimit.set` `{org, subject, rate_per_s?, burst?, daily_requests?,
+daily_cost_usd?}` (`server/core/bot_quota.py`), stored as a `ratelimit.subject` runtime
+override that every process adopts with the other overrides. The bot is the principal
+behind the call: its own `sa:` token, a delegation token it holds for a person, or a
+trusted caller acting for it (`server.auth.agents.bot_of`). Its quota adds to the tiers
+above and never replaces them:
+
+- **Rate.** A bucket of `burst` (default one second's calls, at least 1) refilled at
+  `rate_per_s`, drawn in the early charge with the org and subject buckets, all or none.
+  It is divided across replicas as the other rates are; with none set the bot has only the
+  subject tier's share.
+- **Daily requests.** A bucket of `daily_requests` refilled over a rolling 24 hours, drawn
+  in the same charge. Unlike the other tiers, each replica's copy divides its capacity
+  as well as its rate, so the copies together hold one day's requests rather than one
+  day's requests each. The trade-off: a client whose calls all reach one replica (a
+  keep-alive connection, an MCP session) is refused once it has spent that replica's
+  share, while the refusal names the whole bound, and a bound below the number of copies
+  still admits one request a copy, since a copy holds at least one. The count lives in
+  the bucket alone: a process that restarts, or a bucket evicted from a process's buckets
+  or from the shared table, starts full again, so a rolling deploy gives every bot a
+  fresh day.
+- **Daily cost.** Once the op's role gate admitted the call, the bot's paid spend in the
+  org since the start of the hour a day ago (the spend rollup's scope `b`, plus the ledger
+  rows its last refresh has not folded) is compared with `daily_cost_usd`; at or past it
+  the call is refused. The bound counts the ledger rows whose `bot` column names the bot.
+  Each process caches the read as it caches the cost caps': it answers for
+  `LOOM_BUDGET_SPEND_CACHE_SECONDS`, and then, while it is read again in the background,
+  for up to `LOOM_BUDGET_SPEND_STALE_SECONDS`, also while those reads fail
+  (`loom.budget.backoff_served_total` counts the checks answered after a failure). A
+  burst can pass the bound by what the bot spends within that stale window. With no read
+  that recent, a spend that cannot be read refuses with 503 reason `bot_spend_unread`; a
+  failed read backs off as a namespace's does, and a check within a second of it refuses
+  without a read.
+
+A refusal is 429 `RATE_LIMITED` with reason and `tier` `bot_rate` or `bot_daily_requests`,
+or reason `bot_daily_cost`, naming the bot and its bound. A stored quota a process cannot
+parse is logged and leaves the bot on the org and subject tiers, never unbounded.
 
 | Op class                    | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Capacity | Refill / s |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
@@ -507,13 +829,23 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 - **Per replica.** Buckets live in the process or host. Each replica's bucket refills at
   the rate divided by the hosts with a live serving `loom.instances` row, so the
   replicas' sum approximates the rate. It keeps the whole capacity, except
-  `skill.delete`'s, which is divided too
+  `skill.delete`'s and a bot's daily request bucket, which are divided too
   ([replicas](../operations/replicas.md#rate-limits)). `LOOM_REPLICA_COUNT` is the floor
   of that count, and the count while the rows cannot be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
   `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`.
-- **Fail open.** A limiter error admits the call and is counted.
+- **Refuse on error.** A limiter that raises (a shared table it cannot read or write)
+  follows `LOOM_RATELIMIT_ON_ERROR`: `refuse` (the default) answers 503
+  `BACKEND_UNAVAILABLE` with reason `rate_limiter_unavailable` and `retry_after_s` 5,
+  `admit_interactive` admits only a person's own interactive read (a `read_only` op by a
+  token that is no service account, no bot's and no one else's acting-for, in the
+  `interactive` class), and `admit` admits every call. Each error is counted by op and
+  outcome at each gate that meets it (`loom.ratelimit.admitted_on_error`,
+  `loom.ratelimit.refused_on_error`), so a call admitted at the early charge that meets the
+  failed limiter again at the namespace tier counts twice. It is listed in `ops.incidents`
+  as an `admission` entry per gate, and logged once per gate every 15 minutes with the
+  error's kind. The setting is read at each error, so a change applies to the next one.
 - **Bounded.** A process on its own buckets keeps at most 10,000 per tier and evicts the
   least recently used; the shared table evicts the least recently used slot in its probe
   window and keeps a per-process memo of at most 10,000 keys. Past the live capacity the
@@ -661,6 +993,9 @@ raise it with `retry_after`. Health checks take nothing.
   with more than about 600,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
+  A `credentials.list` or `delegation.list` cursor has no length bound, and its base64
+  holds no value the body's count sees: each op reserves the JSON the cursor decodes to the
+  same way, on top of the body's reservation, before it parses it.
 - **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
   The peak factor is measured on the process's resident high-water mark against a ClickHouse
   server by `tests/integration/test_upload_peak_memory.py`, which holds chDB to the same
@@ -1297,8 +1632,9 @@ replaced, as with two text writes of one source.
 - `OVERLOADED` and `AUTH_UNAVAILABLE` carry a retry hint; `SCHEMA_PENDING` waits on an
   operator.
 - A worker pass is idempotent: running it twice converges.
-- Access checks and erasure fail closed; availability controls and telemetry fail open,
-  counted.
+- Access checks and erasure fail closed, and so does a failing rate limiter unless
+  `ratelimit_on_error` admits its calls; the other availability controls and telemetry
+  fail open, counted.
 - No request waits unboundedly on the pool, a provider or a queue. Every statement waits at
   most `LOOM_CH_POOL_WAIT_MS` for a slot and runs at most its class deadline.
 - A traffic class changes scheduling and buckets, never the rows returned.

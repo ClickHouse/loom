@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, Knowledg
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import STICKY_COLUMNS, DocumentRow
+from server.memory.app.provenance import acting_as
 from tests.unit.test_knowledge_write_claims import _Claimed
 
 pytestmark = pytest.mark.asyncio
@@ -47,6 +48,14 @@ _SETTINGS: dict[str, dict[str, Any]] = {
         "hidden_visible_at": _SET_AT,
         "hidden_reviewed": [_PASSAGE],
     },
+    # Not a setting but the row's label (`label_scope.HEAD_COLUMNS`), which a write keeps
+    # from the row it replaces as it keeps the settings.
+    "label": {
+        "input_namespaces": ["n#1", "user:alice@example.com"],
+        "label_set_id": 7,
+        "reach_removed": ["n#1:pii"],
+        "derived_from_run": "run-1",
+    },
 }
 _EVERY = {column: value for columns in _SETTINGS.values() for column, value in columns.items()}
 assert set(_EVERY) == set(STICKY_COLUMNS)
@@ -66,7 +75,7 @@ async def _write(uri: str, text: str = "Restart the worker.", **kw: Any) -> Any:
         title="Runbook",
         source_class="imported",
     )
-    with leg._as_pipeline():
+    with acting_as(leg.ACTOR):
         return await kh.handle_knowledge_upsert(
             body, duplicate_hints=False, review_route="internal:repo-documents", **kw
         )
@@ -82,7 +91,7 @@ async def _stored(store: _Claimed, uri: str, **columns: Any) -> DocumentRow:
 async def _deleted(store: _Claimed, uri: str, **columns: Any) -> DocumentRow:
     """A deleted document of the leg at `uri`, holding `columns`."""
     await _stored(store, uri, **columns)
-    with leg._as_pipeline():
+    with acting_as(leg.ACTOR):
         out = await kh.handle_knowledge_delete(
             KnowledgeDeleteInput(org="o", namespace="n", source_uri=uri),
             review_route="internal:repo-documents",

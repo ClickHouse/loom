@@ -203,6 +203,16 @@ class MemoryStore:
             return None
         return self._hydrate(max(rows, key=_wildcard_order))
 
+    async def get_by_key_for_write(
+        self,
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters = WHOLE_NAMESPACE,
+        **kw: Any,
+    ) -> mr.MemoryRow | None:
+        return await self.get_by_key(identity, memory_key, scope=scope, **kw)
+
     async def get_many_by_keys(
         self,
         identity: mr.Identity,
@@ -357,7 +367,8 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
 
     The conflict check answers `clear` (a lifecycle test is about versions and
     status, not similarity), and the entity projection, same-key supersession,
-    usage events and audit rows become no-ops or recorders.
+    usage events and audit rows become no-ops or recorders. The fleet runs this build:
+    a write stores the evidence class it states, with no heartbeat read.
     """
     from server.memory.app import conflicts as cf
     from server.memory.app import handlers as mem
@@ -388,6 +399,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     ):
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
+    monkeypatch.setattr(mr, "get_by_key_for_write", store.get_by_key_for_write)
     monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
@@ -403,12 +415,16 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     async def _zero(*_: Any, **__: Any) -> int:
         return 0
 
+    async def _stored() -> bool:
+        return True
+
     async def _audit(event_type: str, **kw: Any) -> str:
         recorded.audit.append({"event_type": event_type, **kw})
         return "hash"
 
     monkeypatch.setattr(cf, "check_on_commit", _check)
     monkeypatch.setattr(cf, "mark_peers_conflicted", _none)
+    monkeypatch.setattr("server.memory.app.provenance.evidence_stored", _stored)
     monkeypatch.setattr("server.observability.audit.emit", _audit)
     monkeypatch.setattr("server.observability.audit.emit_strict", _audit)
     monkeypatch.setattr(mr, "record_usage_event", _none)

@@ -4,10 +4,13 @@ import {
   CONDITIONAL_SENTENCES,
   ERROR_CODE_PREFIXES,
   errorLine,
+  INGEST_RETRY_SENTENCES,
   humanizeError,
   isRolloutIncomplete,
   refusalLine,
   ROLLOUT_LINE,
+  SIGN_IN_SESSION_LINES,
+  topKLimit,
 } from "./errorWords";
 
 // What the dashboard says for a failure (lib/errorWords.ts): one line that says what
@@ -557,6 +560,60 @@ describe("humanizeError", () => {
       expect(humanizeError(refused())).toBe("Your role doesn't allow this: m.");
     });
 
+    // Fails if a connected account refused for a sign-in that is no single sign-on (a password
+    // sign-in, a token) reads as a missing role, or says to sign out where that cannot help.
+    describe("a connected account refused for how the person signed in", () => {
+      const refused = (code = "AUTH_INSUFFICIENT") =>
+        new ApiError({
+          status: 403,
+          code,
+          message: "connected accounts need your own sign-in session",
+          detail: { reason: "sign_in_session_required", category: "auth", retryable: false },
+        });
+      const withFlags = (flags: { sso?: boolean; proxy?: boolean }, check: () => void) => {
+        window.__LOOM_SSO = flags.sso;
+        window.__LOOM_PROXY_AUTH = flags.proxy;
+        try {
+          check();
+        } finally {
+          delete window.__LOOM_SSO;
+          delete window.__LOOM_PROXY_AUTH;
+        }
+      };
+
+      it("says to sign out and sign in with single sign-on where this host offers it", () =>
+        withFlags({ sso: true }, () => {
+          for (const opts of [{}, { bare: true }, { read: true }])
+            expect(humanizeError(refused(), opts)).toBe(SIGN_IN_SESSION_LINES.signIn);
+          expect(SIGN_IN_SESSION_LINES.signIn).toBe(
+            "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+          );
+        }));
+
+      it("says to ask an admin, with no sign-out step, where this host offers no single sign-on", () =>
+        withFlags({ sso: false }, () => {
+          expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.noSso);
+          expect(SIGN_IN_SESSION_LINES.noSso).toBe(
+            "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
+          );
+          expect(SIGN_IN_SESSION_LINES.noSso).not.toMatch(/sign out/i);
+        }));
+
+      it("says the proxy's sign-in cannot hold them behind a proxy that supplies the token", () =>
+        withFlags({ sso: true, proxy: true }, () => {
+          expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.proxy);
+          expect(SIGN_IN_SESSION_LINES.proxy).toBe(
+            "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
+          );
+          expect(SIGN_IN_SESSION_LINES.proxy).not.toMatch(/sign out|set up/i);
+        }));
+
+      it("is this refusal only under AUTH_INSUFFICIENT", () =>
+        withFlags({ sso: true }, () => {
+          expect(humanizeError(refused("POLICY_FORBIDDEN"))).not.toBe(SIGN_IN_SESSION_LINES.signIn);
+        }));
+    });
+
     it("leaves a read's retry advice to the server's words when they already give it", () => {
       expect(
         humanizeError(
@@ -571,8 +628,31 @@ describe("humanizeError", () => {
       ).toBe("A service Loom relies on failed: the columns of t cannot be read yet; retry.");
     });
 
+    // Fails when a refused ingest retry reads as a generic conflict, or a reason another op
+    // sends under the same code borrows an ingest sentence.
+    it("words a refused ingest retry by its reason, the server's words after it", () => {
+      const refused = (reason: string, message: string) =>
+        api({ status: 409, code: "PRECONDITION_FAILED", message, detail: { reason } });
+      expect(refused("original_gone", "the uploaded original is no longer stored")).toBe(
+        "The uploaded file has expired: the uploaded original is no longer stored.",
+      );
+      expect(refused("superseded", "a later write of this document landed")).toBe(
+        "A newer version of this document is live: a later write of this document landed.",
+      );
+      expect(refused("cancel_requested", "the job was cancelled")).toBe(
+        "This upload was stopped: the job was cancelled.",
+      );
+      expect(refused("preview_changed", "the preview no longer holds")).not.toMatch(
+        /^(The uploaded|A newer|This upload)/,
+      );
+    });
+
     it("leaves retry advice to the tail: no code sentence says to try again", () => {
-      for (const [code, sentence] of Object.entries({ ...ERROR_CODE_PREFIXES, ...CONDITIONAL_SENTENCES })) {
+      for (const [code, sentence] of Object.entries({
+        ...ERROR_CODE_PREFIXES,
+        ...CONDITIONAL_SENTENCES,
+        ...INGEST_RETRY_SENTENCES,
+      })) {
         expect(sentence, code).not.toMatch(/retry|again|resend/i);
       }
     });
@@ -651,5 +731,20 @@ describe("refusalLine", () => {
     const unworded = new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" });
     expect(refusalLine(unworded)).toBe(humanizeError(unworded));
     expect(refusalLine(new TypeError("Failed to fetch"))).toMatch(/may still have committed/);
+  });
+});
+
+describe("topKLimit", () => {
+  // Fails if a refusal of another field or reason, or one without a usable limit, reads as
+  // the most hits a search takes.
+  it("reads the limit of a top_k refused past its setting, and nothing else", () => {
+    const past = (detail: Record<string, unknown>) =>
+      new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "top_k: 60 sent, at most 50.", detail });
+    const refused = { reason: "limit_exceeded", field: "top_k", setting: "search_top_k_max", limit: 50, sent: 60 };
+    expect(topKLimit(past(refused))).toBe(50);
+    expect(topKLimit(past({ ...refused, field: "sources", setting: "search_sources_max" }))).toBeNull();
+    expect(topKLimit(past({ ...refused, reason: "unknown_source" }))).toBeNull();
+    expect(topKLimit(past({ ...refused, limit: "50" }))).toBeNull();
+    expect(topKLimit(new TypeError("Failed to fetch"))).toBeNull();
   });
 });

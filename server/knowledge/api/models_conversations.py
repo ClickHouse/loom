@@ -10,21 +10,23 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.naming import named
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # A date with no time: `until` reads it as the whole day.
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# not a setting: the wire bound of conversation.search's top_k
+CONVERSATION_TOP_K_MAX = 200
 
 
 class ConversationCreateInput(BaseModel):
@@ -378,7 +380,7 @@ class ConversationUndoImportOutput(BaseModel):
     more: bool = False
 
 
-class ConversationGetInput(ReplyChars, PerItemInput):
+class ConversationGetInput(ReplyResume, PerItemInput, AudienceInput):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 
     A thread read returns the thread's metadata and, on request, its messages. A `ref` read
@@ -457,7 +459,7 @@ class _SessionTurn(BaseModel):
     truncated: bool = False
 
 
-class ConversationGetOutput(BaseModel):
+class ConversationGetOutput(AudienceEcho):
     # False when the thread has neither a thread row nor any live message; on a `ref`
     # read, when the ref's turn cannot be read.
     found: bool
@@ -500,7 +502,7 @@ class ConversationGetOutput(BaseModel):
     deletable: bool = False
 
 
-class ConversationListInput(ReplyChars, PerItemInput):
+class ConversationListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
@@ -515,7 +517,7 @@ class ConversationListInput(ReplyChars, PerItemInput):
     cursor: str | None = None  # opaque (ts, msg_id)
 
 
-class ConversationListOutput(BaseModel):
+class ConversationListOutput(AudienceEcho):
     # The page of messages in chronological order.
     rows: list[_ConversationEntry]
     # Pass as `cursor` for the next page; None when this is the last page. Read with "*",
@@ -524,7 +526,7 @@ class ConversationListOutput(BaseModel):
     next_cursor: str | None = None
 
 
-class ConversationSearchInput(ReplyChars, PerItemInput):
+class ConversationSearchInput(ReplyChars, PerItemInput, AudienceInput):
     """Find past-session user and assistant turns by words, phrase or meaning.
 
     Turns come from the recorded conversations and from the turns kept for memory
@@ -570,12 +572,16 @@ class ConversationSearchInput(ReplyChars, PerItemInput):
     # users from one namespace set it so a search cannot cross their user boundary.
     user_id: str | None = None
     # At most this many hits (1-200).
-    top_k: int = Field(default=20, ge=1, le=200)
+    top_k: int = Field(default=20, ge=1, le=CONVERSATION_TOP_K_MAX)
     # "all_mine" also reads the caller's own namespaces, up to
     # `memory_search_fanout_max_namespaces`.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1.
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
+    # A page an earlier answer's `cut.next` names: the turns a reply budget left out of it,
+    # each read again by its ref under the caller's access now, with no search. Empty runs a
+    # search. An unknown or expired page answers no hits.
+    page: str = Field(default="", max_length=120)
 
     @field_validator("phrase")
     @classmethod
@@ -608,7 +614,7 @@ class ConversationSearchInput(ReplyChars, PerItemInput):
     def _something_to_search(self) -> ConversationSearchInput:
         has_query = bool(self.query.strip())
         windowed = self.since is not None or self.until is not None
-        if not (has_query or self.phrase or windowed or self.thread_id):
+        if not (has_query or self.phrase or windowed or self.thread_id or self.page.strip()):
             raise ValueError(
                 "conversation.search needs a query, a phrase, a since/until window or a thread_id"
             )
@@ -648,7 +654,7 @@ class _ConversationHit(BaseModel):
     deletable: bool = False
 
 
-class ConversationSearchOutput(BaseModel):
+class ConversationSearchOutput(AudienceEcho):
     # Matching turns, best first (newest first under order "recent"); a meaning-only hit
     # clears the similarity floor.
     hits: list[_ConversationHit]
@@ -661,9 +667,11 @@ class ConversationSearchOutput(BaseModel):
     lexical_truncated: bool = False
     # One sentence saying why `hits` is empty; empty when there are hits.
     empty_note: str = ""
+    # Where a reply budget's cut of a page continues in its parked list (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
 
-class ConversationSearchSavedMessagesInput(ReplyChars, PerItemInput):
+class ConversationSearchSavedMessagesInput(ReplyResume, PerItemInput, AudienceInput):
     """Hybrid search over only the messages one user saved with
     conversation.save_message, not the whole transcript.
 
@@ -697,11 +705,11 @@ class _SavedMessageHit(ProjectedRow):
     ts: datetime
 
 
-class ConversationSearchSavedMessagesOutput(BaseModel):
+class ConversationSearchSavedMessagesOutput(AudienceEcho):
     hits: list[_SavedMessageHit]
 
 
-class ConversationListSavedMessagesInput(ReplyChars, PerItemInput):
+class ConversationListSavedMessagesInput(ReplyResume, PerItemInput, AudienceInput):
     """Page through the messages a user saved, newest first, with no query: the
     first view of a "Saved" panel before anything is typed."""
 
@@ -721,7 +729,7 @@ class ConversationListSavedMessagesInput(ReplyChars, PerItemInput):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class ConversationSavedStatusInput(ReplyChars):
+class ConversationSavedStatusInput(ReplyResume):
     """Which of a conversation's messages a user has saved, in one call: a chat
     client draws every message's saved state when it opens the conversation."""
 
@@ -740,7 +748,7 @@ class ConversationSavedStatusOutput(BaseModel):
     saved: list[str]
 
 
-class ConversationListSavedMessagesOutput(BaseModel):
+class ConversationListSavedMessagesOutput(AudienceEcho):
     # The page, most recently saved first.
     rows: list[_SavedMessageHit]
     # Pass as `cursor` for the next page; None when this is the last page.
@@ -749,7 +757,7 @@ class ConversationListSavedMessagesOutput(BaseModel):
 
 # conversation.threads — recent thread list (grouped over loom.conversations),
 # for the Conversations page's no-query "what threads exist" entry point.
-class ConversationThreadsInput(ReplyChars, PerItemInput):
+class ConversationThreadsInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"  # "*" or "-" lists every agent's threads
@@ -778,7 +786,7 @@ class ConversationThreadSummary(ProjectedRow):
     title: str = ""
 
 
-class ConversationThreadsOutput(BaseModel):
+class ConversationThreadsOutput(AudienceEcho):
     # Threads, most recently active first, each with its count and last message excerpt.
     threads: list[ConversationThreadSummary]
 
@@ -818,11 +826,15 @@ class ConversationCompactOutput(BaseModel):
     messages_summarized: int
     # Id of the synthetic `system` summary message; empty when not compacted.
     summary_msg_id: str = ""
-    # Prompt tokens the summarizer LLM call used; 0 when no call was made.
+    # Prompt tokens the model that answered the summarizer LLM call was billed, a re-sent
+    # request included (a fallback model's alone when one answered); 0 when no call was
+    # made.
     tokens_in: int = 0
-    # Completion tokens of the summary; 0 when no call was made.
+    # Completion tokens the model that answered the summarizer LLM call was billed, hidden
+    # reasoning and a re-sent request included (a fallback model's alone when one answered);
+    # 0 when no call was made.
     tokens_out: int = 0
-    # Why compacted=False: nothing-to-compact, below-min-to-compact, already-compacted,
-    # summarizer-empty, embed-failed (retry once the embedder answers),
+    # Why not compacted: nothing-to-compact, below-min-to-compact, already-compacted,
+    # llm-disabled, summarizer-empty, embed-failed (retry once the embedder answers),
     # summary-high-sensitivity (do not retry: the same window gets the same summary).
     reason: str = ""

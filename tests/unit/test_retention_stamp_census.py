@@ -32,6 +32,11 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revisions"): (
         "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
     ),
+    ("server/knowledge/store/vector_copy.py", "<module>"): (
+        "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
+        "target's stamps, as the chunk copy sets them; the copy fill copies a namespace's "
+        "own chunks with their stamps"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.
@@ -77,6 +82,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/held_items.py", "carry_decisions"): (
         "held-item decisions, outside namespace retention: each copied within its "
         "(org, namespace) at its document's floor revision"
+    ),
+    ("server/knowledge/store/item_links.py", "<module>"): (
+        "a source removal's retraction into the link, alias and derivation tables, outside "
+        "namespace retention: each row copied within its own (org, namespace)"
     ),
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",

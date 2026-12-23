@@ -52,8 +52,8 @@ def clear() -> None:
 @contextmanager
 def lifted() -> Iterator[None]:
     """No deadline inside the block, for the few writes that must not be refused: the
-    registration of a purge its call has committed to, a marked call's ledger row and
-    this process's carry acknowledgement."""
+    registration of a purge its call has committed to, a marked call's ledger row, this
+    process's carry acknowledgement and a completed answer's turn-key marker."""
     token = _deadline.set(None)
     try:
         yield

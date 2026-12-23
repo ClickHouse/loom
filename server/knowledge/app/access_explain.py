@@ -62,8 +62,9 @@ from server.operations.base import Role
 from server.settings import settings
 
 _UNREAD = (
-    "The grants, roles, access lists, memberships or source verification times that decide "
-    "this answer could not be read; resend the call."
+    "The grants, roles, access lists, memberships, source verification times, deletion "
+    "actions, deletion clocks or document tags that decide this answer could not be read; "
+    "resend the call."
 )
 # Whom no list entry names: only a list open to anyone admits them.
 _NOBODY = ReaderIdentity("", frozenset(), frozenset())
@@ -212,14 +213,14 @@ async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
 
 async def _withheld(org: str, docs: dict[Pair, dict[str, Any]]) -> set[Pair]:
     """The pairs of `docs` every read leaves out: a copy address of a source whose stamp
-    is past the bound, judged at the (namespace, address) that stores it as a read judges
-    it, with one call for all the namespaces that hold a copy address
-    (`copy_freshness.withheld_at`). A mirror holds no stamp (`copy_freshness.stamps`), so
-    a mirrored copy is judged by its own list alone. Stamps that cannot be read raise
-    `StampsUnread`, answered 503: a read leaves those copies out too, but an unread stamp
-    is no evidence that the source went unverified."""
-    held = await copy_freshness.withheld_at(org, docs, refuse_unread=True)
-    return {pair for pair in docs if held.hides(*pair)}
+    is past the bound, or a document of a native source withheld past its deletion bound,
+    judged at the (namespace, address) that stores it as a read judges it, with one call
+    for all their namespaces (`copy_freshness.kept_at`). A mirror holds no stamp and no
+    native withhold, so a mirrored copy is judged by its own list alone. What decides it,
+    unread, raises `StampsUnread`, answered 503: a read leaves those documents out too,
+    but an unread stamp or clock is no evidence that the source went unverified or past
+    its bound."""
+    return set(docs) - set(await copy_freshness.kept_at(org, docs, strict=True))
 
 
 async def _person(org: str, principal: str) -> _Person | None:

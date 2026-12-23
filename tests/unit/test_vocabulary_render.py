@@ -299,6 +299,8 @@ def test_a_prompt_block_serves_its_matches_in_order_within_the_budget() -> None:
     assert block.text == render.joined(block.lines)
     assert block.tokens == render.shown_tokens(block.text) <= 250
     assert block.left_out == ()
+    # the one the session does not hold past those five, and not t0, which it holds
+    assert block.past_cap == ("entity_type/t6",)
 
 
 def test_a_line_that_does_not_fit_takes_the_count_form_then_is_left_out() -> None:
@@ -316,6 +318,7 @@ def test_a_line_that_does_not_fit_takes_the_count_form_then_is_left_out() -> Non
         f"first. Notes: {notes}. Code: 3 refs; read them with {LOOKUP % 'first'}",
     )
     assert block.left_out == ("entity_type/second",)
+    assert block.past_cap == ()  # a line over the budget is no line past the five
     assert render.shown_chars(block.text) <= 130 * 4
 
 
@@ -356,6 +359,7 @@ def test_a_file_block_serves_three_lines_without_code() -> None:
     assert block.served == ("entity_type/t0", "entity_type/t2", "entity_type/t3")
     assert block.lines == ("t0. Notes: n0.", "t2. Notes: n2.", "t3. Notes: n3.")
     assert block.text == render.joined(block.lines)
+    assert block.past_cap == ()  # t4 is not listed: a file's block reads no further
 
 
 def test_a_file_line_over_its_bound_is_left_out() -> None:

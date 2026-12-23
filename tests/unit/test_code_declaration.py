@@ -757,6 +757,10 @@ _MEMBER_CHANGES = [
     ("e.rs", "Green(u8)", "Green(u16)", ("sig_hash", "own_hash")),  # a variant's fields
     ("e.cpp", "Green = 2", "Lime = 2", ("sig_hash", "own_hash")),
     ("i.go", "Get(id int)", "Get(id int, fresh bool)", ("own_hash",)),  # an interface's
+    # an embedded field, an embedded interface and a type set, each listed by its type
+    ("a.go", "\tID    int\n", "\tsync.Mutex\n\tID    int\n", ("own_hash",)),
+    ("i.go", "\tGet(id int) Order\n", "\tio.Closer\n\tGet(id int) Order\n", ("own_hash",)),
+    ("i.go", "\tGet(id int) Order\n", "\t~int | ~float64\n\tGet(id int) Order\n", ("own_hash",)),
     ("t.rs", "pub u64", "pub String", ("sig_hash", "own_hash")),  # a newtype retyped
     ("t.rs", "Vec<u8>", "Vec<u16>", ("sig_hash", "own_hash")),
     ("x.ts", "]: number", "]: string", ("sig_hash", "own_hash")),  # an index signature's
@@ -860,7 +864,7 @@ def test_a_container_in_two_branches_lists_the_members_of_both() -> None:
 _STORED_PRINTS = {
     "a.py": "b50b31a5ca8d414a",
     "a.ts": "0534383e8d5fe2f4",
-    "a.go": "c9e383dc3d04b861",
+    "a.go": "5b5b936327de1075",
     "A.java": "5dc7af0fed4a6a32",
     "a.rs": "76873a648b5fdf2e",
     "a.cpp": "5bad58c9a96f6e5d",
@@ -869,7 +873,7 @@ _STORED_PRINTS = {
     "E.java": "f1a56f32c1a14b01",
     "e.rs": "81a732e9cc972e28",
     "e.cpp": "a3d935f39942c8b4",
-    "i.go": "89c075a8bd32348c",
+    "i.go": "cf1ec5bda4b4c52e",
     "t.rs": "7a8180bf8bd1133a",
     "x.ts": "bf404777a0f8b806",
 }
@@ -897,19 +901,67 @@ def test_members_sig_leaves_every_stored_print_as_it_was(path: str) -> None:
     assert fingerprint([t for d in stored for t in d])[:16] == _STORED_PRINTS[path]
 
 
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("a.go", "Owner string", "Owner []byte"),  # a field retyped
+        ("a.go", "Owner string", "Login string"),  # renamed
+        ("a.go", "\tOwner string\n", "\tOwner string\n\tOpen  bool\n"),  # added
+        ("i.go", "Get(id int)", "Get(id int, fresh bool)"),  # a method's parameter
+        # an embedded field, an embedded interface and a type set name nothing
+        ("a.go", "\tID    int\n", "\tsync.Mutex\n\tID    int\n"),
+        ("i.go", "\tGet(id int) Order\n", "\tio.Closer\n\tGet(id int) Order\n"),
+        ("i.go", "\tGet(id int) Order\n", "\t~int | ~float64\n\tGet(id int) Order\n"),
+    ],
+)
+def test_a_go_types_head_print_leaves_out_the_members_it_lists(
+    path: str, old: str, new: str
+) -> None:
+    """A Go type has no body: its fields or methods are in its type, which its head print
+    (`sig_hash`, stored by document anchors) covers. A vocabulary ref compares
+    `head_hash`, which stops where they start, so the change reads as its members'."""
+    was, now = _container(path), _container(path, old, new)
+    assert was.sig_hash != now.sig_hash and was.members_sig != now.members_sig
+    assert was.head_hash == now.head_hash
+
+
+def test_a_go_types_head_print_moves_with_its_head() -> None:
+    was = _container("a.go")
+    now = _container("a.go", "type Account struct", "type Account[T any] struct")
+    assert was.head_hash != now.head_hash
+    assert _container("i.go").head_hash != was.head_hash  # an interface is no struct
+
+
+@pytest.mark.parametrize("path", sorted(p for p in _CONTAINERS if not p.endswith(".go")))
+def test_the_head_print_is_the_signature_print_beside_go(path: str) -> None:
+    d = _container(path)
+    assert d.head_hash == d.sig_hash != ""
+
+
+@pytest.mark.parametrize("path", sorted(_CONTAINERS))
+def test_the_refs_own_print_is_the_own_print_with_no_python_string_statement(path: str) -> None:
+    """The own print a vocabulary ref compares leaves out only a Python class's string
+    statements, so for containers with none, as in these files and their edits, it is the
+    own print links and anchors store."""
+    from server.code.app.memory_links import file_definitions
+
+    defs = [d for text in _edited(path) for d in file_definitions(path, text.encode())]
+    assert [d.docless_own_hash for d in defs] == [d.own_hash for d in defs]
+
+
 # The members print of every definition of each file above and of each of its edits
 _MEMBERS_SIGS = {
     "A.java": "000248b6a847b4a5",
     "E.java": "33606e79a5ad7976",
     "a.cpp": "32faddcd5190a95a",
-    "a.go": "050fd7137804ff79",
+    "a.go": "dcf072d8c3cbf8db",
     "a.py": "dfbb34435bf636b6",
     "a.rs": "d8a344a3caf8d412",
     "a.ts": "42bd5b5bc14542ad",
     "e.cpp": "0c16aca29f1833cb",
     "e.rs": "c55f12a2b9407a62",
     "e.ts": "5572663607720cdf",
-    "i.go": "f2c3f3b98c606afd",
+    "i.go": "be12cde847bc243c",
     "i.ts": "7807b46a3a74433f",
     "t.rs": "2dab7970600c8b0b",
     "x.ts": "509f8095bb7747f9",
@@ -918,15 +970,56 @@ _MEMBERS_SIGS = {
 
 @pytest.mark.parametrize("path", sorted(_CONTAINERS))
 def test_members_sig_changes_only_with_the_rules(path: str) -> None:
-    """A members print stored under one `fingerprint_version` is compared with one taken
-    under the same rules: a change to how a member's head prints ships with a `_RULES`
-    bump, so what was stored is printed again."""
+    """Only a vocabulary ref stores a members print, under one `PRINTS_VERSION` and
+    `fingerprint_version`, and it is printed again under any other: a change to how a
+    member's head prints ships with a `PRINTS_VERSION` bump, which leaves memory links
+    and document anchors as they are."""
     from server.code.app.memory_links import file_definitions
     from server.code.domain.anchor_state import fingerprint
     from server.code.domain.declaration import fingerprint_version
+    from server.code.domain.symbol_prints import PRINTS_VERSION
 
     sigs = [d.members_sig for text in _edited(path) for d in file_definitions(path, text.encode())]
-    assert (fingerprint_version().split("-")[0], fingerprint(sigs)[:16]) == (
+    assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(sigs)[:16]) == (
         "9",
+        4,
         _MEMBERS_SIGS.get(path),
-    ), "members_sig changed: bump _RULES in server/code/domain/declaration.py and re-pin"
+    ), "members_sig changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"
+
+
+# The head print a vocabulary ref compares (`head_hash`) of every definition of each file
+# above and of each of its edits
+_HEAD_HASHES = {
+    "A.java": "e7f6f5962c8060b6",
+    "E.java": "a37a86965f6cbfd3",
+    "a.cpp": "92d5cc4ecee91396",
+    "a.go": "9d298a78848c0692",
+    "a.py": "1f219428a2f411ea",
+    "a.rs": "87f8869954dc5d2e",
+    "a.ts": "d8a6ba601dea1de7",
+    "e.cpp": "ac98a0b2d49ab34a",
+    "e.rs": "d4f8a98ee4c30c83",
+    "e.ts": "c36aae18d8426735",
+    "i.go": "1aab141e1eaad640",
+    "i.ts": "31bb8a9e84977faf",
+    "t.rs": "e43d0b1287656772",
+    "x.ts": "928a397e0170a194",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_CONTAINERS))
+def test_head_hash_changes_only_with_prints_version(path: str) -> None:
+    """A ref stores `head_hash` under one `PRINTS_VERSION` and `fingerprint_version` and
+    is printed again under any other: a head print that moves here ships with a bump of
+    one of them, so a stored Go type ref is not read as a change of its head."""
+    from server.code.app.memory_links import file_definitions
+    from server.code.domain.anchor_state import fingerprint
+    from server.code.domain.declaration import fingerprint_version
+    from server.code.domain.symbol_prints import PRINTS_VERSION
+
+    heads = [d.head_hash for text in _edited(path) for d in file_definitions(path, text.encode())]
+    assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(heads)[:16]) == (
+        "9",
+        4,
+        _HEAD_HASHES.get(path),
+    ), "head_hash changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"

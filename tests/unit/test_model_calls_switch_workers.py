@@ -13,7 +13,7 @@ import pytest
 
 from server.llm import customer
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 from tests.unit.switch_state import switch_off, switch_stale
 
 
@@ -669,6 +669,7 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     monkeypatch.setattr(code_backfill, "_record_manual_pass", record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", compact)
+    free_leases(monkeypatch)
     assert settings.inference_customer_header == ""
     switch_off("acme")
     args = argparse.Namespace(

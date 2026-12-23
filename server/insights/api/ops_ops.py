@@ -26,7 +26,7 @@ from server.insights.app.ops import (
     handle_projection_failures_retry,
 )
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 ops_capabilities = Operation(
     name="ops.capabilities",
@@ -74,6 +74,10 @@ ops_incidents = Operation(
     audit=False,
     skip_namespace_authz=True,
     deployment_scoped=True,
+    # Each incident's age counts the seconds to the call, so a replay's digest leaves it out.
+    reply_shape=ReplyShape(
+        kind="items", paths=("incidents", "objectives"), resume=OFFSET, per_call=("age_s",)
+    ),
 )
 
 

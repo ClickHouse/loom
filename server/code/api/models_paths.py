@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.domain.index.path_snapshot import PathsHeader
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.paths_ingest / code.paths_status (an index another instance ships)
@@ -58,7 +58,7 @@ class CodePathsIngestOutput(BaseModel):
     complete: bool
 
 
-class CodePathsStatusInput(_CodeIdentity, ReplyChars):
+class CodePathsStatusInput(_CodeIdentity, ReplyResume):
     # The UUID the parts were uploaded under; '' asks for the entry and its newest batch.
     batch_id: str = ""
 
@@ -93,6 +93,9 @@ class CodePathsStatusOutput(BaseModel):
     applied_at: str = ""
     # The namespace's indexed commit now; '' before its first applied shipment.
     git_head: str = ""
+    # The batch id of the shipment the namespace applied last; '' before its first. A
+    # sender that sent that batch may follow it with a delta of what changed since.
+    index_shipment: str = ""
     # The shipment format version this deployment reads.
     format_version: int = 0
     # The entry a shipment must be built for (a header's `shape`), each value as canonical
@@ -100,7 +103,16 @@ class CodePathsStatusOutput(BaseModel):
     shape: dict[str, str] = Field(default_factory=dict)
     # The extractor stamp the entry's rows were recorded at; '' when none is.
     extractor_stamp: str = ""
-    # The stamp recorded per ingest stage (chunk, symbol, edge, guard); '' where none is.
+    # The stamp per ingest stage a delta's header must carry, as the last complete snapshot
+    # recorded them; {} while no delta applies. It lists the stages that header carried,
+    # whether or not this deployment runs them. No delta applies before a complete
+    # snapshot, or once a pass of this deployment recorded its own stamps after it (the
+    # entry was indexed here in between): only a complete snapshot then does.
     stage_stamps: dict[str, str] = Field(default_factory=dict)
-    # The stamp recorded per language family; '' where none is.
+    # The stamp per language family a delta's header must carry, as the last complete
+    # snapshot recorded them; {} while no delta applies, as for `stage_stamps`.
     language_stamps: dict[str, str] = Field(default_factory=dict)
+    # The row-shaping settings the entry's rows were built with (a header's `settings`),
+    # as its last complete snapshot recorded them; {} when none are. A delta applies only
+    # at these and at the stamps above.
+    settings: dict[str, str] = Field(default_factory=dict)

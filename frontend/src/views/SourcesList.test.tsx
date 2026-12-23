@@ -16,6 +16,7 @@ import {
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
+import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
 import { arriveAt } from "../lib/place";
 import { useStore } from "../lib/state";
 import { MAIN, openRailItem } from "../layout/Sidebar";
@@ -62,6 +63,11 @@ const holds = vi.hoisted(() => ({
 vi.mock("../api/legalHolds", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/legalHolds")>()),
   ...holds,
+}));
+// The Live tab lists no live source.
+vi.mock("../api/live", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/live")>()),
+  listLiveSources: vi.fn(async () => ({ sources: [] })),
 }));
 // No repository is offered to describe unless a case lists one.
 const repos = vi.hoisted(() => ({ sharedCodeRepos: vi.fn(async (): Promise<CodeRepoSummary[]> => []) }));
@@ -1150,6 +1156,54 @@ describe("SourcesList", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when a native row in a remedy status shows the raw code or the upstream's words in
+  // place of what to do, or a failed row loses its error.
+  it("shows a remedy status's tip as the row's line, and a failed row its error", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const base = LISTED.sources[0]!;
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    const offError = "the upstream API is turned off (accessnotconfigured)";
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...base,
+          name: "off-docs",
+          sync: {
+            ...base.sync,
+            status: "upstream_disabled",
+            error: offError,
+            disabled: { reason: "accessnotconfigured", action, at: "2026-01-01T00:20:00Z" },
+          },
+        },
+        {
+          ...base,
+          name: "held-docs",
+          sync: { ...base.sync, status: "dependency_hold", error: "dependency_hold" },
+        },
+        {
+          ...base,
+          name: "budget-docs",
+          sync: { ...base.sync, status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" },
+        },
+        { ...base, name: "failed-docs", sync: { ...base.sync, status: "failed", error: "http_500" } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const off = (await screen.findByRole("button", { name: "off-docs" })).closest("li")!;
+    expect(within(off).getByText("Upstream API turned off")).toBeInTheDocument();
+    expect(within(off).getByText(action)).toBeInTheDocument();
+    expect(off).not.toHaveTextContent(offError);
+    const held = screen.getByRole("button", { name: "held-docs" }).closest("li")!;
+    expect(held).toHaveTextContent("Nothing is charged to the items; the next try is at the next pass.");
+    expect(held).not.toHaveTextContent("dependency_hold");
+    const budget = screen.getByRole("button", { name: "budget-docs" }).closest("li")!;
+    expect(budget).toHaveTextContent("Loom could not check the upstream's rate limit");
+    expect(budget).not.toHaveTextContent("upstream_budget_unavailable");
+    const failed = screen.getByRole("button", { name: "failed-docs" }).closest("li")!;
+    expect(within(failed).getByText("http_500")).toBeInTheDocument();
+  });
+
   it("shows a namespace admin an assigned source's access counts, and nothing when none is answered", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
@@ -1231,6 +1285,23 @@ describe("SourcesList", () => {
       "1 source not verified for more than a day.",
     );
     expect(copyCountsLine({ expired_sources_week: 3, silent_sources: 0 })).toBe("Copies expired this week: 3 sources.");
+  });
+
+  it("a source no longer listed shows its purge after a revocation", async () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [ASSIGNED],
+      revoked_sources: [{ name: "drive-notes", revocation }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(
+      await screen.findByText("drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC"),
+    ).toBeInTheDocument();
   });
 
   it("the line is absent at zero and from an older server", async () => {
@@ -1638,6 +1709,24 @@ describe("SourcesList", () => {
           expect.anything(),
         ),
       );
+      panel.remove();
+    });
+
+    // Fails when the panel opened on another tab pays for the probe, whose entry only its
+    // Sources tab shows, or when that tab never asks once it is shown.
+    it("the panel opened on its Live tab asks for no worker account until Sources shows", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&sources_tab=live");
+      const panel = section();
+      expect(await within(panel).findByText(LIVE_EMPTY)).toBeInTheDocument();
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value;
+      });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      await userEvent.click(within(panel).getByRole("tab", { name: "Sources" }));
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
       panel.remove();
     });
 
@@ -3488,6 +3577,28 @@ describe("a source's retention", () => {
       "board-calls",
       { start_store_check: true },
     );
+  });
+
+  // Fails when a source that reads people's meetings, which the server refuses a check, is
+  // offered one from a check it ran while it listed meeting ids.
+  it("offers a source that reads people's meetings no Zoom check", async () => {
+    admin();
+    const stopped = {
+      state: "failed" as const,
+      checked: 0,
+      total: 1030,
+      missing_at_store: 0,
+      started_at: "2026-12-12T10:00:00Z",
+      finished_at: null,
+      usable_until: null,
+      error: "Zoom refused the token.",
+    };
+    const scoped = { provider: "zoom", scope: "users", users: ["ada@example.com"] };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ store_check: stopped, config: scoped }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(r).not.toHaveTextContent("Zoom check stopped");
+    expect(within(r).queryByRole("button", { name: "Check again" })).toBeNull();
   });
 
   // Fails when Save the retention settings again writes anything by itself (no build with

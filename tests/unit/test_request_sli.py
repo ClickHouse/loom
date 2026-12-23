@@ -407,7 +407,7 @@ def _mcp_refusals_before_dispatch(monkeypatch) -> None:
     monkeypatch.setattr(nr, "known_namespaces", lambda org: {"code-x"})
     monkeypatch.setattr(nr, "match", lambda *a, **k: None)
     monkeypatch.setattr(nr, "default_branches", lambda org: {})
-    monkeypatch.setattr(nr, "suggestable", lambda *a: [])
+    monkeypatch.setattr(nr, "suggestable", lambda *a, **k: [])
     monkeypatch.setattr(access_refusal, "reason_fields", lambda ns, **_k: {})
     for refuse in refusals:
         _previous_entry()
@@ -711,6 +711,12 @@ def test_a_refusal_made_without_readable_grants_is_the_server_s(monkeypatch) -> 
         def code_entry(self, org: str, namespace: str) -> None:
             return None
 
+        async def trunk_of(self, org: str, namespace: str) -> str:
+            return ""  # no branch takes a trunk's readers
+
+        def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+            return {}
+
     client, directory = _Client(), _Directory()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr(authz, "directory", lambda: directory)
@@ -821,7 +827,7 @@ def test_mcp_s_screen_records_an_unverifiable_refusal_as_the_server_s(monkeypatc
     monkeypatch.setattr(nr, "known_namespaces", lambda org: {"code-x"})
     monkeypatch.setattr(nr, "match", lambda ns, *a, **k: "code-x" if ns == "code-x-main" else None)
     monkeypatch.setattr(nr, "default_branches", lambda org: {})
-    monkeypatch.setattr(nr, "suggestable", lambda *a: [])
+    monkeypatch.setattr(nr, "suggestable", lambda *a, **k: [])
     monkeypatch.setattr(access_refusal, "reason_fields", lambda ns, **_k: {})
     seen: list[str] = []
 
@@ -1256,8 +1262,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     caller did not scope, or another way in already admits the caller.
     Marking is the default, so a new call site counts an outage; this pins
     the opt-outs by file and function, and whether each is unconditional. A
-    direct `row_reach` or `restricted_verdict` call outside `authz` marks nothing
-    unless its function calls `note_answered_unverified`, on some path."""
+    direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
+    marks nothing unless its function calls `note_answered_unverified`, on some path."""
     import ast
 
     from server.core.paths import REPO_ROOT
@@ -1276,7 +1282,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
             marks = any(_name(c) == "note_answered_unverified" for c in calls)
             for call in calls:
                 name = _name(call)
-                if name in {"row_reach", "restricted_verdict"}:
+                if name in {"row_reach", "restricted_verdict", "readable_among"}:
                     if rel != "server/auth/authz.py":  # where they are defined and wrapped
                         unmarked.add((rel, fn.name, "conditional" if marks else "never"))
                     continue
@@ -1311,6 +1317,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        ("server/memory/app/entity_read.py", "_readable", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),
@@ -1328,6 +1335,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
+        # A label removal whose namespace's grant cannot be read hides the rows that carry
+        # it, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_scope", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1373,8 +1383,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # Who may revoke a consent, which answers as missing to a caller who may not: a
+        # check that could not be read, with none passing, marks.
+        ("server/identity/app/delegation.py", "_revoker", cond),
         # The admin check of an audit document check: an unverified verdict marks.
         ("server/insights/app/audit.py", "_require_admin", cond),
+        # The admin check of the read receipts of a namespace an `audit.reads` call names:
+        # an unverified verdict refuses and marks.
+        ("server/insights/app/reads.py", "_admin_on", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
@@ -1418,7 +1434,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_page", never),
+        ("server/knowledge/app/source_health.py", "_synced_rows", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
@@ -1452,6 +1468,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
         ("server/knowledge/app/protection.py", "_require_remover", never),
         ("server/knowledge/app/decision_confirm.py", "_readable", never),
+        # whoami's ceiling access, a route with no ledger row: an unread restricted verdict
+        # answers 503 AUTH_UNAVAILABLE, never a shorter list.
+        ("server/auth/ceiling_access.py", "_restricted_admitted", never),
         # (OVERLOADED, retried: the trunk's maintainer check of the draft targets)
         ("server/code/app/draft_targets.py", "handle_code_draft_targets", never),
         # (the report queue's role, which decides whose reports are listed)
@@ -1487,6 +1506,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
         ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        # The vocabulary a pack or a try delivers is served either way; this picks whether
+        # a pack reports its count of possibly stale entries, which only an admin is told.
+        ("server/identity/app/vocabulary.py", "reader_view", never),
         # The restricted namespaces a platform admin's diagnostic leaves out of a listing
         # the caller did not scope; an unread restricted set answers a 503.
         ("server/insights/app/admin_routes.py", "hidden_namespaces", never),
@@ -1782,7 +1804,7 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     )
 
     async def _member_scope(readable: list[str], read_fails: bool) -> tuple[bool, bool]:
-        async def _mine(org: str) -> list[str]:
+        async def _mine(org: str, **_: Any) -> list[str]:
             if read_fails:
                 fail_closed.note_unreadable()
             return readable
@@ -1897,7 +1919,7 @@ def test_the_member_scoped_org_rollups_mark_a_scope_emptied_by_a_failed_read(
 
     read_fails = {"value": False}
 
-    async def _mine(org: str) -> list[str]:
+    async def _mine(org: str, **_: Any) -> list[str]:
         if read_fails["value"]:
             fail_closed.note_unreadable()
         return []

@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterable
 from typing import Any, NamedTuple
 
 from server.code.api.models_symbol import CodeImpactInput, CodeImpactOutput
-from server.code.app import cross_repo
+from server.code.app import cross_repo, shipments
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -50,6 +50,7 @@ from server.code.app.symbol.edges import (
     _overlay_added_rows,
     _pr_overlay,
 )
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.app.symbol.test_links import (
     LINK_DEPTH,
@@ -76,6 +77,7 @@ from server.code.domain.index.epistemic import (
     CAUSE_UNMAPPED,
 )
 from server.code.domain.index.epistemic import envelope as _envelope
+from server.code.domain.index.state import shipped_stage_converged
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import (
     impact_reason,
@@ -89,7 +91,7 @@ from server.code.domain.spread import round_robin_by_file
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
-from server.core.errors import NotFoundError, caller_text
+from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -243,7 +245,7 @@ class SymbolStage(NamedTuple):
 # How long a namespace's stage read is kept.
 # not a setting: the five minutes the docs promise a stage read and a held rebuild
 STAGE_READ_TTL_S = 300.0
-# Per namespace, what its state says of its rows' symbol extraction.
+# Per namespace this deployment indexes, what its state says of its rows' symbol extraction.
 _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(
     STAGE_READ_TTL_S, name="code.symbol_stage"
 )
@@ -338,7 +340,11 @@ async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
     the heal passes it: a type or a method it gave no row reads as part of the class around
     it, so a line is placed only on rows of the running parser. One state read per namespace
     per five minutes; an unreadable state places nothing, and that answer is kept only
-    `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
+    `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace. An entry
+    another Loom instance indexes is judged by `_shipped_symbol_stage`, and kept for no
+    other call."""
+    if shipments.external(org, ns):
+        return await _shipped_symbol_stage(repo, org, ns)
     hit = _SYMBOL_STAGE_CACHE.get((org, ns))
     if hit is None:
         ttl: float | None = None
@@ -353,6 +359,21 @@ async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
     if hit.error:
         degradations.partial("code_index", "symbol_stage_unread", hit.error)
     return hit
+
+
+async def _shipped_symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
+    """`_symbol_stage` of an entry another Loom instance indexes, from the rows of the
+    call's state reads (`shipments.Round`): its rows are never of two extractors, so every
+    file is placed once its recorded symbol stamp is set and no heal is recorded, whatever
+    the running stamps are (`shipped_stage_converged`), and none before. A complete
+    snapshot can move its recorded stamps either way, so nothing is kept per process."""
+    rnd = await shipments.begin(repo, org, [ns])
+    state = rnd.latest(ns) if rnd is not None else None
+    if state is None:
+        error = "index state unread"
+        degradations.partial("code_index", "symbol_stage_unread", error)
+        return SymbolStage(False, error=error)
+    return SymbolStage(shipped_stage_converged(state, "symbol"))
 
 
 class DiffTouch(NamedTuple):
@@ -900,7 +921,7 @@ async def _symbol_seeds(
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
-        raise NotFoundError(f"symbol not found: {input.name or input.symbol_id}")
+        raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)
     seed_ids = _seed_ids_of(seeds)
     seed_paths = sorted({str(r["path"]) for r in seeds})
     # Same virtual-dispatch rule as code.callers: an override's blast radius flows

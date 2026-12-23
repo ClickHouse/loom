@@ -11,13 +11,17 @@ from pathlib import Path
 import pytest
 
 from server.code.domain.index import repos
+from server.observability import degradations
 from server.settings import settings
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 
-# What decides access: a namespace's kind and classification, whether it is a code entry.
+# What decides access: a namespace's kind and classification, whether it is a code entry,
+# and which trunk's readers a branch takes (`IdentityDirectory.trunk_of`).
 CONFIG_ENTRY_READERS = {
     "identity/app/directory.py",
+    # Decides access: the value an undecided branch takes its trunk's readers by.
+    "code/app/index/inheritance_decide.py",
     "identity/app/namespace_classification.py",
     "identity/app/namespace_kinds.py",
     "identity/app/token_grants.py",
@@ -25,6 +29,10 @@ CONFIG_ENTRY_READERS = {
     "code/app/index/maintainers.py",
     # The restricted namespaces a SQL surface grant may not reach.
     "insights/app/sql_access.py",
+    # Who an audience reads: a repository's entry narrows its stored audience grants.
+    "code/app/repo_audience.py",
+    # Applies the operator entries' audience grants, which the doctor grades.
+    "code/app/index/audience_config.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
 INTERNALS = {
@@ -61,7 +69,7 @@ def test_only_the_access_deciding_modules_read_config_entries() -> None:
         path
         for path, tree in _modules()
         if path != "code/domain/index/repos.py"
-        and {"config_entries", "config_entry"} & _names(tree)
+        and {"config_entries", "config_entry", "entry_index"} & _names(tree)
     }
     assert readers <= CONFIG_ENTRY_READERS, sorted(readers - CONFIG_ENTRY_READERS)
 
@@ -213,12 +221,14 @@ def test_the_accessors_refuse_until_the_registry_is_read(monkeypatch) -> None:
 async def test_a_memory_read_answers_without_links_while_the_registry_is_unread(
     monkeypatch,
 ) -> None:
-    from server.memory.app import code_link_reads
+    from server.memory.app import code_state
 
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(repos, "_registry_loaded", False)
-    memory = {"namespace": "n", "mid": "m", "tags": []}
-    assert await code_link_reads.links_of("o", memory) == []
+    memory = {"namespace": "n", "memory_id": "m", "tags": []}
+    with degradations.scoped():
+        assert await code_state.read_states("memory.list", "o", [memory]) == {}
+        assert degradations.current() == ["memory.list: code_links_dropped"]
 
 
 @pytest.mark.asyncio
@@ -262,6 +272,9 @@ async def test_memory_for_file_answers_without_links_while_the_registry_is_unrea
     monkeypatch.setattr(repos, "_registry_loaded", False)
     call = SimpleNamespace(org="o", extra_namespaces=["code-x"], tags=["repo:o/x"])
     assert await for_file._linked(call, "src/a.py", ["n"]) is None
+    # one that names no repository: whether its namespace is a repository's is not known yet
+    unnamed = SimpleNamespace(org="o", namespace="n", extra_namespaces=[], tags=[])
+    assert await for_file._linked(unnamed, "src/a.py", ["n"]) is None
 
 
 @pytest.mark.asyncio

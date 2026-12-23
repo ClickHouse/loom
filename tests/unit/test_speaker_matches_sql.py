@@ -2,11 +2,13 @@
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
-map of a head, unmerged versions included, and S8's ids stored beside an email. Skips
-without the `clickhouse` binary."""
+map of a head, unmerged versions included, S8's ids stored beside an email, and S9's
+copies below a head within the characters one read carries. Skips without the
+`clickhouse` binary."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import Any
@@ -17,7 +19,7 @@ from server.core.naming import not_reserved_sql
 from server.erasure.domain.person_hash import key_prefix, title_token_sequences
 from server.knowledge.store import speaker_matches as sm
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -264,8 +266,9 @@ _ANA = "email:ana@acme.com"
 _BEN = "email:ben@acme.com"
 
 
-def _s6(setup: list[str], kind: str = "") -> list[tuple[str, int]]:
-    """S6's email and Slack hits for Ana over `setup`, live heads only, maps of `kind`."""
+def _s6(setup: list[str], kind: str = "", *, uids: list[str] = ()) -> list[tuple[str, int]]:
+    """S6's strong hits for Ana over `setup` (her email, and the upstream-id keys `uids`),
+    live heads only, maps of `kind`."""
     p = key_prefix("acme")
     params = {
         "org": "acme",
@@ -273,6 +276,7 @@ def _s6(setup: list[str], kind: str = "") -> list[tuple[str, int]]:
         "p": p,
         "emails": [hashlib.sha256(f"{p}{_ANA}".encode()).hexdigest()],
         "slack": [],
+        "uids": [hashlib.sha256(f"{p}{k}".encode()).hexdigest() for k in uids],
         "names": [],
         "name_only": False,
         "deleted": False,
@@ -324,6 +328,19 @@ def test_s6_with_a_kind_keeps_the_maps_of_that_kind(kind: str, matched: list[str
         _doc("eng", "zoom://b", 1),
     ]
     assert _s6(setup, kind) == [(u, 1) for u in matched]
+
+
+def test_s6_matches_a_head_by_an_upstream_id_alone() -> None:
+    """A code-host item's map names its author by login only: the login's hash finds it,
+    and another login's does not."""
+    setup = [
+        _map("eng", "gh://a", 1, 1, ["uid:github:Ana-R"], kind="chat"),
+        _map("eng", "gh://b", 1, 1, ["uid:github:ben"], kind="chat"),
+        _doc("eng", "gh://a", 1),
+        _doc("eng", "gh://b", 1),
+    ]
+    assert _s6(setup, uids=["uid:github:Ana-R"]) == [("gh://a", 1)]
+    assert _s6(setup) == []
 
 
 _ANA_NAME = "name:ana ruiz"
@@ -522,3 +539,90 @@ def test_s8_reads_each_map_at_its_latest_revision_naming_the_email() -> None:
         _s8_params(["eng"], limit_by=10),
     )
     assert [(r["namespace"], r["id"]) for r in rows] == [("eng", "U02")]
+
+
+def _revision(uri: str, revision: int, content: str) -> str:
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
+        f"version, ingested_at, revision) VALUES ('acme', 'eng', '{uri}', '{_DOC_ID}', "
+        f"{content!r}, '{_META}', {revision}, now64(3), {revision})"
+    )
+
+
+def _s9(total: int) -> dict[str, tuple[list[str], bool]]:
+    """S9 over three chats: `a` with a head at revision 2, `b` with none, `c` whose head
+    is its only row."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "a" * 10),
+        _revision("chat://a", 2, "b" * 10),
+        _revision("chat://b", 1, "c" * 10),
+        _revision("chat://c", 1, "d" * 10),
+    )
+    floors = {"chat://a": (2, 2), "chat://b": None, "chat://c": (1, 1)}
+    return asyncio.run(sm.retained_text("acme", "eng", floors, per=64, cap=100, total=total, ch=ch))
+
+
+def test_s9_reads_the_copies_below_each_head_within_the_characters_it_carries() -> None:
+    """A head's own row is no copy, and every row of an address with no head is. Past
+    `total` characters, in address order, an address comes with no text and the read of
+    it says it stopped short."""
+    assert _s9(100) == {"chat://a": (["a" * 10], False), "chat://b": (["c" * 10], False)}
+    assert _s9(15) == {"chat://a": (["a" * 10], False), "chat://b": ([""], True)}
+
+
+def _chunk(uri: str, version: int, content: str, model: str = "m1") -> str:
+    return (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        f"embedding_model, doc_version, embedding) SELECT 'acme', 'eng', '{uri}', 0, "
+        f"{content!r}, '{model}', {version}, arrayWithConstant(3072, toBFloat16(0))"
+    )
+
+
+def test_s9_reads_each_chunk_below_the_head_and_holds_a_row_to_its_cap() -> None:
+    """A chunk of a version below the head is a copy under every embedding model, the
+    head's own chunk is not, a row longer than `cap` is cut there, and an address read to
+    `per` rows says it stopped short."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "a" * 150),
+        _revision("chat://a", 2, "b" * 10),
+        _chunk("chat://a", 1, "c" * 10),
+        _chunk("chat://a", 1, "d" * 10, model="m2"),
+        _chunk("chat://a", 2, "e" * 10),
+    )
+
+    def read(per: int) -> tuple[list[str], bool]:
+        floors = {"chat://a": (2, 2)}
+        found = asyncio.run(
+            sm.retained_text("acme", "eng", floors, per=per, cap=100, total=1_000, ch=ch)
+        )
+        texts, partial = found["chat://a"]
+        return sorted(texts), partial
+
+    assert read(64) == (["a" * 100, "c" * 10, "d" * 10], True)
+    texts, partial = read(2)
+    assert len(texts) == 2 and partial
+
+
+def test_s9_cuts_a_multibyte_row_to_the_whole_characters_within_its_cap_bytes() -> None:
+    """The page's bound adds up bytes, so a row is cut by bytes too: a row of two-byte
+    characters past `cap` bytes keeps the whole characters within them, never half of one,
+    and a page of such rows carries no more than `total` bytes."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "é" * 80),
+        _revision("chat://a", 2, "a" + "é" * 80),
+        _revision("chat://a", 3, "b" * 10),
+    )
+    floors = {"chat://a": (3, 3)}
+    found = asyncio.run(sm.retained_text("acme", "eng", floors, per=64, cap=100, total=200, ch=ch))
+    texts, partial = found["chat://a"]
+    assert sorted(texts) == sorted(["é" * 50, "a" + "é" * 49]) and partial
+    assert sum(len(t.encode()) for t in texts) <= 200

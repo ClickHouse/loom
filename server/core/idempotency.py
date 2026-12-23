@@ -47,7 +47,7 @@ from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from functools import cache, partial
+from functools import partial
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -55,18 +55,18 @@ from cryptography.exceptions import InvalidTag
 from server.core import election_fence, governance_journal, leases, pg, request_work
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, get_client, own_write_reads
+from server.core.credential_fields import carries_credential
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, NotFoundError
-from server.core.seal import SEALED, SealedTable, seal_content, unseal_content
+from server.core.read_envelope import AudienceInput
+from server.core.seal import SEALED, SealedTable, ciphertext, seal_content, unseal_content
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 TTL = timedelta(hours=24)
-# The mark of an input field that carries a credential (`server.operations.base.CREDENTIAL`),
-# and the label of the key a body holding one is hashed under (`request_hash`).
-_CREDENTIAL_MARK = "x-loom-credential"
+# The label of the key a body that holds a credential is hashed under (`request_hash`).
 _CREDENTIAL_LABEL = b"loom-idempotency-credential-body"
 # The message of IDEMPOTENT_CONFLICT, whichever transport or step answers it: the key was
 # sent before with another body or other tool arguments.
@@ -193,15 +193,20 @@ def _encoded(body: Any) -> bytes:
     return json.dumps(body if body is not None else {}, sort_keys=True, default=str).encode()
 
 
-def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
+def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "") -> str:
     """The hash an idempotency row keys a request's body on: the op's
     validated input, every field as the handler receives it. Both transports
     hash it, so a key sent over HTTP replays over MCP and back. `unset` names
     fields a transport filled on the caller's behalf (MCP's session run) that
     reset to the model default first — they say which connection carried
-    the call, not what was asked. A body with a credential field is hashed under a key
-    only the deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has
-    nothing to test a guessed password or token against."""
+    the call, not what was asked. `audience` is the audience a content read was
+    resolved for (`server.auth.reach`), which a header or a token's claim names outside
+    the input: it stands in the input's `AudienceInput.audience` field, so a retry for
+    another audience is another request and never replays an answer narrowed for the
+    first; a call for none hashes as the same body on a model without the field.
+    A body with a credential field, at any depth, is hashed under a key only the
+    deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing
+    to test a guessed password or token against."""
     body = payload.model_dump(mode="json") if hasattr(payload, "model_dump") else payload
     model = payload.__class__
     if unset and isinstance(body, dict):
@@ -209,21 +214,14 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
         for name in unset:
             if name in fields:
                 body[name] = fields[name].get_default(call_default_factory=True)
-    if not _carries_credential(model):
+    if isinstance(payload, AudienceInput) and isinstance(body, dict):
+        body.pop("audience", None)
+        if audience:
+            body["audience"] = audience
+    if not carries_credential(model):
         return hash_body(body)
     key = hmac.new(settings.jwt_secret.encode(), _CREDENTIAL_LABEL, hashlib.sha256).digest()
     return hmac.new(key, _encoded(body), hashlib.sha256).hexdigest()
-
-
-@cache  # by the model class: its fields are fixed once it is defined
-def _carries_credential(model: type) -> bool:
-    """Whether input model `model` has a field marked as carrying a credential
-    (`server.operations.base.CREDENTIAL`)."""
-    fields = getattr(model, "model_fields", None) or {}
-    return any(
-        isinstance(extra := info.json_schema_extra, dict) and extra.get(_CREDENTIAL_MARK) is True
-        for info in fields.values()
-    )
 
 
 def scoped_key(
@@ -440,30 +438,57 @@ async def store(
             handler_checks,
         )
         return
-    now = naive_utc_now()
     try:
-        await get_client().insert(
-            "loom.idempotency",
-            [
-                {
-                    "idempotency_key": idempotency_key,
-                    "org": org,
-                    "subject": subject,
-                    "body_hash": body_hash,
-                    "operation": operation,
-                    "status_code": status_code,
-                    "response_body": json.dumps(response_body, sort_keys=True, default=str),
-                    "response_headers": json.dumps(response_headers or {}, sort_keys=True),
-                    "row_namespace": row_namespace,
-                    "handler_checks": handler_checks,
-                    "created_at": now,
-                    "expires_at": now + TTL,
-                }
-            ],
+        row = _ch_row(
+            idempotency_key,
+            org=org,
+            subject=subject,
+            body_hash=body_hash,
+            operation=operation,
+            status_code=status_code,
+            body=response_body,
+            headers=response_headers,
+            row_namespace=row_namespace,
+            handler_checks=handler_checks,
+            ttl=TTL,
         )
+        await get_client().insert("loom.idempotency", [row])
     except Exception:  # the write has applied: a failed store lets a retry run it again
         log.exception("idempotency.store failed for key=%s op=%s", idempotency_key, operation)
         note(operation, "store_failed")
+
+
+def _ch_row(
+    key: str,
+    *,
+    org: str,
+    subject: str,
+    body_hash: str,
+    operation: str,
+    status_code: int,
+    body: Any,
+    headers: dict[str, str] | None,
+    row_namespace: str,
+    handler_checks: dict[str, str],
+    ttl: timedelta,
+) -> dict[str, Any]:
+    """One `loom.idempotency` row as ClickHouse stores it, stamped now and living `ttl`.
+    `store` and `record_marker` both build theirs here, so a column is added once."""
+    now = naive_utc_now()
+    return {
+        "idempotency_key": key,
+        "org": org,
+        "subject": subject,
+        "body_hash": body_hash,
+        "operation": operation,
+        "status_code": status_code,
+        "response_body": json.dumps(body, sort_keys=True, default=str),
+        "response_headers": json.dumps(headers or {}, sort_keys=True),
+        "row_namespace": row_namespace,
+        "handler_checks": handler_checks,
+        "created_at": now,
+        "expires_at": now + ttl,
+    }
 
 
 # ---- the Postgres authority ----------------------------------------------------
@@ -519,11 +544,6 @@ async def _answer_keys(conn: Any, claims: list[Claim]) -> dict[Claim, bytes]:
     return {(str(r["org"]), str(r["key_hash"])): bytes(r["key"]) for r in got}
 
 
-def _sealed(body: Any) -> bool:
-    """Whether a stored answer is sealed: an object holding `enc`, which no op answers."""
-    return isinstance(body, dict) and SEALED in body
-
-
 def _seal_answer(body: Any, key: bytes) -> dict[str, str]:
     return {SEALED: seal_content(body, key)}
 
@@ -533,7 +553,6 @@ ANSWERS = SealedTable(
     table="idempotency",
     key=(("org", "text"), ("key_hash", "text")),
     column="response_body",
-    sealed_sql=f"jsonb_typeof(response_body) = 'object' AND response_body ? '{SEALED}'",
     key_ref=lambda row: (str(row["org"]), str(row["key_hash"])),
     keys_for=answer_keys_for,
     seal=_seal_answer,
@@ -657,21 +676,26 @@ async def _pg_renew(org: str, key: str, token: int) -> None:
             return
 
 
+async def _opened(conn: Any, claim: Claim, stored: Any) -> tuple[bool, Any]:
+    """The body `stored` seals, opened with `claim`'s answer key. False for one that key
+    does not open, or with no key: an erasure's fence deleted the key it was sealed
+    under."""
+    sealed = ciphertext(stored)
+    key = (await _answer_keys(conn, [claim])).get(claim)
+    if key is None:
+        return False, None
+    try:
+        return True, unseal_content(sealed, key)
+    except InvalidTag:
+        return False, None
+
+
 async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
-    """The stored answer, a sealed one opened with its claim's answer key, read in a
-    statement of its own: the row lock may have waited on the store that made the key. None
-    for a sealed answer that key does not open, or with no key: an erasure's fence deleted
-    the key it was sealed under."""
-    body = row["response_body"]
-    if _sealed(body):
-        claim = (owner.org, owner.key)
-        key = (await _answer_keys(conn, [claim])).get(claim)
-        if key is None:
-            return None
-        try:
-            body = unseal_content(body[SEALED], key)
-        except InvalidTag:
-            return None
+    """The stored answer (`_opened`), its key read after the row lock, which may have waited
+    on the store that made the key. None for an answer that cannot be opened."""
+    opened, body = await _opened(conn, (owner.org, owner.key), row["response_body"])
+    if not opened:
+        return None
     return CacheHit(
         status_code=int(row["status_code"] or 200),
         body=body,
@@ -795,6 +819,102 @@ async def _pg_store(
         # Its type and code only: the error may quote the answer.
         log.warning("idempotency.store failed for key=%s: %s", key, error_summary(e))
         note(operation, "store_failed")
+
+
+# ---- completed-answer markers ---------------------------------------------------
+
+# A marker is a row under a scoped key whose operation is never replayed (the generic
+# gate never reads its key): it records that the request's answer completed, as a run id
+# and a state, never question or answer text. It is filed under the org and subject as
+# every row is, so an erasure of either deletes it, and it lives `ttl_s`, at most `TTL`.
+_PG_MARKER_READ = (
+    "SELECT response_body, expires_at < now() AS expired FROM loom.idempotency "
+    "WHERE org = $1 AND key_hash = $2 AND state = 'done'"
+)
+# Written with no body, then sealed under the answer key of the day its row was stamped,
+# as a stored answer is (`_pg_store`); the row and its seal commit together.
+_PG_MARKER_UPSERT = (
+    "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
+    "status_code, response_headers, created_at, expires_at) "
+    "VALUES ($1, $2, $3, $4, '', 'done', $5, '{}'::jsonb, clock_timestamp(), "
+    "now() + make_interval(secs => $6)) "
+    "ON CONFLICT (org, key_hash) DO UPDATE SET subject = EXCLUDED.subject, "
+    "operation = EXCLUDED.operation, request_digest = '', state = 'done', "
+    "status_code = EXCLUDED.status_code, response_body = NULL, response_headers = '{}'::jsonb, "
+    "row_namespace = NULL, handler_checks = NULL, lease_until = NULL, "
+    "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at"
+)
+_PG_MARKER_SEAL = "UPDATE loom.idempotency SET response_body = $3 WHERE org = $1 AND key_hash = $2"
+
+
+async def read_marker(owner: Scope) -> dict[str, Any] | None:
+    """The marker under `owner`'s key: its body, None when there is none, it expired, or
+    an erasure took the key it was sealed under. Raises when the store cannot answer: the
+    caller decides what that means."""
+    if pg.enabled():
+        claim = (owner.org, owner.key)
+        async with pg.connection() as conn:
+            row = await conn.fetchrow(_PG_MARKER_READ, *claim)
+            if row is None or row["expired"]:
+                return None
+            opened, body = await _opened(conn, claim, row["response_body"])
+        return body if opened and isinstance(body, dict) else None
+    # A marker another replica wrote a moment ago; `_stored` is a decision read.
+    with own_write_reads():
+        row = await _stored(owner.key)
+    if row is None:
+        return None
+    expires_at = row["expires_at"]
+    if isinstance(expires_at, datetime) and expires_at < naive_utc_now():
+        return None
+    body = json.loads(_to_str(row["response_body"]) or "null")
+    return body if isinstance(body, dict) else None
+
+
+async def record_marker(
+    owner: Scope, body: dict[str, Any], *, operation: str, status_code: int, ttl_s: int
+) -> None:
+    """Write `body` as the marker under `owner`'s key for `ttl_s` seconds (at most `TTL`),
+    acknowledged before it returns, so `read_marker` on any replica sees it. Raises when
+    it is not written: while an erasure fences the org's keys, or when the store fails."""
+    ttl = min(timedelta(seconds=ttl_s), TTL)
+    if pg.enabled():
+        claim = (owner.org, owner.key)
+        async with pg.transaction() as conn:
+            # An erasure's fence holds the lock alone: a marker written past it would
+            # outlive the erasure.
+            if not await pg.try_claim_lock(conn, owner.org):
+                raise BackendUnavailableError("an erasure holds the org's idempotency keys")
+            await conn.execute(
+                _PG_MARKER_UPSERT,
+                *claim,
+                owner.subject,
+                operation,
+                status_code,
+                ttl.total_seconds(),
+            )
+            answer_key = (await answer_keys_for(conn, [claim]))[claim]
+            await conn.execute(_PG_MARKER_SEAL, *claim, _seal_answer(body, answer_key))
+        return
+    row = _ch_row(
+        owner.key,
+        org=owner.org,
+        subject=owner.subject,
+        body_hash="",
+        operation=operation,
+        status_code=status_code,
+        body=body,
+        headers=None,
+        row_namespace="",
+        handler_checks={},
+        ttl=ttl,
+    )
+    await get_client().insert(
+        "loom.idempotency",
+        [row],
+        # Acknowledged once stored, not once buffered: a replica's read must find it.
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
 
 
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:

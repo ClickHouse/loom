@@ -100,6 +100,16 @@ async def test_the_rewrite_is_unguarded_checked_against_the_version_read_and_aud
     assert URI not in str(row)
 
 
+async def test_a_meeting_stored_at_a_card_address_is_rewritten(funnel: Funnel) -> None:
+    """Fails when the rewrite's write refuses an address of the `catalog://` scheme, which
+    a document an earlier release stored may hold: its removed turns would stay."""
+    uri = f"catalog://{NS}/planning"
+    r = await _rewrite(sw.meeting(uri, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    assert (r.written, r.turns_removed) == (True, 1)
+    [(body, _)] = funnel.calls
+    assert body.source_uri == uri and SHIP not in body.content
+
+
 async def test_a_silent_attendee_alone_is_stored_with_the_reduced_map(funnel: Funnel) -> None:
     d = sw.meeting(URI, [("Ben Ode", DEMO)])
     r = await _rewrite(d)

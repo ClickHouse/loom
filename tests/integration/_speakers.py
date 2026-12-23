@@ -16,8 +16,9 @@ from typing import Any
 from server.knowledge.app import discussion_writes
 from server.knowledge.app.source_sync_recording import listing_meta
 from server.knowledge.domain import slack
+from server.knowledge.domain.access_list import UNREAD, AccessList
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Participant, Turn, TurnMap
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
 from server.knowledge.domain.transcripts import (
     Entry,
     drive_export_turn_map,
@@ -60,6 +61,7 @@ async def meeting(
         "id": f"rec-{meeting_id}",
         "name": title,
         "modifiedTime": (modified or at).isoformat().replace("+00:00", "Z"),
+        "start": at.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
         "meeting_id": meeting_id,
     }
@@ -100,12 +102,23 @@ async def thread(
     title: str,
     lines: Sequence[tuple[str, str]],
     participants: Sequence[Participant],
+    *,
+    permissions: AccessList = UNREAD,
+    link: str = "",
+    numbers: Sequence[int] = (),
+    modified: datetime | None = None,
 ) -> str:
     """Write a Slack thread as a Slack source writes a chat item: one message a line,
-    each placed on the participant of its name; its address."""
-    uri = f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    each placed on the participant of its name; its address. A mirrored source with its
+    `mirror` set writes it there, under `permissions`, at the address its copy keeps
+    (`mirror_uri`). `link`, a thread's link, syncs that thread again, changed at
+    `modified`; `numbers` are its messages' numbers in their links (1, 2, ... when
+    empty)."""
+    link = link or f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    uri = mirror_uri(link, src.source_id) if src.mirror else link
     text, turns = "", []
     for n, (who, words) in enumerate(lines, 1):
+        number = numbers[n - 1] if numbers else n
         paragraph = f"{who}: {words}"
         turns.append(
             Turn(
@@ -114,10 +127,10 @@ async def thread(
                 speaker_ref=speaker_ref(who, participants),
                 offset_start_ms=None,
                 offset_end_ms=None,
-                said_at=START + timedelta(minutes=n),
+                said_at=START + timedelta(minutes=number),
                 char_start=len(text),
                 char_end=len(text) + len(paragraph),
-                permalink=f"{uri}?m={n}",
+                permalink=f"{link}?m={number}",
                 asr_confidence=None,
             )
         )
@@ -135,12 +148,18 @@ async def thread(
         low_confidence=(),
         confidence_available=False,
     )
-    item_id = uri.rsplit("/p", 1)[-1]
-    f = {"id": f"thread-{item_id}", "name": title, "modifiedTime": "2026-11-03T14:00:00Z"}
+    item_id = link.rsplit("/p", 1)[-1]
+    f = {
+        "id": f"thread-{item_id}",
+        "name": title,
+        "modifiedTime": (modified or START).isoformat().replace("+00:00", "Z"),
+    }
     meta = ItemMeta(f["id"], uri, "slack_thread", START, title)
     item = DiscussionItem(meta, title, text, tm, {"source_item_type": "slack_thread"})
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
+        assert await discussion_writes.write_item(
+            src, f, item, ingested_format="markdown", permissions=permissions
+        )
     return uri
 
 

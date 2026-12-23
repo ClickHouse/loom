@@ -95,10 +95,13 @@ def test_a_source_that_never_synced_is_behind_never_current() -> None:
     assert _judged(_plain(), {})[0] == "behind"
 
 
-@pytest.mark.parametrize("status", ["provider_removed", BUDGET_UNAVAILABLE, "rate_limited"])
+@pytest.mark.parametrize(
+    "status", ["provider_removed", BUDGET_UNAVAILABLE, "rate_limited", "page_token_expired"]
+)
 def test_a_turn_that_did_not_fail_is_judged_by_its_sync_time(status: str) -> None:
-    """A recording its provider removed, a budget store that did not answer and a rate
-    limit leave the source syncing: current while recent, behind once old."""
+    """A recording its provider removed, a budget store that did not answer, a rate limit
+    and refused page tokens, whose window the next turn lists again, leave the source
+    syncing: current while recent, behind once old."""
     assert _judged(_plain(), {"status": status, "last_synced_at": _ago(1)})[0] == "current"
     old = {"status": status, "last_synced_at": _ago(BOUND + 1)}
     assert _judged(_plain(), old)[0] == "behind"

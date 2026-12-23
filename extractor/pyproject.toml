@@ -10,7 +10,7 @@ classifiers = ["Private :: Do Not Upload"]
 dependencies = [
   "cryptography>=50,<51",            # pypdf's AES: a PDF encrypted with an owner password alone opens
   "pyarrow>=26,<27",                 # Parquet: a major may change what its decoder accepts, reviewed before a bump
-  "pypdf>=6.21,<7",
+  "pypdf>=7.2,<8",
   "sqlglot>=30.27,<31",              # imports sqlglot.tokenizer_core, which a major may move
   "starlette>=1.7",
   "tzdata; sys_platform == 'win32'", # Named time zones in Parquet timestamps
@@ -25,7 +25,7 @@ stt = [
   "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
-  "onnxruntime==1.30.0",
+  "onnxruntime==1.32.0",
   "sherpa-onnx>=2.0.4,<3", # the offline speaker diarizer
 ]
 

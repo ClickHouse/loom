@@ -27,6 +27,8 @@ from server.erasure.store import steps_pg
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
 ORG = "acme"
+_ALTER = re.compile(r"ALTER TABLE loom\.code_repos\s([^;]*);")
+_ADDED = re.compile(r"ADD COLUMN IF NOT EXISTS (\w+) ")
 
 
 def _clickhouse_columns() -> list[tuple[str, str]]:
@@ -41,13 +43,18 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 
 
 def _postgres_columns() -> list[str]:
+    """The table's columns as the Postgres migrations leave it: the ones it is created
+    with, then each a later file adds, in file order."""
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
-    return [
+    created = [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
+    later = sorted(p for p in MIGRATION.parent.glob("*.sql") if p.name > MIGRATION.name)
+    alters = [a for p in later for a in _ALTER.findall(p.read_text())]
+    return created + [c for a in alters for c in _ADDED.findall(a)]
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
@@ -206,7 +213,7 @@ def _marked(sent: list[tuple[str, tuple[Any, ...]]], org: str = ORG) -> list[Any
     change lock (`pg_code_repos.mark`)."""
     *write, (lock, _), (change, args) = sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (org,)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ([org],)
     return write
 
 
@@ -287,8 +294,22 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     (update, args), (owe, _) = _marked(head["sent"])
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
-    assert args == (ORG, "code-a", "restricted", "closed", "ann")
+    # No inheritance value given: the row keeps its own.
+    assert "inherits_trunk_access = coalesce($6, c.inherits_trunk_access)" in update
+    assert args == (ORG, "code-a", "restricted", "closed", "ann", None)
     assert "mirror_deliveries" in owe and head["landed"] == []
+    head["sent"].clear()
+    await repo_registry.upsert_access(
+        cfg,
+        classification="standard",
+        join_policy="open",
+        created_by="ann",
+        current=current,
+        inherits_trunk_access=0,
+        ch=_RefusingClickHouse(),
+    )
+    (_update, args), _ = _marked(head["sent"])
+    assert args == (ORG, "code-a", "standard", "open", "ann", 0)
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(
@@ -315,6 +336,58 @@ async def test_a_removal_is_one_update_and_false_with_no_active_row(
     head["answer"] = None
     assert not await pg_code_repos.deactivate(ORG, "gone")
     assert len(head["sent"]) == 1  # no delivery owed, no change marked
+
+
+async def test_an_external_entry_keeps_its_indexer_in_the_head_its_mirror_and_the_registry(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The add's row, the mirror's read of it and the registry read all carry `indexer`:
+    left out of any of them, the entry would read as local and be cloned."""
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    await repo_registry.insert_entry(
+        org=ORG,
+        namespace="code-a",
+        repo="o/a",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        created_by="ann",
+        indexer="external",
+        ch=_RefusingClickHouse(),
+    )
+    ((upsert, args), _) = _marked(head["sent"])
+    columns = upsert.split("(", 1)[1].split(")", 1)[0].split(", ")
+    assert args[columns.index("indexer")] == "external"
+
+    class _Delivery:
+        async def fetch(self, sql: str, *_a: Any) -> list[Any]:
+            head["reads"].append((sql, ()))
+            return []
+
+    await pg_code_repos._read_keys(_Delivery(), [(ORG, "code-a")])
+    assert "indexer" in head["reads"][-1][0].split("FROM", 1)[0]
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        assert ", indexer," in sql
+        return [
+            {"org": ORG, "namespace": "code-a", "repo": "o/a", "git_branch": "main"}
+            | {"indexer": "external", "row_kind": "page", "active": True}
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    repo_registry.reset_for_tests()
+    try:
+        assert await repo_registry.read_registry()
+        (entry,) = repos.registry_repos()
+        assert repos.externally_indexed(entry)
+    finally:
+        repo_registry.reset_for_tests()
 
 
 # -- reads ----------------------------------------------------------------------------------
@@ -571,7 +644,7 @@ async def test_a_table_already_rebuilt_is_copied_with_no_token_and_its_keys_logg
 
     with caplog.at_level(logging.WARNING):
         assert await page.insert(Conn(sent)) == 3
-    assert f"{ORG}/code-a" in caplog.text and "enter its token again" in caplog.text
+    assert f"{ORG}/code-a" in caplog.text and "add it again with its token" in caplog.text
     for namespace in ("code-b", "code-c", "code-d"):
         assert f"{ORG}/{namespace}" not in caplog.text
 
@@ -731,3 +804,20 @@ async def test_the_export_lists_repositories_from_the_head(
     assert all("loom.code_repos" not in s for s in ch.sent)
     ((sql, args),) = [r for r in head["reads"] if "loom.code_repos" in r[0]]
     assert "AND active" in sql and args == ([ORG], [f"{ORG}/code-a", f"{ORG}/"])
+
+
+async def test_marking_many_orgs_takes_the_change_lock_once() -> None:
+    """Fails when a write over many orgs marks them one statement pair at a time: every
+    other registry write waits at the change lock for the whole of it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append((sql, args))
+
+    await pg_code_repos.mark_orgs(_Conn(), ["beta", "acme", "beta"])
+
+    (lock, _), (change, args) = sent
+    assert lock == pg_code_repos._CHANGE_LOCK
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and "unnest($1" in change
+    assert args == (["acme", "beta"],)

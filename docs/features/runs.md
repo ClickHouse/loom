@@ -4,9 +4,11 @@ A run is one execution of a task, such as "triage issue 1234". `run.begin` opens
 agent passes that id on its writes (`memory.set`, `memory.update`, `observe.record`); `run.complete` closes it with
 a status, the memories the agent relied on, and optionally a reflection. A body `run_id` on a read (`memory.search`,
 `memory.ask`) filters to the run's own rows, so reads are labelled instead: by the `X-Loom-Run-Id` header over HTTP
-(`run_scope` in the Python SDK), and by the session's run over MCP, which a run opened there records
-([MCP sessions](#mcp-sessions)). A memory that a successful run relied on
-ranks higher next time; one that a failed run relied on loses the boost it earned.
+(`run_scope` in the Python SDK), and by the session's run over MCP, which a run opened there records, unless an SDK's
+connection claims a run of the caller ([MCP sessions](#mcp-sessions)). A memory that a successful run relied on
+ranks higher next time in `memory.stack`, in `memory.list` by score, in `memory.instructions_plan` and in every
+search mode that takes the reinforcement term (`semantic`, the default, takes none); one that a failed run relied on
+loses the boost it earned.
 
 While it is active, a run also carries a live state its client reports: the repository
 and branch it works on, whether a turn is open, what waits on the person and what it is
@@ -93,7 +95,12 @@ first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it,
 keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it
 has the session-run form, and a coding-agent plugin's off-the-record mark:
 `off_record` when it is `true` and `off_record_spans` when it is an integer from 0 to
-1,000.
+1,000. It also keeps what a coding client says of its own recall: `plugin_version`,
+`recall_mode` and `recall_arm` when each holds a value
+[`cost.record_turns`](observability/cost-and-usage.md#the-coding-agents-own-spend) takes,
+`recall_gate` cut to `v`, `since` and the counts under `silent` (at most 16 reasons, each
+an integer from 1 to 100,000), and `subagents` when it is an integer from 0 to 100,000 or
+`null`.
 
 ## Budgets
 
@@ -1131,10 +1138,12 @@ Two lists travel on `run.complete`:
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
 
-A row that was returned but ignored earns nothing; crediting every search hit would reward whatever ranks first.
-The `usage_fold` worker folds the events into the reinforcement term that
-[memory search](memory/search-and-ask.md) ranks by. A `harm` event takes back earned boost, floored at the row's
-write-time base, so one bad run never pushes a row below its relevance and never deletes it.
+A row that was returned but ignored earns nothing, and a recall credit ranks no row;
+crediting every search hit would reward whatever ranks first. The `usage_fold` worker folds
+the events into the reinforcement term that [memory search](memory/search-and-ask.md) ranks
+by in every mode but `semantic`, the default. A `harm` event takes back earned boost,
+floored at the row's write-time base, so one bad run never pushes a row below its relevance
+and never deletes it.
 
 On a `memory.get` request ledger row, `out_memory_id` and `out_version` in `args`,
 when present, identify the revision the server answered with. An `if_version` poll
@@ -1963,8 +1972,8 @@ run's verdict was wrong. It never deletes anything. Each label gets a compensati
 with the negated count, so the usage totals net to zero and the history keeps both events.
 The next `usage_fold` pass writes the memory's reinforcement back from what is left.
 Neither a compensation nor the label it cancels is activity: the memory's clock goes back
-to the later of the last recall, the newest credit that still counts, and the memory's own
-last write, so the decay a boost fades by does not restart.
+to the later of the newest credit that still counts and the memory's own last write, so the
+decay a boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
   it, and needs the run's row in the namespace's run ledger: a run the writer cannot see
@@ -2186,8 +2195,9 @@ worker closes such a run once no request has named it for
   a run when its request ledger row carries the run's id, under any token and in any
   namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
   a read is labelled with the session's run, so there only a call that passes the
-  run's `run_id`, or a `decision.record` that takes the run `X-Loom-Run-Id` claims,
-  names it.
+  run's `run_id`, a `decision.record` that takes the run `X-Loom-Run-Id` claims, or a
+  call of an SDK's connection that takes it, names it. A worker's ledger row can carry
+  the run its spend was for, and does not count.
 - **What the close records.** `status` is `completed` and `metadata.closed_by` is
   `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
   the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.
@@ -2212,8 +2222,9 @@ deployment that runs no background workers anywhere closes none.
 ## MCP sessions
 
 An MCP session gets an implicit run without asking: its first run-scoped tool
-call begins one, and `DELETE /mcp` or the `mcp_session_run_sweep` worker closes
-it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
+call that does not take a claimed run (below) begins one, and `DELETE /mcp` or the
+`mcp_session_run_sweep` worker closes it (see [MCP](../reference/mcp.md)). A call is
+run-scoped when its op takes a
 `run_id` (`run.*` and `code.*` apart), or when it is a read that writes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
 documents has a run too. The startup recall an `initialize` makes begins none, so a
@@ -2242,6 +2253,26 @@ run's own namespace. A positive check is kept for 60 seconds for the caller's MC
 so a decision recorded in that window can carry a run that closed in it. A connection
 without the header, such as the Codex plugin's, names its run with `run_id`; over HTTP a
 `decision.record` carries only the `run_id` it names.
+
+A connection that declares `x-loom-caller-type: sdk`, as the SDKs' toolset helper
+(`agent.tools(toolset=...)`) does, takes the claimed run on every call that names no run
+or names the claimed one, as the helper's writes do, on the same check: the call's ledger
+rows, receipts and exposure rows are filed under it, and a write the session's run would
+be stamped into carries it instead, as the same call over HTTP would. A read's input is
+left as it is, since a `run_id` there filters. Such a
+connection keeps a negative answer for the same 60 seconds, so a claim that does not hold,
+such as a run of another namespace or one that closed, is read once a minute rather than on
+every call; a decision checks a negative answer again. Negative answers are kept apart
+from the runs that hold, in a smaller cache, so a connection that claims a new run on each
+call never pushes another caller's run out. Any other caller type, such as the
+`agent` the coding-agent plugins declare on their tool calls, keeps the session's run on
+every call but a decision.
+
+A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
+session run: the session's run exists for the calls that fall back to it. A toolset
+helper whose claim holds therefore leaves no empty `mcp-` run behind, its writes that
+name the claimed run included, and the first call whose claim does not hold, that claims
+none or that names another run, begins the session's run.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,
@@ -2698,7 +2729,7 @@ rather than merged.
 | `LOOM_RUN_PRESENCE_SCOPE`                                     | Who sees the presence of a run outside its namespace: `maintainers` (the default), `readers` or `off` ([who sees a run](#who-sees-a-run)). Advertised in `GET /v1/health` as `run_presence_scope`.               |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text.                                                                                            |
 | `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                                                                                                                   |
-| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                                                                                                                      |
+| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in a search of any mode but `semantic`.                                                                                                                         |
 | `LOOM_CURATOR_ENABLED`, `LOOM_CURATOR_CADENCE_SECONDS`        | The worker that writes [curator pass](#curator-passes) rows (off), and the seconds between a namespace's passes.                                                                                                 |
 
 See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-expiry),

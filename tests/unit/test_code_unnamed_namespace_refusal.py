@@ -35,7 +35,7 @@ from server.code.app.common import (
 )
 from server.code.app.index import repo_registry
 from server.code.domain.index import repos
-from server.core import fail_open, ratelimit
+from server.core import limiter_errors, ratelimit
 from server.core.errors import (
     IdentityIncompleteError,
     ValidationError,
@@ -695,7 +695,7 @@ def test_a_limiter_that_fails_leaves_the_names_unread(
     served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The budget cannot be drawn, so nothing is read: the refusal points to `code.repos`
-    and carries no `namespaces`, and the failure is counted with the rate limiter's."""
+    and carries no `namespaces`, and the failure is listed with the rate limiter's."""
 
     class Broken:
         def check(self, *args: Any, **kwargs: Any) -> CheckResult:
@@ -705,10 +705,13 @@ def test_a_limiter_that_fails_leaves_the_names_unread(
             return None  # the early charge draws nothing, so only the names' draw fails
 
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: Broken())
-    noted = fail_open.counts().get("rate_limit", 0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
     assert served.refused(kind, CODE_OP, SEARCH, token("code-a")) == _unread(token)
     assert served.lookups() == (0, 0, 0)
-    assert fail_open.counts()["rate_limit"] == noted + 1
+    # The hint admits nothing either way: listed, counted in neither outcome.
+    assert [(g.gate, g.admitted, g.refused, g.last_kind) for g in limiter_errors.status(60.0)] == [
+        ("hint", 0, 0, "RuntimeError")
+    ]
 
 
 @TRANSPORTS

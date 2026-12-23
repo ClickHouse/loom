@@ -136,6 +136,7 @@ def _grep(repo: _Repo, **kw):
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(grep, "schedule_code_trace", new=lambda **k: traces.append(k)),
         ):
             return await grep.handle_code_grep(CodeGrepInput(org="o", namespace="n", **kw))
@@ -332,8 +333,8 @@ async def test_cursor_keeps_scan_coverage_and_recovers_from_page_deadline(
 
     monkeypatch.setattr(code_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(grep, "_scan_grep_lines", scan_lines)
-    monkeypatch.setattr(grep, "_as_of_early", _as_of)
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(grep, "schedule_code_trace", lambda **_: None)
     monkeypatch.setattr(grep, "_read_pool_settling", read_pool)
     monkeypatch.setattr(grep_source, "fill_verified_ranges", fill_second_page)

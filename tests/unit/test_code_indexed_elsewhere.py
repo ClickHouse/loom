@@ -129,12 +129,15 @@ async def test_a_read_that_serves_without_the_mirror_says_the_entry_is_indexed_e
             row = {"indexed_commit": HEAD, "blob_sha": "b" * 40, "chunk_count": 1, "lang": "py"}
             return {"src/a.py": row}
 
-    async def as_of(*_: Any) -> dict[str, Any]:
+        async def state_with_clock(self, org: str, nss: list[str]) -> Any:
+            return {ns: {} for ns in nss}, 0  # the shipment reads: no shipment yet
+
+    async def as_of(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(index_status, "CodeRepo", Repo)
     monkeypatch.setattr(read, "CodeRepo", Repo)
-    monkeypatch.setattr(read, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(read, "schedule_code_trace", lambda **row: None)
     index_status.reset_repo_status_cache()
     try:
@@ -204,6 +207,10 @@ class _State:
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.values[(org, ns, key)] = value
         self.written.append((org, ns, key, value))
+
+    async def code_repo_row(self, org: str, ns: str) -> None:
+        """The registry row of the entry: an operator's entry here, with none."""
+        return None
 
 
 async def test_the_ingest_pass_registers_and_skips_an_externally_indexed_entry(
@@ -425,7 +432,7 @@ async def test_refresh_reindex_and_add_branch_refuse_an_externally_indexed_entry
         return HEAD
 
     for module in (ingest, admin, store):
-        monkeypatch.setattr(module, "CodeRepo", lambda: state)
+        monkeypatch.setattr(module, "CodeRepo", lambda ch=None: state)
     monkeypatch.setattr(ingest_pass, "run_pass", a_pass)
     monkeypatch.setattr(repo_registry, "remote_has_branch", a_remote_job)
     monkeypatch.setattr(repo_registry, "refresh_db_repos", refreshed)
@@ -447,7 +454,8 @@ async def test_refresh_reindex_and_add_branch_refuse_an_externally_indexed_entry
         (
             repo_admin.handle_code_repo_add_branch,
             CodeRepoAddBranchInput(org=ORG, namespace=NS, branch="release/1"),
-            f"{NS} {ELSEWHERE}: this deployment cannot fetch a branch of it",
+            f"{NS} {ELSEWHERE}: this deployment cannot fetch a branch of it; add the branch"
+            " with code.repo.add and indexer external",
         ),
     ]
     for handler, request, message in calls:
@@ -463,17 +471,20 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
     """`code.index_status` and each `code.repos` row of the entry, the request-only one
     too, say that another instance builds its index. Until an index of it arrives that is
     the one gap its status names: no first pass, mirror fetch or compiler tier of this
-    deployment is owed to it."""
+    deployment is owed to it. Once it has arrived, the gap it names is an extractor of the
+    indexer's that differs from this deployment's."""
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app import repos as listing
+    from server.code.app.index import paths_apply
+    from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
+    from tests.unit import code_paths_kit as kit
 
-    indexed = {"head": ""}
+    indexed: dict[str, dict[str, str]] = {}
 
     class Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
-            head = {"value": indexed["head"], "detail": "", "updated_at": None}
-            return {"git_head": head} if indexed["head"] else {}
+            return {k: {"value": v, "detail": "", "updated_at": None} for k, v in indexed.items()}
 
         async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
             return {pair: await self.all_state(*pair) for pair in pairs}
@@ -516,15 +527,32 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         assert status.quality_warnings == [
             "No index of this entry has been received from its indexer yet."
         ]
-        assert (status.indexer, status.compiler_candidates) == ("external", ["python"])
+        # no compiler tier of this deployment is owed to the entry
+        assert (status.indexer, status.compiler_candidates) == ("external", [])
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.readable, row.indexer) == (True, "external")
         readable["gate"] = False
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.readable, row.indexer) == (False, "external")
 
-        indexed["head"] = HEAD  # an index of the entry has arrived
+        # an index of the entry has arrived, at the stamps the apply recorded with it
+        stamps = paths_apply.header_stamps(kit.header(cfg))
+        indexed.update(stamps, git_head=HEAD)
+        index_status.reset_repo_status_cache()
         assert (await index_status._repo_status(cfg)).quality_warnings == []
+        # its indexer's extractor is not this deployment's in one stage and one family
+        moved = kit.header(
+            cfg,
+            stage_stamps={**stage_stamps(), "symbol": "e" * 16},
+            language_stamps={**language_stamps(), "python": "e" * 16},
+        )
+        indexed.update(paths_apply.header_stamps(moved))
+        index_status.reset_repo_status_cache()
+        (warning,) = (await index_status._repo_status(cfg)).quality_warnings
+        assert warning.startswith(
+            "The indexer's extractor differs from this deployment's (symbol stage, python "
+            "family): the index is served as the indexer built it"
+        )
     finally:
         index_status.reset_repo_status_cache()
 

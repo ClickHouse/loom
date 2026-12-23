@@ -30,6 +30,24 @@ clocks row. That phase has its own share of the pass, so a large retag never hol
 source's clocks back, and it writes nothing until every live replica runs the stats
 table's migration.
 
+Beside them an index lane refreshes the catalogue index (`catalog_section.refresh_index`)
+of each active namespace that holds an active source or an index marker, of an org that
+takes work, when it is due (`index_due`): never refreshed, its last refresh incomplete, a
+source of it whose registry row was written in or after the second that refresh started,
+or a marker INDEX_REVISIT_S old. A namespace not due costs the lane nothing past its
+marker row in the one read of the markers, and is never counted behind. Due ones refresh
+CATALOG_CONCURRENCY at once; none starts past `stop_at`, a due one not started marks the
+pass behind, and each embeds until then at most, marking its refresh incomplete, so the
+lane's next turn at the namespace embeds the rest. The lane takes the due namespaces
+oldest refreshed first (`oldest_refreshed`): one never refreshed, then by the time of
+its marker row, which every refresh writes again (`catalog_store.index_marker`), so a
+pass that runs out of time leaves behind the namespaces a pass reached last, and n due
+namespaces are each refreshed within ceil(n / CATALOG_CONCURRENCY) passes that each start
+CATALOG_CONCURRENCY. The order is read from the index and keeps nothing in the worker's
+cursor. An inactive namespace that holds an index marker, such as one a build without the
+index erased, is refreshed as retired: its lines become tombstones, purged after their
+keep. The pass counts the namespaces it refreshed as `index_refreshed`.
+
 Beside the retags, a probe lane runs the examples of every active source's card that are
 due (`catalog_probe.due`): changed since their last run, or a day old. One probe runs at a
 time, the oldest first, in no retag slot, so a probe waiting on the embedder holds no
@@ -38,6 +56,13 @@ written. The lane then publishes how many active sources a probe flags
 (`metrics_gauges.set_cards_probe_failing`). A mirrored source's examples run here too,
 as a plain reader of its namespace, which is admitted to none of the mirror's private
 items.
+
+Before the refresh phase, within CONTRACT_SHARE of its share, the leg writes the
+`contract` row of each source assigned to a worker subject whose qualification lost a
+word, or proves it again (`catalog_stats.write_contracts`): it reads their newest
+contract rows in one statement, then their sync states one namespace at a time from
+where the last pass stopped, until that part is spent, and inserts once. The refresh
+phase keeps the rest of the share.
 
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
@@ -53,9 +78,9 @@ import asyncio
 import itertools
 import math
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from server.code.app.index.pass_budget import PassBudget
@@ -70,6 +95,7 @@ from server.knowledge.domain.card_tags import Wanted
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, TURN_LEASE_TTL_S, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.catalog import IndexMarker
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import metrics_gauges
@@ -86,8 +112,15 @@ CATALOG_CONCURRENCY = 4  # not a setting: owners retagged at once, each under it
 # leaves what it does not reach for its source's next turn.
 TURN_SECONDS = 5.0  # not a setting: what the retag adds to its turn at most
 TURN_BATCHES = 5  # not a setting: batches the retag writes at most, within TURN_SECONDS
+# not a setting: the most of the refresh phase's share the contract phase before it takes,
+# so the refresh phase keeps the rest however many namespaces hold a worker's sources.
+CONTRACT_SHARE = 0.25
 
 StateKey = tuple[str, str, str]  # (org, namespace, state key)
+_NEVER = datetime.min.replace(tzinfo=UTC)  # the last refresh of a namespace never refreshed
+# not a setting: how old a namespace's marker grows before the index lane refreshes the
+# namespace with no change seen (`index_due`)
+INDEX_REVISIT_S = 3_600
 
 
 @dataclass(slots=True)
@@ -97,6 +130,7 @@ class Tally:
     pending: int = 0  # due owners the pass left not brought to their wanted tags
     refreshed: int = 0  # sources whose catalogue rows the pass refreshed
     probed: int = 0  # cards whose examples the pass ran
+    indexed: int = 0  # namespaces whose catalogue index the pass refreshed
     behind: bool = False  # a due owner left pending or unrefreshed, or one not started
 
     def add(self, r: RetagResult) -> None:
@@ -114,10 +148,18 @@ class Tally:
             "tags_pending": self.pending,
             "cards_refreshed": self.refreshed,
             "cards_probed": self.probed,
+            "index_refreshed": self.indexed,
         }
 
     def any(self) -> bool:
-        return bool(self.owners or self.rewritten or self.pending or self.refreshed or self.probed)
+        return bool(
+            self.owners
+            or self.rewritten
+            or self.pending
+            or self.refreshed
+            or self.probed
+            or self.indexed
+        )
 
 
 def due(w: Wanted, state: OwnerState | None, now: datetime) -> bool:
@@ -355,6 +397,27 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
     await bounded_gather(CATALOG_CONCURRENCY, [visit(*d) for d in due])
 
 
+async def contract_phase(
+    reads: PassReads, refused: Collection[str] | None, *, stop_at: float, tally: Tally
+) -> None:
+    """The `contract` rows of the active sources assigned to a worker subject, of the orgs
+    that take work, in active namespaces (`catalog_stats.write_contracts`); no namespace's
+    states are read once CONTRACT_SHARE of the time to `stop_at` is spent, and one left
+    marks the tally behind. Nothing is read until every live replica runs the stats
+    table's migration; a failed read or write is noted, and the next pass writes what
+    this one did not."""
+    budget = PassBudget(time.monotonic(), stop_at).phase(1 - CONTRACT_SHARE)
+    try:
+        if not await catalog_stats.require_stats_fleet():
+            return
+        srcs = await probe_sources(reads, refused)
+        with query_tag(catalog_stats.ROUTE), sequential_reads():
+            if not await catalog_stats.write_contracts(srcs, budget=budget):
+                tally.behind = True
+    except Exception as e:  # noqa: BLE001 — a failed contract row must not stop the refresh
+        pass_context.note_failure(e, "catalog contract")
+
+
 ProbeKey = tuple[str, str, str]  # (org, namespace, source id)
 
 
@@ -418,16 +481,99 @@ async def probe_sources(reads: PassReads, refused: Collection[str] | None) -> li
     return [s for s in srcs if (s.org, s.namespace) not in inactive]
 
 
+async def index_lane(
+    reads: PassReads, refused: Collection[str] | None, *, stop_at: float, tally: Tally
+) -> None:
+    """The catalogue index of each namespace that holds an active source or an index
+    marker, of an org that takes work, and is due (`index_due`), refreshed
+    CATALOG_CONCURRENCY at once, oldest refreshed first (`oldest_refreshed`); none starts
+    past `stop_at`, a due one not started marks the pass behind, and one namespace's
+    failure stops no other. Each refresh that took the namespace's lease and returned
+    without raising counts in `tally.indexed`. An inactive namespace holds no active
+    source here, and its index rows are refreshed as retired: tombstones only."""
+    # The catalogue's document sets import the source sync, which imports this module.
+    from server.knowledge.app import catalog_section
+
+    try:
+        srcs = await probe_sources(reads, refused)
+        markers = dict(
+            org_registry.taken(
+                (await catalog_store.indexed_namespaces()).items(), refused, lambda p: p[0][0]
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a failed index read must not stop the retags
+        pass_context.note_failure(e, "catalog index")
+        return
+    changed: dict[Place, datetime] = {}  # each namespace's newest source registry write
+    for s in srcs:
+        if s.updated_at is not None:
+            at, place = as_aware_utc(s.updated_at), (s.org, s.namespace)
+            changed[place] = max(changed.get(place, at), at)
+    now = utc_now()
+    held = {(s.org, s.namespace) for s in srcs} | markers.keys()
+    due = [p for p in held if index_due(markers.get(p), changed.get(p), now)]
+    try:
+        # Only a due namespace of the index is read in the directory: one with no active
+        # source may be inactive, and is then refreshed as retired.
+        inactive = await reads.inactive_namespaces([p for p in due if p in markers])
+    except Exception as e:  # noqa: BLE001 — a failed directory read must not stop the retags
+        pass_context.note_failure(e, "catalog index")
+        return
+    places = oldest_refreshed(due, markers)
+
+    async def refresh(org: str, namespace: str) -> None:
+        if time.monotonic() >= stop_at:
+            tally.behind = True
+            return
+        retired = (org, namespace) in inactive
+        try:
+            if await catalog_section.refresh_index(
+                org, namespace, stop_at=stop_at, retired=retired
+            ):
+                tally.indexed += 1
+        except Exception as e:  # noqa: BLE001 — one namespace's refresh must not stop the others
+            pass_context.note_failure(e, "catalog index")
+
+    await bounded_gather(CATALOG_CONCURRENCY, [refresh(*p) for p in places])
+
+
+def index_due(marker: IndexMarker | None, changed: datetime | None, now: datetime) -> bool:
+    """Whether the index lane refreshes a namespace whose marker is `marker` (None for
+    none) and whose sources' registry rows were last written at `changed`: never
+    refreshed, its last refresh incomplete, a source written since that refresh started
+    (the marker's time, to the second, so a write in its second counts), or a marker
+    INDEX_REVISIT_S old. One that is not due is not counted behind."""
+    if marker is None or not marker.complete:
+        return True
+    if changed is not None and changed >= marker.at:
+        return True
+    return now - marker.at >= timedelta(seconds=INDEX_REVISIT_S)
+
+
+def oldest_refreshed(
+    places: Collection[Place], markers: Mapping[Place, IndexMarker]
+) -> list[Place]:
+    """`places`, those never refreshed first (no marker row), then by the start of their
+    last refresh (`markers`), the oldest first, and by name among equals: an incomplete
+    one is retried behind the namespaces refreshed before it."""
+    return sorted(
+        places, key=lambda p: ((m := markers.get(p)) is not None, m.at if m else _NEVER, p)
+    )
+
+
 async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) -> Tally:
     """One pass of the leg over every card owner it takes of an org that takes work: the
-    due sources' catalogue rows until `refresh_stop_at` (`refresh_phase`), then the
-    retags and beside them the due probes (`probe_lane`), none started past `stop_at`.
+    worker sources' contract rows (`contract_phase`) and the due sources' catalogue rows
+    (`refresh_phase`) until `refresh_stop_at`, then the retags and beside them the due
+    probes (`probe_lane`) and the index refreshes (`index_lane`), none started past
+    `stop_at`.
     The states and wanted tags read at the start order the retags and pass over the owners
     with nothing to do; a visit reads its owner's again under the lease."""
     tally = Tally()
     # A suspended or deleting org's copies are not written: they wait in place.
     refused = await org_registry.work_refused()
     found = list(org_registry.taken(await owners(reads), refused, lambda o: o.org))
+    await contract_phase(reads, refused, stop_at=refresh_stop_at, tally=tally)
     await refresh_phase(found, stop_at=refresh_stop_at, tally=tally)
     budget = PassBudget(time.monotonic(), stop_at)
     states = await _states(found)
@@ -454,10 +600,11 @@ async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) 
         ((o, w, states.get((o.org, *o.state_at))) for o, w in zip(found, wanted, strict=True)),
         key=lambda v: _order(v[2]),
     )
-    # A retag that raises stops the lane too: no probe outlives the pass.
+    # A retag that raises stops the lanes too: no probe or refresh outlives the pass.
     await gather_or_cancel(
         bounded_gather(CATALOG_CONCURRENCY, [visit(*v) for v in visits]),
         probe_lane(reads, refused, stop_at=stop_at, tally=tally),
+        index_lane(reads, refused, stop_at=stop_at, tally=tally),
     )
     metrics_gauges.set_tags_pending(tally.pending)
     return tally

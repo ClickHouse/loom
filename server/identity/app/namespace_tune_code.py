@@ -58,8 +58,9 @@ class _Kept:
 
 async def code_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     """The entity types drafted from code, when `sources` names "code": at most
-    `max_code_proposals`, the most used first, none of a name the namespace or an earlier
-    draft of this read holds (the drafts share the memory drafter's ids)."""
+    `max_code_proposals`, the best ranked first (`domain.group`), none of a name the
+    namespace or an earlier draft of this read holds (the drafts share the memory
+    drafter's ids)."""
     i = run.inp
     if "code" not in i.sources or i.max_code_proposals == 0:
         return []
@@ -147,10 +148,10 @@ async def _repositories(run: TuneRun, out: NamespaceTuneOutput) -> list[Reposito
             *(readable_repository(i.org, repo=r, namespace="") for r in i.code_repos)
         )
         named: dict[str, Repository] = {}
-        for written, f in zip(i.code_repos, found, strict=True):
+        for entry, f in zip(i.code_repos, found, strict=True):
             if f is None:
-                line = f"repository {written} is unknown or not readable"
-                _skip(run, out, "repository_unknown", line, written)
+                line = f"repository {entry} is unknown or not readable"
+                _skip(run, out, "repository_unknown", line, entry)
             else:
                 named.setdefault(f.repository.repo_id, f.repository)
         return list(named.values())

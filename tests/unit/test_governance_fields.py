@@ -16,8 +16,9 @@ from typing import Any, get_args
 
 import pytest
 
-from server.auth import bot_flags
+from server.auth import bot_flags, consent
 from server.code.app import repo_admin
+from server.code.domain import inheritance
 from server.core import governance_fields as gf
 from server.core import pg_grants
 from server.core.governance_fields import classify
@@ -351,6 +352,58 @@ def test_a_hold_target_added_restricts() -> None:
     assert found.restrictive == {"targets": {"added": ["doc:b"]}}
 
 
+def _consent(audiences: list[str], version: int = 1) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "bot_id": "helpdesk",
+        "person_id": "ada@example.com",
+        "consent_id": "c" * 32,
+        "ns_roles": [("support", "viewer")],
+        "audiences": audiences,
+        "granted_at": NOW,
+        "expires_at": NOW,
+        "revoked": 0,
+        "revoked_by": "",
+        "revoked_at": None,
+        "version": version,
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "effect", "fragment"),
+    [
+        # None binds nothing: the first audience restricts, the last one removed widens.
+        ([], ["group:g"], "restrictive", {"added": ["group:g"]}),
+        (["group:g"], [], "widening", {"removed": ["group:g"]}),
+        (["group:g"], ["group:g", "group:h"], "widening", {"added": ["group:h"]}),
+        (["group:g", "group:h"], ["group:g"], "restrictive", {"removed": ["group:h"]}),
+    ],
+)
+def test_a_consents_first_audience_restricts_and_its_last_one_removed_widens(
+    old: list[str], new: list[str], effect: str, fragment: dict[str, list[str]]
+) -> None:
+    found = classify("loom.delegation_consents", _consent(old), _consent(new, version=2))
+    assert getattr(found, effect) == {"audiences": fragment}
+    assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+    assert found.filed_on == {effect: "org"}
+
+
+def test_a_new_consent_that_names_audiences_restricts_nothing_that_existed() -> None:
+    """A new row records only what it widens: its first audience narrows no token issued
+    before it, since none was."""
+    found = classify("loom.delegation_consents", None, _consent(["group:g"]))
+    assert found.restrictive == {}
+    assert "kind" in found.widening and "audiences" not in found.widening
+
+
+def test_a_consents_audiences_changed_both_ways_record_each_side() -> None:
+    found = classify(
+        "loom.delegation_consents", _consent(["group:g"]), _consent(["group:h"], version=2)
+    )
+    assert found.widening == {"audiences": {"added": ["group:h"]}}
+    assert found.restrictive == {"audiences": {"removed": ["group:g"]}}
+
+
 def test_a_revocation_row_restricts_and_files_on_the_deployment() -> None:
     row = {"jti": "sa:acme", "revoked_at": NOW, "expires_at": NOW, "reason": "", "revoked_by": ""}
     found = classify("loom.revoked_tokens", None, {**row, "issued_before": None})
@@ -456,6 +509,33 @@ def test_a_rate_limit_compares_its_capacity_and_its_rate(
                 "new": {"capacity": capacity, "rate": rate},
             }
         }
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "restrictive", "widening"),
+    [
+        ({"rate_per_s": 2}, {"rate_per_s": 2, "burst": 100}, False, True),  # a burst raised
+        ({"rate_per_s": 2, "burst": 100}, {"rate_per_s": 2}, True, False),  # back to 2
+        ({"rate_per_s": 2}, {"rate_per_s": 4}, False, True),  # its unset burst follows
+        ({"daily_requests": 5}, {"daily_requests": 5, "rate_per_s": 1}, True, False),
+    ],
+)
+def test_a_bot_quota_compares_the_sizes_its_buckets_hold(
+    old: dict[str, Any], new: dict[str, Any], restrictive: bool, widening: bool
+) -> None:
+    """A rate's unset burst is stored as the bucket's size (`BotQuota.stored`), so a burst
+    set above one second's calls reads as the widening it is."""
+    from server.core.bot_quota import parse_quota
+
+    def quota(sent: dict[str, Any]) -> dict[str, Any]:
+        parsed = parse_quota(sent)
+        assert parsed is not None
+        row = _override("ratelimit.subject", json.dumps(parsed.stored()))
+        return {**row, "key": '["acme", "b1"]'}
+
+    found = classify("loom.runtime_overrides", quota(old), quota(new))
+    assert (bool(found.restrictive), bool(found.widening)) == (restrictive, widening)
+    assert set(found.filed_on.values()) == {"org"}
 
 
 def _setting(name: str, value: Any) -> dict[str, Any]:
@@ -698,7 +778,7 @@ def test_a_new_row_a_row_rule_does_not_record_still_counts_a_value_no_rule_lists
         assert not classify(table, None, row(state=listed)).unlisted, table
 
 
-def _written() -> dict[tuple[str, str], Collection[str]]:
+def _written() -> dict[tuple[str, str], Collection[str | int]]:
     """Every value each `per_value` column's writers commit, from their own constants."""
     invite = Invite("acme", "team", "inv-1", "ada@example.com", "viewer", "user:bo", NOW, 0)
     return {
@@ -706,10 +786,17 @@ def _written() -> dict[tuple[str, str], Collection[str]]:
         ("loom.namespaces", "visibility"): get_args(VisibilityStr),
         ("loom.namespaces", "join_policy"): (join_policy.INHERIT, *join_policy.EXPLICIT_POLICIES),
         ("loom.namespaces", "classification"): namespace_classification.CLASSIFICATIONS,
+        # The stored words of the rule (schemas/migrations/364_context_plane_columns.sql).
+        ("loom.namespaces", "memory_protection"): ("", "people"),
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
+        ("loom.code_repos", "inherits_trunk_access"): (
+            inheritance.NO,
+            inheritance.YES,
+            inheritance.UNDECIDED,
+        ),
         ("loom.namespace_invites", "state"): (
             invite.state,
             invite.accepted("user:cy").state,
@@ -719,6 +806,11 @@ def _written() -> dict[tuple[str, str], Collection[str]]:
         ("loom.speaker_suppressions", "state"): ("active", "removed"),
         ("loom.machine_identities", "acting_for"): tuple(bot_flags._ACTING_FOR),
         ("loom.machine_identities", "delegation"): get_args(bot_flags.Delegation),
+        ("loom.delegation_consents", "kind"): (
+            consent.PERSON,
+            consent.ADMIN_GROUP,
+            consent.OPT_OUT,
+        ),
     }
 
 
@@ -732,6 +824,79 @@ def test_every_value_a_writer_commits_is_listed() -> None:
     for key, values in written.items():
         missing = sorted(set(values) - set(gf.GOVERNED_FIELDS[key].values))
         assert not missing, f"{key}: list {missing} with their effects"
+
+
+def _consent_row(kind: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "bot_id": "helpdesk",
+        "person_id": "" if kind == consent.ADMIN_GROUP else "ada",
+        "consent_id": "c" * 32,
+        "kind": kind,
+        "group_name": "support-team" if kind == consent.ADMIN_GROUP else "",
+        "ns_roles": [] if kind == consent.OPT_OUT else [("support", "viewer")],
+        "granted_by": "ada",
+        "granted_at": NOW,
+        "expires_at": NOW + timedelta(days=30),
+        "revoked": 0,
+        "revoked_by": "",
+        "revoked_at": None,
+        "version": 1,
+        **kw,
+    }
+
+
+@pytest.mark.parametrize("kind", [consent.PERSON, consent.ADMIN_GROUP])
+def test_a_new_consent_or_group_consent_widens(kind: str) -> None:
+    found = classify("loom.delegation_consents", None, _consent_row(kind))
+    assert set(found.widening) == {"kind", "ns_roles"} and not found.restrictive
+    assert found.filed_on == {"widening": "org"}
+    assert not (found.unclassified or found.unlisted)
+
+
+def test_a_new_opt_out_restricts() -> None:
+    """An opt-out is a row of its own: its creation restricts, as a revoke does, so its
+    record is written before it."""
+    found = classify("loom.delegation_consents", None, _consent_row(consent.OPT_OUT))
+    assert found.restrictive == {"kind": {"old": None, "new": "opt_out"}}
+    assert not found.widening and found.filed_on == {"restrictive": "org"}
+
+
+def test_a_group_consent_is_made_again_by_its_own_op() -> None:
+    """A restore that drops a group consent names the op an org admin sets it with again,
+    and a person's consent the person's approval."""
+    rule = gf.GOVERNED_FIELDS[("loom.delegation_consents", "kind")]
+    assert rule.redo_by_value == {
+        consent.PERSON: "delegation.grant",
+        consent.ADMIN_GROUP: "delegation.admin_consent.set",
+    }
+    assert rule.filed_on == "org"
+
+
+def test_a_tombstone_of_a_group_consent_restricts_and_a_later_end_widens() -> None:
+    old = _consent_row(consent.ADMIN_GROUP)
+    revoked = classify("loom.delegation_consents", old, {**old, "revoked": 1, "version": 2})
+    assert set(revoked.restrictive) == {"revoked"} and not revoked.widening
+    later = {**old, "expires_at": NOW + timedelta(days=60), "version": 2}
+    renewed = classify("loom.delegation_consents", old, later)
+    assert set(renewed.widening) == {"expires_at"} and not renewed.restrictive
+
+
+def test_a_branch_taking_its_trunks_readers_widens_and_leaving_them_restricts() -> None:
+    """Fails when a branch's `inherits_trunk_access` changes with no record: 1 lets the
+    trunk's readers read the branch, 0 takes them away, and undecided (read as no) records
+    nothing until the refresher decides it."""
+    key = {"org": "acme", "namespace": "acme-api-dev"}
+    undecided = {**key, "inherits_trunk_access": inheritance.UNDECIDED}
+    yes = {**key, "inherits_trunk_access": inheritance.YES}
+    no = {**key, "inherits_trunk_access": inheritance.NO}
+    table = "loom.code_repos"
+    assert set(classify(table, undecided, yes).widening) == {"inherits_trunk_access"}
+    assert set(classify(table, None, yes).widening) == {"inherits_trunk_access"}
+    assert set(classify(table, yes, no).restrictive) == {"inherits_trunk_access"}
+    assert set(classify(table, undecided, no).restrictive) == {"inherits_trunk_access"}
+    new = classify(table, None, undecided)
+    assert not new.widening and not new.restrictive and not new.unlisted
 
 
 def test_a_paused_assignment_restricts_and_names_the_assignment_key() -> None:
@@ -762,6 +927,36 @@ def test_discovery_turned_on_widens_and_turned_off_restricts() -> None:
     # A new source records the switch only when it is added on.
     assert set(classify("loom.knowledge_sources", None, on).widening) == {DISCOVER_ORG_WIDE}
     assert not classify("loom.knowledge_sources", None, off).widening
+
+
+def test_a_mapped_principal_widens_and_an_unmapped_one_restricts() -> None:
+    """Fails when a namespace administrator's `reads_as` mapping, which lets a bot read the
+    copies whose lists name a mapped principal, changes with no record."""
+    from server.knowledge.domain.sources import READS_AS
+
+    rule = gf.GOVERNED_FIELDS[("loom.knowledge_sources", READS_AS)]
+    assert rule.json_path == ("options_json", READS_AS)
+
+    def mapped(mapping: dict[str, list[str]]) -> dict[str, Any]:
+        options = {"repo": "acme/docs", **({READS_AS: mapping} if mapping else {})}
+        return {**_source({}, "mirrored"), "options_json": json.dumps(options)}
+
+    desk = mapped({"desk": ["group:support"]})
+    both = mapped({"desk": ["group:support", "user:desk@example.com"]})
+    widened = classify("loom.knowledge_sources", desk, both)
+    assert widened.widening == {READS_AS: {"added": ["desk:user:desk@example.com"]}}
+    assert not widened.restrictive
+    narrowed = classify("loom.knowledge_sources", both, mapped({}))
+    assert narrowed.restrictive == {
+        READS_AS: {"removed": ["desk:group:support", "desk:user:desk@example.com"]}
+    }
+    assert not narrowed.widening
+    # A principal moved to another label is both: a label is a set of bots of its own.
+    moved = classify("loom.knowledge_sources", desk, mapped({"triage": ["group:support"]}))
+    assert set(moved.restrictive) == set(moved.widening) == {READS_AS}
+    # A new source records a mapping only when it is added with one.
+    assert set(classify("loom.knowledge_sources", None, desk).widening) == {READS_AS}
+    assert READS_AS not in classify("loom.knowledge_sources", None, mapped({})).widening
 
 
 def _invite(**kw: Any) -> dict[str, Any]:

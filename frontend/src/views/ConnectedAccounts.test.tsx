@@ -5,6 +5,7 @@ import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/connections";
 import * as aliasApi from "../api/aliases";
+import * as delegationApi from "../api/delegation";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { canCallOwnConnections } from "../lib/ownConnections";
@@ -33,6 +34,11 @@ vi.mock("../api/aliases", async (original) => ({
   listMyAliases: vi.fn(),
   aliasConfirmTicket: vi.fn(),
 }));
+vi.mock("../api/delegation", async (original) => ({
+  ...(await original<typeof import("../api/delegation")>()),
+  listDelegations: vi.fn(),
+  revokeDelegation: vi.fn(),
+}));
 vi.mock("../lib/navigation", () => ({ goToConnectionConsent: vi.fn() }));
 vi.mock("../lib/aliasProof", () => ({ goToAliasProof: vi.fn() }));
 
@@ -46,6 +52,29 @@ function entries(email = "reader@example.com"): api.ConnectionEntry[] {
     scopes: ["private-scope-proof"],
     connect_url: `/settings/connected-accounts?kind=${kind}`,
   }));
+}
+
+function consent(bot: string, more: Partial<delegationApi.DelegationRow> = {}): delegationApi.DelegationRow {
+  return {
+    consent_id: `${bot}-consent`.padEnd(32, "0"),
+    bot,
+    person: "reader",
+    namespaces: ["support", "team-notes"],
+    audiences: [],
+    audience_names: [],
+    granted_at: "2026-11-01T00:00:00.000Z",
+    expires_at: "2027-01-30T00:00:00.000Z",
+    last_used_at: "2026-12-20T09:00:00.000Z",
+    renewable: false,
+    ...more,
+  };
+}
+
+function page(
+  delegations: delegationApi.DelegationRow[],
+  more: Partial<delegationApi.DelegationPage> = {},
+): delegationApi.DelegationPage {
+  return { org: "acme", scope: "own", delegations, next_cursor: "", last_use_unread: false, ...more };
 }
 
 function pending<T>() {
@@ -80,6 +109,7 @@ beforeEach(() => {
   vi.mocked(api.disconnectConnection).mockResolvedValue({ disconnected: true });
   vi.mocked(confirmAction).mockResolvedValue(true);
   vi.mocked(aliasApi.listMyAliases).mockResolvedValue({ aliases: [] });
+  vi.mocked(delegationApi.listDelegations).mockResolvedValue(page([]));
 });
 afterEach(() => {
   cleanup();
@@ -328,6 +358,31 @@ describe("Connected accounts", () => {
     expect(await screen.findByText("reader@example.com")).toBeInTheDocument();
   });
 
+  // Fails if a person signed in with a password reads the refusal as a role they lack.
+  it("tells a person signed in with a password to sign in with single sign-on, not that a role is missing", async () => {
+    vi.mocked(api.listConnections).mockRejectedValue(
+      new ApiError({
+        status: 403,
+        code: "AUTH_INSUFFICIENT",
+        message: "connected accounts need your own sign-in session",
+        detail: { reason: "sign_in_session_required", category: "auth", retryable: false },
+      }),
+    );
+    window.__LOOM_SSO = true;
+    try {
+      const { container } = render(<ConnectedAccounts />);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Couldn't load connected accounts");
+      expect(alert).toHaveTextContent(
+        "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+      );
+      expect(alert).not.toHaveTextContent(/role/i);
+      expect(await axeViolations(container)).toEqual([]);
+    } finally {
+      delete window.__LOOM_SSO;
+    }
+  });
+
   it("keeps keyboard focus on Refresh and ignores another press while its read is pending", async () => {
     const user = userEvent.setup();
     render(<ConnectedAccounts />);
@@ -414,7 +469,7 @@ describe("Connected accounts", () => {
     expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);
     render(<ConnectedAccounts />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true).",
+      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true and an identity provider other than single-user).",
     );
     expect(api.listConnections).not.toHaveBeenCalled();
     // Boot forgets a stored token with auth off, so none counts here either.
@@ -499,5 +554,203 @@ describe("Your email aliases", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't start the confirmation", expect.any(Error)));
     expect(goToAliasProof).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Confirm reader@acme.example.com" })).toBeEnabled();
+  });
+});
+
+describe("Bots that read as you", () => {
+  const section = () => screen.findByRole("region", { name: "Bots that read as you" });
+
+  it("says no bot reads as you when the person approved none", async () => {
+    const { container } = render(<ConnectedAccounts />);
+    await waitFor(async () => expect(await section()).toHaveTextContent("No bot reads as you."));
+    expect(await section()).toHaveTextContent("A bot asks first, on an authorization page.");
+    expect(delegationApi.listDelegations).toHaveBeenCalledWith(
+      { org: "acme", scope: "own" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a failed read with its request id", async () => {
+    vi.mocked(delegationApi.listDelegations).mockRejectedValue(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "upstream down", requestId: "req-31" }),
+    );
+    render(<ConnectedAccounts />);
+    await waitFor(async () => expect(await section()).toHaveTextContent("Couldn't load bots"));
+    expect(await section()).toHaveTextContent("req-31");
+  });
+
+  it("lists each bot's namespaces, end and last use", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([
+        consent("triage-bot"),
+        consent("notes-bot", {
+          namespaces: ["support"],
+          audiences: ["everyone", "group:g1"],
+          audience_names: ["everyone in the org", "group Support"],
+          last_used_at: null,
+          renewable: true,
+        }),
+      ]),
+    );
+    const { container } = render(<ConnectedAccounts />);
+    const rows = await screen.findAllByRole("button", { name: /^Revoke / });
+    expect(rows).toHaveLength(2);
+    const text = (await section()).textContent ?? "";
+    expect(text).toContain("Reads support, team-notes");
+    expect(text).toContain("Reads support");
+    expect(text).toContain("Reads what you can read, within the bot's own access");
+    expect(text).toContain("Reads for you only what everyone in the org or group Support may also read");
+    expect(text).not.toContain("group:g1");
+    expect(text).toContain("last used Dec 20, 2026");
+    expect(text).toContain("not in 30 days");
+    expect(text).toContain("Expires Jan 30, 2027; the bot asks you again before then");
+    expect(text).not.toContain("delegation.");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says the last use is unknown on every row of a page that could not read it", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([consent("triage-bot"), consent("notes-bot", { last_used_at: null })], { last_use_unread: true }),
+    );
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Revoke triage-bot" });
+    expect(screen.getAllByText("last use unknown")).toHaveLength(2);
+  });
+
+  it("shows more with the answer's cursor and appends that page until none follows", async () => {
+    vi.mocked(delegationApi.listDelegations)
+      .mockResolvedValueOnce(page([consent("a-bot")], { next_cursor: "cursor-2" }))
+      .mockResolvedValueOnce(page([consent("b-bot")]));
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    await screen.findByRole("button", { name: "Revoke b-bot" });
+    expect(screen.getByRole("button", { name: "Revoke a-bot" })).toBeInTheDocument();
+    expect(delegationApi.listDelegations).toHaveBeenLastCalledWith(
+      { org: "acme", scope: "own", cursor: "cursor-2" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("revokes after the confirmation, says when it takes effect and reads the list again", async () => {
+    vi.mocked(delegationApi.listDelegations)
+      .mockResolvedValueOnce(page([consent("triage-bot")]))
+      .mockResolvedValueOnce(page([]));
+    vi.mocked(delegationApi.revokeDelegation).mockResolvedValue({
+      consent_id: consent("triage-bot").consent_id,
+      revoked: true,
+      effective_within_s: 30,
+    });
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke triage-bot" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Stop triage-bot reading as you?",
+      message: "Its next request with this consent is refused.",
+      confirmLabel: "Revoke",
+      danger: true,
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "triage-bot no longer reads as you; its next request is refused within 30 seconds",
+        "ok",
+      ),
+    );
+    expect(delegationApi.revokeDelegation).toHaveBeenCalledWith(
+      { org: "acme", consentId: consent("triage-bot").consent_id },
+      { signal: expect.any(AbortSignal) },
+    );
+    await waitFor(async () => expect(await section()).toHaveTextContent("No bot reads as you."));
+    expect(screen.queryByRole("button", { name: "Revoke triage-bot" })).toBeNull();
+  });
+
+  it("says a bot was already stopped, and revokes nothing when the confirmation is cancelled", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(page([consent("triage-bot")]));
+    vi.mocked(delegationApi.revokeDelegation).mockResolvedValue({
+      consent_id: consent("triage-bot").consent_id,
+      revoked: false,
+      effective_within_s: 30,
+    });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<ConnectedAccounts />);
+    const revoke = await screen.findByRole("button", { name: "Revoke triage-bot" });
+    await userEvent.click(revoke);
+    expect(delegationApi.revokeDelegation).not.toHaveBeenCalled();
+    await userEvent.click(revoke);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("triage-bot was already stopped", "ok"));
+  });
+
+  const grouped = (bot: string, more: Partial<delegationApi.DelegationRow> = {}) =>
+    consent(bot, { kind: "admin_group", group: "support-team", last_used_at: null, ...more });
+
+  it("lists a group consent that holds the person with Opt out, and an opt-out alone", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([consent("triage-bot"), grouped("desk-bot"), grouped("notes-bot", { opted_out: true })]),
+    );
+    const { container } = render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Opt out of desk-bot" });
+    const text = (await section()).textContent ?? "";
+    expect(text).toContain("desk-bot reads as you through your group support-team, until Jan 30, 2027");
+    expect(text).toContain("You opted out of notes-bot reading as you through a group");
+    expect(screen.queryByRole("button", { name: "Opt out of notes-bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke desk-bot" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Revoke triage-bot" })).toBeInTheDocument();
+    expect(text).not.toContain("delegation.");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows an opt-out once for a bot whose consents for two groups hold the person", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([
+        grouped("notes-bot", { opted_out: true }),
+        grouped("notes-bot", { opted_out: true, consent_id: "f".repeat(32), group: "sales" }),
+        grouped("desk-bot"),
+        grouped("desk-bot", { consent_id: "e".repeat(32), group: "sales" }),
+      ]),
+    );
+    render(<ConnectedAccounts />);
+    await screen.findAllByRole("button", { name: "Opt out of desk-bot" });
+    const text = (await section()).textContent ?? "";
+    expect(text.split("You opted out of notes-bot reading as you through a group")).toHaveLength(2);
+    // Before the opt-out, each group the bot reads through has its own row.
+    expect(screen.getAllByRole("button", { name: "Opt out of desk-bot" })).toHaveLength(2);
+  });
+
+  it("opts out after the confirmation and says when it takes effect", async () => {
+    vi.mocked(delegationApi.listDelegations)
+      .mockResolvedValueOnce(page([grouped("desk-bot")]))
+      .mockResolvedValueOnce(page([grouped("desk-bot", { opted_out: true })]));
+    vi.mocked(delegationApi.revokeDelegation).mockResolvedValue({
+      consent_id: grouped("desk-bot").consent_id,
+      revoked: false,
+      opted_out: true,
+      effective_within_s: 30,
+    });
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Opt out of desk-bot" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Opt out of desk-bot?",
+      message: "It will stop reading as you through any group. To let it read as you again, approve it when it asks.",
+      confirmLabel: "Opt out",
+      danger: true,
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "desk-bot no longer reads as you through a group; its next request is refused within 30 seconds",
+        "ok",
+      ),
+    );
+    await waitFor(async () =>
+      expect(await section()).toHaveTextContent("You opted out of desk-bot reading as you through a group"),
+    );
+  });
+
+  it("lists nothing for a service account", () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "sa:ci", org: "acme", roles: ["viewer"], is_service_account: true },
+    });
+    render(<ConnectedAccounts />);
+    expect(screen.queryByRole("region", { name: "Bots that read as you" })).toBeNull();
+    expect(delegationApi.listDelegations).not.toHaveBeenCalled();
   });
 });

@@ -19,11 +19,14 @@ declared:
   a later read.
 - Under a reply budget the transport may cut the reply after the handler returns, so the
   wrapper holds the answer (`deferring`) and the transport commits it once the reply is
-  fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
-  records nothing. The answer's items are read from it with each list cut as the reply
-  cut it (`_kept_view`), and an item only a dropped entry names is left out too. A
-  direct answer and a held one commit through the same synchronous step (`_record`), a
-  held one under the private work it was made in.
+  fitted (`flush_deferred`), before the reply is sent: an item the cut left out has no
+  row, and a refused reply records nothing. So does a call that continues a cut answer
+  (it names a position earlier pages served, `read_envelope.continues`), whose reply
+  leaves out the items those pages served and recorded. The answer's items are read from
+  it with each list cut as the reply cut it, its live legs' hits cut with its live hits
+  (`_kept_view`); an item only a dropped entry names is left out too. A direct answer
+  and a held one commit through the same step (`_commit_answer`), a held one under the
+  private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -32,7 +35,9 @@ item under a reserved name writes all its rows to `loom.read_receipts_private` i
 (`is_private_answer`). The rows join the process's read batch (`read_batch`), which sends
 them one insert an interval, so receipts hold a fixed insert rate whatever the read rate,
 and a slow store drops receipts instead of refusing reads. A missing receipt reads as "not
-recorded".
+recorded". A read `audit_reads_required` covers is the exception: it commits its rows
+before the reply and is refused when it cannot, whatever `read_receipts_enabled` says
+(`receipt_commit`).
 """
 
 from __future__ import annotations
@@ -41,21 +46,26 @@ import copy
 import dataclasses
 import functools
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
+from server.auth import context as auth_context
 from server.core import instances, request_work
 from server.core.ch import own_write_reads
 from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Coverage, current_budget
-from server.memory.app import read_batch, recall_credit
+from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
+from server.insights.domain.audit_chain import MarkRemoved
+from server.knowledge.app import live_search
+from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     CODE_CATCH_UP,
     DOCUMENT,
     LIST_ENTRY,
@@ -67,6 +77,7 @@ from server.memory.domain.read_receipts import (
     Notes,
     ReceiptedDocument,
     add_note,
+    card_receipt_key,
     every_noted,
     live_receipt_items,
     receipts,
@@ -77,6 +88,10 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
+    from server.auth.reach import Reach
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +146,7 @@ MIGRATION_V2 = store.MIGRATION_V2
 # Only its log lines report these, so each line carries its total and two lines subtract
 # to the loss between them. Each kind is logged at most once a minute, through the table.
 _unrecorded = 0  # answers, while the replica gate was closed
-_raised = 0  # answers, whose rows could not be built or queued
+_raised = 0  # served answers, whose rows could not be built or queued
 
 # What an answer's items are, from the op's input and output; None for every noted row.
 ItemsOf = Callable[[Any, Any], Iterable[Item] | None]
@@ -146,8 +161,8 @@ class _Answer:
     out: Any
     items_of: ItemsOf | None
     bag: _Bag
-    # Made under private work: committed under it too, so its reader names no one from the
-    # transport's identity, as a receipt committed as the answer is made (`_request_reader`).
+    # Made under private work: committed under it too, so it goes to the private store as
+    # a receipt committed as the answer is made does.
     private: bool
 
 
@@ -157,6 +172,8 @@ class _Deferred:
     knows what its fitted reply carries."""
 
     answers: list[_Answer] = dataclasses.field(default_factory=list)
+    # The milliseconds `flush_deferred` spent committing them.
+    commit_ms: int = 0
 
 
 _deferred: ContextVar[_Deferred | None] = ContextVar("loom_deferred_receipts", default=None)
@@ -176,17 +193,19 @@ def deferring() -> Iterator[None]:
         scope.answers.clear()
 
 
-def flush_deferred(
+async def flush_deferred(
     kept_payload: Mapping[str, Any] | None,
     *,
     dropped: Sequence[Any] = (),
-    kept: Mapping[str, tuple[int, int]] | None = None,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
-    """Commit the receipts of the request's held answers, less the items a cut left out.
-    `kept` names each list the cut shortened by its path in the reply, with the items it
-    kept of those it held: an answer's items are read with its own list at each path cut
+    """Commit the receipts of the request's held answers, less the items a cut left out;
+    awaited before the reply is sent, since a read that must commit its receipts first is
+    refused (ReceiptsUnavailable) when they cannot be. `kept` names each list the reply
+    holds less of by its path in the reply, with the items it holds, as (first, end), of
+    those the answer held: an answer's items are read with its own list at each path cut
     as the reply's was (`_kept_view`), so a receipt follows the reply's items by position,
-    whatever fields a row carries. `dropped` (the items the fitter dropped, as sent)
+    whatever fields a row carries. `dropped` (the items the reply left out, as sent)
     covers items an answer reads from elsewhere: one a dropped entry names and
     `kept_payload`, the reply as sent, does not has no receipt."""
     scope = _deferred.get()
@@ -194,38 +213,82 @@ def flush_deferred(
         return
     answers, scope.answers = scope.answers, []
     keep = _not_left_out(dropped, kept_payload) if dropped else None
-    for answer in answers:
-        with private_work() if answer.private else nullcontext():
-            _record(
-                answer.name,
-                answer.input,
-                answer.out,
-                answer.items_of,
-                answer.bag,
-                keep=keep,
-                kept=kept,
-            )
+    started = time.perf_counter()
+    try:
+        for answer in answers:
+            with private_work() if answer.private else nullcontext():
+                await _commit_answer(
+                    answer.name,
+                    answer.input,
+                    answer.out,
+                    answer.items_of,
+                    answer.bag,
+                    keep=keep,
+                    kept=kept,
+                )
+    finally:
+        scope.commit_ms += request_work.ms_since(started)
 
 
-def _kept_view(out: Any, kept: Mapping[str, tuple[int, int]]) -> Any:
+def held_commit_ms() -> int:
+    """The milliseconds `flush_deferred` spent on the request's held answers, refused or
+    not. The ledger row counts them, as a direct read's handler time counts the commit it
+    waited on."""
+    scope = _deferred.get()
+    return 0 if scope is None else scope.commit_ms
+
+
+# The list of an answer's live hits (`search.query`'s and `knowledge.search`'s): the hits
+# its served live legs (`_live_legs`) name, in their order.
+_LIVE_HITS: Final = "live.results"
+
+
+def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     """`out` with the list at each path of `kept` cut to the items the reply kept, where
-    `out` holds a list there as long as the reply's was: HTTP's reply is `out`'s dump, and
+    `out` holds a list there as long as the answer's was: HTTP's reply is `out`'s dump, and
     MCP's lean shape keeps a list's items one for one. A list of another length, one the
-    reply reshaped, is left whole. Copies are shallow, so private attributes stay."""
-    for path, (k, held) in kept.items():
-        out = _cut_at(out, path.split("."), k, held)
+    reply reshaped, is left whole. A cut of the live hits cuts the hits its live legs name
+    with them (`_cut_legs`). Copies are shallow, so private attributes stay."""
+    for path, (first, end, held) in kept.items():
+        out = _cut_at(out, path.split("."), slice(first, end), held)
+    if (live := kept.get(_LIVE_HITS)) is not None:
+        # A live list is cut to a prefix, never served from an offset (`live_paths`).
+        _, end, held = live
+        out = _cut_legs(out, end, held)
     return out
 
 
-def _cut_at(node: Any, keys: Sequence[str], k: int, held: int) -> Any:
-    """`node` with the list under `keys` cut to its first `k` items, copying the nodes on
-    the way; `node` itself when there is no list of `held` items there."""
+def _cut_legs(out: Any, k: int, held: int) -> Any:
+    """`out` with its live legs (`_live_legs`) serving only the first `k` of the `held` live
+    hits, where its served legs name that many: the hits those legs name (`locators`), in
+    order, are the answer's live list (`live_search._fill`). A leg the cut reached serves
+    its first hits as a leg the hit budget displaced does (`live_search.served_prefix`),
+    and keeps its own row; a hit the reply left out has none."""
+    legs = getattr(out, "_live_legs", ())
+    if sum(len(leg.locators) for leg in legs if leg.state in SERVED_STATES) != held:
+        return out
+    cut = []
+    for leg in legs:
+        if leg.state in SERVED_STATES:
+            n = min(k, len(leg.locators))
+            if n < len(leg.locators):
+                leg = live_search.served_prefix(leg, n)
+            k -= n
+        cut.append(leg)
+    copied = copy.copy(out)
+    copied._live_legs = tuple(cut)
+    return copied
+
+
+def _cut_at(node: Any, keys: Sequence[str], kept: slice, held: int) -> Any:
+    """`node` with the list under `keys` cut to its `kept` items, copying the nodes on the
+    way; `node` itself when there is no list of `held` items there."""
     key = keys[0]
     child = node.get(key) if isinstance(node, Mapping) else getattr(node, key, None)
     if len(keys) > 1:
-        new = _cut_at(child, keys[1:], k, held)
+        new = _cut_at(child, keys[1:], kept, held)
     elif isinstance(child, list | tuple) and len(child) == held:
-        new = list(child[:k])
+        new = list(child[kept])
     else:
         return node
     if new is child:
@@ -383,6 +446,22 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
         add_note(notes, SKILL, namespace, name, noted)
 
 
+@_never_fails
+def note_card(namespace: str, card_type: str, name: str) -> None:
+    """Note a catalogue card the running op reads from its start, at its `catalog://`
+    address, for a request whose receipts tell it from another caller's
+    (`principal_recorded`): the usage prior counts the receipt as its principal set's own
+    read, so a read another party makes under the subject leaves none."""
+    notes = _open_notes()
+    if notes is not None and namespace and name and principal_recorded(auth_context.current_auth()):
+        add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
+
+
+def card_item(namespace: str, card_type: str, name: str) -> Item:
+    """A catalogue card as an answer's item, as `note_card` notes it."""
+    return Item(CATALOG_CARD, namespace, card_receipt_key(card_type, name))
+
+
 # ------------------------------------------------------------------------ the wrapper
 
 
@@ -405,9 +484,13 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
         async def handle(input: I) -> O:
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
-            if _notes.get() is not None or not settings.read_receipts_enabled:
+            if _notes.get() is not None or not (
+                settings.read_receipts_enabled
+                or receipt_commit.receipt_required(auth_context.current_auth())
+            ):
                 # Inside a receipted op, that op writes what its own answer carries.
-                # While the setting is off, nothing is noted either.
+                # While the setting is off, nothing is noted either, unless the read
+                # must commit its receipts.
                 return await handle.__wrapped__(input)
             bag = _Bag()
             token = _notes.set(bag)
@@ -415,16 +498,18 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
-            # No await from here to the scheduled write or the copy of the notes: a note a
+            # No await from here to the built rows or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
             scope = _deferred.get()
-            if scope is not None and current_budget().chars is not None:
+            # A continued call's reply leaves out what earlier pages served, so it waits
+            # for the fitted reply as a call under a budget does.
+            if scope is not None and (current_budget().chars is not None or continues(input)):
                 held = _Answer(
                     handler.__name__, input, out, items_of, bag.copy(), private=codes_only()
                 )
                 scope.answers.append(held)
             else:
-                _record(handler.__name__, input, out, items_of, bag)
+                await _commit_answer(handler.__name__, input, out, items_of, bag)
             return out
 
         return handle
@@ -432,47 +517,97 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
     return wrap
 
 
-def _replicas_can_erase() -> bool:
+def recording() -> bool:
+    """Whether answers write their receipts now: the setting on and every live replica
+    able to erase them, the gate `_replicas_can_erase` applies without its count and log.
+    Only then is a source no receipt names one no answer read."""
+    return settings.read_receipts_enabled and instances.every_live_replica_at(MIGRATION_V2)
+
+
+def _replicas_can_erase(*, refused: bool = False) -> bool:
     """Whether every live replica can erase a receipt, so an answer's rows may be written:
     each is at the migration that added the private table and the person and audience
     columns, which an older replica's erasure does not reach. Asked for an answer that has
-    rows: one refused is counted, and logged with its cause."""
+    rows, and logged with its cause when the gate is closed. A served answer is counted;
+    a read the closed gate refuses (`refused`) served nothing, and
+    `loom.read_receipts.commit_refused` counts it."""
     global _unrecorded
     if instances.every_live_replica_at(MIGRATION_V2):
         return True
-    _unrecorded += 1
+    if refused:
+        detail = "the read was refused"
+    else:
+        _unrecorded += 1
+        detail = f"answers not recorded since the process started: {_unrecorded}"
     if not RECEIPTS.log_due("gate"):
         return False
     if instances.live_rows():
         log.warning(
-            "read receipts not written: a live replica is older than migration %d "
-            "(answers not recorded since the process started: %d)",
+            "read receipts not written: a live replica is older than migration %d (%s)",
             MIGRATION_V2,
-            _unrecorded,
+            detail,
         )
     else:
         # The process's own heartbeat reads the list, on a connection slot of its own:
         # the gate closes here when no beat read it inside the live window.
-        log.warning(
-            "read receipts not written: no recent read of the replica list "
-            "(answers not recorded since the process started: %d)",
-            _unrecorded,
-        )
+        log.warning("read receipts not written: no recent read of the replica list (%s)", detail)
     return False
 
 
 def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
     it ran as private work or noted a revision under it (`noted_private`), or it carried
-    an item under a reserved name (a mirror's or a code store's), which the ordinary table
-    refuses with every row of its insert. Such an answer is routed whole, so one request's
-    rows are never split between the two."""
+    an item under a reserved name (a mirror's, a code store's or a derived shadow's), which
+    the ordinary table refuses with every row of its insert. Such an answer is routed
+    whole, so one request's rows are never split between the two."""
     return (
         noted_private
         or request_work.mirror_marked()
         or not public_diagnostics()
         or any(is_reserved_name(item.namespace) for item, _ in served)
     )
+
+
+async def _commit_answer(
+    name: str,
+    input: Any,
+    out: Any,
+    items_of: ItemsOf | None,
+    bag: _Bag,
+    *,
+    keep: Callable[[Item], bool] | None = None,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
+) -> None:
+    """The one step after a receipted answer, held or not, for the items `keep` accepts,
+    read from `out` cut as `kept` names (`_kept_view`). A read `audit_reads_required`
+    covers waits until its receipts are committed, and is refused (ReceiptsUnavailable)
+    when they cannot be built, not every live replica is known to be able to erase them,
+    or the store does not take them; any other read queues them (`_record`). The rows are
+    built before the first await, so a note a background task of the request makes later
+    is not this answer's."""
+    if not receipt_commit.receipt_required(auth_context.current_auth()):
+        _record(name, input, out, items_of, bag, keep=keep, kept=kept)
+        return
+    view, served, private = _built_or_refused(
+        name, RECEIPTS, lambda: _served(input, out, items_of, bag, keep=keep, kept=kept)
+    )
+    if not served:
+        return
+    queue = PRIVATE if private else RECEIPTS
+    if not _replicas_can_erase(refused=True):
+        raise receipt_commit.refused(queue, receipt_commit.BEHIND)
+    rows = _built_or_refused(name, queue, lambda: _rows(input, view, served, private))
+    await receipt_commit.commit_receipts(queue, rows)
+
+
+def _built_or_refused[T](name: str, queue: read_batch.Table, build: Callable[[], T]) -> T:
+    """What `build` answers for a read that must commit its receipts; the read's refusal,
+    counted on `queue`'s table, when it raises."""
+    try:
+        return build()
+    except Exception as e:  # any build failure refuses the read before its reply
+        _lost(name, e, refused=True)
+        raise receipt_commit.refused(queue, receipt_commit.UNBUILT) from e
 
 
 def _record(
@@ -483,38 +618,62 @@ def _record(
     bag: _Bag,
     *,
     keep: Callable[[Item], bool] | None = None,
-    kept: Mapping[str, tuple[int, int]] | None = None,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
-    """The one step after a receipted answer, held or not: queue its receipts, those of
-    the items `keep` accepts, read from `out` cut as `kept` names (`_kept_view`). Never
-    raises: a receipt must not fail a read."""
-    global _raised
+    """Queue an answer's receipts on the read batch. The replica gate is asked before the
+    reader is built. Never raises: a receipt must not fail a read."""
     try:
-        if kept:
-            out = _kept_view(out, kept)
-        notes = bag.paired()
-        items = None if items_of is None else items_of(input, out)
-        served = every_noted(notes) if items is None else receipts(items, notes)
-        served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
-        if keep is not None:
-            served = [(item, noted) for item, noted in served if keep(item)]
+        view, served, private = _served(input, out, items_of, bag, keep=keep, kept=kept)
         if not served or not _replicas_can_erase():
             return
-        private = is_private_answer(served, noted_private=bag.private)
-        reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
-        rows = store.build_rows(reader, served, private=private)
-        (PRIVATE if private else RECEIPTS).enqueue(rows)
+        (PRIVATE if private else RECEIPTS).enqueue(_rows(input, view, served, private))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
+        _lost(name, e)
+
+
+def _served(
+    input: Any,
+    out: Any,
+    items_of: ItemsOf | None,
+    bag: _Bag,
+    *,
+    keep: Callable[[Item], bool] | None,
+    kept: Mapping[str, tuple[int, int, int]] | None,
+) -> tuple[Any, list[tuple[Item, Noted]], bool]:
+    """An answer read with each list cut as `kept` names (`_kept_view`), the items of it
+    `keep` accepts with their revisions, and whether they go to the private store
+    (`is_private_answer`). No items for an answer that carried none."""
+    if kept:
+        out = _kept_view(out, kept)
+    notes = bag.paired()
+    items = None if items_of is None else items_of(input, out)
+    served = every_noted(notes) if items is None else receipts(items, notes)
+    served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
+    if keep is not None:
+        served = [(item, noted) for item, noted in served if keep(item)]
+    return out, served, bool(served) and is_private_answer(served, noted_private=bag.private)
+
+
+def _rows(
+    input: Any, out: Any, served: list[tuple[Item, Noted]], private: bool
+) -> list[dict[str, Any]]:
+    """The rows of `served`, filed under the request's reader at the answer's time."""
+    reader = dataclasses.replace(receipt_reader(input), as_of_ns=as_of_ns(out))
+    return store.build_rows(reader, served, private=private)
+
+
+def _lost(name: str, e: Exception, *, refused: bool = False) -> None:
+    """Log an answer whose receipts could not be built or queued, and count it when it was
+    served (`loom.read_receipts.commit_refused` counts a refused read). Every handler
+    shares the minute: an incident is one line, not one for each op."""
+    global _raised
+    if refused:
+        detail = "the read was refused"
+    else:
         _raised += 1
-        # Every handler shares the minute: an incident is one line, not one for each op.
-        if RECEIPTS.log_due("record"):
-            log.warning(
-                "read receipts of %s not recorded (non-fatal; answers lost this way "
-                "since the process started: %d): %s",
-                name,
-                _raised,
-                e,
-            )
+        detail = f"non-fatal; answers lost this way since the process started: {_raised}"
+    if RECEIPTS.log_due("record"):
+        log.warning("read receipts of %s not recorded (%s): %s", name, detail, e)
 
 
 def as_of_ns(out: Any) -> int:
@@ -536,12 +695,10 @@ def _reset_for_tests() -> None:
     _unrecorded, _raised = 0, 0
 
 
-def _caller_subject() -> str:
-    """The subject of the request's token, '' with authentication off: the `actor` a
-    receipt names, and the caller a request match (`recorded`) is made for."""
-    from server.auth.context import current_auth
-
-    return str(getattr(current_auth(), "subject", "") or "")
+def _caller_subject(auth: AuthInfo | None) -> str:
+    """The subject of the request's token `auth`, '' with authentication off: the `actor`
+    a receipt names, and the caller a request match (`recorded`) is made for."""
+    return str(getattr(auth, "subject", "") or "")
 
 
 async def recorded(
@@ -553,7 +710,82 @@ async def recorded(
     reads nothing and matches nothing. A failed read raises."""
     if not settings.read_receipts_enabled or not items:
         return set()
-    return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+    caller = _caller_subject(auth_context.current_auth())
+    return await store.request_items(org, namespace, request_id, caller, items)
+
+
+def principal_recorded(auth: AuthInfo | None) -> bool:
+    """Whether the receipts a request writes tell it from another caller's. They name its
+    subject, the bot behind it, the person it reads for and its audience (`_principal`),
+    and no other party, so they cannot for the assistant's per-answer token, whose reads
+    they would name as its caller's own (`answer_tokens.is_answer_token`), when its token
+    names a creator that is not the person a bot it names reads for, when a bearer acts
+    for another subject and is not the bot they name (`agents.bot_is_bearer`), or when it
+    reads for an end user (an end-user token's agent, `read_user_id`, `read_scope`, an
+    unmapped person a trusted caller names, or a user other than its subject it names to
+    the transport, which `_read_as` files a receipt under)."""
+    from server.auth import agents, answer_tokens, unmapped_person
+    from server.observability.genai import admitted_identity
+
+    # A trusted caller naming an unmapped person reads for them, whichever user it names:
+    # its receipts name that person (`_person`).
+    if unmapped_person.person():
+        return False
+    # The transports record a request that names no user as the token's subject.
+    named_user = named(admitted_identity().get("user_id"))
+    if auth is None:
+        return named_user is None
+    # A delegation token (`act`) and a strict acting-for call (the bot is the bearer)
+    # name the person as their creator and the bot that reads for them. Any other creator
+    # is a party the receipts do not name.
+    reads_for_creator = auth.creator == auth.subject and (auth.act or agents.bot_is_bearer(auth))
+    unnamed_creator = auth.creator and not reads_for_creator
+    unnamed_bearer = auth.impersonated_by and not agents.bot_is_bearer(auth)
+    # The assistant's per-answer token keeps its caller's subject, bot and person, even
+    # when minted from a delegation token: its receipts would file the assistant's reads
+    # as the caller's own.
+    return named_user in (None, auth.subject) and not (
+        answer_tokens.is_answer_token(auth)
+        or unnamed_creator
+        or unnamed_bearer
+        or auth.agent_principal
+        or auth.read_user_id
+        or auth.read_scope
+    )
+
+
+def card_reads_readable() -> bool:
+    """Whether this request may read its principal set's card reads (`card_reads`): read
+    receipts are on and its receipts tell it from another caller's (`principal_recorded`),
+    as each counted read's do."""
+    return settings.read_receipts_enabled and principal_recorded(auth_context.current_auth())
+
+
+async def card_reads(
+    org: str, cards: Sequence[tuple[str, str]], *, days: int
+) -> dict[tuple[str, str], int]:
+    """How often the caller's own principal set read each of `cards`, `(namespace,
+    receipt key)`, from its start in `org` in the last `days` days: its receipts of kind
+    `catalog_card`, filed for no end user, that name the subject, bot, person and
+    audience this request's own receipts name (`_principal`), so a bot's reads for one
+    person or audience never move the order it serves another, nor the person's own.
+    When `card_reads_readable` is false nothing is read and every count is 0 ({}). A
+    failed read raises."""
+    from server.auth import reach
+
+    if not cards or not card_reads_readable():
+        return {}
+    principal = _principal(auth_context.current_auth(), reach.current())
+    return await store.card_reads(
+        org,
+        cards,
+        kind=CATALOG_CARD,
+        actor=principal.actor,
+        bot=principal.bot,
+        person=principal.person,
+        audience=principal.audience,
+        days=days,
+    )
 
 
 # ------------------------------------------------------------- catch-up positions
@@ -569,7 +801,7 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         return 0
     with own_write_reads():
         return await store.cursor_watermark(
-            org, namespace, CODE_CATCH_UP, item_key, _caller_subject()
+            org, namespace, CODE_CATCH_UP, item_key, _caller_subject(auth_context.current_auth())
         )
 
 
@@ -595,7 +827,7 @@ async def note_catch_up(
     try:
         if not past_kept and await catch_up_watermark(org, namespace, item_key) >= watermark:
             return False, "already_past"
-        reader = dataclasses.replace(_request_reader(input), org=org, run_id="", as_of_ns=0)
+        reader = dataclasses.replace(receipt_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
     except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
@@ -605,21 +837,24 @@ async def note_catch_up(
     return True, ""
 
 
-def _request_reader(input: Any) -> store.Reader:
-    """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as (`_read_as`), the run, the op the caller invoked,
-    the consumer the request named and the unmapped person a trusted caller named."""
-    from server.auth import unmapped_person
+def receipt_reader(input: Any) -> store.Reader:
+    """Who read and for whom, from the request: its principal set (`_principal`: the
+    token's subject, the bot behind the call, the person it read for and the audience its
+    answer was served for), the token's id, the agent the read counts as, the user and
+    session it read as (`_read_as`), the run, the op the caller invoked and the consumer
+    the request named. Called on the request's own context, where its reach is bound."""
+    from server.auth import reach
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability.genai import admitted_identity, current_operation
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    # A receipt under private work names no one from the transport's identity.
-    named_to_transport = {} if codes_only() else admitted_identity()
-    subject = _caller_subject()
-    user_id, session_id = _read_as(input, subject, named_to_transport)
+    principal = _principal(auth, reach.current())
+    # The request's own reader, under private work too: private work keeps a read out of
+    # logs, spans and metrics, not out of its receipt, which goes to the private store.
+    named_to_transport = admitted_identity()
+    user_id, session_id = _read_as(input, principal.actor, named_to_transport)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
     # user or session with one is refused by the transports): an insert cannot encode
     # one, and fails with every row it carries.
@@ -630,7 +865,7 @@ def _request_reader(input: Any) -> store.Reader:
         # The run the op ledger and the exposure ledger file this request under, so
         # the three join on it: the request's own `run_id`, else the run bound to it.
         run_id=as_valid_unicode(ledger_run_for(getattr(input, "run_id", None))),
-        actor=subject,
+        actor=principal.actor,
         token_id=str(getattr(auth, "token_id", "") or ""),
         agent=as_valid_unicode(reader(input) or named(named_to_transport.get("agent")) or ""),
         user_id=as_valid_unicode(user_id),
@@ -638,8 +873,59 @@ def _request_reader(input: Any) -> store.Reader:
         # The client's name, never the subject-class fallback, so "named none" is one
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
-        person=unmapped_person.person(),
+        bot=principal.bot,
+        person=principal.person,
+        audience=principal.audience,
     )
+
+
+class _Principal(NamedTuple):
+    """The parties a receipt names (`receipt_reader`), which the usage prior matches
+    whole (`card_reads`): one value for both, so a query reads what a receipt of the same
+    call writes."""
+
+    actor: str
+    bot: str
+    person: str
+    audience: tuple[str, ...]
+
+
+def _principal(auth: AuthInfo | None, bound: Reach | None) -> _Principal:
+    """The principal set a request reads as: its token's subject ('' with authentication
+    off), the bot behind the call (`agents.bot_of`, the bot its ledger row and its quota
+    name), the person it reads for (`_person`) and the audience its answer is served for
+    (`_audience`)."""
+    from server.auth import agents
+
+    return _Principal(
+        actor=_caller_subject(auth),
+        bot=as_valid_unicode(agents.bot_of(auth)),
+        person=as_valid_unicode(_person(auth, bound)),
+        audience=_audience(bound),
+    )
+
+
+def _person(auth: AuthInfo | None, bound: Reach | None) -> str:
+    """The person a read was made for: the unmapped person a trusted caller named; else
+    the bound reach's, which is the token's own person, a delegation's or the one a
+    trusted caller acts for, and '' for a service account reading as itself; else, where
+    no reach is bound, the same person read from the token (`reach.person_of`); '' with
+    no token."""
+    from server.auth import reach, unmapped_person
+
+    if unmapped := unmapped_person.person():
+        return unmapped
+    if bound is not None:
+        return bound.person
+    return reach.person_of(auth) if auth is not None else ""
+
+
+def _audience(bound: Reach | None) -> tuple[str, ...]:
+    """The audience the answer was addressed to, as the one principal the ledger records
+    (`Audience.wire`): a group or `everyone` as named, never its members; none for the
+    caller alone or where no reach is bound."""
+    wire = bound.audience.wire() if bound is not None else ""
+    return (wire,) if wire else ()
 
 
 def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:
@@ -763,6 +1049,16 @@ def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
     return [item for hit in hits if (item := document_item(hit, namespace)) is not None]
 
 
+def _documents_and_copies(hits: Iterable[Any], namespace: str) -> list[Item]:
+    """The document chunks `hits` are, each followed by the copies it lists in its
+    `alternates`, at the chunk and revision each names: the answer names a copy's
+    passage and serves its text, the same or its replacement, and `exclude` takes the
+    copy as read."""
+    return _document_items(
+        (each for hit in hits for each in (hit, *(_field(hit)("alternates") or ()))), namespace
+    )
+
+
 def search_items(input: Any, out: Any) -> list[Item]:
     """memory.search: the hits the answer returns, its taken-up hits with them, each
     under the namespace that holds it."""
@@ -786,13 +1082,13 @@ def brief_items(input: Any, out: Any) -> list[Item]:
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
-    """search.query: the hits its memory and knowledge sections kept. The memory hits are
-    the search's models (`_memory_hits`, one per row of the section in its order), not the
-    section's dumped rows, as many as the section holds: a reply cut to its budget holds
-    fewer (`_kept_view`)."""
+    """search.query: the hits its memory and knowledge sections kept, and the copies the
+    document hits list. The memory hits are the search's models (`_memory_hits`, one per
+    row of the section in its order), not the section's dumped rows, as many as the
+    section holds: a reply cut to its budget holds fewer (`_kept_view`)."""
     rows = (out.memory or {}).get("results") or []
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _document_items(
+    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _documents_and_copies(
         knowledge, input.namespace
     )
 
@@ -806,8 +1102,8 @@ def pack_items(input: Any, out: Any) -> list[Item]:
 
 
 def knowledge_items(input: Any, out: Any) -> list[Item]:
-    """knowledge.search: the chunks the answer returns."""
-    return _document_items(out.results, input.namespace)
+    """knowledge.search: the chunks the answer returns, and the copies they list."""
+    return _documents_and_copies(out.results, input.namespace)
 
 
 def _stored_item(kind: str, doc: ReceiptedDocument) -> Item:
@@ -821,9 +1117,24 @@ def source_copy_item(copy: ReceiptedDocument) -> Item:
 
 def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
     """knowledge.get: the source's copy the answer serves (`_source_copy`); None for a
-    namespace's own document, which the handler notes."""
-    copy = out._source_copy
-    return None if copy is None else [source_copy_item(copy)]
+    namespace's own document or a card, which the handler notes. A read of several
+    documents (`items`): each item it serves, as such a read names it, its own document at
+    its revision; never a deferred item, which the call may have read and noted."""
+    if input.items is None:
+        copy = out._source_copy
+        return None if copy is None else [source_copy_item(copy)]
+    return [_fetched_item(item) for item in out.items or () if item.found and not item.deferred]
+
+
+def _fetched_item(item: Any) -> Item:
+    """The stored item a served `knowledge.get` item names: a source's copy, a card or the
+    namespace's own document."""
+    if item._source_copy is not None:
+        return source_copy_item(item._source_copy)
+    card: Item | None = item._card
+    if card is not None:
+        return card
+    return Item(DOCUMENT, item.namespace, item.source_uri, int(item.revision or 0))
 
 
 def knowledge_list_items(input: Any, out: Any) -> list[Item]:
@@ -858,3 +1169,25 @@ def stack_items(input: Any, out: Any) -> list[Item]:
     of each knowledge entry (`_document`)."""
     rows = [Item(MEMORY, namespace, key) for namespace, key in stack_keys(input, out)]
     return rows + [e._document for e in out.entries if e._document is not None]
+
+
+async def delete_for_source(org: str, namespace: str, source_id: str, *, mark: MarkRemoved) -> None:
+    """Delete the receipts of both stores that name one source's items in `namespace`,
+    inside the caller's delete path: the items are copies the source derived. `mark`
+    writes the audit chain's markers of each store's receipts before its delete."""
+    await store.delete_for_source(org, namespace, source_id, mark=mark)
+
+
+async def delete_for_addresses(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    mark: MarkRemoved,
+    recalled_only: bool = False,
+) -> None:
+    """Delete the receipts of both stores that name a document at one of `uris` in
+    `namespace`, inside the caller's delete path: a recalled document's receipt names its
+    address and no source (`store.delete_for_addresses`). `mark` writes the audit chain's
+    markers of each store's receipts before its delete."""
+    await store.delete_for_addresses(org, namespace, uris, mark=mark, recalled_only=recalled_only)

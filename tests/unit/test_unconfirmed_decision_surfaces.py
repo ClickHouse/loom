@@ -9,7 +9,6 @@ listing a code answer's lessons and review briefs read, and a single-row read wh
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -116,11 +115,11 @@ def test_a_loom_search_hit_line_prints_its_open_check_flags_under_it() -> None:
 
 
 def test_the_reader_block_prints_a_decisions_open_check_flags_under_its_paragraph() -> None:
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
     from server.transport.mcp_tools import _memory_section_lines
 
     hit = _hit(**UNCONFIRMED, check_flags=_FLAGS)
-    block = render_reader_block([hit])
+    block = reader_block([hit])[0]
     head, *checks = block.split("\n\n")[-1].splitlines()
     assert (
         head == "[2026-11-03] [store] (decision) (unconfirmed meeting) pick a store => ClickHouse"
@@ -130,15 +129,15 @@ def test_the_reader_block_prints_a_decisions_open_check_flags_under_its_paragrap
     lines = _memory_section_lines({"reader_block": block}, [hit], 10)
     assert lines[-1] == block
     reviewed = [{**f, "reviewed": True} for f in _FLAGS]
-    assert "Check the " not in render_reader_block([_hit(**CONFIRMED, check_flags=reviewed)])
+    assert "Check the " not in reader_block([_hit(**CONFIRMED, check_flags=reviewed)])[0]
 
 
 def test_the_reader_block_and_the_cli_label_an_unconfirmed_chat_decision() -> None:
     from server.cli.shell import _hit_label
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
 
     chat = _hit(origin="chat", confirmation={"state": "unconfirmed"})
-    assert render_reader_block([chat]) == (
+    assert reader_block([chat])[0] == (
         f"{served_label.legend(['(unconfirmed chat)'])}\n\n"
         "[2026-11-03] [store] (decision) (unconfirmed chat) pick a store => ClickHouse"
     )
@@ -484,13 +483,13 @@ def _decision_row() -> MemoryRow:
         (["origin"], False, True),
     ],
 )
-def test_memory_get_reads_the_guidance_only_when_its_fields_want_it(
+async def test_memory_get_reads_the_guidance_only_when_its_fields_want_it(
     monkeypatch: pytest.MonkeyPatch, fields: list[str] | None, guided: bool, reads: bool
 ) -> None:
     """`fields=['value']` reads nothing, `fields=['use_guidance']` reads the trust fields
     its guidance is decided with, and `fields=['origin']` reads them with no guidance."""
     seen = _RowReads(monkeypatch)
-    out = asyncio.run(row_trust("o", _decision_row(), fields, guidance_op="memory.get"))
+    out = await row_trust("o", _decision_row(), fields, guidance_op="memory.get")
     guidance = out.guidance()
     assert (guidance is not None) == guided
     assert ("trust" in seen.calls) == reads

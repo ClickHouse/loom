@@ -91,6 +91,12 @@ class AuditOps:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
 
+    async def reads(
+        self, body: _ops.AuditReadsBody | None = None, /, **options: Any
+    ) -> _ops.AuditReadsOutput:
+        """`audit.reads`."""
+        return cast("_ops.AuditReadsOutput", await self._agent.call("audit.reads", body, **options))
+
 
 class BlacklistOps:
     """The `blacklist.*` operations."""
@@ -834,6 +840,25 @@ class CollectionOps:
         )
 
 
+class ComplianceOps:
+    """The `compliance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def export(
+        self, body: _ops.ComplianceExportBody | None = None, /, **options: Any
+    ) -> _ops.ComplianceExportOutput:
+        """`compliance.export`."""
+        return cast(
+            "_ops.ComplianceExportOutput",
+            await self._agent.call("compliance.export", body, **options),
+        )
+
+
 class ConflictsOps:
     """The `conflicts.*` operations."""
 
@@ -1185,6 +1210,25 @@ class CostOps:
         )
 
 
+class CredentialsOps:
+    """The `credentials.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def list(
+        self, body: _ops.CredentialsListBody | None = None, /, **options: Any
+    ) -> _ops.CredentialsListOutput:
+        """`credentials.list`."""
+        return cast(
+            "_ops.CredentialsListOutput",
+            await self._agent.call("credentials.list", body, **options),
+        )
+
+
 class CuratorOps:
     """The `curator.*` operations."""
 
@@ -1271,6 +1315,78 @@ class DecisionOps:
         return cast(
             "_ops.DecisionReviewQueueOutput",
             await self._agent.call("decision.review_queue", body, **options),
+        )
+
+
+class DelegationOps:
+    """The `delegation.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def admin_consent_list(
+        self, body: _ops.DelegationAdminConsentListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentListOutput:
+        """`delegation.admin_consent.list`."""
+        return cast(
+            "_ops.DelegationAdminConsentListOutput",
+            await self._agent.call("delegation.admin_consent.list", body, **options),
+        )
+
+    async def admin_consent_revoke(
+        self, body: _ops.DelegationAdminConsentRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentRevokeOutput:
+        """`delegation.admin_consent.revoke`."""
+        return cast(
+            "_ops.DelegationAdminConsentRevokeOutput",
+            await self._agent.call("delegation.admin_consent.revoke", body, **options),
+        )
+
+    async def admin_consent_set(
+        self, body: _ops.DelegationAdminConsentSetBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentSetOutput:
+        """`delegation.admin_consent.set`."""
+        return cast(
+            "_ops.DelegationAdminConsentSetOutput",
+            await self._agent.call("delegation.admin_consent.set", body, **options),
+        )
+
+    async def consent_link(
+        self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
+    ) -> _ops.DelegationConsentLinkOutput:
+        """`delegation.consent_link`."""
+        return cast(
+            "_ops.DelegationConsentLinkOutput",
+            await self._agent.call("delegation.consent_link", body, **options),
+        )
+
+    async def grant(
+        self, body: _ops.DelegationGrantBody | None = None, /, **options: Any
+    ) -> _ops.DelegationGrantOutput:
+        """`delegation.grant`."""
+        return cast(
+            "_ops.DelegationGrantOutput",
+            await self._agent.call("delegation.grant", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.DelegationListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationListOutput:
+        """`delegation.list`."""
+        return cast(
+            "_ops.DelegationListOutput", await self._agent.call("delegation.list", body, **options)
+        )
+
+    async def revoke(
+        self, body: _ops.DelegationRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationRevokeOutput:
+        """`delegation.revoke`."""
+        return cast(
+            "_ops.DelegationRevokeOutput",
+            await self._agent.call("delegation.revoke", body, **options),
         )
 
 
@@ -1547,6 +1663,14 @@ class GrantsOps:
             await self._agent.call("grants.pending_for_me", body, **options),
         )
 
+    async def resolve(
+        self, body: _ops.GrantsResolveBody | None = None, /, **options: Any
+    ) -> _ops.GrantsResolveOutput:
+        """`grants.resolve`."""
+        return cast(
+            "_ops.GrantsResolveOutput", await self._agent.call("grants.resolve", body, **options)
+        )
+
     async def revoke(
         self, body: _ops.GrantsRevokeBody | None = None, /, **options: Any
     ) -> _ops.GrantsRevokeOutput:
@@ -1612,6 +1736,25 @@ class HypothesisOps:
         return cast(
             "_ops.HypothesisRecordOutput",
             await self._agent.call("hypothesis.record", body, **options),
+        )
+
+
+class IdentityOps:
+    """The `identity.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def members_in(
+        self, body: _ops.IdentityMembersInBody | None = None, /, **options: Any
+    ) -> _ops.IdentityMembersInOutput:
+        """`identity.members_in`."""
+        return cast(
+            "_ops.IdentityMembersInOutput",
+            await self._agent.call("identity.members_in", body, **options),
         )
 
 
@@ -2012,6 +2155,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeIngestCancelOutput",
             await self._agent.call("knowledge.ingest_cancel", body, **options),
+        )
+
+    async def ingest_retry(
+        self, body: _ops.KnowledgeIngestRetryBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeIngestRetryOutput:
+        """`knowledge.ingest_retry`."""
+        return cast(
+            "_ops.KnowledgeIngestRetryOutput",
+            await self._agent.call("knowledge.ingest_retry", body, **options),
         )
 
     async def ingest_status(
@@ -5349,14 +5501,17 @@ _GROUPS: dict[str, Any] = {
     "calibration": CalibrationOps,
     "code": CodeOps,
     "collection": CollectionOps,
+    "compliance": ComplianceOps,
     "conflicts": ConflictsOps,
     "connection": ConnectionOps,
     "consolidations": ConsolidationsOps,
     "context": ContextOps,
     "conversation": ConversationOps,
     "cost": CostOps,
+    "credentials": CredentialsOps,
     "curator": CuratorOps,
     "decision": DecisionOps,
+    "delegation": DelegationOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
     "experiment": ExperimentOps,
@@ -5365,6 +5520,7 @@ _GROUPS: dict[str, Any] = {
     "grants": GrantsOps,
     "help": HelpOps,
     "hypothesis": HypothesisOps,
+    "identity": IdentityOps,
     "inbox": InboxOps,
     "insights": InsightsOps,
     "instance": InstanceOps,
@@ -5410,14 +5566,17 @@ class OpsClient:
     calibration: CalibrationOps
     code: CodeOps
     collection: CollectionOps
+    compliance: ComplianceOps
     conflicts: ConflictsOps
     connection: ConnectionOps
     consolidations: ConsolidationsOps
     context: ContextOps
     conversation: ConversationOps
     cost: CostOps
+    credentials: CredentialsOps
     curator: CuratorOps
     decision: DecisionOps
+    delegation: DelegationOps
     entity: EntityOps
     erasure: ErasureOps
     experiment: ExperimentOps
@@ -5426,6 +5585,7 @@ class OpsClient:
     grants: GrantsOps
     help: HelpOps
     hypothesis: HypothesisOps
+    identity: IdentityOps
     inbox: InboxOps
     insights: InsightsOps
     instance: InstanceOps

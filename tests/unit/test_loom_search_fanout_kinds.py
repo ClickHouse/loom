@@ -204,7 +204,7 @@ def test_every_all_mine_leg_and_the_tool_call_the_fanout_resolver() -> None:
         }
     )
     for name, src in sources.items():
-        call = re.search(r"\b(resolve_fanout|namespaces_to_search)\(", src)
+        call = re.search(r"\b(resolve_fanout|namespaces_to_search|fanout_to_search)\(", src)
         assert call, name
         # The unnarrowed resolver is for listings and authz, not a search sweep.
         assert "await resolve_my_namespaces(" not in src[: call.start()], name

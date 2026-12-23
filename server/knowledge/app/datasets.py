@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from server.core import governance_journal, pg
+from server.core import governance_journal, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -278,12 +278,13 @@ async def handle_knowledge_dataset_get(
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    # A withheld copy is not read: its datasets answer as an absent document's.
+    # A withheld document is not read, nor one the label condition leaves out: its
+    # datasets answer as an absent document's.
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return KnowledgeDatasetGetOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-        if doc is None:
+        if doc is None or not await label_scope.admits_row(input.org, input.namespace, doc):
             return KnowledgeDatasetGetOutput(found=False)
         rows = await datasets_repo.at_version(
             input.org, input.namespace, input.source_uri, doc.version, dataset_id=input.dataset_id

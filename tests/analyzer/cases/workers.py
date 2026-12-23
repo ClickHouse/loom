@@ -178,6 +178,11 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace.worklist: the members of each Slack source's state its count of the
     # channels waiting for their notice reads.
     await source_store.read_follow_states(ORG, NS, {"chat": "s1", "eng": "s2"}, ch=ch)
+    # The source governance pass's link repair: the removal marks of an org's sources
+    # retired in the last day, the member alone, in one read across namespaces.
+    await source_store.read_removal_marks(
+        ORG, {(NS, "decks"): "s1", ("team-ops", "runbooks"): "s2"}, ch=ch
+    )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 
@@ -491,10 +496,11 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
-    the read and delete of the turn maps of revisions no longer served; in a namespace with
-    an active legal hold, the documents read without the held ones. The old-tombstone page,
-    without and with the namespaces whose held documents stay."""
+    deletes of chunks, their vector copies, postings and retirement rows, the read of
+    unfinished mutations, and the read and delete of the turn maps of revisions no longer
+    served; in a namespace with an active legal hold, the documents read without the held
+    ones. The old-tombstone page, without and with the namespaces whose held documents
+    stay."""
     from datetime import datetime
 
     from server.knowledge.domain.legal_holds import held_params
@@ -515,6 +521,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_copies(ch, ORG, NS, versions)
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
@@ -633,33 +640,56 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The decision purge's statements: the ids, records and shared keys read first,
-    the reads of unfinished mutations and of rows a mutation table holds, every delete
-    and mutation, the graph rows only the purged keys link, and the residue."""
+    """The decision purge's statements: the ids, records and shared keys read first, every
+    delete, the graph rows only the purged keys link, the reads of unfinished mutations
+    and of what each mutation table still holds, each mutation, and the residue; and the
+    derived purge's: the identities at its keys, a writer's records of any schema and its
+    deletes with a row kept at a key, the tables only a derived row fills, the key tables
+    and suggestions of the keys it takes whole, and the shared identity's residue."""
     from server.memory.store import decision_purge as D
 
     keys = ["decision:a"]
-    ids = {"decision:a": {"00000000-0000-0000-0000-00000000000a"}}
+    ids = {"decision:a": {_PURGED_ID}}
     await D.incarnations(ORG, NS, keys, ch=ch)
     await D.record_ids(ORG, NS, keys, ch=ch)
     await D.shared_keys(ORG, NS, keys, ch=ch)
-    await D.unfinished_mutations(ch=ch)
-    for table in D.MUTATION_TABLES:
-        await D.holds_rows(table, ORG, NS, keys, ids, ch=ch)
     await D.delete_rows(ORG, NS, keys, ids, ["rec-1"], ch=ch)
-    await D.delete_entity_rows(ORG, NS, ids, ch=ch)
     for pair in D.GRAPH_PAIRS:
         await D.graph_owned_only(pair, ORG, NS, keys, ch=ch)
         await D.delete_graph(pair, ORG, NS, [11], ch=ch)
     await D.delete_links(ORG, NS, keys, ch=ch)
     await D.delete_after_graph(ORG, NS, keys, ids, ch=ch)
-    await D.delete_versions(ORG, NS, keys, ch=ch)
     await D.delete_heads(ORG, NS, keys, ch=ch)
+    # One row's id an entity table holds, another's only its history: every mutation.
+    rows = {(*D.EXTRACTOR, "decision:a"): {_PURGED_ID}, (*_PERSON, "note:b"): {_OTHER_ID}}
+    await D.send_mutations(ORG, NS, rows, ch=ch)
     await D.residue(ORG, NS, keys, ids, ch=ch)
+    kept = [("bot", "u1", "s2", "note:b")]
+    await D.identities_at(ORG, NS, ["note:b"], ch=ch)
+    await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)
+    await D.delete_rows(
+        ORG, NS, ["note:b"], {}, ["rec-2"], identity=_PERSON, derived=True, kept=kept, ch=ch
+    )
+    for identity in (_PERSON, D.SHARED):
+        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, ch=ch)
+    await D.delete_key_derived(ORG, NS, ["note:c"], [(*_PERSON, "note:b")], ch=ch)
+    await D.residue(ORG, NS, ["note:b"], {}, identity=D.SHARED, ch=ch)
 
 
-# A mutation table holds a row of the ids, so both entity mutations render.
-_DECISION_PURGE_ROWS = rows_by_substring({"LIMIT 1": [{"1": 1}]})
+_PURGED_ID = "00000000-0000-0000-0000-00000000000a"
+_OTHER_ID = "00000000-0000-0000-0000-00000000000b"
+_PERSON = ("bot", "u1", "s1")
+# An entity table holds the first row's id, the history the second row, and a suggestion
+# names a purged key, so every mutation and the suggestions' deletes render.
+_DECISION_PURGE_ROWS = rows_by_substring(
+    {
+        "AS id FROM": [{"id": _PURGED_ID}],
+        "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory_versions": [
+            {"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "note:b"}
+        ],
+        "SELECT DISTINCT fingerprint": [{"fingerprint": "ab" * 32}],
+    }
+)
 
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

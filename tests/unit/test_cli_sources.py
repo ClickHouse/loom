@@ -1261,6 +1261,14 @@ def test_what_a_removal_brings_back_agrees_with_its_count(n: int, exact: bool, l
     assert cli_source_rules.returns_line(answer, "gdrive") == line
 
 
+def test_a_recording_removal_names_the_days_its_source_lists_back() -> None:
+    answer = {"returns_now": 2, "returns_now_exact": True}
+    assert "that Zoom still lists (last 90 days)" in cli_source_rules.returns_line(
+        answer, "recording", backfill_days=90
+    )
+    assert "(last 30 days)" in cli_source_rules.returns_line(answer, "recording")
+
+
 def test_rules_cancel_sends_cancel_pending_alone(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

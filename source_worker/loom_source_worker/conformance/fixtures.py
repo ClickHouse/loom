@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from .._syntax import canonical
 from ..sync_types import ToolDefinition, ToolResult
-from .fake_upstream import HttpAnswer, HttpKey, Recorded, http_key
+from .fake_upstream import HttpAnswer, HttpKey, Recorded, ToolKey, http_key
 
 # Not settings: bounds of the harness's own input, which an operator writes.
 FIXTURE_FILES_MAX: Final = 512
@@ -164,9 +164,10 @@ def _json(data: bytes) -> Any:
         raise FixtureRefused("manifest") from None
 
 
-def _http(files: dict[str, bytes], scope: str) -> Recorded:
+def _http(files: dict[str, bytes], scope: str, prefix: str) -> Recorded:
     answers: dict[HttpKey, HttpAnswer] = {}
-    for data in files.values():
+    names: dict[HttpKey | ToolKey, str] = {}
+    for path, data in files.items():
         exchange = _json(data)
         request, response = exchange["request"], exchange["response"]
         query = tuple(sorted((str(k), str(v)) for k, v in request.get("query", {}).items()))
@@ -178,7 +179,8 @@ def _http(files: dict[str, bytes], scope: str) -> Recorded:
         if key in answers:
             raise FixtureRefused("manifest")
         answers[key] = HttpAnswer(response["status"], headers, body.encode())
-    return Recorded(scope=scope, http=answers)
+        names[key] = prefix + path
+    return Recorded(scope=scope, http=answers, files=names)
 
 
 def _tool(entry: dict[str, Any]) -> ToolDefinition:
@@ -188,9 +190,10 @@ def _tool(entry: dict[str, Any]) -> ToolDefinition:
     )
 
 
-def _mcp(files: dict[str, bytes], scope: str) -> Recorded:
+def _mcp(files: dict[str, bytes], scope: str, prefix: str) -> Recorded:
     tools = tuple(map(_tool, _json(files.get(TOOLS, b"[]"))))
-    calls: dict[tuple[str, bytes], ToolResult] = {}
+    calls: dict[ToolKey, ToolResult] = {}
+    names: dict[HttpKey | ToolKey, str] = {}
     for path, data in files.items():
         if path in (TOOLS, EXPECTED):
             continue
@@ -201,15 +204,18 @@ def _mcp(files: dict[str, bytes], scope: str) -> Recorded:
         if key in calls or type(result["isError"]) is not bool:
             raise FixtureRefused("manifest")
         calls[key] = ToolResult(result.get("structuredContent"), texts, result["isError"])
-    return Recorded(scope=scope, tools=tools, calls=calls)
+        names[key] = prefix + path
+    return Recorded(scope=scope, tools=tools, calls=calls, files=names)
 
 
-def _epoch(manifest: Manifest, files: dict[str, bytes]) -> Recorded:
+def _epoch(manifest: Manifest, files: dict[str, bytes], epoch: str) -> Recorded:
+    """The epoch `epoch` of the recording from its files, each exchange named by its path
+    in the fixtures directory, `<epoch>/<file>`."""
     if not files:
         raise FixtureRefused("manifest")
     read = _http if manifest.transport == "http" else _mcp
     try:
-        return read(files, manifest.scope)
+        return read(files, manifest.scope, f"{epoch}/")
     except (KeyError, TypeError, AttributeError, ValueError):
         raise FixtureRefused("manifest") from None
 
@@ -233,6 +239,7 @@ def load_fixtures(directory: Path, *, sha256: str) -> FixtureSet:
                 for path, data in files.items()
                 if path.startswith(f"{epoch}/") and path.endswith(".json")
             },
+            epoch,
         )
         for epoch in manifest.epochs
     )

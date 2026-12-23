@@ -1309,7 +1309,9 @@ async def _verify(
                 "delivery settled without failure",
             )
             head = pg_memory.decode_head({**record, "row": json.loads(record["row"])})
-            revision = pg_memory.decode_row(json.loads(record["revision"]), record["content_key"])
+            revision = pg_memory.decode_stored(
+                json.loads(record["revision"]), record["content_key"]
+            )
             audit = json.loads(record["audit"])
             _compare(head, revision, tuple(head), "authority full row")
             if block:

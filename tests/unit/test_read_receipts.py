@@ -13,15 +13,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.domain.catalog_card import CardType
 from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     DOCUMENT,
     LIST_ENTRY,
     MEMORY,
@@ -39,6 +43,7 @@ from server.memory.domain.read_receipts import (
 from server.memory.store import read_receipts as store
 from server.settings import settings
 from tests.unit._search_plan import SEARCHED
+from tests.unit.bot_auth_shapes import person, service_token
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -218,7 +223,7 @@ def test_the_v2_constant_names_the_file_that_adds_the_private_store() -> None:
 
 
 def test_the_private_store_takes_reserved_names() -> None:
-    """It holds the receipts of mirrored and code store items, which the ordinary table's
+    """It holds the receipts of items under a reserved name, which the ordinary table's
     check refuses."""
     from server.core import naming
 
@@ -237,9 +242,9 @@ def test_a_row_carries_its_items_source_leg_and_digest_and_the_readers_person() 
     reader = store.Reader(
         org="o",
         operation="knowledge.search",
-        bot="sa:helper",
+        bot="helper",
         person="unmapped:U0ACME42",
-        audience=("user:ana@acme.com",),
+        audience=("user:ana",),
     )
     item = Item(
         DOCUMENT,
@@ -255,9 +260,9 @@ def test_a_row_carries_its_items_source_leg_and_digest_and_the_readers_person() 
     )
     [row] = store.build_rows(reader, [(item, Noted(2))])
     assert {c: row[c] for c in ("bot", "person", "audience")} == {
-        "bot": "sa:helper",
+        "bot": "helper",
         "person": "unmapped:U0ACME42",
-        "audience": ["user:ana@acme.com"],
+        "audience": ["user:ana"],
     }
     assert [row[c] for c in ("source_id", "leg", "credential_mode", "op_digest")] == [
         "src-1",
@@ -283,10 +288,33 @@ def test_an_item_with_version_0_and_no_note_is_kept() -> None:
 
 
 def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> None:
+    """The dumped table's check is the reserved names `is_private_answer` sends to the
+    private store, as a ClickHouse term."""
     from server.core import naming
 
-    ddl = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
-    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl
+    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl("read_receipts")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+)
+def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
+    """Run against the dumped table: ClickHouse reads the reserved forms as
+    `is_reserved_name` does, a line break before `~derived` included."""
+    from server.core import naming
+    from tests.unit.clickhouse_local import run
+
+    insert = (
+        "INSERT INTO loom.read_receipts (org, namespace, kind, item_key, operation)"
+        f" SELECT 'o', {{ns:String}}, '{MEMORY}', 'k', 'memory.search'"
+    )
+    count = "SELECT count() AS n FROM loom.read_receipts"
+    if naming.is_reserved_name(namespace):
+        with pytest.raises(AssertionError, match="VIOLATED_CONSTRAINT"):
+            run([ddl("read_receipts"), insert], count, {"ns": namespace})
+    else:
+        assert run([ddl("read_receipts"), insert], count, {"ns": namespace}) == [{"n": 1}]
 
 
 def test_a_row_holds_the_tables_columns_and_no_content() -> None:
@@ -501,7 +529,7 @@ def test_the_reader_comes_from_the_request(
     from server.identity.domain.read_scope import ReadFilters
     from server.observability import genai, run_context
 
-    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    token = person("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     monkeypatch.setattr(scope_mod, "request_scope", lambda: own)
@@ -517,7 +545,7 @@ def test_the_reader_comes_from_the_request(
 
     asyncio.run(_go())
     [[row]] = written
-    reader = ("operation", "request_id", "run_id", "actor", "token_id", "agent")
+    reader = ("operation", "request_id", "run_id", "actor", "token_id", "agent", "person")
     assert [row[c] for c in reader] == [
         "memory.get",
         "req-1",
@@ -525,6 +553,7 @@ def test_the_reader_comes_from_the_request(
         "Alice@Example.com",
         "tok-1",
         "codex",
+        "Alice@Example.com",
     ]
     assert (row["org"], row["user_id"], row["session_id"]) == ("o", "u1", "s9")
 
@@ -565,15 +594,59 @@ def test_a_document_read_names_the_reader_the_request_named(
     assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", "carol", "s1")
 
 
+@pytest.mark.parametrize("name", ["knowledge.get", "memory.get"])
+def test_an_mcp_read_is_receipted_under_the_declared_session(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """Fails when the receipt of an MCP read that names no session, on an op whose input
+    has a session and on one whose input has none, names another than the conversation the
+    client declared, or the connection's id."""
+    from server.observability import invocation
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+
+    op = OPERATIONS_BY_NAME[name]
+    probe = serve_probe(monkeypatch)
+
+    async def _read(_input: Any) -> Any:
+        rr.note_document("n", "doc://a", revision=1)
+        rr.note_memory("n", "k", version=1, sha256=SHA)
+        return op.output_model.model_construct(found=True)
+
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _read)
+    named = {"source_uri": "doc://a"} if name == "knowledge.get" else {"memory_key": "k"}
+    arguments = {"org": "acme", "namespace": "n", "agent": "planner", **named}
+
+    async def _go() -> dict[str, Any]:
+        with invocation.mcp_call(
+            {"_meta": {"loom": {"conversation_id": "conv-7"}}}, {}, op.name, toolset="coding"
+        ):
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                mcp_session_id="conn-9",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    assert {row["session_id"] for rows in written for row in rows} == {"conv-7"}
+
+
 @pytest.mark.parametrize("private", [False, True])
-def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_identity(
+def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
     written: list[list[dict[str, Any]]],
     private_written: list[list[dict[str, Any]]],
     private: bool,
 ) -> None:
-    """A receipt held under a reply budget is written at the flush, once the private work
-    has ended, as the row a direct answer writes: it names no one from the transport's
-    identity either, and goes to the same store."""
+    """An op run whole under private work whose input names no reader files its receipt
+    under the agent, user and session the transport recorded for its request, as outside
+    it: private work keeps a read out of logs, spans and metrics, not out of its receipt.
+    A receipt held under a reply budget is written at the flush, once the private work has
+    ended, as the row a direct answer writes, in the same store."""
     from server.core.logging_config import request_id_var
     from server.observability import genai
 
@@ -600,7 +673,7 @@ def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_ide
                 await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
             await after_write.drain()
             at_once = len(stored) - before
-            rr.flush_deferred({})
+            await rr.flush_deferred({})
         await after_write.drain()
         return at_once
 
@@ -610,12 +683,143 @@ def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_ide
     assert (written if private else private_written) == []
     [direct], [held] = stored
     reader = ("operation", "request_id", "agent", "user_id", "session_id")
-    named = ("-", "-", "-") if private else ("planner", "carol", "s1")
-    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", *named)
+    assert tuple(direct[c] for c in reader) == ("knowledge.get", "req-1", "planner", "carol", "s1")
     own = {"receipt_id", "ts"}  # each row's id, and the second it was built in
     assert {c: v for c, v in held.items() if c not in own} == {
         c: v for c, v in direct.items() if c not in own
     }
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_receipt_made_in_a_worker_pass_takes_no_reader_from_the_pass_identity(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+) -> None:
+    """A worker pass's identity names the row it last worked on, not a reader: a receipt
+    made under it names no agent, user or session from it, under private work or not."""
+    from server.observability import genai
+
+    async def _go() -> None:
+        genai.set_identity(
+            org="o",
+            namespace="n",
+            agent="planner",
+            user_id="carol",
+            session_id="s1",
+            operation="worker.source_sync",
+        )
+        with private_work() if private else contextlib.nullcontext():
+            await _op(lambda: rr.note_document("n", "doc://a", revision=1))(
+                SimpleNamespace(org="o", namespace="n")
+            )
+        await after_write.drain()
+
+    asyncio.run(_go())
+    [[row]] = private_written if private else written
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize(
+    ("named", "reader"),
+    [
+        pytest.param({}, ("loom-assistant", "-", "-"), id="the-asker"),
+        pytest.param(
+            {"agent": "planner", "user_id": "dana", "session_id": "conv-1"},
+            ("loom-assistant", "dana", "conv-1"),
+            id="named-in-arguments",
+        ),
+    ],
+)
+def test_an_assistant_tool_call_under_private_work_names_the_reader_it_names_outside_it(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+    named: dict[str, str],
+    reader: tuple[str, str, str],
+) -> None:
+    """A `knowledge.get` through the MCP transport on the assistant toolset, as an
+    answer's tool call reaches it: in process, with no connection session, under private
+    work when the namespace holds a mirrored source. Its agent is the consumer the
+    connection stamps, whatever the call names. A call that names no user is the token's
+    subject, which the receipt keeps in `actor` alone. A user and session the call names,
+    which `knowledge.get`'s input does not declare, are the transport's identity alone,
+    and the receipt names them under private work as outside it."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+
+    async def _read(_input: Any) -> Any:
+        rr.note_document("n", "doc://a", revision=1)
+        return KnowledgeGetOutput(source_uri="doc://a", found=True)
+
+    probe = serve_probe(monkeypatch)
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _read)
+    arguments = {"org": "acme", "namespace": "n", "source_uri": "doc://a", **named}
+
+    async def _go() -> dict[str, Any]:
+        with private_work() if private else contextlib.nullcontext():
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                toolset="assistant",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    [[row]] = private_written if private else written
+    assert (written if private else private_written) == []
+    assert (row["agent"], row["user_id"], row["session_id"]) == reader
+    assert (row["actor"], row["consumer"], row["operation"]) == (
+        "alice",
+        "loom-assistant",
+        "knowledge.get",
+    )
+
+
+def test_a_continued_call_with_no_budget_records_only_the_items_its_page_serves(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """A call that sends `reply_offset` and no `reply_chars` is served whole from its
+    position: its answer is held as one under a budget is, so the items earlier pages
+    served get no second receipt."""
+    from server.transport.reply_budget import DEFAULT_SHAPE, HTTP_MEASURE, ResumeAt, fit_reply
+
+    keys = [f"k{i}" for i in range(6)]
+
+    def note() -> None:
+        for key in keys:
+            rr.note_memory("n", key, version=1, sha256=SHA)
+
+    out = {"rows": [{"key": key} for key in keys]}
+    op = _op(note, out, rr.memory_rows(lambda _i, o: [("n", row["key"]) for row in o["rows"]]))
+
+    async def _go() -> None:
+        with rr.deferring():
+            answer = await op(SimpleNamespace(**vars(_INPUT), reply_offset=4))
+            await after_write.drain()
+            assert written == [], "a continued call's answer waits for its page"
+            page = await fit_reply(
+                {"rows": list(answer["rows"])},
+                ReplyBudget(),
+                op="memory.list",
+                args={"org": "o", "namespace": "n", "reply_offset": 4},
+                shape=DEFAULT_SHAPE,
+                measure=HTTP_MEASURE,
+                resume_at=ResumeAt(4),
+            )
+            await rr.flush_deferred(page.payload, dropped=page.dropped, kept=page.kept)
+        await after_write.drain()
+
+    asyncio.run(_go())
+    assert _receipts(written) == [_receipt(MEMORY, "n", key, 1, SHA) for key in keys[4:]]
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
@@ -629,7 +833,7 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     from server.auth import context as auth_context
     from server.observability import genai
 
-    token = SimpleNamespace(subject="svc-reader", token_id="tok-1")
+    token = service_token("svc-reader", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     traced = {"agent": "planner", "user_id": "svc-reader"}
     monkeypatch.setattr(genai, "admitted_identity", lambda: traced)
@@ -649,7 +853,7 @@ def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     def refused() -> Any:
         raise error
 
-    token = SimpleNamespace(subject="support-bot", token_id="tok-7")
+    token = service_token("support-bot", token_id="tok-7")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(scope_mod, "request_scope", refused)
     traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
@@ -1188,6 +1392,23 @@ def test_an_answer_with_an_item_of_a_mirror_or_a_code_store_goes_whole_to_the_pr
     )
 
 
+def test_an_answer_with_an_item_of_a_derived_shadow_goes_whole_to_the_private_store(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    """A derived shadow's name is reserved too, so its item takes the answer's ordinary
+    items with it, and the ordinary table never meets the name."""
+
+    def note() -> None:
+        rr.note_memory("team-a~derived", "k", version=1, sha256=SHA)
+        _note_k()
+
+    _run(_op(note))
+    assert written == []
+    assert sorted(_receipts(private_written)) == sorted(
+        [_receipt(MEMORY, "team-a~derived", "k", 1), _receipt(MEMORY, "n", "k", 3)]
+    )
+
+
 def test_an_answer_of_a_request_that_read_a_mirror_goes_to_the_private_store(
     written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
 ) -> None:
@@ -1310,7 +1531,7 @@ def _collect(batches: list[list[dict[str, Any]]]) -> Any:
 def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
 
     def two() -> None:
         rr.note_memory("n", "a", version=1, sha256=SHA)
@@ -1472,7 +1693,7 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         rr.note_memory("n", "b", version=2, sha256=SHA)
 
     monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
     fits, too_many = _op(_note_k), _op(two)
 
     def lose() -> None:
@@ -2022,6 +2243,46 @@ def test_a_document_search_receipts_each_chunk_at_its_revision(
     ]
 
 
+def test_a_document_search_receipts_the_copies_its_hits_list(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a copy folded into a served hit, which the answer names and whose
+    passage it serves, is read without a receipt, on `knowledge.search` or on
+    `search.query`, whose knowledge section holds the hits dumped."""
+    from server.core.evidence import Alternate
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.memory.api.models_loom_search import SearchInput, SearchOutput
+
+    copy = Alternate(
+        ref="doc:copy",
+        namespace="m",
+        source_uri="doc://copy",
+        chunk_idx=6,
+        revision=4,
+        why="same_text",
+    )
+    hits = [_document_hit(alternates=[copy])]
+
+    def note() -> None:
+        rr.note_document("n", "doc://a", revision=3, doc_version=11)
+        rr.note_document("m", "doc://copy", revision=4, doc_version=7)
+
+    expected = [
+        _receipt(DOCUMENT, "n", "doc://a", 3, "", 11, 2),
+        _receipt(DOCUMENT, "m", "doc://copy", 4, "", 7, 6),
+    ]
+    out = KnowledgeSearchOutput(results=hits, embedding_model="e")
+    _run(
+        _op(note, out, rr.knowledge_items), KnowledgeSearchInput(org="o", namespace="n", query="q")
+    )
+    assert _receipts(written) == expected
+    wire = SearchOutput.model_validate(
+        {"knowledge": out.model_dump(mode="json"), "coverage": SEARCHED}
+    )
+    _run(_op(note, wire, rr.search_query_items), SearchInput(org="o", namespace="n", query="q"))
+    assert _receipts(written)[2:] == expected
+
+
 def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     written: list[list[dict[str, Any]]],
 ) -> None:
@@ -2391,7 +2652,12 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             note_document,
             chunk,
         ),
-        "knowledge.get": (lookup, SimpleNamespace(_source_copy=None), note_document, document),
+        "knowledge.get": (
+            SimpleNamespace(**ident, items=None),  # a read of one document
+            SimpleNamespace(_source_copy=None),
+            note_document,
+            document,
+        ),
         # A list's entry pairs with no note of a recalled row: it is a list read's own kind.
         "knowledge.list": (
             KnowledgeListInput(org="o", namespace="n"),
@@ -2700,20 +2966,544 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(store, "request_items", request_items)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    token = person("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
     assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
-    assert rr._request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    reader = rr.receipt_reader(SimpleNamespace(org="o"))
+    assert (reader.actor, reader.person) == ("Alice@Example.com", "Alice@Example.com")
     # No token (authentication off) is the empty subject on both sides.
     monkeypatch.setattr(auth_context, "current_auth", lambda: None)
     asyncio.run(rr.recorded("o", "n", "req-1", items))
-    assert asked[1][3] == "" == rr._request_reader(SimpleNamespace(org="o")).actor
+    assert asked[1][3] == "" == rr.receipt_reader(SimpleNamespace(org="o")).actor
     assert asyncio.run(rr.recorded("o", "n", "req-1", [])) == set()
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
     assert len(asked) == 2
+
+
+# ------------------------------------------------------------------- catalogue card reads
+
+
+def _card_get(name: str, namespace: str = "n", card_type: CardType = "source", **over: Any) -> Any:
+    """A receipted `knowledge.get` of the card `name` of `namespace` at its address of
+    `card_type`, of which the reader is shown `chat` alone, of each type, not yet awaited:
+    the address of any other is read as a document's, and no document is stored there."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+    from server.knowledge.app.read_receipts import receipted_knowledge_get
+    from server.knowledge.domain.catalog_card import card_uri
+
+    uri = card_uri(namespace, name, card_type)
+    return receipted_knowledge_get(
+        KnowledgeGetInput(org="o", namespace=namespace, source_uri=uri, **over)
+    )
+
+
+def _get_card(name: str, namespace: str = "n", card_type: CardType = "source", **over: Any) -> None:
+    """`_card_get`, run with its receipts written."""
+
+    async def _go() -> None:
+        await _card_get(name, namespace, card_type, **over)
+        await after_write.drain()
+
+    asyncio.run(_go())
+
+
+@pytest.fixture
+def chat_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_catalog import CatalogCard
+    from server.knowledge.app import catalog, source_access
+    from server.knowledge.store import documents
+
+    async def full_card(
+        org: str, namespace: str, card: str, card_type: CardType = "source"
+    ) -> CatalogCard | None:
+        if card != "chat":
+            return None
+        return CatalogCard(
+            type=card_type,
+            name="chat",
+            namespace=namespace,
+            kind="slack",
+            engine="native",
+            owner="namespace",
+            state="current",
+        )
+
+    monkeypatch.setattr(catalog, "full_card", full_card)
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+    monkeypatch.setattr(documents, "get_one", AsyncMock(return_value=None))
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a card served at its address leaves no `catalog_card` receipt under the
+    card it is, or when a card the reader is not shown, whose address is read as a
+    document's, leaves one."""
+    for name in ("chat", "absent"):
+        _get_card(name)
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)]
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_typed_cards_receipt_names_its_type(written: list[list[dict[str, Any]]]) -> None:
+    """Fails when a provider's card read at its typed address leaves its receipt under a
+    source's key, which the usage prior would count for a source of the same name."""
+    _get_card("chat", card_type="registration")
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "registration:chat", 0)]
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_only_a_read_from_a_cards_start_leaves_a_receipt(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a later page of a card's read, or a span that starts further in, leaves
+    a receipt: each read of a card counts once, from its start."""
+    from server.knowledge.api.models_knowledge import CharRange, LineRange
+
+    later_page: dict[str, Any] = {"reply_offset": 40, "reply_set": "0" * 32}
+    _get_card("chat", chars=CharRange(start=0), **later_page)
+    _get_card("chat", **later_page)
+    _get_card("chat", chars=CharRange(start=5))
+    _get_card("chat", lines=LineRange(start=2, end=3))
+    assert _receipts(written) == []
+    _get_card("chat", chars=CharRange(start=0, end=10))
+    _get_card("chat", lines=LineRange(start=1, end=2))
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)] * 2
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_read_of_a_mirror_leaves_its_receipt_in_the_private_store(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card read in a mirror's reserved namespace, or by a request that read a
+    mirror, leaves its receipt in the ordinary table, the one the usage prior counts."""
+    from server.knowledge.app import catalog
+
+    _get_card("chat", MIRROR)
+    full_card = catalog.full_card
+
+    async def mirrored(org: str, namespace: str, card: str, card_type: CardType = "source") -> Any:
+        assert request_work.mark_mirrored()
+        return await full_card(org, namespace, card, card_type)
+
+    monkeypatch.setattr(catalog, "full_card", mirrored)
+
+    async def _go() -> None:
+        with request_work.bind(request_work.begin()):
+            await _card_get("chat")
+        await after_write.drain()
+
+    asyncio.run(_go())
+    assert written == []
+    assert _receipts(private_written) == [
+        _receipt(CATALOG_CARD, MIRROR, "source:chat", 0),
+        _receipt(CATALOG_CARD, "n", "source:chat", 0),
+    ]
+
+
+def _auth(**over: Any) -> Any:
+    from server.auth.jwt import AuthInfo
+
+    fields: dict[str, Any] = {
+        "subject": "alice",
+        "org": "o",
+        "namespaces": ("n",),
+        "roles": ("viewer",),
+        "session_id": "sid",
+        "is_service_account": False,
+    }
+    return AuthInfo(**(fields | over))
+
+
+@pytest.fixture
+def card_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Receipts on, a token of `alice` asking as itself, and the store's reads recorded."""
+    from server.auth import context as auth_context
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def reads(org: str, cards: Any, **kw: Any) -> dict[Any, int]:
+        asked.append((org, list(cards), kw))
+        return {("n", "source:chat"): 2}
+
+    monkeypatch.setattr(store, "card_reads", reads)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
+    return asked
+
+
+def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
+    card_reads: list[tuple[Any, ...]],
+) -> None:
+    cards = [("n", "source:chat"), ("n", "source:mail")]
+    assert rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {("n", "source:chat"): 2}
+    own = {"actor": "alice", "bot": "", "person": "alice", "audience": ()}
+    assert card_reads == [("o", cards, {"kind": CATALOG_CARD, **own, "days": 30})]
+    assert asyncio.run(rr.card_reads("o", [], days=30)) == {}
+    assert len(card_reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("shape", "principal"),
+    [
+        # a delegation token: its subject is the person, the bot reads as them
+        ("delegation", {"actor": "u1@example.com", "bot": "helper", "person": "u1@example.com"}),
+        # a trusted bot acting for the person
+        ("acting_for", {"actor": "u1@example.com", "bot": "helper", "person": "u1@example.com"}),
+        # the bot's own token, reading for no person
+        ("own", {"actor": "sa:helper", "bot": "helper", "person": ""}),
+    ],
+)
+def test_the_card_reads_match_the_bot_and_person_a_receipt_of_the_call_names(
+    card_reads: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    principal: dict[str, str],
+) -> None:
+    """Fails when the card reads of a call a bot is behind match its subject alone: a bot
+    serving two persons would rank one person's cards by the other's reads."""
+    from server.auth import context as auth_context
+    from tests.unit.bot_auth_shapes import auth_shapes
+
+    token = auth_shapes("helper")[shape]
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    cards = [("n", "source:chat")]
+    asyncio.run(rr.card_reads("o", cards, days=30))
+    reader = rr.receipt_reader(SimpleNamespace(org="o"))
+    assert (reader.actor, reader.bot, reader.person) == tuple(principal.values())
+    assert card_reads == [
+        ("o", cards, {"kind": CATALOG_CARD, **principal, "audience": (), "days": 30})
+    ]
+
+
+def test_the_card_reads_match_the_audience_and_person_of_the_bound_reach(
+    card_reads: list[tuple[Any, ...]],
+) -> None:
+    """Fails when a read for an audience counts the caller's reads for itself or for
+    another audience, or names the audience otherwise than its receipts do."""
+    from server.auth import reach
+
+    cards = [("n", "source:chat")]
+    support = reach.Reach(org="o", person="ana", audience=reach.parse_audience("Group:Support"))
+    with reach.bound(support):
+        asyncio.run(rr.card_reads("o", cards, days=30))
+        written = rr.receipt_reader(SimpleNamespace(org="o"))
+    [(_, _, asked)] = card_reads
+    assert (asked["person"], asked["audience"]) == ("ana", ("group:support",))
+    assert (written.person, written.audience) == ("ana", ("group:support",))
+
+
+# A token a bot holds by alice's delegation, as an answer token minted from it keeps it.
+_DELEGATED: dict[str, Any] = {"act": "sa:helper", "creator": "alice", "delegation_id": "d-1"}
+
+# The token claims of a request whose receipts do not name every party of its principal
+# set: a token another party minted for the subject, one a trusted bot holds for a person
+# but another party minted, a token minted from the caller's own that names no bot, the
+# assistant's per-answer token minted from a bot's delegation token and one delegated
+# from it, which name the caller's bot and person, a bearer that is not the bot a receipt
+# names, or one that reads for an end user.
+_ACTING: list[dict[str, Any]] = [
+    {"creator": "root"},
+    {"creator": "root", "impersonated_by": "sa:helper"},
+    {"creator": "alice", "parents": ("t-caller", "sid")},
+    {**_DELEGATED, "token_id": f"{ANSWER_JTI_PREFIX}1", "parents": ("d-1", "sid")},
+    {**_DELEGATED, "parents": ("d-1", "sid", f"{ANSWER_JTI_PREFIX}1")},
+    {"impersonated_by": "operator"},
+    {"subject": "sa:helper", "is_service_account": True, "impersonated_by": "sa:other"},
+    {"agent_principal": "agent:planner"},
+    {"read_user_id": "u1"},
+    {"read_scope": "own_user"},
+]
+
+
+@pytest.mark.parametrize("acting", _ACTING)
+def test_a_request_its_receipts_do_not_tell_apart_reads_no_card_reads(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, Any]
+) -> None:
+    """Fails when a request asks for the card reads although its receipts do not name a
+    party of its principal set. The receipts that match it can be another principal set's
+    reads."""
+    from server.auth import context as auth_context
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    assert card_reads == []
+
+
+def _for_unmapped_person(
+    monkeypatch: pytest.MonkeyPatch, person: str | None, *, user: str | None = None
+) -> None:
+    """A trusted caller names the unmapped `person` (none for None), and the transport
+    records the call under `user`, else under that person, as `ledger_identity` files a
+    call that names no user."""
+    from server.auth import unmapped_person
+    from server.observability import genai
+
+    traced = user or person
+    monkeypatch.setattr(unmapped_person, "person", lambda: person)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": traced} if traced else {})
+
+
+# The user a call for an unmapped person names: none, which the transport records as the
+# person, or the caller's own subject, which its receipts file under no user.
+_UNMAPPED_CALL_USERS = [None, "alice"]
+
+
+@pytest.mark.parametrize("user", _UNMAPPED_CALL_USERS)
+def test_a_call_for_an_unmapped_person_or_with_receipts_off_reads_no_card_reads(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, user: str | None
+) -> None:
+    """Fails when a call for an unmapped person a trusted caller names reads the card
+    reads, whichever user it names: its receipts name the person, whose reads the prior
+    never counts as the caller's. With receipts off nothing is read."""
+    cards = [("n", "source:chat")]
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42", user=user)
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    _for_unmapped_person(monkeypatch, None)
+    assert rr.card_reads_readable()
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    assert card_reads == []
+
+
+@pytest.mark.parametrize("acting", _ACTING)
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_read_another_party_makes_under_the_subject_leaves_no_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, Any]
+) -> None:
+    """Fails when a card read by a request whose receipts do not name every party of its
+    principal set leaves a `catalog_card` receipt: another principal set's usage prior
+    could count it."""
+    from server.auth import context as auth_context
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
+    _get_card("chat")
+    assert written == []
+
+
+@pytest.mark.parametrize("user", _UNMAPPED_CALL_USERS)
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_read_for_an_unmapped_person_leaves_no_card_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, user: str | None
+) -> None:
+    """Fails when a card read for an unmapped person a trusted caller names leaves a
+    `catalog_card` receipt, whichever user it names, which no usage prior reads; the same
+    caller's read as itself leaves one."""
+    from server.auth import context as auth_context
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42", user=user)
+    _get_card("chat")
+    assert written == []
+    _for_unmapped_person(monkeypatch, None)
+    _get_card("chat")
+    [[row]] = written
+    assert (row["kind"], row["item_key"], row["actor"], row["person"]) == (
+        CATALOG_CARD,
+        "source:chat",
+        "alice",
+        "alice",
+    )
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_request_that_names_an_end_user_reads_no_card_reads_and_leaves_no_card_receipt(
+    card_reads: list[tuple[Any, ...]],
+    written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request that names an end user to the transport, on an op whose input
+    declares none, reads the subject's card reads or leaves a `catalog_card` receipt: it
+    reads as that user, under whom the receipt would be filed. Naming the subject itself
+    is reading as the subject alone."""
+    from server.observability import genai
+
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": "carol"})
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    _get_card("chat")
+    assert card_reads == [] and written == []
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": "alice"})
+    assert rr.card_reads_readable()
+    _get_card("chat")
+    [[row]] = written
+    assert (row["kind"], row["actor"], row["user_id"]) == (CATALOG_CARD, "alice", "-")
+
+
+_PRINCIPAL: dict[str, Any] = {
+    "actor": "alice",
+    "bot": "helper",
+    "person": "ana",
+    "audience": ("group:support",),
+}
+
+
+def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
+    """The statement reads the asked cards' receipts of one kind, principal set and
+    window, filed for no end user, a prefix of the sort key each, one row per card at
+    most; none is sent for no card."""
+    ch = _Statements()
+    cards = [("n", "source:chat"), ("m", "source:chat"), ("n", "source:chat")]
+    asyncio.run(store.card_reads("o", cards, kind=CATALOG_CARD, **_PRINCIPAL, days=30, ch=ch))
+    [(sql, params)] = ch.sent
+    for predicate in (
+        "FROM loom.read_receipts WHERE",
+        "org = {org:String} AND kind = {kind:String}",
+        "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
+        "actor = {actor:String} AND user_id = {no_user:String}",
+        "bot = {bot:String} AND person = {person:String}",
+        "AND audience = {audience:Array(String)}",
+        "ts >= now() - toIntervalDay({days:UInt16})",
+        "GROUP BY namespace, item_key LIMIT {n:UInt32}",
+    ):
+        assert predicate in sql, predicate
+    assert params == {
+        "org": "o",
+        "kind": CATALOG_CARD,
+        "cards": [("n", "source:chat"), ("m", "source:chat")],
+        "actor": "alice",
+        "no_user": "-",
+        "bot": "helper",
+        "person": "ana",
+        "audience": ["group:support"],
+        "days": 30,
+        "n": 2,
+    }
+    empty = store.card_reads("o", [], kind=CATALOG_CARD, **_PRINCIPAL, days=30, ch=ch)
+    assert asyncio.run(empty) == {}
+    assert len(ch.sent) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
+    """Run against the table: a card's reads are the receipts of the kind, org,
+    namespace and principal set asked for, from the window, filed for no end user; a
+    card with none is left out."""
+
+    def receipt(key: str, **other: Any) -> str:
+        row = {
+            "ts": "now() - INTERVAL 1 DAY",
+            "org": "'o'",
+            "namespace": "'n'",
+            "kind": f"'{CATALOG_CARD}'",
+            "item_key": f"'{key}'",
+            "operation": "'knowledge.get'",
+            "actor": "'alice'",
+            "bot": "'helper'",
+            "person": "'ana'",
+            "audience": "['group:support']",
+            **other,
+        }
+        return (
+            f"INSERT INTO loom.read_receipts ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+        )
+
+    ch = LocalCH(
+        ddl("read_receipts"),
+        receipt("source:chat"),
+        receipt("source:chat", request_id="'req-2'"),  # a second read
+        receipt("source:mail"),
+        receipt("source:mail", actor="'bob'"),
+        # the same bot's reads for another person, for no audience, or as itself
+        receipt("source:mail", person="'ben'"),
+        receipt("source:mail", audience="[]"),
+        receipt("source:mail", bot="''"),
+        # a read made as an end user under the same principal set
+        receipt("source:mail", user_id="'u-1'"),
+        receipt("source:mail", org="'o2'"),
+        receipt("source:mail", namespace="'n2'"),
+        receipt("source:mail", kind=f"'{DOCUMENT}'"),
+        receipt("source:mail", ts="now() - INTERVAL 31 DAY"),
+    )
+    cards = [("n", "source:chat"), ("n", "source:mail"), ("n", "source:none")]
+    found = asyncio.run(
+        store.card_reads("o", cards, kind=CATALOG_CARD, **_PRINCIPAL, days=30, ch=ch)
+    )
+    assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
+
+
+def test_a_receipt_names_the_audience_the_answer_was_addressed_to() -> None:
+    """From the request's bound reach: a group or `everyone` as named, never its members,
+    and a person by login handle as the ledger records it, never the spelling the answer
+    echoes. A caller reading for itself, and a read outside a bound request, name no
+    audience."""
+    from server.auth import reach
+
+    def audience_of(bound: reach.Reach | None) -> tuple[str, ...]:
+        with reach.bound(bound) if bound is not None else contextlib.nullcontext():
+            return rr.receipt_reader(SimpleNamespace(org="o")).audience
+
+    ana = reach.Audience("user", name="ana", sent="user:ana@example.com")
+    for named, recorded in [
+        (reach.parse_audience("Group:Support"), ("group:support",)),
+        (reach.parse_audience("everyone"), ("everyone",)),
+        (ana, ("user:ana",)),
+        (reach.SELF, ()),
+    ]:
+        assert audience_of(reach.Reach(org="o", audience=named)) == recorded
+    assert audience_of(None) == ()
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_callers_own_card_read_counts_toward_its_card_reads(
+    card_reads: list[tuple[Any, ...]],
+    written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card read names a person, a bot or an audience the same caller's card
+    reads do not ask for, so its usage prior would stop counting the read: a person's read
+    names the person, a service account's its bot, and a bot's read for a person, acting
+    for them (strict, with the person as creator, or not) or holding their delegation,
+    both."""
+    from server.auth import context as auth_context
+    from server.auth import reach
+    from tests.unit.bot_auth_shapes import auth_shapes
+
+    shapes = auth_shapes("helper")
+    strict = dataclasses.replace(shapes["acting_for"], creator="u1@example.com", ceiling_bound=True)
+    for token, read_for, bot in [
+        (_auth(), "alice", ""),
+        (_auth(subject="sa:helper", is_service_account=True), "", "helper"),
+        (shapes["acting_for"], "u1@example.com", "helper"),
+        (strict, "u1@example.com", "helper"),
+        (shapes["delegation"], "u1@example.com", "helper"),
+    ]:
+        monkeypatch.setattr(auth_context, "current_auth", lambda token=token: token)
+        written.clear()
+        card_reads.clear()
+        with reach.bound(reach.for_token(token, "o")):
+            assert rr.card_reads_readable()
+            _get_card("chat")
+            asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30))
+        [[row]] = written
+        assert (row["kind"], row["actor"], row["person"], row["bot"], row["audience"]) == (
+            CATALOG_CARD,
+            token.subject,
+            read_for,
+            bot,
+            [],
+        )
+        [(_, _, asked)] = card_reads
+        assert asked == {
+            "kind": CATALOG_CARD,
+            "actor": token.subject,
+            "person": read_for,
+            "bot": bot,
+            "audience": (),
+            "days": 30,
+        }
 
 
 # ------------------------------------------------------------------- under a reply budget
@@ -2750,7 +3540,7 @@ def test_under_a_budget_an_item_the_cut_left_out_has_no_receipt(
         await op(_INPUT)
         await after_write.drain()
         assert written == [], "the receipts wait for the fitted reply"
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"results": [{"memory_key": "a"}], "truncated": True},
             dropped=[{"memory_key": "b"}, {"memory_key": "c"}],
         )
@@ -2766,7 +3556,7 @@ def test_a_reply_that_is_not_cut_keeps_every_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
+        await rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
 
     _budgeted(go)
     assert sorted(_receipts(written)) == [
@@ -2783,6 +3573,20 @@ def test_a_document_passage_left_out_loses_its_receipt_and_its_neighbour_keeps_i
     assert not keep(Item(DOCUMENT, "n", "doc/a", 1, 1))
     assert not keep(Item(DOCUMENT, "n", "doc/b", 1, 0))
     assert keep(Item(DOCUMENT, "n", "doc/c", 1, 0)), "an item no dropped entry names"
+
+
+def test_a_kept_hits_copy_keeps_no_other_passage_of_its_address() -> None:
+    """Fails when a copy a kept hit lists names every chunk of its address: a dropped hit
+    at another chunk of that address would keep its receipt, and the copy of a dropped
+    hit would keep its own."""
+    copy = {"ref": "doc:c", "source_uri": "doc/b", "chunk_idx": 0, "revision": 1}
+    kept = {"results": [{"source_uri": "doc/a", "chunk_idx": 0, "alternates": [copy]}]}
+    gone = {**copy, "ref": "doc:d", "source_uri": "doc/c"}
+    dropped = [{"source_uri": "doc/b", "chunk_idx": 2, "alternates": [gone]}]
+    keep = rr._not_left_out(dropped, kept)
+    assert keep(Item(DOCUMENT, "n", "doc/b", 1, 0)), "the kept hit's copy"
+    assert not keep(Item(DOCUMENT, "n", "doc/b", 1, 2)), "the dropped hit"
+    assert not keep(Item(DOCUMENT, "n", "doc/c", 1, 0)), "the dropped hit's copy"
 
 
 def _knowledge_hit(uri: str, chunk: int) -> dict[str, Any]:
@@ -2807,7 +3611,7 @@ def test_a_passage_the_mcp_lean_shape_left_out_loses_its_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
+        await rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(DOCUMENT, "n", "doc://a", 2, "", 11, 3)]
@@ -2853,7 +3657,7 @@ def test_a_note_made_after_a_held_answer_is_not_the_answers(
     async def go() -> None:
         await op(_INPUT)
         await asyncio.gather(*late)
-        rr.flush_deferred({})
+        await rr.flush_deferred({})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
@@ -2901,7 +3705,7 @@ def test_a_cut_list_page_receipts_the_rows_it_kept_by_position(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (1, 3)})
+        await rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (0, 1, 3)})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(LIST_ENTRY, "n", "doc://a", 3)]
@@ -2925,7 +3729,7 @@ def test_an_answer_that_cannot_be_cut_to_the_reply_records_nothing_and_does_not_
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (1, 2)})
+        await rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (0, 1, 2)})
 
     _budgeted(go)
     assert written == []
@@ -2935,10 +3739,10 @@ def test_a_list_the_reply_reshaped_is_not_cut_by_position() -> None:
     """A reply list of another length than the answer's is no view of it: the answer's list
     is left whole, and the dropped entries' addresses decide."""
     out = SimpleNamespace(rows=["a", "b", "c"], other=["x"])
-    assert rr._kept_view(out, {"rows": (1, 3)}).rows == ["a"]
-    assert rr._kept_view(out, {"rows": (1, 4)}) is out
+    assert rr._kept_view(out, {"rows": (0, 1, 3)}).rows == ["a"]
+    assert rr._kept_view(out, {"rows": (0, 1, 4)}) is out
     nested = {"memory": {"results": [1, 2, 3]}, "knowledge": {"results": [4]}}
-    view = rr._kept_view(nested, {"memory.results": (2, 3), "knowledge.results": (0, 1)})
+    view = rr._kept_view(nested, {"memory.results": (0, 2, 3), "knowledge.results": (0, 0, 1)})
     assert view == {"memory": {"results": [1, 2]}, "knowledge": {"results": []}}
     assert nested["memory"]["results"] == [1, 2, 3], "the answer itself is unchanged"
 
@@ -2963,10 +3767,10 @@ def test_a_cut_search_receipts_the_memory_hits_its_reply_kept(
 
     async def go() -> None:
         await op(SearchInput(org="o", namespace="n", query="q"))
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"memory": {"results": [{"content_excerpt": "x"}]}},
             dropped=[{"content_excerpt": "x"}] * 2,
-            kept={"memory.results": (1, 3)},
+            kept={"memory.results": (0, 1, 3)},
         )
 
     _budgeted(go)

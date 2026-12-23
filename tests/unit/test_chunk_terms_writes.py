@@ -126,17 +126,20 @@ def test_no_statement_updates_the_text_of_loom_chunks() -> None:
 
 
 async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_chunk_rows() -> None:
-    """Fails when a write that deletes its own chunks leaves their postings, deletes the
-    chunk rows before the term rows are read back as gone (a term row carries no writer,
-    so one whose chunk row is gone is found by no erasure of the writer), deletes chunk
-    rows alone after the count (the term rows of a chunk written since would stay), does
-    not wait for the term rows' delete it reads back, waits for the second delete, names
-    a scope wider than the org and namespace, or computes the versions' ids inside a
-    delete, which the oldest release Loom runs on refuses."""
+    """Fails when a write that deletes its own chunks leaves their postings or the copies
+    of their vectors, deletes the chunk rows before the term rows are read back as gone
+    (a term row carries no writer, so one whose chunk row is gone is found by no erasure
+    of the writer), deletes chunk rows alone after the count (the term rows of a chunk
+    written since would stay), does not wait for the chunk rows' and copies' deletes or
+    the term rows' delete it reads back, waits for the second delete, names a scope wider
+    than the org and namespace, or computes the versions' ids inside a delete, which the
+    oldest release Loom runs on refuses."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
-    chunk_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
+    chunk_delete, copy_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
     assert chunk_delete.startswith("DELETE FROM loom.chunks WHERE")
+    assert chunk_delete.endswith(_WAITED)
+    assert copy_delete == chunk_delete.replace("loom.chunks", "loom.chunk_ivf", 1)
     versions = {"ns": "n", "rows": [("guide/setup", 41)]}
     ids_read = (
         "SELECT arrayMap(r -> sipHash64({ns:String}, r.1, r.2), "
@@ -150,13 +153,15 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     assert ch.read == [(ids_read, versions), (read_back, bound)]
     assert term_rows == f"DELETE FROM {scope} term != '' AND {ids} {_WAITED}"
     assert rows_left == f"DELETE FROM {scope} {ids} {_NOT_WAITED}"
-    assert [params for _, params, _ in ch.executed] == [{"org": "o", **versions}, bound, bound]
+    of_versions = {"org": "o", **versions}
+    assert [params for _, params, _ in ch.executed] == [of_versions, of_versions, bound, bound]
 
     # A term row left: the chunk rows are not deleted.
     ch = _Recorder(term_rows=1)
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     assert [sql.split(" WHERE ")[0] for sql, _, _ in ch.executed] == [
         "DELETE FROM loom.chunks",
+        "DELETE FROM loom.chunk_ivf",
         "DELETE FROM loom.chunk_terms",
     ]
     assert ch.executed[-1][0] == term_rows and ch.read[-1] == (read_back, bound)
@@ -354,7 +359,12 @@ def _only_postings(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_copies(*_: Any, **__: Any) -> dict[str, int]:
         return {}
 
+    async def no_principals(*_: Any, **__: Any) -> dict[str, int]:
+        return dict.fromkeys(census.PRINCIPAL_RESIDUE, 0)
+
     monkeypatch.setattr(census, "copy_residue", no_copies)
+    # A user census also counts the memory versions that name the user as a principal.
+    monkeypatch.setattr(census, "count_principals", no_principals)
 
 
 @needs_clickhouse

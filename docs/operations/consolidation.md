@@ -74,9 +74,11 @@ vector search once the worker's walk over every memory reaches them, one slice o
    entries and single sign-on links. Those accounts' own content, their per-type
    settings, policies, guide and identity decisions included, moves with a later export that selects them,
    which the target reads as the same landing. An org or namespace with nothing to
-   export refuses the export. The manifest names the bundle's format version, and an
-   import refuses a bundle of another: export with a build whose bundles the target's
-   build reads, such as the same release.
+   export refuses the export, and so does a memory or a document that carries a label
+   or a removal, which a bundle does not carry
+   ([labels](../architecture/labels.md#every-rewrite-carries-them)). The manifest names
+   the bundle's format version, and an import refuses a bundle of another: export with
+   a build whose bundles the target's build reads, such as the same release.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -342,10 +344,13 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   of the target covers is not written until the suite holds passing results for its
   text: the receipt counts it as `documents_checks_required`, and the run goes on. A
   held copy does not take its address: a later copy of it, from another namespace
-  merged into the same target, is tried. A document keeps the passages its original
-  hid ([hidden text](../architecture/living-documents.md#hidden-text)), so agents on
-  the target read it without them, as on the source; a bundle exported before Loom
-  marked hidden text holds none.
+  merged into the same target, is tried. A live source's
+  [schema card](../features/live-queries.md#schema-cards) does not land, since the
+  bundle carries no live source: the receipt counts it as `documents_of_live_sources`,
+  and a live source registered on the target writes its own. A document keeps the
+  passages its original hid ([hidden text](../architecture/living-documents.md#hidden-text)),
+  so agents on the target read it without them, as on the source; a bundle exported
+  before Loom marked hidden text holds none.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.

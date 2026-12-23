@@ -104,6 +104,16 @@ function open(entry: OntologyEntry, roleReason: string | null = null) {
 
 const still = () => screen.getByRole("button", { name: "Still accurate: Customer" });
 const answered = { confirmed: true, commits: [SHA_A, SHA_B], cleared: 2, refs: [] };
+/** A confirmation request the test answers. */
+type Land = { done: (answer: unknown) => void; refuse: (e: unknown) => void };
+/** The 409 for a change made at a commit the panel did not show. */
+const changedSinceSeen = () =>
+  new ApiError({
+    status: 409,
+    code: "PRECONDITION_FAILED",
+    message: "Not confirmed: a ref changed at a commit you did not read.",
+    detail: { reason: "ontology_changed_since_seen", unseen: [] },
+  });
 
 afterEach(() => {
   cleanup();
@@ -224,7 +234,25 @@ describe("StaleTermPanel", () => {
       seen_commits: [SHA_A, SHA_B],
       note: "still the paying account",
     });
-    expect(onConfirmed.mock.calls[0][1]).toEqual(answered);
+    expect(onConfirmed.mock.calls[0].slice(1)).toEqual([answered, true]);
+  });
+
+  // Fails if an answer that lands after the panel closed (What changed, a filter, Find) is
+  // dropped: the server may have applied it, and the list, still drawn, would not follow it.
+  it.each([
+    ["a confirmation", (land: Land) => land.done(answered), "onConfirmed"],
+    ["a change the person did not read", (land: Land) => land.refuse(changedSinceSeen()), "onChanged"],
+  ] as const)("hands the list %s answered after the panel closed", async (_, answer, heard) => {
+    const land: Land = { done: () => {}, refuse: () => {} };
+    post.mockImplementationOnce(() => new Promise((done, refuse) => Object.assign(land, { done, refuse })));
+    const props = open(stale([signature]));
+    await userEvent.click(still());
+    await userEvent.click(screen.getByRole("button", { name: "Confirm Customer" }));
+    cleanup();
+    await act(async () => answer(land));
+    await waitFor(() => expect(props[heard]).toHaveBeenCalledOnce());
+    if (heard === "onConfirmed") expect(props.onConfirmed.mock.calls[0].slice(1)).toEqual([answered, false]);
+    else expect(props.onConfirmed).not.toHaveBeenCalled();
   });
 
   // Fails if a term with nothing left to confirm reads the list again at once: the row would

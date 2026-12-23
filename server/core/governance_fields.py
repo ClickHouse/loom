@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.ifc import HOLD_COLUMNS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -70,18 +71,27 @@ class FieldRule:
     order: tuple[str, ...] = ()  # rank: least access first; another value, or none, below
     # per_value: each value's effect: None records nothing, and "both" is a value another
     # rule resolves (a namespace's `inherit` follows its org), so a change to it records
-    # both. A committed value it does not list is a classification error (`classify`).
-    values: Mapping[str, Effect | Literal["both"] | None] = field(default_factory=dict)
+    # both. A committed value it does not list is a classification error (`classify`). A
+    # word, or a number for a column that stores one.
+    values: Mapping[str | int, Effect | Literal["both"] | None] = field(default_factory=dict)
     lower_restricts: bool = True  # limit: a lower value restricts (else a higher one)
     unlimited: tuple[Any, ...] = (None,)  # limit: the values that mean no limit
     set_restricts: bool = True  # presence: setting restricts (else setting widens)
     added_restricts: bool = False  # set_diff: an added member restricts, a removed widens
+    # set_diff: an empty set bounds nothing, the widest value, so its first member
+    # restricts and the last one removed widens
+    empty_widest: bool = False
     items: Literal["", "json_pairs", "jwks", "comma"] = ""  # set_diff: how members parse
     json_path: tuple[str, ...] = ()
     default: Any = None
     live_when: Mapping[str, Any] = field(default_factory=dict)
     carries_row: bool = False  # "": the record holds the row's columns `_carried` names
     since: int = OUTBOX_MIGRATION
+    # per_value: the field says what kind of row this is, so a new row records its value's
+    # effect, a restriction too, as a row rule would (a consent table's grant or opt-out).
+    row_kind: bool = False
+    # per_value: the op that makes a committed value again, where `redo` is not it.
+    redo_by_value: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -127,6 +137,20 @@ _BOT_REDO = "/v1/admin/bots.create"
 # (schemas/migrations/321_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
 BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
+_CONSENT_REDO = "delegation.grant"
+_GROUP_CONSENT_REDO = "delegation.admin_consent.set"
+# schemas/migrations/335_delegation_consents.sql, which creates the consents table.
+_CONSENTS_SINCE: Final = 335
+# schemas/migrations/351_group_consents.sql, which adds a consent's kind, group and approver.
+_CONSENT_KINDS_SINCE: Final = 351
+# schemas/migrations/357_consent_audiences.sql, which adds a consent's audiences column.
+_CONSENT_AUDIENCES_SINCE: Final = 357
+# schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
+_INHERITANCE_SINCE: Final = 339
+# schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
+_REPO_AUDIENCE_SINCE: Final = 354
+# schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
+_SOURCE_PAUSE_SINCE: Final = 365
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -202,6 +226,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
     ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
+    # `people` keeps agents from changing what a person pinned or verified.
+    ("loom.namespaces", "memory_protection"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"people": "restrictive", "": "widening"},
+        default="",
+        since=HOLD_COLUMNS_MIGRATION,
+    ),
     # -- legal holds: a hold keeps rows from deletion
     ("loom.legal_holds", ""): FieldRule(
         "presence", "namespace", "knowledge.legal_hold.release", live_when={"state": "active"}
@@ -266,6 +299,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("config_json", "worker_assignment", "paused"),
         default=False,
     ),
+    # A native source's pause, in its options (`sources.PAUSED`): on, Loom starts no turn
+    # or live read of the source, and resuming lets its upstream's content in again.
+    ("loom.knowledge_sources", "sync_paused"): FieldRule(
+        "flag_on_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "paused"),
+        default=False,
+        since=_SOURCE_PAUSE_SINCE,
+    ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).
     ("loom.knowledge_sources", "discover_org_wide"): FieldRule(
@@ -274,6 +317,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "knowledge.source.update",
         json_path=("options_json", "discover_org_wide"),
         default=False,
+    ),
+    # A mirrored source's bot mapping, `{label: [principal, ...]}`: a bot that declares a
+    # label reads the copies whose lists name one of its principals (`sources.READS_AS`),
+    # so each added label and principal pair widens and each removed one restricts.
+    ("loom.knowledge_sources", "reads_as"): FieldRule(
+        "set_diff",
+        "namespace",
+        "knowledge.source.update",
+        items="json_pairs",
+        json_path=("options_json", "reads_as"),
     ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
@@ -325,6 +378,21 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     ("loom.code_repos", "active"): FieldRule(
         "flag_off_restrictive", "namespace", "code.repo.add", default=True
+    ),
+    # Whether a branch takes its trunk's readers: 1 opens it to them; 2 (undecided) reads
+    # as 0 until the code-repos refresher decides it.
+    ("loom.code_repos", "inherits_trunk_access"): FieldRule(
+        "per_value",
+        "namespace",
+        "code.repo.set_access",
+        values={0: "restrictive", 1: "widening", 2: None},
+        default=2,
+        since=_INHERITANCE_SINCE,
+    ),
+    # The audiences a repository is served to: an added grant widens, a removed one
+    # restricts.
+    ("loom.code_repo_audience", "audience_grants"): FieldRule(
+        "set_diff", "namespace", "code.repo.set_access", since=_REPO_AUDIENCE_SINCE
     ),
     ("loom.code_repo_groups", "members"): FieldRule("set_diff", "org", "code.repo_group.set"),
     ("loom.code_repo_groups", "is_deleted"): FieldRule(
@@ -391,6 +459,32 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
     },
+    # -- a consent to a bot reading as a person, or as a group's members: a new consent, a
+    # namespace or a role added and a later expiry widen; a revoke, an earlier expiry and a
+    # member's opt-out of a bot's group consents restrict
+    ("loom.delegation_consents", "kind"): FieldRule(
+        "per_value",
+        "org",
+        _CONSENT_REDO,
+        values={"person": "widening", "admin_group": "widening", "opt_out": "restrictive"},
+        row_kind=True,
+        redo_by_value={"person": _CONSENT_REDO, "admin_group": _GROUP_CONSENT_REDO},
+        since=_CONSENT_KINDS_SINCE,
+    ),
+    ("loom.delegation_consents", "ns_roles"): FieldRule(
+        "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+    ),
+    # The audiences its tokens are bound to: none binds nothing, so the first one restricts
+    # and the last one removed widens; between, an added one widens.
+    ("loom.delegation_consents", "audiences"): FieldRule(
+        "set_diff", "org", _CONSENT_REDO, empty_widest=True, since=_CONSENT_AUDIENCES_SINCE
+    ),
+    ("loom.delegation_consents", "expires_at"): FieldRule(
+        "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+    ),
+    ("loom.delegation_consents", "revoked"): FieldRule(
+        "flag_on_restrictive", "org", _CONSENT_REDO, default=False, since=_CONSENTS_SINCE
+    ),
     # -- blacklist: a lifted pattern lets its matches be written again
     ("loom.blacklist", "tombstoned_at"): FieldRule(
         "presence", "namespace", "blacklist.add", set_restricts=False
@@ -487,9 +581,9 @@ PENDING_SETTINGS: Final[Mapping[str, str]] = {
 
 # Override kinds whose value is a limit: the keys of the value that hold its numbers (none:
 # the value itself; `budget.*` values are milliseconds or "<n>x" of the class budget) and
-# its rule; a rate limit's capacity and rate each limit. An org's record is filed on the org
-# its key names first; a namespace's rate limit names no org, so it is filed on the
-# deployment.
+# its rule; a rate limit's capacity and rate each limit, and so does each bound of a bot's
+# own quota, where an unset bound adds no limit. An org's record is filed on the org its key
+# names first; a namespace's rate limit names no org, so it is filed on the deployment.
 _RATE_REDO = "/v1/admin/ratelimit.set"
 _BUDGET_REDO = "/v1/admin/budget.set"
 _QUOTA_REDO = "/v1/admin/tenant_quota.set"
@@ -497,6 +591,10 @@ _RATE_PARTS = ("capacity", "rate")
 OVERRIDE_LIMITS: Final[Mapping[str, tuple[tuple[str, ...], FieldRule]]] = {
     "ratelimit.namespace": (_RATE_PARTS, FieldRule("limit", "deployment", _RATE_REDO)),
     "ratelimit.org": (_RATE_PARTS, FieldRule("limit", "org", _RATE_REDO)),
+    "ratelimit.subject": (
+        ("rate_per_s", "burst", "daily_requests", "daily_cost_usd"),
+        FieldRule("limit", "org", _RATE_REDO, unlimited=_UNSET),
+    ),
     "budget.op": ((), FieldRule("limit", "deployment", _BUDGET_REDO)),
     "budget.consumer": ((), FieldRule("limit", "deployment", _BUDGET_REDO)),
     "tenant.quota": (("limit",), FieldRule("limit", "org", _QUOTA_REDO, unlimited=_UNSET)),
@@ -574,6 +672,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "captured_conflict_policy",
         "captured_conflict_confidence",
         "review_policy",
+        "clean_up_auto",
         "user_corrections",
         "link_suggestions",
         "archived_on",
@@ -647,7 +746,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch inside it is governed on its own",
+        "source options; the discovery switch, the reads_as mapping and a native source's "
+        "pause inside it are governed on their own",
         "options_json",
     ),
     **_ordinary(
@@ -709,7 +809,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary("loom.sso_links", _BOOK, "linked_by", "linked_at", "version"),
     **_ordinary("loom.code_repos", _KEY, "org", "namespace"),
-    **_ordinary("loom.code_repos", _FIXED, "repo", "git_remote", "git_branch", "row_kind"),
+    **_ordinary(
+        "loom.code_repos", _FIXED, "repo", "git_remote", "git_branch", "row_kind", "indexer"
+    ),
     **_ordinary(
         "loom.code_repos",
         _INDEX,
@@ -727,9 +829,20 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_contrib",
         "include_contrib_paths",
         "ignore_file",
+        "name_stem",
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),
+    **_ordinary("loom.code_repo_audience", _KEY, "org", "namespace"),
+    **_ordinary(
+        "loom.code_repo_audience",
+        "who and when, and the configuration ordering; the journal record carries the change",
+        "source",
+        "config_generation",
+        "config_digest",
+        "set_at",
+        "version",
+    ),
     **_ordinary("loom.code_repo_groups", _KEY, "org", "repo_group"),
     **_ordinary("loom.code_repo_groups", _LABEL, "description"),
     **_ordinary("loom.code_repo_groups", _BOOK, "created_at", "updated_at", "version"),
@@ -764,6 +877,17 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "client_id_url",
     ),
     **_ordinary("loom.machine_identities", _BOOK, "updated_by", "updated_at", "version"),
+    **_ordinary("loom.delegation_consents", _KEY, "org", "bot_id", "person_id", "consent_id"),
+    **_ordinary("loom.delegation_consents", _FIXED, "group_name"),
+    **_ordinary(
+        "loom.delegation_consents",
+        _BOOK,
+        "granted_at",
+        "granted_by",
+        "revoked_by",
+        "revoked_at",
+        "version",
+    ),
     **_ordinary("loom.blacklist", _KEY, "org", "namespace", "pattern_id"),
     **_ordinary("loom.blacklist", _FIXED, "pattern", "pattern_type", "scope"),
     **_ordinary("loom.blacklist", _LABEL, "reason"),
@@ -809,10 +933,7 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(t for t, _ in GOVERNED_FIEL
 # Governance tables a later change creates, and what it holds. Once such a table is in
 # `schemas/schema.sql`, the change that creates it classifies every column and writes it
 # through `governed_write` (tests/unit/test_governance_fields.py).
-EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
-    "loom.delegation_consents": "a person's consent to a bot acting for them",
-    "loom.code_repo_audience": "a repository's audience grants",
-}
+EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {}
 
 TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.namespace_grants": TableKey(
@@ -864,8 +985,14 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.code_repos": TableKey(
         (("org", "String"), ("namespace", "String")),
         in_postgres=True,
-        defaults={"classification": "standard", "join_policy": "open", "active": True},
+        defaults={
+            "classification": "standard",
+            "join_policy": "open",
+            "active": True,
+            "inherits_trunk_access": 2,
+        },
     ),
+    "loom.code_repo_audience": TableKey((("org", "String"), ("namespace", "String"))),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
     "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
@@ -873,6 +1000,15 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
         (("org", "String"), ("namespace", "String"), ("invite_id", "String")),
         in_postgres=True,
         defaults={"state": "open"},
+    ),
+    "loom.delegation_consents": TableKey(
+        (
+            ("org", "String"),
+            ("bot_id", "String"),
+            ("person_id", "String"),
+            ("consent_id", "String"),
+        ),
+        defaults={"kind": "person"},
     ),
     "loom.machine_identities": TableKey(
         (("name", "String"),),
@@ -986,8 +1122,13 @@ def _members(rule: FieldRule, value: Any) -> set[str]:
     if rule.items == "comma":
         return {v.strip() for v in str(value).split(",") if v.strip()}
     if rule.items == "json_pairs":
+        # A list value is one pair per item: a source's reads_as maps a label to several.
         pairs = _decoded(value)
-        return {f"{k}:{v}" for k, v in pairs.items()} if isinstance(pairs, Mapping) else set()
+        if not isinstance(pairs, Mapping):
+            return set()
+        return {
+            f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
+        }
     if rule.items == "jwks":
         keys = (_decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
@@ -1053,6 +1194,8 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         if added:
             out.add("restrictive" if rule.added_restricts else "widening")
             fragment["added"] = added
+        if rule.empty_widest and not (before and after):
+            out = {"restrictive" if after else "widening"} if fragment else set()
         return out, fragment
     if kind == "limit":
         return _limit_effects(rule, old, new), {"old": canon(old), "new": canon(new)}
@@ -1257,8 +1400,9 @@ def _field_change(
 
 def _part(rule: FieldRule, effect: Effect, fragment: dict[str, Any]) -> dict[str, Any]:
     """A field's fragment as one effect's record holds it: of a set difference, only the
-    members whose change has that effect."""
-    if rule.kind != "set_diff":
+    members whose change has that effect. A change of one side has one effect, which that
+    side holds."""
+    if rule.kind != "set_diff" or len(fragment) == 1:
         return fragment
     restricting, widening = ("added", "removed") if rule.added_restricts else ("removed", "added")
     side = restricting if effect == "restrictive" else widening
@@ -1279,8 +1423,9 @@ def classify(
     that rule alone. Elsewhere a new row records only what it widens against the defaults,
     and a removed one only what it restricts: a new row restricts nothing that existed. A
     `per_value` field set to a value its rule does not list, on a new row too, records
-    nothing and is returned in `unlisted`. `default`: what a runtime override reads as with
-    no row or a cleared one."""
+    nothing and is returned in `unlisted`; one that says what kind of row it is
+    (`row_kind`) records its value's effect on a new row, a restriction too. `default`:
+    what a runtime override reads as with no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
     unlisted: list[tuple[str, str]] = []
@@ -1314,7 +1459,7 @@ def classify(
                 unlisted.append((name, str(fragment["new"])))
                 continue
             if created and row_rule is None and table != "loom.runtime_overrides":
-                effects = effects & {"widening"}
+                effects = effects if rule.row_kind else effects & {"widening"}
             elif removed and row_rule is None and table != "loom.runtime_overrides":
                 effects = effects & {"restrictive"}
         for effect in effects:

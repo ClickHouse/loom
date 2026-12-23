@@ -247,6 +247,10 @@ def cohort_plan(units: int, *, guarded: bool = True, can_split: bool = False) ->
             "reduce": {"tool_type": "code_execution_20260101"},
         },
         "arm_system_sha256": {arm: sha(f"system: {arm}") for arm in ("a0", "a5", "b")},
+        "fanout_off": {
+            "listing_sha256": sha("fan-out listing"),
+            "tools_sha256": sha("fan-out tools"),
+        },
     }
 
 
@@ -257,10 +261,18 @@ def plan(cohorts: dict[str, dict[str, Any]], arms: Sequence[str]) -> dict[str, A
         "system_prompt_sha256": sha("system"),
         "arms": list(arms),
         "arm_tags": {},
+        "goal_cohorts": [],
         "trials": TRIALS,
         "hold_out_share": 0.2,
         "gate": {"margin_pp": 7.0, "judge_j": 0.9, "repeats": TRIALS, "time_sd_log_ratio": 0.1},
         "judge": {"harness": "longmemeval", "model": "judge-model"},
+        "limits": {
+            "tool_calls": 10,
+            "tool_search_calls": 3,
+            "model_turns": 12,
+            "result_chars": 12_000,
+            "max_tokens": 4096,
+        },
         "cohorts": cohorts,
     }
 

@@ -13,6 +13,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 from loom.errors import (
+    AnswerAlreadyStarted,
     AuthInsufficient,
     AuthInvalid,
     BackendTimeout,
@@ -34,7 +35,7 @@ from loom.errors import (
 )
 from loom.transport import Transport, unreachable_error
 
-from server.core.errors import LoomServerError, WrongCellError
+from server.core.errors import AnswerAlreadyStartedError, LoomServerError, WrongCellError
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -147,6 +148,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
+    "SCOPE_UNKNOWN": ValidationError,  # a 422 a save kept to a session or branch it does not name
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "RULE_UNCHECKABLE": ValidationError,
     "SELF_LINK": ValidationError,  # a 422 memory.link answers for an edge from a key to itself
@@ -154,9 +156,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
     "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
-    # the 422s a knowledge.search ordered by date is refused with
-    "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
-    "ORDER_RECENT_NO_RERANK": ValidationError,
+    # the 422 a search with no word to order by is refused with
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
     "GLOSSARY_NEEDS_LEXICAL": ValidationError,
     "GLOSSARY_ORDER_RECENT": ValidationError,
@@ -184,6 +184,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
     "READS_LLM_FREE": PreconditionFailed,
+    "LLM_DISABLED": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,
     "OVERLOADED": Overloaded,
     "RATE_LIMITED": RateLimited,
@@ -234,8 +235,10 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SECRET_REFUSED": SecretRefused,
+    "NO_ROOT_SECRET": ValidationError,  # a 422: the deployment has no sealing root
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
+    "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     # The org directory's refusals, with no SDK class of their own: mapped by status.
@@ -559,3 +562,18 @@ def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     assert (err.org, err.cell) == ("acme", "eu-2")
     unnamed = from_response({"detail": WrongCellError("acme").to_detail()}, 409)
     assert isinstance(unnamed, WrongCell) and (unnamed.org, unnamed.cell) == ("acme", "")
+
+
+@pytest.mark.parametrize("reason", ["running", "completed"])
+def test_an_answer_already_started_names_its_reason_and_run(reason: str) -> None:
+    """A caller uses the answer the run id names rather than asking again."""
+    run_id = "assistant-" + "a" * 32
+    detail = AnswerAlreadyStartedError(reason=reason, run_id=run_id).to_detail()  # type: ignore[arg-type]
+    err = from_response({"detail": detail}, 409, request_id="r-1")
+    assert isinstance(err, AnswerAlreadyStarted) and isinstance(err, PreconditionFailed)
+    assert (err.code, err.reason, err.run_id, err.request_id) == (
+        "ANSWER_ALREADY_STARTED",
+        reason,
+        run_id,
+        "r-1",
+    )

@@ -1,12 +1,15 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
+  DependencyHold,
   EffectiveRetention,
+  FailedCounts,
+  FailureClass,
   HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
@@ -29,10 +32,12 @@ import type {
   RulePreview,
   SourceForm,
   StoreCheck,
+  SyncProbe,
+  UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
-import type { SourceLifecycle } from "../lib/sourceArchive";
+import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -82,6 +87,24 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** A namespace admin's rung for each named data set, a rung as the catalogue card serves
+   *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
+   *  `kind_options.rolling_days`. */
+  modes?: Record<string, RungView | null>;
+  /** The card's description; "" clears it. A card field is sent apart from any other
+   *  change, beside the other card fields. */
+  description?: string;
+  /** The card's tags, each prefix:value; [] clears them. */
+  tags?: string[];
+  /** Item descriptions by item key; "" removes one. */
+  item_descriptions?: Record<string, string>;
+  /** An item's tags by item key, on a taggable item type only; [] removes them. */
+  item_tags?: Record<string, string[]>;
+  /** How far readers may rely on the source: primary, authoritative, corroborating or
+   *  unrated. */
+  authority?: string;
+  /** Questions the source answers, each checked by the server; [] clears them. */
+  examples?: unknown[];
   /** The card's archive date, YYYY-MM-DD; "" clears it. Sent apart from any other change. */
   archived_on?: string;
   /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
@@ -95,6 +118,13 @@ export interface KnowledgeSourceUpdateChanges {
   /** RE2 patterns of identifiers that look like credentials and are kept as written;
    *  [] clears them. Sent with no other change but `secret_policy`. */
   secret_allow_patterns?: string[];
+  /** A chat source: the authors its copies leave out, member and bot ids and `answer_app`
+   *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
+   *  stored list. */
+  exclude_authors?: string[];
+  /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
+   *  connected source whose copies are read per item; 0 turns it off. */
+  recheck_after_s?: number;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -115,6 +145,9 @@ export interface KnowledgeSourceUpdateResult {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** A slack source whose mining this call turned on while read channels wait for the
+   *  notice that names it: the step left; "" or absent otherwise. */
+  hint?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
   /** A shared source of a native kind: its options and author-tagged types as stored. */
@@ -122,8 +155,8 @@ export interface KnowledgeSourceUpdateResult {
   author_tag_types?: string[] | null;
   /** A confirmation: the channels whose reading it started. */
   confirmed?: string[];
-  /** A card change: the card as stored, here only its archive. */
-  card?: { lifecycle?: SourceLifecycle | null } | null;
+  /** A card change: the card as stored, and this call's advice in `card_lint`. */
+  card?: Partial<SourceCardSummary> | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -176,6 +209,29 @@ export interface OrgSourceRow {
   rate: KnowledgeSourceRate | null;
   /** Whether the caller administers the row's namespace. */
   can_retry: boolean;
+  /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
+   *  before a turn that read its waits; absent from an older server. */
+  failed_counts?: FailedCounts | null;
+  /** The last turn's status as the source's sync block shows it: ok, failed, rate_limited,
+   *  upstream_disabled and the others; "" before any turn; absent from an older server. */
+  status?: string;
+  /** With `upstream_disabled`: the upstream's reason and what an admin does; null otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The dependency holding the source's sync; null when none holds it. */
+  dependency_hold?: DependencyHold | null;
+  /** Its last probe, as the source's sync block shows it; null before one and for a source
+   *  not shown to every reader of its namespace; absent from an older server. */
+  probe?: SyncProbe | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known; absent from an older server. */
+  last_success_age_s?: number | null;
+}
+
+/** The sources of every page of the caller's scope together, whatever the filters. */
+export interface OrgSourceTotals {
+  sources: number;
+  /** Of those shown to every reader of their namespace, the ones whose last pass failed. */
+  failing: number;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -196,33 +252,36 @@ export interface OrgLiveRow {
 export interface OrgSourcePage {
   sources: OrgSourceRow[];
   live: OrgLiveRow[];
-  /** The call that reads the next page; null on the last. */
-  next: { op: string; arguments: Record<string, unknown> } | null;
+  /** The call that reads the next page, with the filters and the next cursor; null on the
+   *  last. */
+  next: { op: string; arguments: OrgSourcesRequest } | null;
   /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
   degraded?: string[];
+  /** On the first page of synced rows; null on any other, absent from an older server. */
+  totals?: OrgSourceTotals | null;
+  /** The request's fields the server did not read: an older server names `states`. */
+  ignored_args?: string[];
+  /** Sync turns run at once on each pod that runs sync turns; null or absent when the
+   *  server does not report it. */
+  sync_concurrency?: number | null;
+}
+
+/** A `knowledge.source.list_org` request. `states` and `kinds` filter the synced rows, so
+ *  a page may hold fewer rows than `page_size`, or none, and still carry `next`. */
+export interface OrgSourcesRequest {
+  org: string;
+  rows: "synced" | "live";
+  page_size: number;
+  cursor?: string;
+  states?: string[];
+  kinds?: string[];
 }
 
 /** A page of the org's document sources (`rows: "synced"`) or live registrations
- *  (`rows: "live"`), for an org admin; `cursor` is the last page's `next` cursor. */
-export function listOrgSources(
-  body: { org: string; rows: "synced" | "live"; page_size: number; cursor?: string },
-  opts: RequestOpts = {},
-): Promise<OrgSourcePage> {
+ *  (`rows: "live"`), for an org admin; the next page's request is the last page's
+ *  `next.arguments`. */
+export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
-}
-
-/** A namespace's live registration, the fields Health → Sources reads. */
-export interface LiveSourceEntry {
-  name: string;
-  engine: string;
-}
-
-/** The most live registrations one `live.source.list` call answers. */
-export const LIVE_SOURCES_MAX = 1000;
-
-/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -307,18 +366,21 @@ export async function removeKnowledgeSource(
 /** Records a sync request. `acceptAbsent`: the request also accepts the loss of the copies
  *  an assigned source's held retirement keeps, which takes a turn that lists every
  *  document, so `full` is sent true whatever it says. A server a release behind names
- *  `accept_absent` in the answer's `ignored_args` and records a plain full request. */
+ *  `accept_absent` in the answer's `ignored_args` and records a plain full request.
+ *  `retry`: the failure classes whose given-up items get one more try, sent without
+ *  `full`, which the server refuses beside it. */
 export async function syncKnowledgeSourceNow(
   id: Ns,
   name: string,
   full: boolean,
   acceptAbsent = false,
+  retry?: FailureClass[],
 ): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
     name,
-    ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
+    ...(retry?.length ? { retry } : acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
 }
 
@@ -494,11 +556,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 

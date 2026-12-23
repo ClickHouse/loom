@@ -22,7 +22,9 @@ either:
         "github_token": "", "org_readable": true,
         "git_extra_branches": "release/*",
         "git_proxy_identity": "", "forge": "",
-        "classification": "standard", "indexer": "local"}]
+        "classification": "standard", "indexer": "local",
+        "trunk": false, "inherits_trunk_access": true,
+        "audience_grants": ["group:eng"]}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
 what differs; an entry that names no `org` or `repo` while the scalar setting is empty
@@ -30,7 +32,13 @@ too is skipped (a configuration error, never a guess). `classification: "restric
 marks a private repository's index: it forces `org_readable` off, registers the
 directory row restricted, and every read of the namespace needs a token that names it
 plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
-indexes: this deployment starts no git for it (`externally_indexed`). Every worker
+indexes: this deployment starts no git for it (`externally_indexed`). `trunk: true` counts
+the entry as its repository's trunk, as an entry on `master` or `main` is (`is_trunk`);
+`inherits_trunk_access` says whether a branch entry takes its trunk's readers, and an entry
+that leaves it out takes the rule of docs/architecture/branch-inheritance.md.
+`audience_grants` names the groups (`group:<id>`), or `public`, that read the repository
+under an audience (server/code/domain/audience.py); an entry that sets it owns the value,
+and an entry that leaves it out leaves it to the repository's maintainers. Every worker
 iterates ``configured_repos()`` per pass; a failure on one repo never blocks the others
 (each is wrapped by the caller).
 """
@@ -40,14 +48,18 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any
+from datetime import datetime
+from typing import Any, Final
 
+from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
+from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.principals import PUBLIC
 from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -64,6 +76,9 @@ class RepoConfig:
     git_branch: str
     path_prefixes: tuple[str, ...]
     github_token: str
+    # The stored token is sealed under the sealing root, which the key manager has not
+    # unwrapped in this process: `github_token` is '' until the registry is read again.
+    github_token_unopened: bool = False
     # Every authenticated org principal may read this entry (see
     # settings.code_org_readable). Directory row is registered public too.
     org_readable: bool = False
@@ -88,6 +103,10 @@ class RepoConfig:
     # shares >90% of its files with master, so pointing it here turns most
     # of a backfill's embedding spend into a lookup.
     embed_reuse_from: str = ""
+    # The stem the entry's namespace was named with at the add (`code.repo.add` `name`):
+    # `code-<name_stem>[-<branch>]`. '' = the last segment of `repo`: an operator's entry
+    # and every row added without a name. A branch added to the entry follows it.
+    name_stem: str = ""
     # Ingest denylist overrides (code/app/index/denylist.py): globs
     # never indexed for this entry; whether `contrib/` is indexed when the
     # built-in rules are on; the repo-local ignore file honoured at the
@@ -153,6 +172,18 @@ class RepoConfig:
     # index it) or "external" (another Loom instance ships the index, and this deployment
     # starts no git for the entry).
     indexer: str = "local"
+    # Whether this branch takes its trunk's readers (server/code/domain/inheritance.py): a
+    # registry row's decided value, or the operator entry's key; None for an undecided row,
+    # or an entry that sets no key.
+    inherits_trunk_access: bool | None = None
+    # The operator marked the entry its repository's trunk (`trunk_entry`, `entry_index`).
+    trunk: bool = False
+    # When the registry row was created; None for an operator entry. A registry trunk
+    # counts only for the branches registered with or after it (`entry_index`).
+    created_at: datetime | None = None
+    # The audiences the entry's `audience_grants` names (server/code/domain/audience.py),
+    # sorted; None when it sets no key, and the repository's maintainers own the value.
+    audience_grants: tuple[str, ...] | None = None
 
     @property
     def label(self) -> str:
@@ -160,13 +191,19 @@ class RepoConfig:
 
     @property
     def provider(self) -> str:
-        from server.code.domain.index.remote import parse_remote
+        """Whose repository the entry is: `github`, `gitlab`, `bitbucket` or `git`, as
+        `parse_remote` reads its remote, or its name beside a remote the parser refuses.
+        A remote it refuses as an `AmbiguousHost` keeps the provider that refusal
+        carries, so the entry is not read by its name."""
+        from server.code.domain.index.remote import AmbiguousHost, parse_remote
 
         for value in (self.git_remote, self.repo):
             if not value:
                 continue
             try:
                 return parse_remote(value).provider
+            except AmbiguousHost as refused:
+                return refused.provider
             except ValueError:
                 pass
         return "git"
@@ -288,6 +325,8 @@ def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
 # (server/observability/metrics_gauges.py).
 _config_errors: dict[str, str] = {}
 _config_errors_logged: set[str] = set()
+# The keys of the errors that leave an entry served with no audience grants.
+_AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
 _config_evaluated = False
 
 
@@ -322,6 +361,12 @@ def config_errors_for(namespace: str) -> list[str]:
         if ns == namespace and kind != "entry":  # `entry:<i>` is an index, not a name
             out.append(msg)
     return out
+
+
+def audience_error_count() -> int:
+    """Operator entries served with no audience grants because their `audience_grants`
+    could not be used, as of the last `configured_repos()` call."""
+    return sum(k.startswith(_AUDIENCE_ERRORS) for k in _config_errors)
 
 
 def config_error_count() -> int | None:
@@ -401,11 +446,19 @@ _skipped_logged: set[str] = set()
 
 
 def reset_for_tests() -> None:
-    """No registry read yet, an empty snapshot, and each skipped entry logged again."""
-    global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
+    """No registry read yet, an empty snapshot, no entry index, and each skipped entry
+    logged again."""
+    global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded, _index
     _registry_repos, _registry_namespaces, _page_namespaces = [], frozenset(), frozenset()
     _registry_loaded = False
+    _index = None
     _skipped_logged.clear()
+
+
+# The ClickHouse migration (`333_code_repo_name_stem.sql`) whose build takes the branch claim of
+# an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
+# as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
+CODE_REPO_NAME_STEM_MIGRATION: Final = 333
 
 
 class RegistryUnread(BackendUnavailableError):
@@ -487,6 +540,166 @@ def config_entry(org: str, namespace: str) -> RepoConfig | None:
     return next((c for c in config_entries() if (c.org, c.namespace) == (org, namespace)), None)
 
 
+def configured_audience_grants() -> dict[tuple[str, str], tuple[str, ...] | None]:
+    """Each operator entry's `audience_grants` by (org, namespace), as its configuration
+    sets them: before a registry restriction drops `public` from the list
+    (`_with_registry`), which changes what the entry serves and not the configuration.
+    What replicas of one configuration generation compare; never what decides a read."""
+    return {(c.org, c.namespace): c.audience_grants for c in _operator_entries()}
+
+
+@dataclass(frozen=True)
+class EntryIndex:
+    """`config_entries()` by (org, namespace), each with the trunk whose readers it may take
+    (None for an entry `is_trunk` names, for one whose repository has no trunk, and for a
+    branch registered before its registry trunk), and each trunk's branches: a lookup finds
+    an entry's trunk or a trunk's branches with no walk over the entries.
+    One repository is one org and one `repo_key`, whatever mirror each entry fetches into:
+    a branch added from the page beside an operator's entry has a mirror of its own, and a
+    fork is another repository."""
+
+    entries: Mapping[tuple[str, str], tuple[RepoConfig, RepoConfig | None]]
+    branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
+    # Why a branch takes no trunk's readers although its repository has trunk entries:
+    # `several_trunks` (`_repository_trunk` found more than one, so it has none) or
+    # `newer_trunk` (`registered_before`).
+    kept_own: Mapping[tuple[str, str], Blocked]
+    # Each repository's trunk (`_repository_trunk`), with branches or none: another entry
+    # on `master` or `main` is neither its trunk nor a branch of it.
+    trunks: frozenset[tuple[str, str]]
+
+
+# The last index built, with what it was built from (`entry_index`).
+_index: tuple[tuple[Any, ...], EntryIndex] | None = None
+
+
+def entry_index() -> EntryIndex:
+    """The `EntryIndex` of `config_entries()`, with the same limits. It is built again
+    only when what the entries derive from changes: the registry snapshot, which a read
+    replaces and never changes, or the operator's configuration, compared by its JSON and
+    its scalar entry. A lookup builds that scalar entry from the settings again, with no
+    I/O, then compares and reads a dictionary; it parses no JSON and stats no clone
+    directory. The check that skips an entry whose clone another entry holds stats the
+    clone directories (`_clone_taken`): a directory made since is seen at the next build."""
+    global _index
+    operator = (settings.code_repos_json, _scalar_repo(settings))
+    registry = _registry_snapshot()
+    held = _index
+    if (
+        held is not None
+        and held[0][0] == operator
+        and all(a is b for a, b in zip(held[0][1], registry, strict=True))
+    ):
+        return held[1]
+    index = _indexed(config_entries())
+    _index = ((operator, registry), index)
+    return index
+
+
+def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
+    from server.code.domain.index.remote import repo_key
+
+    repositories: dict[tuple[str, str], list[RepoConfig]] = {}
+    for c in entries:
+        repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
+    pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
+    branches: dict[tuple[str, str], list[RepoConfig]] = {}
+    kept_own: dict[tuple[str, str], Blocked] = {}
+    trunks: set[tuple[str, str]] = set()
+    for members in repositories.values():
+        trunk, several = _repository_trunk(members)
+        if trunk is not None:
+            trunks.add((trunk.org, trunk.namespace))
+        for c in members:
+            key = (c.org, c.namespace)
+            of = None if trunk is None or is_trunk(c) else trunk
+            if of is not None and registered_before(c, of):
+                kept_own[key] = "newer_trunk"
+                of = None
+            elif several and not is_trunk(c):
+                kept_own[key] = "several_trunks"
+            pairs.setdefault(key, (c, of))
+            if of is not None:
+                branches.setdefault((of.org, of.namespace), []).append(c)
+    return EntryIndex(
+        pairs, {key: tuple(found) for key, found in branches.items()}, kept_own, frozenset(trunks)
+    )
+
+
+def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
+    """The trunk of one repository's entries, chosen by who configured it and never by
+    name order: the entry the operator marked `trunk`; else, when the repository has
+    operator entries, the operator's one on `master` or `main`; else the registry's one on
+    `master` or `main` registered first. A registry row, which a writer may add, so never
+    displaces an operator's trunk or one registered before it. With several candidates
+    the repository has no trunk, and the second value is True: its branches keep their
+    own readers until one is left."""
+    candidates = [c for c in members if c.trunk]
+    if not candidates:
+        operator = [c for c in members if c.source == "config"]
+        candidates = [c for c in operator or members if c.git_branch in TRUNK_BRANCHES]
+        if not operator:
+            candidates = _first_registered(candidates)
+    if len(candidates) == 1:
+        return candidates[0], False
+    return None, len(candidates) > 1
+
+
+def _first_registered(entries: list[RepoConfig]) -> list[RepoConfig]:
+    """The registry entries registered first; all of them while one's time is unknown."""
+    times = {c.created_at for c in entries}
+    if len(times) < 2 or None in times:
+        return entries
+    first = min(t for t in times if t is not None)
+    return [c for c in entries if c.created_at == first]
+
+
+def registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
+    """Whether `branch` was registered before its registry trunk, whose readers it then
+    never takes: its value was set while the repository had no trunk, or another one, so
+    a writer who adds a trunk later reads none of its branches. An operator's trunk counts
+    for every branch; a time not known counts as before."""
+    if trunk.source == "config":
+        return False
+    if branch.created_at is None or trunk.created_at is None:
+        return True
+    return branch.created_at < trunk.created_at
+
+
+def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
+    """The trunk of `cfg`'s repository among `entries` (`_repository_trunk`): `cfg` itself
+    when it is the trunk, None when the repository has none."""
+    from server.code.domain.index.remote import repo_key
+
+    key = repo_key(cfg.repo, cfg.git_remote)
+    return _repository_trunk(
+        [c for c in entries if c.org == cfg.org and repo_key(c.repo, c.git_remote) == key]
+    )[0]
+
+
+def under_access(entry: RepoConfig, access: RepoConfig) -> RepoConfig:
+    """Operator entry `entry` under its maintainer's access row: the row's classification
+    and join rule win, and the entry keeps every other field, its token included."""
+    restricted = access.classification == "restricted"
+    grants = entry.audience_grants
+    if restricted and grants:
+        # A restricted repository is never served to the public principal; the entry's
+        # groups still read it.
+        grants = tuple(g for g in grants if g != PUBLIC)
+    return replace(
+        entry,
+        classification=access.classification,
+        public=access.public and not restricted,
+        org_readable=entry.org_readable and not restricted,
+        audience_grants=grants,
+        access_source="registry",
+        # A maintainer's decided value wins; an undecided row leaves the entry's own.
+        inherits_trunk_access=entry.inherits_trunk_access
+        if access.inherits_trunk_access is None
+        else access.inherits_trunk_access,
+    )
+
+
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     """The operator's entries first, then the registry's. An entry whose namespace a
     member added from the page, even one removed since, is skipped: that member's
@@ -522,19 +735,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
         if unread:
             c = dataclasses.replace(c, org_readable=False)
         access = rows.get((c.org, c.namespace))
-        if access is None:
-            out.append(c)
-            continue
-        restricted = access.classification == "restricted"
-        out.append(
-            dataclasses.replace(
-                c,
-                classification=access.classification,
-                public=access.public and not restricted,
-                org_readable=c.org_readable and not restricted,
-                access_source="registry",
-            )
-        )
+        out.append(c if access is None else under_access(c, access))
     seen = {(c.org, c.namespace) for c in out}
     extra = [c for c in entries if (c.org, c.namespace) not in seen and c.row_kind != "access"]
     return out + extra
@@ -624,16 +825,22 @@ def _configured_entries() -> list[RepoConfig]:
     held = _block()
     if held is None:
         return _with_registry(_operator_entries())
-    registry = (
+    registry = _registry_snapshot()
+    kept = held.configured
+    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
+        kept = held.configured = (registry, _with_registry(_operator_entries()))
+    return list(kept[1])
+
+
+def _registry_snapshot() -> tuple[Any, ...]:
+    """What the registry's side of the configured entries is read from, item by item the
+    same objects until a registry read replaces one (`set_registry_repos`)."""
+    return (
         settings.code_self_service_enabled,
         _registry_loaded,
         _registry_repos,
         _page_namespaces,
     )
-    kept = held.configured
-    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
-        kept = held.configured = (registry, _with_registry(_operator_entries()))
-    return list(kept[1])
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
@@ -687,8 +894,12 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         classification, org_readable = _entry_reach(e, ns, base, errors)
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
-        if (indexer := _entry_indexer(e, ns, errors)) is None or proxy_identity is None:
+        indexer = _entry_indexer(e, ns, errors)
+        trunk_access = _entry_trunk_access(e, ns, errors)
+        if indexer is None or proxy_identity is None or trunk_access is None:
             continue
+        marked_trunk, inherits = trunk_access
+        audience_grants = _entry_audience(e, ns, classification, errors)
         # An externally indexed entry holds no clone, but entries on one `git_dir` are
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
@@ -740,6 +951,9 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 git_proxy_identity=proxy_identity,
                 forge=_entry_forge(e),
                 indexer=indexer,
+                trunk=marked_trunk,
+                inherits_trunk_access=inherits,
+                audience_grants=audience_grants,
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
@@ -887,6 +1101,47 @@ def _entry_indexer(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | 
     return None
 
 
+def _entry_trunk_access(
+    e: dict[str, Any], ns: str, errors: dict[str, str]
+) -> tuple[bool, bool | None] | None:
+    """An entry's `(trunk, inherits_trunk_access)`, the second None when it sets no key;
+    None with the reason in `errors` for a value that is not true or false: the entry is
+    skipped, since a guess would open the branch to its trunk's readers or close it."""
+    values = {key: e.get(key) for key in ("trunk", "inherits_trunk_access")}
+    for key, value in values.items():
+        if value is not None and not isinstance(value, bool):
+            errors[f"{key}:{ns}"] = f"code repo {ns} skipped: {key} takes true or false"
+            return None
+    return bool(values["trunk"]), values["inherits_trunk_access"]
+
+
+def _entry_audience(
+    e: dict[str, Any], ns: str, classification: str, errors: dict[str, str]
+) -> tuple[str, ...] | None:
+    """An entry's `audience_grants`, None when it sets no key. A value that is not a list
+    of audience grants, and `public` on a restricted entry, grant nothing (`()`), with the
+    reason in `errors`: the entry still owns the value, so no maintainer widens it."""
+    if "audience_grants" not in e:
+        return None
+    raw = e["audience_grants"]
+    try:
+        if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
+            raise AudienceGrantsError("audience_grants_spelling", "a list of strings")
+        grants = parse_audience_grants(raw)
+    except AudienceGrantsError as err:
+        errors[f"audience_grants:{ns}"] = (
+            f"code repo {ns}: audience_grants {err.reason}: served with no audience grants"
+        )
+        return ()
+    if PUBLIC in grants and classification == "restricted":
+        errors[f"audience_public_restricted:{ns}"] = (
+            f"code repo {ns}: audience_grants names public on a restricted entry: served "
+            "with no audience grants"
+        )
+        return ()
+    return grants
+
+
 def _globs(raw: Any) -> tuple[str, ...]:
     """`exclude` accepts a JSON list or a comma-separated string."""
     if raw is None:
@@ -915,6 +1170,17 @@ def externally_indexed(cfg: Any) -> bool:
     return cfg is not None and getattr(cfg, "indexer", "local") == "external"
 
 
+# Why no repository job of an entry reaches its remote while its token waits.
+TOKEN_UNOPENED = "its stored token opens once the key manager unwraps the sealing root"
+
+
+def token_refusal(cfg: Any) -> str:
+    """Why no job of `cfg` may reach its remote now, '' when one may: its stored token waits
+    for the key manager (`RepoConfig.github_token_unopened`), and a clone or fetch without it
+    would run unauthenticated."""
+    return TOKEN_UNOPENED if getattr(cfg, "github_token_unopened", False) else ""
+
+
 def local_repos() -> list[RepoConfig]:
     """The configured entries this deployment indexes itself."""
     return [c for c in configured_repos() if not externally_indexed(c)]
@@ -924,21 +1190,23 @@ def local_repos() -> list[RepoConfig]:
 TRUNK_BRANCHES: tuple[str, ...] = ("master", "main")
 
 
+def is_trunk(cfg: RepoConfig) -> bool:
+    """Whether the entry is a trunk: on `master` / `main`, or an operator entry marked
+    `trunk`."""
+    return cfg.trunk or cfg.git_branch in TRUNK_BRANCHES
+
+
 def trunk_entry(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
-    """The trunk entry (`master` / `main`) on `cfg`'s mirror (same org, same bare clone),
-    for a release-branch entry; None when `cfg` is itself a trunk or no trunk of its
-    repository is configured. Two trunks on one mirror: the first by namespace."""
-    if cfg.git_branch in TRUNK_BRANCHES:
+    """The trunk entry (`is_trunk`) on `cfg`'s mirror (same org, same bare clone), for a
+    release-branch entry; None when `cfg` is itself a trunk or no trunk of its repository
+    is configured. Two trunks on one mirror: the first by namespace."""
+    if is_trunk(cfg):
         return None
-    trunks = [
-        c
-        for c in entries
-        if c.org == cfg.org
-        and c.git_dir == cfg.git_dir
-        and c.namespace != cfg.namespace
-        and c.git_branch in TRUNK_BRANCHES
-    ]
-    return min(trunks, key=lambda c: c.namespace, default=None)
+    return min(
+        (c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir and is_trunk(c)),
+        key=lambda c: c.namespace,
+        default=None,
+    )
 
 
 def _trunk_rank(branch: str) -> tuple[int, Any]:
@@ -963,7 +1231,9 @@ def repo_members(
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
     access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them. `entries` is one snapshot to read, default the configured entries."""
+    one of them. `entries` is one snapshot to read, default the configured entries. The
+    trunk whose readers its branches take is chosen by who configured it instead
+    (`entry_index`), and may be another entry."""
     return sorted(
         (
             c

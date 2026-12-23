@@ -7,7 +7,8 @@ that moved, or a key that holds no live row any more, is refused with one messag
 whichever write noticed it.
 
 A write held to the content its caller read (`if_match_sha256`) is refused with one answer
-too, whichever op compared the hash (`stale_hash_refusal`).
+too, whichever op compared the hash (`stale_hash_refusal`), and with another when the key's
+live row is one the caller may not read (`hidden_head_refusal`).
 """
 
 from __future__ import annotations
@@ -59,5 +60,24 @@ def stale_hash_refusal(head: Any, current_sha256: str) -> HTTPException:
             "code": "PRECONDITION_FAILED",
             "message": message,
             "current_sha256": current_sha256,
+        },
+    )
+
+
+def hidden_head_refusal() -> HTTPException:
+    """The 409 of a write whose `if_match_sha256` meets a live head the caller's label scope
+    leaves out. No precondition holds over a row the caller cannot read, `absent` included,
+    so no hash a retry could send lands either. It names none of the row: its
+    `current_sha256` is empty, as for a head graded `high`, and is no hash to send."""
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "PRECONDITION_FAILED",
+            "message": (
+                "if_match_sha256 does not hold: the key's live row is one this caller may not "
+                "read, and no precondition holds over such a row, 'absent' included, so no "
+                "retry with a hash lands. Store the value under another key."
+            ),
+            "current_sha256": "",
         },
     )

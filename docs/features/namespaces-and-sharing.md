@@ -1150,7 +1150,9 @@ drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 ([below](#suite-drafts-in-the-worklist)), the `channel_pending_notice` kind the Slack
 channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
-`question` kind the questions agents asked
+`channel_proposed` kind the public Slack channels a source's propose item offered that
+wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
@@ -1175,7 +1177,10 @@ by default, at most 100), why its rows wait (`reason`), the operation and role t
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
 floor. On the assistant connection `truncated` is also set when rows of the kind were
-dropped to fit the tool result bound. An item names one row by its key, id, version and identity columns, with
+dropped to fit the tool result bound, and an answer that lists rows carries each kind it
+lists no row of as its counts, without `reason`, `settle_op`, `settle_role` and
+`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except
@@ -1209,8 +1214,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft` and
-`channel_pending_notice`, which are listed to an admin.
+`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
+`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1765,6 +1770,28 @@ confirmed. A channel not to be read leaves it with nothing read: after two syncs
 app is removed from the channel, or at once when an exclude pattern of the follow item
 matches its name.
 
+#### Channels a propose item offered in the worklist
+
+The `channel_proposed` kind lists the public Slack channels that a Slack source of the
+namespace [proposes by name](../guides/slack-channels.md#propose-channels-by-name): the
+source's propose item matches the channel's name, and nothing of the channel is joined
+or read. Loom never joins a channel, so an admin who wants one read posts the source's
+notice in it, confirms that, and a person adds the app to it. The kind is listed to an
+admin of the namespace (`listing_role: admin`), the role that confirms a channel; a
+writer or a viewer gets it in `not_listed` with `cause: role`, and learns neither a
+channel's name nor a count.
+
+Each channel is one entry, as a waiting channel's is, with `state` `proposed` and
+`waiting_since` when the channel was offered, or when it began to wait for its notice
+again after a confirmation for a notice that has since changed. A source of private
+channels offers none. A channel leaves the kind at once when an admin confirms it
+(`settle_op: knowledge.source.update`, `settle_role: admin`), with `confirm_channels` and
+`members_notified: true` from the source's details on the dashboard or with
+`loom knowledge source update --namespace <ns> --name <source> --confirm-channel <id>`; it
+then waits for the app, shown on the source's details and `inspect`, and is read at the
+first sync after a person adds the app. A channel not to be read leaves the kind at once
+when an exclude pattern of the propose item matches its name, nothing joined or read.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -1862,6 +1889,7 @@ loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the cu
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
+loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
@@ -2143,20 +2171,26 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   first. Inferred facts are not counted, and a relation that is not a plain ASCII name
   (letters, digits, `_`, `.` and `-`) is not drafted, so a verb in another script gets no
   draft. The evidence cites the rows. The name is the stemmed form triples store
-  (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
-  twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
-  a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. A seed relation's own name, such as
-  `member_of`, is not drafted: rejecting it would retire the relation for links. Extraction
-  reads only the namespace's own entries, so `member_of` is among the namespace's accepted
-  verbs only once registered with `namespace.register_ontology`; send the seed's
-  `description` to keep it on the entry. While the namespace holds no entry of a seed's
-  name, a form triples store the seed in, such as `block` for `blocks`, is drafted, since
-  an entry of another name leaves the relation as it is. An entry of the seed's name, which
-  Settings → Structure stores on a retire, a restore or an edit, blocks each form as any
-  registered name does. Extraction compares a fact's verb, stemmed once, with the accepted
-  names as written, so an accepted `find_by` still draws an `ontology_warnings` entry for
-  `founded by`.
+  (`managed by` is stored as `manag_by`, and `founded by` as `found_by`, from a point
+  write and from extraction alike). Stored triples can also hold a verb stemmed twice
+  (`find_by` for `founded by`), so a registered name blocks the draft of each form: a
+  registered `founded_by` keeps both `found_by` and `find_by` from being drafted. A seed
+  relation's own name, such as `member_of`, is not drafted: rejecting it would retire the
+  relation for links. Extraction reads only the namespace's own entries, so `member_of` is
+  among the namespace's accepted verbs only once registered with
+  `namespace.register_ontology`; send the seed's `description` to keep it on the entry.
+  While the namespace holds no entry of a seed's name, a form triples store the seed in,
+  such as `block` for `blocks`, is drafted, since an entry of another name leaves the
+  relation as it is. An entry of the seed's name, which Settings → Structure stores on a
+  retire, a restore or an edit, blocks each form as any registered name does. Extraction
+  compares the form triples store a fact's verb in with each accepted name and alias,
+  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it,
+  and an `ontology_warnings` entry names that form: an accepted draft `manag_by`, or a
+  registered `founded_by`, draws no entry for `managed by` or `founded by`. A draft whose
+  stored form stems again covers that second stem: an accepted `found_by` covers the
+  `find_by` triples, so it draws no entry for `found by` (located), which triples store as
+  `find_by`, and still draws one for `founded by`, whose triples it counted. The draft's
+  limits say so, and the verb as stated (`founded_by`) added as an alias covers them.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads
@@ -2211,14 +2245,21 @@ paths, and infrastructure names (`…Config`, `…Client`, `…Error`, `Base…`
 are left out. Each definition drafts its name folded as vocabulary names compare
 ([team vocabulary](team-vocabulary.md#finding-a-term-by-name)): a `customers` table, a
 `Customer` Prisma model and a `Customer` message all draft `customer`, one draft whose
-members, at most 8 and at most 2 from one file, become its code refs. Drafts are ranked by
-their best member, schema types first and more used types higher, and the order is the
-same on every read. A `.sql` file's tables are in the index only with
-`LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
+members, at most 8 and at most 2 from one file, become its code refs. A member scores
+its weight times log2(2 + uses), the weight 3 for a schema type, 2 for a struct or record
+and 1 for a class, enum, type or interface, and a draft ranks by its highest-scoring
+member, so a class used from enough places ranks above a table nothing uses. That member
+need not be the one its refs list first: a `customers` table nothing uses and a
+`Customer` class used from 100 definitions draft one `customer`, whose refs list the
+table first and whose score, log2(102) ≈ 6.7, comes from the class. Equal scores rank by
+name, so the order is the same on every read. A `.sql` file's tables are in the index
+only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
 
 - **Repositories.** The namespace's own repository, the document repository of its anchor
   rules and the repositories its terms' refs point at, those the caller can read, at most
-  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+  8; `code_repos` names others instead: at most 8, each the id, `owner/name`,
+  `host/owner/name`, a code namespace or a remote URL of a repository,
+  [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
   the two share their ids. An Accept of a pending name would replace the description and
@@ -2243,9 +2284,10 @@ same on every read. A `.sql` file's tables are in the index only with
 Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
 `code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
 `no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
-read), `not_indexed`, `all_taken` (every name the code suggests is registered) and
-`none_qualify`. A repository whose read fails is named in `skipped` as `code.<repo>` and
-the others still draft. A server a release behind names `sources` in `ignored_args`.
+read; its `skipped` line and `code_skipped` entry quote it as read), `not_indexed`,
+`all_taken` (every name the code suggests is registered) and `none_qualify`. A repository
+whose read fails is named in `skipped` as `code.<repo>` and the others still draft. A
+server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 
@@ -2359,6 +2401,12 @@ The guide reaches agents without being asked for:
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+- **In an assistant answer** in a namespace with documents, the guide follows the source
+  catalogue in the system block, fenced as stored data under a heading that says the
+  namespace's writers wrote it and that it cannot change the answer's tools, reach or
+  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
+  A save shows in answers within a minute
+  ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
 session reads it in a pack or with `namespace.guide_get`.
@@ -2379,8 +2427,9 @@ erasure deletes every revision of its guide.
 ## The mentor
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
-the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
-leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
+the planes the namespace offers, and each hint with the counts that fired it. The calls, the exact-key read counts,
+the counts by session and `adoption` leave out
+a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
@@ -2530,6 +2579,15 @@ batch. A pass reads the namespace registry and the write marks and memory rows o
 registered bench namespaces only; it does not read other namespaces' memory.
 `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by hand;
 `loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner row.
+
+A namespace is `bench` from its first registration.
+[`namespace.register`](../reference/operations/namespace.md#namespaceregister) gives a new
+name that kind for `kind: bench`, for a `traffic_class` of `bench` sent with no kind, or for
+a name under a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix sent with no kind. For a registered
+namespace of another kind, active or soft-deleted, `kind: bench` answers 422 (`reason`
+`bench_on_registered`) and writes nothing, and a `traffic_class` of `bench` sent with no
+kind sets the class and leaves the kind. `kind: memory` sent to a bench namespace makes it
+a memory namespace, which the worker leaves.
 
 ## Settings
 

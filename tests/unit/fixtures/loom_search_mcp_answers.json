@@ -133,7 +133,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -143,6 +143,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -283,7 +284,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -293,6 +294,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -435,7 +437,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -445,6 +447,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -589,7 +592,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": true,
     "repo_namespace": "",
@@ -599,6 +602,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -751,6 +755,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -765,7 +770,7 @@
     "content": [
      {
       "type": "text",
-      "text": "Searched memory, documents, the profile, conversations.\nloom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nHow to read the memories below: You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below.\n\nMemory hits (2 of 38; memory.cut.next reads the rest):\n[2026-09-18 18:42] [fav_place] (semantic) \"mountain\" (#fav_place)\n\nKnowledge hits: cite a hit by its link when it has one, else by its [source_uri].\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
+      "text": "Searched memory, documents, the profile, conversations.\nloom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\nServed otherwise than sent: top_k 500 as 100 (setting search_top_k_max).\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nHow to read the memories below: You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below.\n\nMemory hits (2 of 38; memory.cut.next reads the rest):\n[2026-09-18 18:42] [fav_place] (semantic) \"mountain\" (#fav_place)\n\nKnowledge hits: cite a hit by its link when it has one, else by its [source_uri].\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
      }
     ],
     "isError": false,
@@ -799,6 +804,14 @@
       "trimmed": {},
       "summary": "Searched memory, documents, the profile, conversations."
      },
+     "applied": [
+      {
+       "field": "top_k",
+       "requested": 500,
+       "served": 100,
+       "setting": "search_top_k_max"
+      }
+     ],
      "memory": {
       "results": [
        {
@@ -893,7 +906,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
     "repo_namespace": "",
@@ -1047,7 +1060,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "fast",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "h",
     "explain": false,
     "repo_namespace": "",
@@ -1228,7 +1241,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1238,6 +1251,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -1312,7 +1326,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1322,6 +1336,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -1442,7 +1457,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1452,6 +1467,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -1466,7 +1482,7 @@
     "content": [
      {
       "type": "text",
-      "text": "Searched memory, documents, the profile, conversations.\nloom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [fav_place] (ns=alice) \"mountain\" (#fav_place) (fact hit from namespace alice; similarity=0.58; rank_score=0.55; mode=semantic)\n  - [chunk:c955:0] (ns=alice) [user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ... (chunk hit)\n\nKnowledge hits: cite a hit by its link when it has one, else by its [source_uri].\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
+      "text": "Searched memory, documents, the profile, conversations.\nloom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [fav_place] (ns=alice) \"mountain\" (#fav_place)\n  - [chunk:c955:0] (ns=alice) [user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...\n\nKnowledge hits: cite a hit by its link when it has one, else by its [source_uri].\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
      }
     ],
     "isError": false,
@@ -1594,7 +1610,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1604,6 +1620,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -1756,6 +1773,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -1908,6 +1926,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",
@@ -2005,7 +2024,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -2148,7 +2167,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -2158,6 +2177,7 @@
     "since": null,
     "until": null,
     "sections": [
+     "catalog",
      "conversations",
      "knowledge",
      "memory",

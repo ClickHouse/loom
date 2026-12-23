@@ -96,6 +96,8 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
             WHERE org = {org:String}
               AND namespace = {ns:String}
               AND ts >= now() - INTERVAL {win:UInt32} SECOND
+              -- a worker's row names the agent whose memory it worked on, maybe long after
+              AND kind != 'worker'
               -- the dashboard's and the assistant's reads inspect the namespace, not use it;
               -- a change to a memory from the dashboard (a set, a delete, a pin) uses it
               AND (operation IN {memory_changes:Array(String)}

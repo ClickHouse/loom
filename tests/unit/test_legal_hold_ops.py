@@ -963,6 +963,27 @@ def test_a_second_release_writes_nothing(corpus: HoldsWorld) -> None:
     assert len(corpus.writes) == 1
 
 
+def test_a_repeated_release_and_an_unchanged_update_record_the_stored_row(
+    corpus: HoldsWorld,
+) -> None:
+    """Fails when the repeat of a call whose record write failed records nothing: the
+    hold's ClickHouse row is then one version ahead of its record until its next change.
+    A dry run records nothing."""
+    corpus.seed(7, ("source", "a"), version=5)
+    corpus.seed(8, ("source", "b"), state="released", version=9)
+    active, released = (dict(r) for r in corpus.rows)
+
+    assert not update(reason="Matter 2026-14", dry_run=True).changed
+    assert not release("H-8", dry_run=True).released
+    assert corpus.recorded == []
+
+    assert not update(reason="Matter 2026-14").changed
+    assert corpus.recorded == [active]
+    assert not release("H-8").released
+    assert corpus.recorded == [active, released]
+    assert corpus.writes == []  # neither writes a hold row
+
+
 def test_target_titles(corpus: HoldsWorld) -> None:
     corpus.doc("docs://untitled")
     corpus.seed(

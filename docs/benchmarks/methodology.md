@@ -150,11 +150,27 @@ prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
 OpenTelemetry GenAI spans the agent exports, with no server and no credential. A cohort
-file assigns each question to a cohort by a span attribute, and every measure is reported
-per cohort ([guide](../guides/measure-agent-read-cost.md)). A generation call is a span
-whose operation is `chat`, `text_completion` or `generate_content`, or one that names no
+file assigns each question to a cohort by a span attribute, a pattern over the question's
+first user message, or both, and every measure is reported per cohort
+([guide](../guides/measure-agent-read-cost.md)). A generation call is a span whose
+operation is `chat`, `text_completion` or `generate_content`, or one that names no
 operation and carries usage. An `embeddings` or `invoke_agent` span carries usage too,
 and counting it would add a call, or the run's whole usage, a second time.
+
+**Decision questions.** A rule's `question_pattern` is matched, ignoring case, against the
+first user message of the question's first generation call: its `gen_ai.input.messages`,
+else its `gen_ai.user.message` events. A rule with `text_attribute` reads that span
+attribute instead, from the question's earliest span that carries it, of any kind. The
+text is read while the span is parsed, and only whether each rule matched is kept. A
+question whose first generation call has no user message, or none of whose spans carries
+the rule's `text_attribute`, never matches a pattern. The shipped pattern
+(`DECISION_QUESTION_PATTERN` in `bench/trace_decompose.py`) finds questions about what
+was decided, who owns or decided something, and when or how it changed. The example
+cohort file `bench/fixtures/spans/cohorts_decisions.json` puts them in the
+`decision_questions` cohort, ahead of a general cohort whose rule matches the fixture's
+`service.name`: a deployment's file names its own attribute there, or its other questions
+are reported under `unassigned`. The measured-goal report prints that cohort as "decision
+questions", and a plan that names it a goal cohort gets its cost and time verdicts.
 
 **Tokens per question.** Each generation call's input splits, in prompt order, into tool
 definitions, the system prompt, the history messages and the tool results; whatever input
@@ -274,10 +290,13 @@ prints by the state:
 | Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm in the comparison's table or record, and no delta, bound, win/tie/loss count or calibrated headline |
 | Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count                                                      |
 
-`--gate` adds the statistical verdict block to a published pair. The gate's
-record is part of the report a harness writes, with or without the flag, in
-every harness but the two below. A withheld record holds the health counts and
-reasons and no numeric comparison field.
+`--gate` adds the statistical verdict block to a published pair.
+`vocabulary_delivery --agent` prints its verdict on every run, as the block for
+a published pair and as the reason for a withheld one, and takes no `--gate`,
+because the verdict sets the exit code. The gate's record is part of
+the report a harness writes, with or without the flag, in every harness but the
+two below. A withheld record holds the health counts and reasons and no numeric
+comparison field.
 
 Two harnesses print a report of one run beside the comparison, in every state.
 `pi_llm.py` prints its table per depth, arm and kind as each round of a depth
@@ -341,6 +360,7 @@ that the plan was not recorded.
 | `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
 | `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
 | `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
+| `vocabulary_delivery --agent`          | In `off` and `on`, each question with a term; a governed one once per forced recall outcome      | `error` on the item's event in every repeat of the arm, from a failed free-tier request or session start (`request_error`); a judge reply `normalize_label` reads as neither CORRECT nor WRONG in every answered repeat (`all_repeats_errored`)    | None: the fixture's memories are written with `memory.set` before the first question, and a failed write stops the run                                     |
 
 An item is a broken run with the reason `zero_evidence` when the run built its
 namespace, its history had something to ingest, and the build wrote no memory:
@@ -662,16 +682,28 @@ Loom (endpoint query, headers and tool-name prefix), the Loom listing its client
 the listing it mounts at cutover, its per-system tools with their kinds (read, write or
 lookup), and the recordings that serve them. The arms:
 
-| Arm  | Tools                                                                                                                                                                              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `a0` | The per-system tools as deployed, served from recordings                                                                                                                           |
-| `a5` | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason |
-| `b`  | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
-| `aa` | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
+| Arm                 | Tools                                                                                                                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a0`                | The per-system tools as deployed, served from recordings                                                                                                                                                                      |
+| `a5`                | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason                                            |
+| `b`                 | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                                                                 |
+| `aa`                | `b` again on 20% of the items, to measure the noise band                                                                                                                                                                      |
+| `b_rank`            | `b` with every search and ask ranked lexically (`search_mode: lexical`)                                                                                                                                                       |
+| `b_table`           | `b` with every search and live query answered as a table (`format: table`)                                                                                                                                                    |
+| `b_evidence`        | `b` with each read keeping only the title and content of its answers (`fields`)                                                                                                                                               |
+| `b_snippet`         | `b` with each document hit's snippet replaced by the whole record                                                                                                                                                             |
+| `b_fanout`          | `b` without server-side fan-out: no `live` or `live_deadline_ms` on `loom_search`, one call per `loom_query`, and a guard that refuses `live`, `live_sources` and a second call                                               |
+| `b_decision_fields` | `b` with each decision hit's people fields removed before the model reads the reply: who made it, who owns it and when it is due, each with its basis and address. The hit's quote, its speaker included, and its origin stay |
 
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
-of its per-system tools for `a0` and `a5`, the listing's instructions for `b` and `aa`.
-Every arm but `a0` adds the parallel-call instruction where the cohort records one.
+of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
+the ablation arms (the six `b_` arms). Every arm but `a0` adds the parallel-call
+instruction where the cohort records one. A cohort's optional `arm_text` object ends one
+arm's system prompt with a text of its own, such as `{"a0": "<text>"}` for a text only
+`a0` reads. Its keys are `a0`, `a5` and `b`, and any other key is refused: `aa` and the
+ablation arms send `b`'s prompt, its text included. A cohort without `arm_text` sends the
+prompts above unchanged. An ablation arm offers `b`'s tools, but for `b_fanout`'s
+listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
 `cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
@@ -704,9 +736,11 @@ the items (by a hash of their records, gold included), the strata, the hold-out 
 A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
 `--judge-model`), the budget against the high estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
-offered before a tool search, the surface text, the recordings file, the A5 record, the
-hash of each arm's system prompt and the number of planned items. The instruction is
-pinned by its hash and length, not its text.
+offered before a tool search, the surface text, each `arm_text` text by its hash, the
+recordings file, the A5 record, the hash of each arm's system prompt, the hashes of
+`b_fanout`'s listing and tools, and the number of planned items, and its goal cohorts
+(`--goal-cohorts`), each a cohort of the cohort file. The instruction is pinned by its
+hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.
@@ -722,6 +756,9 @@ holds. Every line prints together, and the exit code is 2.
   that is not a per-system tool; a reduce path whose tool type is not a dated
   code-execution type.
 - A judge J below 0.6.
+- `b_fanout` planned on a cohort whose recorded listing has no `live` on `loom_search` or
+  no `calls` on `loom_query`.
+- A goal cohort the cohort file lacks.
 - At `check` only: a plan flag given with another value than the plan's; any entry that
   comes out otherwise when the plan is composed again from its own arguments at this
   checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
@@ -748,9 +785,15 @@ under the plan's loop limits:
 
 **Broken runs.** A trial is a broken run when the recordings lack one of its calls, a
 Loom call never reached the server, a model request failed after its retries, or its code
-kept calling tools, or the provider kept pausing its turn, past the turn cap. So is a trial the label judge could not grade after
-its retries. A broken run stays out of its arm's checks and scores; its proof names it
-with the reason.
+kept calling tools, or the provider kept pausing its turn, past the turn cap. In
+`b_snippet`, so is a trial with an answer whose document hits could not all be read
+whole: more than 50 hits in one answer or more than 64 pages in one record
+(`expansion bound`), a page without `next` before the record is complete, or a page read
+that failed. So is a trial with an answer whose whole records crossed the cap on a tool
+result the model reads (`expansion cut by the result cap`). The record is never cut
+short. A broken run stays out of its arm's checks and scores; its proof names it with
+the reason. A trial the label judge could not grade after its retries is a broken run
+too, and stays out of the scores, but it ran as planned, so its proof still checks it.
 
 **Proofs.** Before any score prints, `run` proves each (cohort, arm) from its requests as
 sent, its calls and its ledger rows, never from a reply. A proof fails, and its arm prints
@@ -762,13 +805,55 @@ no number, when:
   or a tool no tool search loaded is offered or called;
 - the cohort records a reduce path and no trial's code called a tool;
 - in `a0` or `a5`, a Loom tool is called, or a ledger row carries the trial's prompt id;
-- in `b` or `aa`: the tool definitions the runner built differ from the plan's arm B
-  tools, a per-system read tool is called, a Loom call that reached the server owns no
-  ledger row, several, or one outside the corpus namespace, a ledger row has no call in
-  the transcript, or the ledger read hit its cap.
+- in `b`, `aa` or an ablation arm: the tool definitions the runner built differ from the
+  plan's tools for the arm, a per-system read tool is called, a Loom call that reached
+  the server owns no ledger row, several, or one outside the corpus namespace, a ledger
+  row has no call in the transcript, a successful live query's row does not record what
+  it sent upstream (`out_upstream_calls`, which the trial's upstream calls count), or the
+  ledger read hit its cap.
 
 Residual write and lookup calls, Loom writes the dispatcher refused before sending, and
 tool searches are counted apart beside the proof; none of them fails it.
+
+**Treatment proofs of the ablation arms.** An ablation arm's dispatcher sets the arm's
+switch on every Loom call it forwards, over any value the model sent: `search_mode` on
+every op that takes it, the conversation searches and `memory.ask` as well as
+`loom_search` and the document search; `format` on the two searches and on each call of a
+`loom_query`, and at a `loom_query`'s top level only beside a `handle`; `fields` on the
+two searches and `knowledge.get`, with only the names the op serves. A field of the same
+name on another op, a render's `format` or a live query's `fields`, is another lever, and
+the call goes as the model sent it.
+`b_snippet` replaces each document hit's snippet by the whole record, in a list of hits
+or a table's rows alike, which the runner reads page by page through `knowledge.get` and
+its `next`: once per record however many hits name it, the records of one answer
+together. Each page is a Loom call of its own, declared as `<tool_use id>.x<k>.p<n>`,
+with its own trace and ledger row. The pages are not counted as calls or turns of their
+own, and their time is part of the latency of the call whose hits they read. Beside the
+checks of `b`, an ablation arm's proof reads each forwarded call's ledger row, and fails
+when:
+
+- the row's operation differs from the call's;
+- the reply's `ignored_args` names the switched field: the server did not apply it;
+- the call failed and its refusal named a field the runner set;
+- a successful row of an op the switch reaches lacks the key the arm's rule reads, which
+  a build that does not record it never writes;
+- the arm's rule fails on a successful row;
+- no Loom call of the arm reached the server, as when every trial is a broken run.
+
+| Arm                 | Every row shows                                                                                                                                                                                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b_rank`            | `search_mode` `lexical` on each call of an op that takes it. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                                                                 |
+| `b_table`           | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                                                               |
+| `b_evidence`        | `fields` holding the names the runner sent for the op                                                                                                                                                                                                                                           |
+| `b_snippet`         | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read                                              |
+| `b_fanout`          | No live leg in a search's `out_coverage_legs` other than a skipped one and no list the ledger cut (`+N`), no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                                       |
+| `b_decision_fields` | Nothing beyond `b`'s checks: the server sees no change. The arm's numbers are read only when a forwarded call removed a field (`fields_removed` on its trace); with none, the proof notes `not measured: no decision hit carried the fields`, and the report prints that note as the arm's cell |
+
+`b_fanout`'s guard answers a search that sets `live`, a document search that names
+`live_sources`, or a live query of more than one call, with a refusal that names the
+one-call form, and sends nothing. A trial with a refused call counts as refused. The run
+prints the arm's refused share, and an arm whose guard refused more than 5% of its trials
+is not interpretable.
 
 **Labels and rows.** The label judge is the `longmemeval` judge under the plan's judge
 model. It grades only trials of proved arms that are not broken and whose item has a
@@ -780,7 +865,10 @@ reads. Each trial's row holds:
 - its measured tokens, split by decomposition component, and its cost;
 - its tool calls and turns, the time to the first result that holds a gold source URI,
   and the slowest call of each turn, summed;
-- the calls a per-system tool answered, and the Loom cost from its ledger rows;
+- its upstream calls: those a per-system tool answered, plus the statements or requests
+  each live query sent upstream (its ledger row's `out_upstream_calls`, which counts no
+  cached answer, page of a stored result or refused call), and the Loom cost from its
+  ledger rows;
 - its label, and whether its arm could reach the gold evidence. A selection error is
   evidence in reach that no call addressed.
 
@@ -789,7 +877,7 @@ The model cost counts tokens only: a reduce path's container time is not priced.
 **The run folder.** `plan.json` (a copy), `trials.jsonl`, `transcripts/`,
 `ledger.jsonl`, `proofs.json`, `rows.jsonl`, `aa_rows.jsonl`, `calibration.json` and
 `spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
-from the plan, the trials and the ledger rows alone.
+from the plan, the trials and the ledger rows alone (`read_surface.py prove`).
 
 ## The measured-goal report
 
@@ -811,8 +899,10 @@ and the p50 and p95 of each time. It prints no B column, no verdict and no sente
 
 **Cohorts.** The plan says whether a cohort is guarded (a cohort the cutover guard
 holds) or an answer app. The main cohorts are the fewest that carry 80% of the
-decomposition's spend, and there are none while a cohort's spend is unknown. A main
-cohort with fewer than 30 units is reported and not gated.
+decomposition's spend, and there are none while a cohort's spend is unknown. A goal
+cohort the plan names is gated whatever its spend share, such as the decision questions,
+which carry little spend. A main or goal cohort with fewer than 30 units is reported and
+not gated.
 
 **Statistics.** Each measure compares B with A0 and with A5 over the questions both arms
 answered, with a 95% interval from a bootstrap over the items' clusters. A question
@@ -831,24 +921,26 @@ judge in both arms shows none of the three, so it leaves both broken shares.
 | time to first evidence, time to answer | The mean paired log ratio, each arm's p50 and p95, and p95(B) ÷ p95(A) with a bootstrap of that ratio itself. Time to first evidence reads only the questions with gold evidence.                                         |
 | answer quality                         | The paired gate on majority labels over the trials, under the A/A arm's band scaled from its n to the gate's by √(n_AA ÷ n).                                                                                              |
 | cost-of-pass                           | (model cost + Loom cost) ÷ correct trials, as ln(B) − ln(A) by a bootstrap of the statistic. A resample with no correct trial in an arm is undefined; with more than 1% of resamples undefined, the cell is not measured. |
-| upstream calls                         | B − A paired difference of per-system calls.                                                                                                                                                                              |
+| upstream calls                         | B − A paired difference of upstream calls: per-system calls, plus what each live query sent upstream (`out_upstream_calls`).                                                                                              |
 | selection errors                       | Each arm's share of questions with evidence in reach that no call addressed, and the paired difference.                                                                                                                   |
 | Loom-side cost                         | B − A paired difference of ledger cost; B's includes Loom's background cost per question unless it is modelled.                                                                                                           |
 | cost per answer                        | Each arm's mean spend per trial, for an answer app.                                                                                                                                                                       |
 
 Every figure carries its basis: measured, estimated or modelled. A modelled figure prints
 under "Modelled, not results" and never as a result. An arm whose proof failed prints no
-number, and an ablation whose guard refused more than 5% of its questions prints "not
-interpretable".
+number, an ablation whose guard refused more than 5% of its questions prints "not
+interpretable", and one whose proof notes that its lever never acted prints "not
+measured" with that note.
 
-**The held-back comparison.** After a cutover, a guarded main cohort that can split its
-traffic keeps a randomized share of its conversations or runs on A0. The comparison heads
-the cohort's section, before the replay's measures. B against the held-back A0 arm is
-the ratio of the arms' unit means, on each unit's token cost (a cost-weighted mean of
-tokens per question) and on its time to answer. The two arms hold different units, so
-nothing pairs them: each resample draws each arm's units from that arm alone. Drawing
-from the pooled units would mix the arms and estimate no ratio. An arm under 30 units
-prints its mean and gives no bound, and the guard then reads the replay's bounds alone.
+**The held-back comparison.** After a cutover, a guarded main or goal cohort that can
+split its traffic keeps a randomized share of its conversations or runs on A0. The
+comparison heads the cohort's section, before the replay's measures. B against the
+held-back A0 arm is the ratio of the arms' unit means, on each unit's token cost (a
+cost-weighted mean of tokens per question) and on its time to answer. The two arms hold
+different units, so nothing pairs them: each resample draws each arm's units from that
+arm alone. Drawing from the pooled units would mix the arms and estimate no ratio. An
+arm under 30 units prints its mean and gives no bound, and the guard then reads the
+replay's bounds alone.
 
 **The cutover guard.** B's upper bounds against A0 on tokens per question and on time to
 answer, from the replay and, when the held-back comparison gates, from it too. The guard
@@ -863,9 +955,16 @@ weighted as
 `tool_results · compaction + (output + history) · turn_cut + index_tool_time · critical_cut`.
 It is not measured unless all three arms ran, proved and are interpretable.
 
-**Verdict sentences.** Each gated guarded main cohort gets the first cost sentence that
-applies and one time sentence; upper bounds decide, and a point estimate decides nothing.
-An answer app gets the answer-quality verdict against A0 and no sentence.
+**Decision fields on hits.** When the plan runs `b_decision_fields`, the report compares
+B with it on tokens per question over the general cohort: the plan's cohorts outside its
+goal cohorts where both arms proved and are interpretable, pooled. Only when the lower
+bound of B over the arm is above 1 does the report print "Decision fields on hits raise
+tokens per question on the general cohort."; otherwise it prints the interval alone and
+claims no effect.
+
+**Verdict sentences.** Each gated guarded main or goal cohort gets the first cost sentence
+that applies and one time sentence; upper bounds decide, and a point estimate decides
+nothing. An answer app gets the answer-quality verdict against A0 and no sentence.
 
 | Cost | Sentence                                                                                                                                                                                                                                                 |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -926,11 +1025,11 @@ as well, so a hand edit is named by the rule it breaks.
 | `cutover_without_exception`  | A recorded cutover of a cohort whose guard failed, without an owner exception that carries figures.                                               |
 | `decomposition_stale`        | A verdict on a decomposition window that ended more than 14 days before the step.                                                                 |
 | `no_held_back`               | After a cutover, a gated guarded cohort that can split its traffic without a held-back window, or with an arm of no unit.                         |
-| `window_change`              | A main cohort's window holding more than one model or prompt version, or recording none.                                                          |
+| `window_change`              | A main or goal cohort's window holding more than one model or prompt version, or recording none.                                                  |
 | `baseline_missing`           | Cost sentence 3 or 4 without a stored baseline report dated before the step.                                                                      |
 | `addressable_exceeded`       | Cost sentence 3 with a tokens-per-question cut beyond the addressable share, or with the share not measured.                                      |
 | `proof_failed`               | A score printed for an arm whose proof failed.                                                                                                    |
-| `cohort_small`               | Notice: a guarded main cohort, or a held-back arm, under 30 units, reported and not gated.                                                        |
+| `cohort_small`               | Notice: a guarded main or goal cohort, or a held-back arm, under 30 units, reported and not gated.                                                |
 
 **Triggers.** Each reads met, not met or not measurable, with its figure:
 
@@ -987,10 +1086,10 @@ read per-category results and the stable-only pair.
 
 ## Fake providers make scores meaningless
 
-A checkout's `.env` runs `LOOM_EMBEDDING_MODEL=fake-ngram-3072`, CI runs `fake-ngram-1024`,
-and both run `LOOM_LLM_PROVIDER=fake` (the released stack embeds with `local` and keeps the
-fake LLM). The fake embedder (`server/embedding/fake.py`) hashes character
-trigrams into buckets, so similarity tracks spelling, not meaning. The fake LLM
+CI runs `LOOM_EMBEDDING_MODEL=fake-ngram-1024` and `LOOM_LLM_PROVIDER=fake`; the stock
+`.env` of a checkout and of the released stack embeds with `local` and keeps the fake
+LLM. The fake embedder (`server/embedding/fake.py`) hashes character trigrams into
+buckets, so similarity tracks spelling, not meaning. The fake LLM
 (`server/llm/fake.py`) returns shaped JSON keyed off an anchor phrase, so pipelines run
 without extracting anything real. Under them:
 
@@ -1003,8 +1102,8 @@ A green gate on fake embeddings is worse than no gate: it reports safety that wa
 measured. So `make bench-quality-gate` and `make bench-code-intel` are not in CI
 (enforcing them needs a paid provider secret), and CI runs only the pure scoring code
 (`pytest bench`) and the gate functions' unit tests (`quality.gate`: the boundary passes,
-0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake or
-key-less provider makes `/v1/health` report `degraded` before you spend a run.
+0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake provider
+or a key-less LLM makes `/v1/health` report `degraded` before you spend a run.
 
 ## Reproducibility controls
 
@@ -1032,6 +1131,11 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
   touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
+
+`namespace.register` gives `kind = "bench"` to a new name only, so a harness mints a name
+for each throwaway namespace; a registration with `kind = "bench"` that names a namespace
+registered under another kind answers 422, which `register_bench_namespace` logs and
+answers as `False`; the harness decides whether its run goes on.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace
 with an erasure of its own (scope `namespace`), which admin on that namespace may request.

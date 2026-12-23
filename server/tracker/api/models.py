@@ -20,10 +20,10 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tracker.domain.current import CurrentRule
 from server.tracker.domain.scope import Audience
 
@@ -54,7 +54,7 @@ class _TrackerIdentity(BaseModel):
 ITEM_NUMBERS_MAX = 10  # not a setting: the wire contract's bound
 
 
-class TrackerItemInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerItemInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The tracker record of up to ten issue / PR numbers: component, severity,
     bisect verdict and branches still affected, test presence, CI result,
     reviewers, backport lineage, and the fixes / backports / caused_by graph."""
@@ -63,7 +63,7 @@ class TrackerItemInput(_TrackerIdentity, ReplyChars, PerItemInput):
     numbers: list[int] = Field(min_length=1, max_length=ITEM_NUMBERS_MAX)
 
 
-class TrackerItemOutput(BaseModel):
+class TrackerItemOutput(AudienceEcho):
     # One entry per known number: kind, state, title, author, dates, url, the tracker record
     # (`tracker`), a one-line summary (`line`) and the files each `fixed_by` PR touched.
     items: Annotated[list[dict[str, Any]], CONTENT]
@@ -75,7 +75,7 @@ class TrackerItemOutput(BaseModel):
     tracker_unavailable: bool = False
 
 
-class TrackerReleaseInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerReleaseInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Release readiness for one version (`26.3`): the blocker rows with
     their status and the latest health snapshot."""
 
@@ -83,7 +83,7 @@ class TrackerReleaseInput(_TrackerIdentity, ReplyChars, PerItemInput):
     version: str = Field(min_length=3, max_length=16)
 
 
-class TrackerReleaseOutput(BaseModel):
+class TrackerReleaseOutput(AudienceEcho):
     # Echo of the requested version.
     version: str
     # The release's rows: `ref`, `status`, `issue_state`, `fix_version` and `active`
@@ -100,7 +100,7 @@ class TrackerReleaseOutput(BaseModel):
     tracker_unavailable: bool = False
 
 
-class TrackerComponentInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerComponentInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """One component's risk snapshot and its open issues, most severe first."""
 
     # Component name, matched exactly as the tracker spells it.
@@ -109,7 +109,7 @@ class TrackerComponentInput(_TrackerIdentity, ReplyChars, PerItemInput):
     limit: int = Field(default=10, ge=1, le=50)
 
 
-class TrackerComponentOutput(BaseModel):
+class TrackerComponentOutput(AudienceEcho):
     # Echo of the requested component.
     component: str
     # The component's current risk snapshot row (the source's columns, its `computed_at` as
@@ -126,7 +126,7 @@ class TrackerComponentOutput(BaseModel):
     tracker_unavailable: bool = False
 
 
-class TrackerFlakyInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerFlakyInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Is this test a known flaky? The flaky-test issues that name it. With
     `include_signal`, the answer also carries the test's own CI history read
     (`tracker.test_signal`) beside the issue verdict — a read of
@@ -142,7 +142,7 @@ class TrackerFlakyInput(_TrackerIdentity, ReplyChars, PerItemInput):
     window_days: int = Field(default=0, ge=0, le=90)
 
 
-class TrackerFlakyOutput(BaseModel):
+class TrackerFlakyOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_absent_signal(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # without `include_signal` the payload is byte for byte the shape without `signal`
@@ -169,7 +169,7 @@ class TrackerFlakyOutput(BaseModel):
     signal: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
-class TrackerTestSignalInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerTestSignalInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Flaky, regression or infrastructure? One test's own CI history from
     the `checks` table: runs, fail rate, flip rate, outcome
     entropy, same-commit rerun flips, the last failure on a branch head, the
@@ -198,7 +198,7 @@ class TrackerTestSignalInput(_TrackerIdentity, ReplyChars, PerItemInput):
     include_smells: bool = True
 
 
-class TrackerTestSignalOutput(BaseModel):
+class TrackerTestSignalOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_absent_candidates(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # A known test's answer keeps its original shape, byte for byte
@@ -265,7 +265,7 @@ class TrackerTestSignalOutput(BaseModel):
     resolved_from: Annotated[str, CONTENT] = ""
 
 
-class TrackerAnswerInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerAnswerInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Answer a tracker question in prose — or from an artefact's
     anchors — by running the catalogue's templates: escalation / incident
     context, a customer across channels, incidents / escalations / customers in a
@@ -292,7 +292,7 @@ class TrackerAnswerInput(_TrackerIdentity, ReplyChars, PerItemInput):
     # the namespace gate
 
 
-class TrackerAnswerOutput(BaseModel):
+class TrackerAnswerOutput(AudienceEcho):
     # What the planner read the question as (e.g. `release_readiness`); "" when unclear.
     intent: str = ""
     # The anchors the plan used: the prose's merged with the ones passed in.
@@ -312,7 +312,7 @@ class TrackerAnswerOutput(BaseModel):
     verdict: str = "unknown"
 
 
-class TrackerBindingInput(_TrackerIdentity, ReplyChars):
+class TrackerBindingInput(_TrackerIdentity, ReplyResume):
     """What this namespace may ask the tracker plane: a QA
     namespace answers itself; a code namespace answers the tracker namespace
     bound to it (`LOOM_TRACKER_CODE_NAMESPACE_BINDINGS_JSON`),
@@ -344,7 +344,7 @@ class TrackerBindingOutput(BaseModel):
     templates: list[str] = Field(default_factory=list)
 
 
-class TrackerSimilarInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerSimilarInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The reports that already say it: duplicate and
     related issues / PRs for a pasted report (`text`), an existing item
     (`issue_number` — its own title, body, component, versions and error
@@ -397,7 +397,7 @@ class TrackerSimilarInput(_TrackerIdentity, ReplyChars, PerItemInput):
         return v
 
 
-class TrackerSimilarOutput(BaseModel):
+class TrackerSimilarOutput(AudienceEcho):
     # [{kind, number, title, state, state_reason, score, why: [lexical|frames|
     #   mentions|vector, component, version, error_code, duplicate_of|
     #   references|fixed_by], relation: duplicate_of|references|fixed_by|none
@@ -426,7 +426,7 @@ class TrackerSimilarOutput(BaseModel):
     namespaces: list[str] = Field(default_factory=list)
 
 
-class TrackerDuplicateCheckInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerDuplicateCheckInput(_TrackerIdentity, ReplyChars, PerItemInput, AudienceInput):
     """Does this draft already exist? Give the draft as a
     reporter would file it — `title`, `body`, the crash's `frames`, the
     `component`, the `version` (`X.Y`), the issue numbers it `mentions` —
@@ -496,8 +496,11 @@ class TrackerLegStatus(BaseModel):
     # ok | degraded (the read failed: the verdict was built without it) | skipped
     status: str = "ok"
     # a short code: timeout | connection | upstream_5xx | ch_transient | breaker_open |
-    # quota | shape | unconfigured | unavailable | retry_skipped_budget on a degraded leg;
-    # recovered_on_retry on an ok one; not_applicable | not_computed | not_run on a skip
+    # quota | shape | unconfigured | unavailable | model_endpoint_insecure (the vector
+    # leg's embedding was held unsent) | configuration (the call was refused for the
+    # deployment's configuration; the message names the error code) |
+    # retry_skipped_budget on a degraded leg; recovered_on_retry on an ok one;
+    # not_applicable | not_computed | not_run on a skip
     reason: str = ""
     # one fixed sentence for the reason (never the upstream's own text)
     message: str = ""
@@ -512,7 +515,7 @@ class TrackerLegStatus(BaseModel):
     namespace: str = ""
 
 
-class TrackerDuplicateCheckOutput(BaseModel):
+class TrackerDuplicateCheckOutput(AudienceEcho):
     # duplicate_of | related | none — `none` carries no items (file it)
     verdict: str = "none"
     # [{kind, number, repo, url, title, state, state_reason, component, created_at,
@@ -547,7 +550,9 @@ class TrackerDuplicateCheckOutput(BaseModel):
     # per leg: served | empty | skipped | not_computed | tracker_unavailable
     legs: dict[str, str] = Field(default_factory=dict)
     # Per leg of every namespace read: status ok | degraded | skipped, reason and message,
-    # retried, ms. A degraded leg failed after its one retry (or the retry was skipped).
+    # retried, ms. A leg that failed for a transient reason is retried once inside the
+    # budget and degraded if the retry fails or is skipped; any other failure degrades it
+    # unretried.
     leg_status: list[TrackerLegStatus] = Field(default_factory=list)
     # every leg failed to read: the verdict above is not a claim
     tracker_unavailable: bool = False
@@ -592,7 +597,7 @@ class TrackerDuplicateCheckOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class TrackerSourceListInput(ReplyChars):
+class TrackerSourceListInput(ReplyResume):
     """The tracker sources of an org: every configured source with
     its contract verdict, breaker and freshness, and the tracker namespaces reading
     it — each with the directory row's effective join rule and the caller's
@@ -644,7 +649,7 @@ class TrackerSourceNamespaceSpec(BaseModel):
     restricted: bool = Field(
         False,
         description="Private record: a token claim and a direct grant; join by approval, "
-        "or closed when the name is taken back from a closed one.",
+        "or closed when the name is taken back from a closed restricted namespace.",
     )
     join_policy: Literal["open", "approval"] | None = Field(
         None, description="For a standard namespace: open (default) or approval."
@@ -774,7 +779,7 @@ class TemplateReadiness(BaseModel):
     inputs: list[str] = Field(default_factory=list)
 
 
-class TrackerContractInput(ReplyChars, PerItemInput):
+class TrackerContractInput(ReplyResume, PerItemInput, AudienceInput):
     """The record contract as the register page shows it before anyone
     connects: every table loom reads, required or optional,
     each column's family, the type a view writes, whether a default is safe,
@@ -803,7 +808,7 @@ class CurrentRuleView(CurrentRule):
     text: str
 
 
-class TrackerContractOutput(BaseModel):
+class TrackerContractOutput(AudienceEcho):
     # The database name the templates use (the placeholder `<database>` when none valid
     # was given).
     database: str
@@ -881,7 +886,7 @@ class TrackerSourceSetMappingOutput(BaseModel):
     written: bool = True
 
 
-class TrackerSourceCheckInput(ReplyChars):
+class TrackerSourceCheckInput(ReplyResume):
     """Run the record-contract check on a configured tracker source now:
     the same read the boot gate runs, its verdict cached."""
 
@@ -992,8 +997,9 @@ class TrackerSourceRemoveInput(BaseModel):
 class TrackerSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # True when the source's registry row was marked inactive; False when unknown.
-    deactivated: bool = False
+    # Always true: the source's registry row was retired; a name that is not a registered
+    # source is refused `NOT_A_SOURCE`.
+    deactivated: bool = True
     # The source's tracker namespaces that were deleted; one that failed is left out.
     namespaces_retired: list[str] = Field(default_factory=list)
     # The source's tracker namespaces kept because a legal hold is active on them; release
@@ -1001,7 +1007,7 @@ class TrackerSourceRemoveOutput(BaseModel):
     namespaces_under_legal_hold: list[str] = Field(default_factory=list)
 
 
-class TrackerLinksInput(_TrackerIdentity, ReplyChars, PerItemInput):
+class TrackerLinksInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which PR probably fixed this issue — or which issue this PR probably
     fixed — when nobody wrote the link down. Candidates
     computed daily by the `tracker_links` pass: the merged trunk PRs of the
@@ -1023,7 +1029,7 @@ class TrackerLinksInput(_TrackerIdentity, ReplyChars, PerItemInput):
     include_record: bool = True
 
 
-class TrackerLinksOutput(BaseModel):
+class TrackerLinksOutput(AudienceEcho):
     # {kind: issue | pr, number}
     subject: dict[str, Any] = Field(default_factory=dict)
     # candidates | none | not_computed — none: a list was computed and holds

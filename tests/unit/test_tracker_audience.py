@@ -13,11 +13,14 @@ from typing import Any
 
 import pytest
 
+import server.tracker.app.onboarding as ob
 import server.tracker.app.registry_sources as rs
 import server.tracker.app.sources as h
 import server.tracker.domain.sources as qs
 from server.auth.context import current_auth_var
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, GrantBusyError, ValidationError
+from server.core.secrets_at_rest import resealed
+from server.settings import settings
 from server.tracker.api.models import (
     TrackerSourceRotateInput,
     TrackerSourceSetAudienceInput,
@@ -34,7 +37,7 @@ from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.scope import Audience, Reach
 from server.tracker.store.source import source_health
-from tests.unit.test_tracker_source_add import ORG, PRIV, _add_input, _auth, _cfg
+from tests.unit.test_tracker_source_add import KEY, ORG, PRIV, _add_input, _auth, _cfg
 from tests.unit.test_tracker_sources import _full_schema
 
 __all__ = ["_cfg"]  # the registry fakes of the source write tests
@@ -283,6 +286,192 @@ async def test_a_write_keeps_what_was_written_during_its_check(_cfg, present, mo
     stored = _stored(ch)
     assert stored[STANDARD]["repos"] == ["acme/a", "acme/b"]
     assert stored[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
+
+
+@pytest.mark.parametrize("opens", [True, False], ids=["root-opens-it", "root-does-not"])
+async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
+    _cfg, present, monkeypatch, opens
+) -> None:
+    """An audience or a mapping change writes the sealed password its row held, byte for
+    byte. Under a sealing root that does not open it the audience change still carries it,
+    so the root that sealed it opens it again, and the mapping change, which would sign in
+    to the source with it, is refused and writes nothing."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    added = dict(ch.inserted["loom.qa_sources"][-1])
+    assert rs.decrypt_password(added["password_enc"]) == "s3cret"
+    sealed_under = settings.sealing_secret
+    if not opens:
+        monkeypatch.setattr(settings, "sealing_secret_previous", "")
+        monkeypatch.setattr(settings, "sealing_secret", "a-root-that-sealed-nothing")
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    remap = TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    if opens:
+        await handle_tracker_source_set_mapping(remap)
+    else:
+        with pytest.raises(ValidationError) as ei:
+            await handle_tracker_source_set_mapping(remap)
+        assert ei.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+    _, audience, *mappings = ch.inserted["loom.qa_sources"]
+    assert len(mappings) == (1 if opens else 0)
+    assert _stored(ch)[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
+    stamps = {"version", "updated_at"}
+    for written, before, moved in (
+        (audience, added, stamps | {"namespaces_json"}),
+        *((mapping, audience, stamps) for mapping in mappings),
+    ):
+        assert written["password_enc"] == added["password_enc"]
+        assert written["version"] > before["version"]
+        assert {k: v for k, v in written.items() if k not in moved} == {
+            k: v for k, v in before.items() if k not in moved
+        }
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret" if opens else "")
+    monkeypatch.setattr(settings, "sealing_secret", sealed_under)
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_a_write_beside_a_reseal_holds_the_password_under_the_sealing_root(
+    _cfg, present, monkeypatch
+) -> None:
+    """During a sealing root rotation a mapping change reads its row and the reseal writes
+    the next version while the source is probed: the stored form of the password is not
+    the one the change read before its probe, so the change answers that the source
+    changed and writes nothing. Sent again, its row is the newer one and holds the
+    password sealed under the sealing root, so the password opens once
+    LOOM_SEALING_SECRET_PREVIOUS is removed. The row after it carries that ciphertext as it
+    is."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "the-next-root-secret")
+    probe = ob.probe_credential
+
+    async def _resealed_meanwhile(**kw: Any) -> Any:
+        head = ch.inserted["loom.qa_sources"][-1]
+        moved = resealed("qa_sources.password", head["password_enc"])
+        assert moved is not None
+        # The row `loom secrets reseal` writes: the lowest version above the one it read.
+        await ch.insert(
+            "loom.qa_sources", [{**head, "password_enc": moved, "version": head["version"] + 1}]
+        )
+        return await probe(**kw)
+
+    remap = TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    monkeypatch.setattr(ob, "probe_credential", _resealed_meanwhile)
+    with pytest.raises(GrantBusyError, match="send it again"):
+        await handle_tracker_source_set_mapping(remap)
+    assert len(ch.inserted["loom.qa_sources"]) == 2
+    monkeypatch.setattr(ob, "probe_credential", probe)
+    await handle_tracker_source_set_mapping(remap)
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    _, reseal, mapping, audience = ch.inserted["loom.qa_sources"]
+    assert mapping["version"] > reseal["version"]
+    stamps = {"version", "updated_at"}
+    assert {k: v for k, v in mapping.items() if k not in stamps | {"password_enc"}} == {
+        k: v for k, v in reseal.items() if k not in stamps | {"password_enc"}
+    }
+    assert audience["password_enc"] == mapping["password_enc"]
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert rs.decrypt_password(mapping["password_enc"]) == "s3cret"
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_a_write_seals_a_password_under_the_previous_root_again(
+    _cfg, present, monkeypatch
+) -> None:
+    """During a sealing root rotation a mapping change reads the password sealed under
+    the previous root, before `loom secrets reseal` wrote the row: its row holds the
+    password sealed under the sealing root, so it opens once
+    LOOM_SEALING_SECRET_PREVIOUS is removed."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    added = ch.inserted["loom.qa_sources"][-1]
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "the-next-root-secret")
+    await handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    )
+    mapping = ch.inserted["loom.qa_sources"][-1]
+    assert mapping["password_enc"] != added["password_enc"]
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert rs.decrypt_password(mapping["password_enc"]) == "s3cret"
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_a_write_while_the_password_waits_for_the_sealing_root_keeps_it(
+    _cfg, present, monkeypatch
+) -> None:
+    """A process that read the registry before the key manager unwrapped the sealing root
+    holds the password unopened, which is not a password lost. While values are still
+    sealed under the signing root, an audience change carries the sealed one as its row
+    holds it, a mapping change, which would sign in to the source with it, answers 503 and
+    writes nothing, and a rotation, which replaces it, is written."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    added = dict(ch.inserted["loom.qa_sources"][-1])
+    opens = rs.unseal
+
+    def waits(*_: Any, **__: Any) -> str:
+        raise SealingUnavailable()
+
+    monkeypatch.setattr(rs, "unseal", waits)
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    src = rs.find(ORG, SOURCE)
+    assert src is not None and src.password_waits and src.password == ""
+    assert not src.password_unopened
+    # No read (`test_qa_intel_client.py`) or probe logs in with the empty password.
+    assert qs.credential_waits(qs.registry_key(ORG, SOURCE))
+    assert ch.inserted["loom.qa_sources"][-1]["password_enc"] == added["password_enc"]
+    rows = len(ch.inserted["loom.qa_sources"])
+    with pytest.raises(SealingUnavailable):
+        await handle_tracker_source_set_mapping(
+            TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+        )
+    assert len(ch.inserted["loom.qa_sources"]) == rows
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name=SOURCE, user="loom_ro2", password="n3w")
+    )
+    monkeypatch.setattr(rs, "unseal", opens)
+    assert rs.decrypt_password(ch.inserted["loom.qa_sources"][-1]["password_enc"]) == "n3w"
+
+
+async def test_no_write_lands_while_the_sealing_root_seals_and_is_not_unwrapped(
+    _cfg, present, monkeypatch
+) -> None:
+    """A process the key manager has not answered can neither carry the stored password
+    forward nor seal a new one: an audience change, a mapping change and a rotation each
+    answer 503 and write nothing."""
+    from server.core import secrets_at_rest
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    ch = _cfg
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)
+    await handle_tracker_source_add(_add_input())
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")  # this process's key manager is away
+    await rs.refresh_db_sources(force=True)
+    src = rs.find(ORG, SOURCE)
+    assert src is not None and src.password_waits
+    rows = list(ch.inserted["loom.qa_sources"])
+    writes = (
+        lambda: _set(PRIVATE, {"containers": ["acme/a"]}),
+        lambda: handle_tracker_source_set_mapping(
+            TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+        ),
+        lambda: handle_tracker_source_rotate(
+            TrackerSourceRotateInput(org=ORG, name=SOURCE, user="loom_ro2", password="n3w")
+        ),
+    )
+    for write in writes:
+        with pytest.raises(SealingUnavailable):
+            await write()
+    assert ch.inserted["loom.qa_sources"] == rows
 
 
 async def test_rotate_and_set_mapping_carry_the_audience_forward(_cfg, present) -> None:

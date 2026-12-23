@@ -42,8 +42,9 @@ _TEAM = _request("team", "carol", datetime(2026, 9, 18, 11), has_admin=True)
 
 class _Store:
     """`pending_to_decide` over `rows` as the statement answers it: the requests in the
-    caller's own namespaces and the others `claim` reaches (None: all of them), newest
-    first, a window at a time. Records each call."""
+    caller's own namespaces and the others `claim` reaches (None: all of them), within the
+    namespaces `within` names (None: all), newest first, a window at a time. Records each
+    call."""
 
     def __init__(self, rows: list[PendingGrant]) -> None:
         self.rows = rows
@@ -61,13 +62,19 @@ class _Store:
         subjects: list[str],
         *,
         claim: list[str] | None,
+        within: list[str] | None = None,
         after: tuple[int, str, str] | None = None,
         limit: int = 500,
         ch: Any = None,
     ) -> tuple[list[PendingGrant], tuple[int, str, str] | None]:
         self.calls.append({"subjects": subjects, "claim": claim, "after": after})
         listed = sorted(
-            (r for r in self.rows if r.has_admin or claim is None or r.namespace in claim),
+            (
+                r
+                for r in self.rows
+                if (r.has_admin or claim is None or r.namespace in claim)
+                and (within is None or r.namespace in within)
+            ),
             key=self._key,
             reverse=True,
         )
@@ -88,7 +95,6 @@ def _wire(
     Returns the store and the gate checks made."""
     import server.auth.aliases as aliases
     import server.auth.authz as authz
-    import server.auth.context as ctx
 
     checked: list[tuple[str, str, Role]] = []
     store = _Store(rows)
@@ -107,7 +113,7 @@ def _wire(
     monkeypatch.setattr(grants_repo, "pending_to_decide", store)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(authz, "CachedGate", _Gate)
-    monkeypatch.setattr(ctx, "current_auth", lambda: auth)
+    monkeypatch.setattr(grants_mod, "current_auth", lambda: auth)
     return store, checked
 
 
@@ -522,9 +528,9 @@ async def test_the_statement_on_clickhouse_local() -> None:
     live admin (`orphan`'s admin grant is revoked), a claim of names those within it and
     a claim of [] none, never on a directory row that is restricted, inactive or missing,
     never boss's own request, and never on a namespace someone else administers; a
-    namespace boss administers is read with no directory row (`bare`). A full window's
-    cursor starts the next after its last row, requests in the same second ordered by
-    namespace, then subject."""
+    namespace boss administers is read with no directory row (`bare`). `within` reads its
+    namespaces alone. A full window's cursor starts the next after its last row, requests
+    in the same second ordered by namespace, then subject."""
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
     if CLICKHOUSE is None:
@@ -572,8 +578,12 @@ async def test_the_statement_on_clickhouse_local() -> None:
         ),
     )
 
-    async def read(claim: list[str] | None) -> list[tuple[str, str, bool]]:
-        rows, cursor = await grants_repo.pending_to_decide(ORG, ["boss"], claim=claim, ch=ch)
+    async def read(
+        claim: list[str] | None, within: list[str] | None = None
+    ) -> list[tuple[str, str, bool]]:
+        rows, cursor = await grants_repo.pending_to_decide(
+            ORG, ["boss"], claim=claim, within=within, ch=ch
+        )
         assert cursor is None
         return [(r.namespace, r.subject, r.has_admin) for r in rows]
 
@@ -582,6 +592,8 @@ async def test_the_statement_on_clickhouse_local() -> None:
     assert await read([]) == own
     assert await read(None) == [*noon, ("other", "fay", False), *own]
     assert await read(["orphan"]) == [*noon[1:], *own]
+    assert await read(None, within=["bare", "orphan"]) == [*noon[1:], ("bare", "jo", True)]
+    assert await read(None, within=[]) == []
 
     paged: list[tuple[str, str]] = []
     after: grants_repo.PendingCursor | None = None
@@ -604,9 +616,7 @@ def test_a_request_read_without_has_admin_is_an_error_not_an_administered_one() 
 
 @pytest.mark.asyncio
 async def test_pending_for_me_without_a_principal_is_empty(monkeypatch) -> None:
-    import server.auth.context as ctx
-
-    monkeypatch.setattr(ctx, "current_auth", lambda: None)
+    monkeypatch.setattr(grants_mod, "current_auth", lambda: None)
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     assert out.rows == []
 

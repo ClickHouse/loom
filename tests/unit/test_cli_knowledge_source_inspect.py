@@ -18,6 +18,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceRevocation,
     KnowledgeSourceSync,
     KnowledgeSourceWorker,
 )
@@ -518,6 +519,34 @@ def test_files_a_suite_holds_are_named_with_the_command_that_records_results(
     assert sync_lines == ["sync:", "  status: ok", "  checks_held_total: 4"]
 
 
+def test_a_revocation_purge_prints_as_one_line_of_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the purge a credential revocation started prints as JSON, or when its
+    due time, its end, the copies a hold defers or the holds an admin is shown go
+    unsaid."""
+    times = {"learned_at": "2026-04-01T09:00:00+00:00", "due_by": "2026-04-01T10:00:00+00:00"}
+
+    def line(**fields: Any) -> str:
+        sync = KnowledgeSourceSync(revocation=KnowledgeSourceRevocation(**(times | fields)))
+        return _shown(monkeypatch, capsys, _plain(sync=sync))[-1]
+
+    assert line(state="pending") == "  revocation: purging, due 2026-04-01T10:00:00+00:00"
+    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "purged": 12}
+    assert line(**done) == "  revocation: purged 2026-04-01T09:40:00+00:00"
+    held = line(**done, deferred=2, hold_ids=["H-3", "H-7"])
+    assert held == "  revocation: purged 2026-04-01T09:40:00+00:00, 2 deferred by H-3, H-7"
+    # A viewer who is not an admin is told how many wait, not on which hold.
+    assert line(**done, deferred=2).endswith(", 2 deferred")
+    assert line(state="not_rolling") == "  revocation: not rolling"
+    assert line(state="cancelled") == "  revocation: cancelled"
+    # A state a newer server adds prints as it was sent, never as another state, and an
+    # answer without one claims none.
+    assert inspect_cli._revocation({**times, "state": "superseded"}) == "superseded"
+    assert inspect_cli._revocation(times) == ""
+    assert inspect_cli._revocation({**times, "deferred": 2}) == "2 deferred"
+
+
 def test_text_a_source_sent_stays_on_its_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -718,6 +747,15 @@ def test_the_confirm_bound_is_the_ops() -> None:
     assert CONFIRM_CHANNELS == MAX_CONFIRM_CHANNELS
 
 
+def test_the_mining_status_is_the_ops() -> None:
+    """Fails when update and inspect look for another status of a channel waiting for the
+    mining notice than the op answers."""
+    from server.cli.knowledge_source import MINING_PENDING_NOTICE
+    from server.knowledge.domain import slack
+
+    assert MINING_PENDING_NOTICE == slack.MINING_PENDING_NOTICE
+
+
 def test_a_slack_source_prints_its_channels_and_its_window(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -740,14 +778,28 @@ def test_a_slack_source_prints_its_channels_and_its_window(
             read_from=read_from,
             read_floor="2016-12-15",
         ),
+        # A channel of a source of private channels: its copies the caller may read, its
+        # access list's state and how its members were read close the row.
+        KnowledgeSourceChannel(
+            id="G0123ABCF",
+            name="roadmap-private",
+            read_from=read_from,
+            documents=12,
+            listing_state="fresh",
+            acl_state="ok",
+        ),
+        # Counted with no copy the caller may read: 0, unlike an uncounted channel's null.
+        KnowledgeSourceChannel(id="G0123ABCG", name="roadmap-quiet", documents=0),
     ]
     entry = _plain(kind="slack", channels=channels, backfill_days=3650, read_floor_days=3650)
     lines = _shown(monkeypatch, capsys, entry)
     assert "backfill_days: 3650" in lines and "read_floor_days: 3650" in lines
-    at = lines.index("channels: 2")
-    assert lines[at + 1 : at + 3] == [
+    at = lines.index("channels: 4")
+    assert lines[at + 1 : at + 5] == [
         f"  C0123ABCD\tdesign\tok\t{read_from}\t2016-12-15\t2025-12-13\t25",
         f"  C0123ABCE\t\tchannel_private\t{read_from}\t2016-12-15",
+        f"  G0123ABCF\troadmap-private\tok\t{read_from}\t\t\t\t\t12\tfresh\tok",
+        "  G0123ABCG\troadmap-quiet\tok\t\t\t\t\t\t0",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
 
@@ -791,6 +843,104 @@ def test_a_slack_source_names_its_waiting_channels_and_the_command_that_confirms
     _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=[read]))
     assert _run(INSPECT) == 0
     assert "waits for its notice" not in capsys.readouterr().err
+
+
+def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    from server.cli.knowledge_source_inspect import SETTLE_UNOFFERED, SETTLE_UNREAD
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from tests.unit.test_cli_knowledge_source import _command
+
+    since = "2026-12-14T09:00:00+00:00"
+    hint = "add the app to the channel: /invite @loom"
+    channels = [
+        KnowledgeSourceChannel(
+            id="C0000ENG1", name="eng-api", follow="pending_notice", pending_since=since
+        ),
+        KnowledgeSourceChannel(
+            id="C0000ENG2",
+            name="eng-web",
+            follow="proposed",
+            origin="propose",
+            proposed_since=since,
+        ),
+        KnowledgeSourceChannel(
+            id="C0000ENG3",
+            name="eng-ops",
+            follow="awaiting_member",
+            origin="propose",
+            confirmed_at=since,
+            hint=hint,
+        ),
+    ]
+    notice = "Loom now reads the public messages of this channel."
+    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice))
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    at = err.index(f"#eng-api (C0000ENG1) waits for its notice since {since}")
+    assert err[at + 1] == f"#eng-web (C0000ENG2) proposed since {since}"
+    said, _, command = err[at + 2].partition("Post the notice in each, then run: ")
+    assert said == "" and _command(shlex.split(command)[1:]).confirm_channel == [
+        "C0000ENG1",
+        "C0000ENG2",
+    ]
+    assert err[at + 3 : at + 6] == [
+        SETTLE_UNREAD,
+        SETTLE_UNOFFERED,
+        f"#eng-ops (C0000ENG3) confirmed; {hint}",
+    ]
+    # Offers alone, one back to its notice among them: no line about removing the app,
+    # which is not in an offered channel.
+    rewaiting = channels[1].model_copy(
+        update={"id": "C0000ENG4", "follow": "pending_notice", "pending_since": since}
+    )
+    offers = [channels[1], rewaiting]
+    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=offers))
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err
+    assert f"#eng-web (C0000ENG4) waits for its notice since {since}" in err
+    assert SETTLE_UNOFFERED in err and SETTLE_UNREAD not in err
+
+
+def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a read channel waiting for the notice that names mining is not counted,
+    named, or confirmed by the printed command, or is said to be settled by removing the
+    app."""
+    import shlex
+
+    from server.cli.knowledge_source_inspect import SETTLE_UNMINED, SETTLE_UNREAD
+    from server.core.hashing import sha256_text
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from tests.unit.test_cli_knowledge_source import _command
+
+    since = "2026-12-14T09:00:00+00:00"
+    unmined = [
+        KnowledgeSourceChannel(
+            id=f"C0000MIN{n}", name=f"eng-{n}", status="mining_pending_notice", pending_since=since
+        )
+        for n in (1, 2)
+    ]
+    read = KnowledgeSourceChannel(id="C0000READ", name="eng-api", read_from=since)
+    notice = "Loom now reads the public messages of this channel, and a model reads them."
+    entry = _plain(kind="slack", name="notes", channels=[read, *unmined], notice=notice)
+    _answers(monkeypatch, 200, entry)
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    assert err[:3] == [
+        "Waiting for the mining notice: 2 channels",
+        f"#eng-1 (C0000MIN1) waits for the mining notice since {since}",
+        f"#eng-2 (C0000MIN2) waits for the mining notice since {since}",
+    ]
+    said, _, command = err[3].partition("Post the notice in each, then run: ")
+    again = _command(shlex.split(command)[1:])
+    assert said == "" and again.confirm_channel == ["C0000MIN1", "C0000MIN2"]
+    assert again.notice_sha256 == sha256_text(notice)
+    assert err[4:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
 
 
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(

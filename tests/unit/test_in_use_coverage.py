@@ -171,6 +171,9 @@ EXEMPT: dict[str, str] = {
     "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
     "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
+    "loom.delegation_consents": (
+        "which bot reads as which person on a name; no content, and the name's erasure deletes it"
+    ),
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
     "loom.user_state": "a person's default pick; no authority",
@@ -218,6 +221,13 @@ EXEMPT: dict[str, str] = {
     ),
     # the code index: every purged table is a census row but the one a view rebuilds
     "loom.code_term_df": _CODE,
+    "loom.namespace_incarnations": (
+        "a counter per erased namespace, no content; a later owner of the name writes "
+        "under the incarnation it records, which no earlier label entry names"
+    ),
+    "loom.namespace_label_settings": (
+        "the name's label options; no content, and the namespace erasure deletes them"
+    ),
 }
 
 PG_EXEMPT: dict[str, str] = {
@@ -235,6 +245,11 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.record_schemas": _CONFIG,
+    "loom.legal_holds": (
+        "the record of the namespace's legal holds, which no request reads: a matter and "
+        "its targets, no document text; a namespace with an active hold is never removed, "
+        "and the namespace erasure scrubs a released hold to its number in both stores"
+    ),
     "loom.knowledge_source_exclusions": (
         "a source's exclusion list; each row names the source id it was written for and a "
         "source reads only a list written for its own id, so a later owner of the name "
@@ -300,6 +315,10 @@ PG_EXEMPT: dict[str, str] = {
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.namespace_calibration": _DERIVED,
     "loom.oauth_state": "clients and refresh grants for names a registered row holds",
+    # Read through the rows that carry them, which the check reads; the namespace erasure
+    # deletes them with those rows.
+    "loom.label_sets": "label state: set ids and label entries, no content",
+    "loom.label_removals": "label state: removal entries, no content",
 }
 
 

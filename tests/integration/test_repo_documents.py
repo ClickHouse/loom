@@ -534,6 +534,7 @@ async def test_the_read_outside_a_kept_prefix_lists_the_legs_live_documents_in_p
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app import address_copies, writes
     from server.knowledge.store import documents as documents_repo
+    from server.memory.app.provenance import acting_as
 
     rid = docs.repo_id(REMOTE, "acme/handbook")
     other_rid = docs.repo_id(MOVED, "acme/handbook")
@@ -574,7 +575,7 @@ async def test_the_read_outside_a_kept_prefix_lists_the_legs_live_documents_in_p
     elsewhere = f"{env.trunk}-elsewhere"
     other_org = unique_org("repodocs-other")
     for org, namespace in ((ORG, elsewhere), (other_org, env.trunk)):
-        with leg._as_pipeline():
+        with acting_as(leg.ACTOR):
             await writes.handle_knowledge_upsert(
                 KnowledgeUpsertInput(
                     org=org,

@@ -127,6 +127,13 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/windows/", "unit"),
     # the scripted live engine and registrations the live broker's unit tests import
     ("tests/fixtures/live/", "unit"),
+    # the injection cases the fencing and assistant red-team unit tests put into reads
+    ("tests/fixtures/injection_corpus/", "unit"),
+    # the op answers the assistant journey unit tests replay
+    ("tests/fixtures/journeys/", "unit"),
+    # the speech-to-text outputs the transcript recipe unit tests read; the transcript
+    # upload integration tests post them too
+    ("tests/fixtures/transcripts/", "unit"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/checkout_compare/", "fixtures"),
     ("tests/fixtures/rename/", "fixtures"),

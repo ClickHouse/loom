@@ -58,6 +58,7 @@ def _lagging_replica(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[dict[st
         return locked if kw.get("strong") else stale
 
     monkeypatch.setattr("server.memory.store.get_by_key", _read)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _read)
     monkeypatch.setattr("server.memory.store.get_by_id", _read)
     monkeypatch.setattr("server.memory.store.namespaces_of_id", one_holder)
 
@@ -160,7 +161,9 @@ def test_every_write_feeding_head_read_is_strong() -> None:
 
     def calls(fn: Any) -> list[str]:
         src = inspect.getsource(fn)
-        return re.findall(r"get_by_(?:key|id)\((?:[^()]|\([^()]*\))*\)", src, flags=re.S)
+        return re.findall(
+            r"get_by_(?:key|id)(?:_for_write)?\((?:[^()]|\([^()]*\))*\)", src, flags=re.S
+        )
 
     guarded = [
         _mw._set_fetch_existing,

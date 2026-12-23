@@ -24,6 +24,7 @@ Make an account of the org an org admin: it administers every standard namespace
 | `org` | `str` | The org. |
 | `subject` | `str` | The account. |
 | `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
+| `changed` | `bool \| None` | Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. |
 
 ## `org.admin.remove`
 
@@ -41,6 +42,7 @@ Remove an org admin of the org, ending its tokens that carry the role; the org's
 | `org` | `str` | The org. |
 | `subject` | `str` | The account. |
 | `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
+| `changed` | `bool \| None` | Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. |
 
 ## `org.create`
 
@@ -107,7 +109,7 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 
 Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored.
 
-`POST /v1/org.domain.add` · MCP `loom_org_domain_add` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.domain.add` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -125,7 +127,7 @@ Answer the DNS TXT record that proves the org holds a mail domain; nothing is st
 
 List the mail domains the org verified, each with when it was verified.
 
-`POST /v1/org.domain.list` · MCP `loom_org_domain_list` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.domain.list` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -140,7 +142,7 @@ List the mail domains the org verified, each with when it was verified.
 
 Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed.
 
-`POST /v1/org.domain.remove` · MCP `loom_org_domain_remove` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.domain.remove` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -157,7 +159,7 @@ Release a mail domain the org verified: new sign-ins at it stop joining the org,
 
 Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org.
 
-`POST /v1/org.domain.verify` · MCP `loom_org_domain_verify` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.domain.verify` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -200,7 +202,7 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 
 Remove one of the org's own end-user token issuers.
 
-`POST /v1/org.issuers.delete` · MCP `loom_org_issuers_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.issuers.delete` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -216,7 +218,7 @@ Remove one of the org's own end-user token issuers.
 
 List the org's own end-user token issuers, enabled or not.
 
-`POST /v1/org.issuers.get` · MCP `loom_org_issuers_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.issuers.get` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -232,7 +234,7 @@ List the org's own end-user token issuers, enabled or not.
 
 Register or change one of the org's own end-user token issuers.
 
-`POST /v1/org.issuers.set` · MCP `loom_org_issuers_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.issuers.set` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -276,11 +278,13 @@ The org's current setting; enabled and unlocked when it was never set.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `enabled` | `bool` | Whether the org's data may go to a model; true when it was never set. |
 | `reason` | `str` | The note given with the last change; "" when none. |
@@ -306,6 +310,7 @@ The org's default retention; 0 when it was never set.
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+| `changed` | `bool \| None` | Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. |
 
 ## `org.scim.issue`
 
@@ -339,10 +344,11 @@ The org's default retention; 0 when it was never set.
 
 Switch the org's model calls off or on.
 
-`POST /v1/org.set_model_calls` · MCP `loom_org_set_model_calls` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.set_model_calls` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `enabled` | `bool` | required | False switches the org's model calls off; true switches them back on. |
 | `reason` | `str` | `''` | A note on why, kept with the setting; at most 500 characters. |
@@ -351,6 +357,7 @@ Switch the org's model calls off or on.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `enabled` | `bool` | Whether the org's data may go to a model; true when it was never set. |
 | `reason` | `str` | The note given with the last change; "" when none. |
@@ -363,7 +370,7 @@ Switch the org's model calls off or on.
 
 Set the org's default retention.
 
-`POST /v1/org.set_retention` · MCP `loom_org_set_retention` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.set_retention` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -377,12 +384,13 @@ Set the org's default retention.
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+| `changed` | `bool \| None` | Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. |
 
 ## `org.sso.delete`
 
 Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it.
 
-`POST /v1/org.sso.delete` · MCP `loom_org_sso_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.sso.delete` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -398,7 +406,7 @@ Remove one of the org's OIDC sign-in connections; a platform admin, or an org ad
 
 The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins.
 
-`POST /v1/org.sso.get` · MCP `loom_org_sso_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.sso.get` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

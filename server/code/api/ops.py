@@ -200,6 +200,7 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_source,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
+    repo_set_access_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
 from server.code.app.review_brief import handle_code_review_brief
@@ -222,7 +223,7 @@ from server.code.app.symbol import (
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -233,6 +234,17 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_search, result_lessons.search_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # A call may expand its query and pick among its hits with a model, so a cut never
+        # replays it: it continues with a cursor at the pool position of the first unit it
+        # leaves out (`search_cursor.code_search_parker`), which reads past the answer's
+        # own `next_cursor` too, and `has_more`, which mirrors it.
+        reply_shape=ReplyShape(
+            kind="items",
+            paths=("results",),
+            narrow=("top_k", "token_budget", "bodies"),
+            replaced_by_next=("next_cursor", "has_more"),
+        ),
+        audience_split=CodeSearchInput.splits_audience,
     ),
     Operation(
         name="code.ask",
@@ -241,6 +253,9 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_ask,
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: each call may synthesize
+        # its answer with a model and writes a search trace, which a replay would repeat.
+        reply_shape=ReplyShape(kind="items", narrow=("token_budget",)),
     ),
     Operation(
         name="code.symbol",
@@ -314,6 +329,10 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_bisect_candidates,
         idempotent=True,
         required_role=Role.VIEWER,
+        # A call may rerank its candidates with a model, so a cut never replays it: the
+        # transport parks the candidates it leaves out by PR number, which the call's
+        # `page` reads again (`parked.park`).
+        reply_shape=ReplyShape(kind="items", paths=("candidates",), narrow=("limit",)),
     ),
     Operation(
         name="code.backport_gap",
@@ -530,6 +549,17 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_context_pack, result_lessons.pack_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # The pack's text, then its lessons, continued by replaying the call. A task's
+        # briefing is built around a `code.search`, which may ask a model: a cut parks the
+        # search's hits (`reply_budget.PINNERS`), and each replay builds the briefing from
+        # them with no search.
+        reply_shape=ReplyShape(
+            kind="items",
+            paths=("lessons",),
+            lead=("context",),
+            narrow=("token_budget", "sections"),
+            resume=OFFSET,
+        ),
     ),
     Operation(
         name="code.examples",
@@ -637,6 +667,9 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+        # arguments, and this call's can carry the remote's access token.
+        reply_shape=ReplyShape(kind="items", narrow=("query", "limit")),
     ),
     Operation(
         name="code.repo.add_branch",
@@ -674,10 +707,19 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetAccessInput,
         output_model=CodeRepoSetAccessOutput,
         handler=handle_code_repo_set_access,
-        # Two directory writes and two cache refreshes
+        # A forced registry refresh first. An access change, per namespace it changes (the
+        # trunk and each branch that takes its readers): a directory write and a registry
+        # write, each branch's after a read of the trunk's row under its claims, and a
+        # maintainer sync; a forced registry refresh after the writes, and on a trunk one
+        # listing read for the answer; a restriction then reads the stored audience grants
+        # and drops `public` from them. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository. An audience
+        # grants change: the directory row and the stored grants read, a dry run's counts
+        # (four per namespace it reaches) and grant read, and one governed write
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
+        audit_subject=repo_set_access_audit_subject,
         maturity="experimental",
     ),
     Operation(

@@ -46,6 +46,8 @@ NOW = datetime(2026, 12, 13, 13, 2, tzinfo=UTC)
 SID = "11111111-2222-4333-8444-555555555555"
 ORG, NS, NAME = "acme", "legal", "board-calls"
 ADMIN = "human:ana@acme.com"
+# A recording config that reads people's meetings.
+SCOPED = {"provider": "zoom", "scope": "users", "users": ["ada@example.com"]}
 
 
 @dataclass
@@ -808,6 +810,66 @@ def test_a_check_started_over_a_removed_sources_row_cancels_its_candidates_first
     assert out.changed and out.store_check.state == "running"
     assert world.cancelled == [check.follow_change_id(gone), "sc_old", "sc_older"]
     assert world.check().replaces == "" and world.check_row.source_id == SID
+
+
+def test_a_recording_source_that_reads_people_turns_following_off_but_never_on(
+    world: World,
+) -> None:
+    """The store check lists the meetings a source names by id, so a source read by scope,
+    which names none, neither follows the store nor starts a check; following left on is
+    turned off as for any source."""
+    world.src = replace(world.src, config=SCOPED)
+    for asked in ({"follow_store": True, "dry_run": True}, {"start_store_check": True}):
+        with pytest.raises(BadConfigError) as e:
+            call(**asked)
+        assert e.value.extra["reason"] == "store_check_scope"
+    assert world.writes() == 0 and world.check_row is None
+    _following(world)
+    out = call(follow_store=False)
+    assert out.changed and not out.follow_store
+
+
+def test_a_source_is_not_moved_to_people_while_it_follows_the_store_or_is_about_to(
+    world: World,
+) -> None:
+    """A confirmed check's pending change turns following on when it applies, so it holds
+    a source to its meeting ids as following does."""
+    world.done_check("zoom://rec/1")
+    _follow_confirmed(world)
+    with pytest.raises(PreconditionFailedError) as e:
+        asyncio.run(source_controls.require_unfollowed(world.src, SCOPED))
+    assert e.value.extra["reason"] == "change_pending"
+    call(cancel_pending="pc_1")
+    asyncio.run(source_controls.require_unfollowed(world.src, SCOPED))
+    _following(world)
+    with pytest.raises(BadConfigError) as e:
+        asyncio.run(source_controls.require_unfollowed(world.src, SCOPED))
+    assert e.value.extra["reason"] == "follow_store_on"
+    # A move to other meeting ids reads no one, and is not held back.
+    asyncio.run(source_controls.require_unfollowed(world.src, {"provider": "zoom", "ids": []}))
+
+
+def test_a_move_to_people_meanwhile_refuses_following_under_the_lease(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update that moved the source to people's meetings after this call read it lands
+    first under the sources lease: following is refused there, and nothing is written."""
+    world.done_check()
+    real = source_ops._source_or_404
+    reads = 0
+
+    async def source_or_404(org: str, namespace: str, name: str) -> KnowledgeSource:
+        nonlocal reads
+        reads += 1
+        if reads == 2:  # the re-read under the lease
+            world.src = replace(world.src, config=SCOPED)
+        return await real(org, namespace, name)
+
+    monkeypatch.setattr(source_ops, "_source_or_404", source_or_404)
+    with pytest.raises(BadConfigError) as e:
+        call(follow_store=True)
+    assert e.value.extra["reason"] == "store_check_scope"
+    assert world.writes() == 0 and world.leases == 1
 
 
 def test_follow_store_names_its_product_on_kinds_that_always_follow(world: World) -> None:

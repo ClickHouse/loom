@@ -466,16 +466,16 @@ async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsC
 
 
 def _accepter(org: str) -> str:
-    """The signed-in person accepting: a service account, a principal, a trusted caller
-    acting for someone or a token of another org is refused."""
-    from server.auth.context import current_auth
+    """The signed-in person accepting: a service account, a bot reading as a person, a
+    principal, a trusted caller acting for someone or a token of another org is refused."""
+    from server.auth.context import current_auth, process_caller
 
     auth = current_auth()
     if auth is None or not auth.subject:
         raise ValidationError("sign in to accept an invitation")
     subject = str(auth.subject)
     if (
-        auth.is_service_account
+        process_caller(auth)
         # An on-behalf request carries its bearer's flag, not the person's: refused either way.
         or auth.impersonated_by
         or not has_aliases(subject)

@@ -5,8 +5,14 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+
+from server.auth.machines import fleet_at_cached
+from server.core.ifc import PROVENANCE_MIGRATION
 from server.memory.domain import trust
 from server.memory.domain.provenance import (
+    pipeline_actor,
     pipeline_actor_var,
     pipeline_capture_origin_var,
     pipeline_session_owner_var,
@@ -15,11 +21,13 @@ from server.settings import settings
 
 
 def writer_actor(fallback: str = "") -> str:
-    """The writing principal as `kind:subject`, kind from the token; then the
-    pipeline actor of the enclosing stage (`pipeline_actor`); then `fallback`."""
+    """The writing principal as `kind:subject`, kind from the token: `process:` for a
+    program's (`process_caller`: a service account's, a delegation token's, whose subject
+    is the person its bot reads as), `human:` for a person's; then the pipeline actor of
+    the enclosing stage (`pipeline_actor`); then `fallback`."""
     # Lazy: server.auth.context pulls in authz → operations → handlers, and
     # the handlers import this module at load time.
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
 
     auth = current_auth()
     if auth is None:
@@ -27,7 +35,22 @@ def writer_actor(fallback: str = "") -> str:
     subject = str(getattr(auth, "subject", "") or "")
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
-    return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+    return trust.actor_for(subject, is_service_account=process_caller(auth))
+
+
+@contextlib.contextmanager
+def acting_as(actor: str) -> Iterator[None]:
+    """Writes in the block are `actor`'s own (`pipeline_actor`), and no caller's: a token
+    bound to the context, such as that of the request a pass or a removal runs in, would
+    otherwise author them."""
+    from server.auth.context import current_auth_var  # lazy, as in `writer_actor`
+
+    bound = current_auth_var.set(None)
+    try:
+        with pipeline_actor(actor):
+            yield
+    finally:
+        current_auth_var.reset(bound)
 
 
 def others_writer(actor: str) -> str:
@@ -124,3 +147,19 @@ def setter_actor() -> str:
     it exactly among the user's folded spellings
     (`server.erasure.store.predicates.label_actors`)."""
     return trust.fold_principal(writer_actor())
+
+
+async def evidence_stored() -> bool:
+    """Whether a write stores the evidence class its writer states: once every live
+    process stores the column (`PROVENANCE_MIGRATION`), since an older build rewriting
+    the row would drop it. A write reads this once."""
+    return await fleet_at_cached(PROVENANCE_MIGRATION)
+
+
+async def stored_evidence_class(declared: str | None) -> str | None:
+    """The evidence class a write stores for a writer's `declared` one: as declared once
+    the column is stored (`evidence_stored`); None, which keeps the row's, when the
+    writer sends none and until then (a row written before holds '')."""
+    if declared is None or not await evidence_stored():
+        return None
+    return declared

@@ -5,17 +5,18 @@ incident. The answer comes from the server's readiness checks, the outcome of th
 provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure streaks
 of the workers this deployment runs (`loom.worker_status`), the org's request failures
 (`loom_telemetry.sli_minute`) and the org's limits it holds `org_quota.NEAR_RATIO` or more
-of, named by share alone since any viewer of the org polls it. Beside the incidents it
-names the org's document sources whose last sync failed and its Slack sources with a
-followed channel that waits too long for its notice (their sync states), which are the
-org's to fix, and in the ClickHouse-only mode the org's request objectives from the
-same rollup read; neither makes the answer `degraded`. A source that breaks its contract
-(`source_contract`, from the catalogue's newest clocks rows) is an incident, read beside
-the failing sources. Nothing names another org: a
-provider or worker incident carries an error's kind, never its text, and the request
-counts and the sources are those of the org the call acts in, read only by a token over
-every namespace of it (the rollup keeps no namespace or user; a source names its
-namespace). In each process, each of its reads runs at most once per `_READ_TTL_S` (the
+of, named by share alone since any viewer of the org polls it, and this process's rate
+limiter errors per gate (`limiter_errors.status`), named by count and error kind alone.
+Beside the incidents it names the org's document sources whose last sync failed and its
+Slack sources with a followed channel that waits too long for its notice (their sync
+states), which are the org's to fix, and in the ClickHouse-only mode the org's request
+objectives from the same rollup read; neither makes the answer `degraded`. A source that
+breaks its contract (`source_contract`, from the catalogue's newest clocks, probe and
+contract rows) is an incident, read beside the failing sources. Nothing names another
+org: a provider or worker incident carries an error's kind, never its text, and the
+request counts and the sources are those of the org the call acts in, read only by a
+token over every namespace of it (the rollup keeps no namespace or user; a source names
+its namespace). In each process, each of its reads runs at most once per `_READ_TTL_S` (the
 ping, the worker streaks, and per org the request counts and the limits' usage), and the
 failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so clients
 polling during an outage do not add load. Each read is cut at a readiness check's bound
@@ -34,7 +35,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import limiter_errors, pg
 from server.core.ch import statement_timeout
 from server.core.datetimes import utc_now
 from server.core.errors import LoomServerError, caller_text, error_kind
@@ -159,6 +160,25 @@ def _providers(window_s: float) -> list[OpsIncident]:
     return out
 
 
+def _admissions(window_s: float) -> list[OpsIncident]:
+    """One entry per rate limiter gate with an error in the window: `error` when calls were
+    admitted unmetered, `warn` when all were refused. The counts are this process's, over
+    every org: they name no org, namespace or caller."""
+    return [
+        OpsIncident(
+            kind="admission",
+            subject=g.gate,
+            severity="error" if g.admitted else "warn",
+            detail=_line(
+                f"rate limiter failed: {g.admitted} admitted, {g.refused} refused "
+                f"({g.mode}); last {g.last_kind}"
+            ),
+            age_s=g.age_s,
+        )
+        for g in limiter_errors.status(window_s)
+    ]
+
+
 def _age_s(value: Any) -> float | None:
     if not isinstance(value, datetime) or value.year < 2000:
         return None
@@ -168,14 +188,18 @@ def _age_s(value: Any) -> float | None:
 
 async def _workers() -> list[OpsIncident]:
     """A worker this deployment runs whose freshest pass left a failure streak at the
-    supervisor's alert threshold."""
+    supervisor's alert threshold. A worker held for an LLM under LOOM_LLM_PROVIDER=none is
+    left out: it runs no pass that could end its streak, and `workers.status` reads it
+    off."""
     from server.observability.instance import instance_label
     from server.workers import status_store
-    from server.workers.registry import enabled_worker_names
+    from server.workers.registry import enabled_worker_names, llm_held_worker_names
     from server.workers.supervisor import ALERT_THRESHOLD
 
+    held = llm_held_worker_names()
+    running = [name for name in enabled_worker_names() if name not in held]
     rows = await status_store.failing_streaks(
-        enabled_worker_names(), instance_label(), ALERT_THRESHOLD, _WORKER_WINDOW_HOURS
+        running, instance_label(), ALERT_THRESHOLD, _WORKER_WINDOW_HOURS
     )
     out: list[OpsIncident] = []
     for r in rows:
@@ -372,6 +396,7 @@ class _SourceReads(NamedTuple):
 _CONTRACT_DETAIL = {
     "deletion_lag": "no complete listing within twice its {} s deletion bound",
     "card_probe_failing": "{}",
+    "requalify_failed": "a qualification run no longer proves {}",
 }
 
 
@@ -514,6 +539,7 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     incidents = [
         *ready,
         *_providers(minutes * 60.0),
+        *_admissions(minutes * 60.0),
         *workers,
         *calls.incidents,
         *quota,

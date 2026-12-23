@@ -235,6 +235,10 @@ export function TuneBody({
   /** Accept the ticked drafts one at a time; the focus stays on Accept selected. */
   const acceptChosen = async () => {
     const drafts = chosen;
+    // Every draft of the run is in flight from the start, not only the one being sent: the
+    // drafts still queued leave the selection and lock their buttons, so neither a second
+    // Accept selected nor a Reject selected reaches a draft this run will register.
+    setDeciding((was) => new Set([...was, ...drafts.map((p) => p.id)]));
     const failed: string[] = [];
     let done = 0;
     for (const p of drafts) {

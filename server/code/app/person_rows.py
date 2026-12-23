@@ -12,21 +12,31 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.event_coverage import display_repo
+from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
 from server.code.store.index.pr_history import CodeRow
 from server.erasure.domain.speaker_match import CODE_HOST_KIND
 
 
+def _by_login(org: str) -> list[RepoConfig]:
+    """The entries of `org` whose history names its authors by code-host login.
+    RegistryUnread propagates: an unread registry never reads as an org with no
+    repository."""
+    return [cfg for cfg in configured_repos() if cfg.org == org and cfg.pr_source == CODE_HOST_KIND]
+
+
 def login_repositories(org: str) -> dict[str, str]:
     """code namespace -> its repository (`owner/name`), for each entry of `org` whose
-    history names its authors by login. RegistryUnread propagates: an unread registry
-    never reads as an org with no repository."""
-    return {
-        cfg.namespace: cfg.repo
-        for cfg in configured_repos()
-        if cfg.org == org and cfg.pr_source == CODE_HOST_KIND
-    }
+    history names its authors by login (`_by_login`)."""
+    return {cfg.namespace: cfg.repo for cfg in _by_login(org)}
+
+
+def citation_repositories(org: str) -> dict[str, str]:
+    """code namespace -> its repository as a read-back decision's citation names it
+    (`display_repo`), for each entry of `org` whose history names its authors by login
+    (`_by_login`)."""
+    return {cfg.namespace: display_repo(cfg) for cfg in _by_login(org)}
 
 
 def histories_elsewhere(org: str) -> dict[str, tuple[str, str]]:
@@ -67,4 +77,10 @@ async def rows_of(
     return await CodeRepo().rows_by_author(org, ns, logins, limit=limit)
 
 
-__all__ = ["authors_by_namespace", "histories_elsewhere", "login_repositories", "rows_of"]
+__all__ = [
+    "authors_by_namespace",
+    "citation_repositories",
+    "histories_elsewhere",
+    "login_repositories",
+    "rows_of",
+]

@@ -2,7 +2,7 @@
 // search issues`) from an indexed checkout is answered by the tracker record
 // first. Asked "is this already reported?", a model otherwise spends several
 // searches (often empty: GitHub's search wants the exact phrase) while
-// tracker.duplicate_check has the calibrated answer in about a second.
+// tracker.duplicate_check answers in about a second.
 //
 // It asks tracker.duplicate_check, which is no code op, and names `loom_op`,
 // which the listing of code tools alone leaves out: it runs in a session with
@@ -25,8 +25,9 @@ import { envSwitch, planeEnabled, postBounded, redactSecrets } from "./loom-clie
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { repoLookupOutcome } from "./repo-scope.mjs";
 
-/** How many times one search query is denied per session before it passes:
- *  the model saw the QA answer once; a repeat is a deliberate GitHub search. */
+/** How many times one search query spends its denial per session. Every
+ *  tracker answer spends it, a degraded pass included, so a repeat sends no
+ *  second check; after a denial the repeat is a deliberate GitHub search. */
 export const TRACKER_SEARCH_DENIALS_PER_QUERY = 1;
 
 const TRACKER_SEARCH_TIMEOUT_MS = Math.max(500, Number(process.env.LOOM_TRACKER_SHUNT_TIMEOUT_MS || 3000) || 3000);
@@ -43,10 +44,12 @@ function trackerShuntOn() {
  * on this checkout's namespace (the server binds it to the tracker namespace
  * it may read). Denied once per query with the verdict and the closest items;
  * the same command passes on the next try, and anything the record cannot
- * answer (unbound, unauthorized, timeout) passes at once. null when the
- * tracker shunt does not apply (off, the hook off for the repository by `git
- * config loom.codeShunt`, outside an indexed checkout, no namespace): the code
- * rules judge the command then. `ctx.deadline` bounds every request.
+ * answer (unbound, unauthorized, timeout) passes at once. A degraded check that
+ * found no duplicate passes at once too and spends the query's denial, so a
+ * repeat of the query asks nothing. null when the tracker shunt does not apply
+ * (off, the hook off for the repository by `git config loom.codeShunt`, outside
+ * an indexed checkout, no namespace): the code rules judge the command then.
+ * `ctx.deadline` bounds every request.
  */
 export async function judgeTracker(call, search, ctx) {
   if (!trackerShuntOn()) return null;
@@ -86,20 +89,35 @@ export async function judgeTracker(call, search, ctx) {
         { timeoutMs: checkMs },
       ));
     const answer = res ? trackerAnswerText(res, { query: search.query, namespace: target.namespace }) : "";
-    // A denial is given only when its spend was written (readCapCounts).
-    if (answer && writeCapCounts(sessionId, spendCapBudget(counts, key))) {
-      return {
-        action: "deny",
-        text: denyGhSearchWithAnswer({ namespace: target.namespace }, answer),
-        events: [],
-        scope: { org: repo.org || "", namespace: repo.namespace },
-      };
+    if (answer) {
+      // Every answer spends the query's denial; a denial is given only when that spend was written (readCapCounts).
+      const spent = writeCapCounts(sessionId, spendCapBudget(counts, key));
+      if (spent && answersSearch(res)) {
+        return {
+          action: "deny",
+          text: denyGhSearchWithAnswer({ namespace: target.namespace }, answer),
+          events: [],
+          scope: { org: repo.org || "", namespace: repo.namespace },
+        };
+      }
     }
   } catch {
     /* the search runs */
   }
   // A search the record could not answer runs.
   return ALLOW;
+}
+
+/** Whether the check found a duplicate: `duplicate_of` is the only verdict that names one. */
+function foundDuplicate(result) {
+  return String(result.verdict) === "duplicate_of";
+}
+
+/** Whether the answer is worth a denial: a `degraded` check lacks what the
+ *  missing leg or tracker would have found, so only a duplicate it found
+ *  answers the search. */
+function answersSearch(result) {
+  return result.epistemic !== "degraded" || foundDuplicate(result);
 }
 
 /** The repository a gh search asks about when it is not the checkout's own:
@@ -139,10 +157,14 @@ function fencedItems(lines) {
 
 /** The tracker record's answer to an issue search, or "" when the record could
  *  not answer (tracker_unavailable, an error shape, no verdict): then gh runs.
- *  The heads are the plugin's; the item lines go inside recalled-data blocks. */
+ *  Every verdict names an `epistemic` short of `calibrated` (`uncalibrated`,
+ *  `degraded`). The heads are the plugin's; the item lines go inside
+ *  recalled-data blocks. */
 export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
   if (!result || typeof result !== "object" || result.tracker_unavailable || !result.verdict) return "";
   const verdict = String(result.verdict);
+  const epistemic = String(result.epistemic || "calibrated");
+  const doubt = epistemic === "calibrated" ? "" : `, ${epistemic}`;
   const items = Array.isArray(result.items) ? result.items : [];
   const lines = trackerItemLines(items);
   const read = Array.isArray(result.namespaces) && result.namespaces.length > 1 ? result.namespaces.join(" + ") : "";
@@ -153,30 +175,30 @@ export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
   // for the reader to check by eye, never presented as matches.
   const nearest = trackerItemLines(Array.isArray(result.nearest) ? result.nearest : []);
   const nearestHead = "nearest reported issues, below the related line (NOT duplicates — check by eye):";
-  if (verdict === "duplicate_of" || verdict === "duplicate") {
-    head = `tracker record${where}: ${q} IS already reported — ${lines.length ? `the same defect (${lines.length}):` : "a duplicate exists."}`;
+  if (foundDuplicate(result)) {
+    head = `tracker record${where}: ${q} IS already reported${doubt ? ` (verdict ${verdict}${doubt})` : ""} — ${lines.length ? `the same defect (${lines.length}):` : "a duplicate exists."}`;
   } else if (lines.length) {
-    head = `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}); the closest reported items (${lines.length}):`;
+    head = `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}${doubt}); the closest reported items (${lines.length}):`;
   } else if (nearest.length) {
     return [
-      `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}, ${result.epistemic || "calibrated"}); ${nearestHead}`,
+      `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}, ${epistemic}); ${nearestHead}`,
       ...fencedItems(nearest),
     ].join("\n");
   } else {
-    head = `tracker record${where}: ${q} has no likely duplicate in the tracker index (verdict ${verdict}, ${result.epistemic || "calibrated"}${result.undecided ? ", undecided" : ""}).`;
+    head = `tracker record${where}: ${q} has no likely duplicate in the tracker index (verdict ${verdict}, ${epistemic}${result.undecided ? ", undecided" : ""}).`;
   }
   return [head, ...fencedItems(lines), ...(nearest.length ? [nearestHead, ...fencedItems(nearest)] : [])].join("\n");
 }
 
 /** The gh-search denial when the tracker record answered: the answer, then the
- *  calibrated follow-up, then the way to GitHub for a deliberate search. The
- *  follow-up is a `loom_op` call: a plugin's listing carries no tracker tool. */
+ *  follow-up for a draft report, then the way to GitHub for a deliberate search.
+ *  The follow-up is a `loom_op` call: a plugin's listing carries no tracker tool. */
 export function denyGhSearchWithAnswer(ctx, answer) {
   const scope = ctx && ctx.namespace ? `, "namespace": ${JSON.stringify(String(ctx.namespace))}` : "";
   return (
     `loom-code-shunt: this GitHub search is answered by Loom's tracker record — the issues and PRs of this ` +
     `repository, searched by meaning, stack frames and words, not by exact phrase.\n${answer}\n` +
-    `For the calibrated verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", ` +
+    `For the verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", ` +
     `"arguments": {"title": …, "body": …, "frames": […]${scope}}}; the op tracker.similar ranks more ` +
     `candidates. Re-run this exact gh command to search GitHub anyway ` +
     `(it passes on the next try), or set LOOM_TRACKER_SHUNT=off.`

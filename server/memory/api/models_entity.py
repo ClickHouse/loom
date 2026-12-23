@@ -10,9 +10,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.entity_identity import GateReason
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 DecisionKind = Literal["same", "different", "not_entity"]
 ConfidenceBand = Literal["high", "medium", "low"]
@@ -111,7 +112,7 @@ class DecisionView(BaseModel):
     revoke_reason: Annotated[str | None, CONTENT] = None
 
 
-class EntityDecideInput(PerItemInput):
+class EntityDecideInput(PerItemInput, AudienceInput):
     """Record that two names are the same entity, that they are not, or that a name is
     not an entity; or revoke such a decision. A dry run comes first and writes nothing."""
 
@@ -141,7 +142,7 @@ class EntityDecideInput(PerItemInput):
     allow_unknown: bool = False
 
 
-class EntityDecideOutput(BaseModel):
+class EntityDecideOutput(AudienceEcho):
     # The `dry_run` of the request, echoed: read `applied` with it.
     dry_run: bool
     # The decision: null on a dry run of one the commit would create; the existing one's
@@ -267,7 +268,7 @@ class UpgradeSeparated(BaseModel):
     restored: PersonDecisionRef | None = None
 
 
-class EntityHistoryInput(ReplyChars, PerItemInput):
+class EntityHistoryInput(ReplyResume, PerItemInput, AudienceInput):
     """A name's cluster, the decisions people made and the automatic joins: by name
     (`entity`), by name prefix (`prefix`) or for the whole namespace."""
 
@@ -301,7 +302,7 @@ class EntityHistoryInput(ReplyChars, PerItemInput):
     cursor: str | None = None
 
 
-class EntityHistoryOutput(BaseModel):
+class EntityHistoryOutput(AudienceEcho):
     # With `entity`: the name's cluster.
     entity: EntityView | None = None
     # With `prefix`: up to 20 stored names, whole-name matches first, then by graph

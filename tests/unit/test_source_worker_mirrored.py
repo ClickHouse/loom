@@ -40,7 +40,7 @@ class _Mirrors:
     def __init__(self) -> None:
         self.live = ""
         self.made = 0
-        self.billed: list[tuple[str, str, str]] = []
+        self.billed: list[tuple[str, str, str, str]] = []
 
 
 @pytest.fixture
@@ -57,8 +57,10 @@ def mirror(monkeypatch: pytest.MonkeyPatch, world: ops._World) -> _Mirrors:
         return fake.live
 
     @contextlib.asynccontextmanager
-    async def mirror_costs(org: str, home: str, worker: str) -> AsyncIterator[None]:
-        fake.billed.append((org, home, worker))
+    async def mirror_costs(
+        org: str, home: str, worker: str, *, source_id: str
+    ) -> AsyncIterator[None]:
+        fake.billed.append((org, home, worker, source_id))
         yield
 
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
@@ -106,6 +108,8 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
         "budget_reservations",
         "contract_v2",
         "put_dates",
+        "contract_declared",
+        "link_patterns",
         "access_lists",
     ]
 
@@ -186,7 +190,7 @@ def test_an_upload_is_stored_in_the_mirror_with_its_list(
     assert stored.emails == ("ann@example.com",)
     assert stored.checked_at == (ops.START - timedelta(minutes=1)).isoformat()
     assert f"source-id:{src.source_id}" in row["tags"]
-    assert (ops.ORG, MIRROR, "source_worker") in mirror.billed
+    assert (ops.ORG, MIRROR, "source_worker", src.source_id) in mirror.billed
     assert assigned_uri(src.source_id, "page-1") not in library.docs
 
 
@@ -243,6 +247,8 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
         "budget_reservations",
         "contract_v2",
         "put_dates",
+        "contract_declared",
+        "link_patterns",
         "access_lists",
         "discoverability",
     ]

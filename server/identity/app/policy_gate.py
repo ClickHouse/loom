@@ -1,8 +1,9 @@
 """The policy gate — runs after the role check, before the handler. A call whose handler
 finds the namespace of the row it acts on is asked there too, after the handler's check
-(`gate_row`). Every ask the transports' gate and a handler's `gate_row` make for one call
-is made with the agent, user and session its ledger row is filed under, an empty one as
-it is: the ones a rule's leaves over the event trace read and the decision row carries.
+(`gate_row`), and a read of several namespaces is asked in each other one it reads
+(`gate_namespace`). Every ask the transports' gate and a handler make for one call is
+made with the agent, user and session its ledger row is filed under, an empty one as it
+is: the ones a rule's leaves over the event trace read and the decision row carries.
 The ask for a lead answer of `code.symbol` and `code.grep`, which is judged as a call of
 its own op, is made with the same three (`kept_labels`, `server.code.app.lead`).
 
@@ -62,6 +63,7 @@ _EXEMPT_PREFIXES = ("policy.", "ops.")
 HANDLER_ASKS: frozenset[str] = frozenset(
     {
         "audit.list",
+        "audit.reads",
         "blacklist.remove",
         "blacklist.sweep",
         "code.catch_up",
@@ -238,7 +240,7 @@ def context_for(
         user_id=_label(identity, "user_id"),
         session_id=_label(identity, "session_id"),
         operation=op.name,
-        args=project_args(raw_args or {}),
+        args=project_args(raw_args or {}, op.input_model),
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
         exposed_as=identity.get("exposed_as"),
     )
@@ -354,6 +356,8 @@ class _HeldCall:
     raw_args: dict[str, Any] | None = field(repr=False)  # what the caller sent
     request_id: str
     asked: set[tuple[str, str]]  # the (org, namespace) pairs asked for this call
+    # `labels` with the session the call sent, which a breadth leaf of a handler's ask counts
+    exposed_as: tuple[str, str, str]
 
 
 def keeps_calls() -> bool:
@@ -368,11 +372,12 @@ def keep_call(
     *,
     request_id: str,
     asked: tuple[str, str],
+    exposed_as: tuple[str, str, str],
 ) -> None:
     """Keep the call the transport's gate is about to judge for `asked` with `labels`, so
     the handler that finds the namespace of the row it acts on asks for that one with the
-    same labels (`gate_row`)."""
-    request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}))
+    same labels (`gate_row`), a `breadth_within` leaf bound to `exposed_as`."""
+    request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}, exposed_as))
 
 
 def kept_labels() -> dict[str, str] | None:
@@ -389,17 +394,34 @@ async def gate_row(op_name: str) -> None:
     The handler of `op_name` calls it once it has the row and has admitted the caller on
     the row's namespace, before it writes, audits or serves.
 
-    Nothing is asked without a kept call of this op (a handler reached from another op's
-    handler, a pipeline or a worker), without a noted namespace, or for a pair the call
-    was already asked for. Its reads are a wait the op's budget does not price."""
-    call = request_work.policy_call()
+    Nothing is asked without a noted namespace, or where `gate_namespace` asks nothing."""
     noted = request_work.row_namespace()
-    if not isinstance(call, _HeldCall) or call.op.name != op_name or noted is None:
+    if noted is not None:
+        await gate_namespace(op_name, *noted)
+
+
+async def gate_namespace(op_name: str, org: str, namespace: str) -> None:
+    """Judge the call by the rules of (`org`, `namespace`), a namespace the handler of
+    `op_name` has admitted the caller on beside the one the call names, as `gate` judges a
+    call that names it: the namespace of the row it acts on (`gate_row`), or each other
+    namespace a read of several reads (`knowledge.get` with `items`).
+
+    Nothing is asked without a kept call of this op (a handler reached from another op's
+    handler, a pipeline or a worker), or for a pair the call was already asked for. Its
+    reads are a wait the op's budget does not price."""
+    call = request_work.policy_call()
+    if not isinstance(call, _HeldCall) or call.op.name != op_name:
         return
-    if noted in call.asked:
+    pair = (org, namespace)
+    if pair in call.asked:
         return
-    call.asked.add(noted)
-    identity = {**call.labels, "org": noted[0], "namespace": noted[1]}
+    call.asked.add(pair)
+    identity = {
+        **call.labels,
+        "org": org,
+        "namespace": namespace,
+        "exposed_as": call.exposed_as,
+    }
     with request_work.gate_wait():
         await gate(call.op, identity, call.raw_args, request_id=call.request_id)
 
@@ -410,6 +432,7 @@ __all__ = [
     "context_for",
     "drain",
     "gate",
+    "gate_namespace",
     "gate_row",
     "is_write_shaped",
     "judges",

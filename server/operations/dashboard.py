@@ -329,10 +329,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
-        "knowledge.catalog": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
-            "lists sources through knowledge.source.list"
-        ),
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
@@ -375,17 +371,24 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
     },
-    # ---- live sources, until their tab
-    dict.fromkeys(
-        (
-            "live.source.add",
-            "live.source.approve",
-            "live.source.check",
-            "live.source.remove",
-            "live.source.rotate",
-            "live.source.set_spec",
-        ),
-        f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
-    ),
     {"live.query": AGENT_READ},
+    # ---- a bot reading as a person
+    {
+        "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
+        "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
+    },
+    # ---- an access reconciler keeping a namespace's grants in step with a directory
+    {
+        "grants.resolve": (
+            f"{CLIENT_CALL}: a reconciler asks which people a live grant already covers "
+            "before it writes grants; a person reads the namespace's grants on its Sharing "
+            "page with grants.list"
+        ),
+    },
+    # ---- a bot answering a conversation under a group's audience
+    {
+        "identity.members_in": (
+            f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+    },
 )

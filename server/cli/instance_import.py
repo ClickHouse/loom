@@ -63,6 +63,7 @@ from server.cli.instance_plan import (
     takes_approval,
 )
 from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
+from server.core.ascii_case import ascii_lower
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -77,7 +78,6 @@ from server.core.principals import USER
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
-from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
@@ -1712,20 +1712,24 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
 
 
 async def _documents(run: _Run) -> None:
-    """Each document through `knowledge.upsert`, with its original and the passages the
-    original hid (none in a bundle of a build before them): chunked and embedded by the
+    """Each document through `knowledge.upsert`, with its original, the passages the
+    original hid and who wrote it and how its writer knew it (`author_kind`,
+    `evidence_class`; none in a bundle of a build before them): chunked and embedded by the
     target's embedder, each hidden passage apart and left out of agent reads. A
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
     is read just before its write. A document a required regression suite of the target
-    holds is left out and counted `documents_checks_required`, and the import goes on.
-    Each is screened under the policy of the target's source its tag names
-    (`screening.owner_policy`), which masks where it would refuse."""
+    holds is left out and counted `documents_checks_required`, and the import goes on. A
+    live source's schema card is left out and counted `documents_of_live_sources`: the
+    bundle carries no live source, and only the target's own cards writer writes at a
+    card's address. Each is screened under the policy of the target's source its tag
+    names (`screening.owner_policy`), which masks where it would refuse."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
     from server.knowledge.domain import hidden_text
+    from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 
     written: dict[tuple[str, str], set[str]] = {}
     async for doc in run.bundle.arecords("documents"):
@@ -1733,6 +1737,9 @@ async def _documents(run: _Run) -> None:
         if d is None:
             continue
         t, uri = (d.target_org, d.target), str(doc["source_uri"])
+        if uri.startswith(LIVE_CARD_ROOT):
+            run.count(d, "documents_of_live_sources")
+            continue
         # Two source namespaces may merge into one: the first copy of an address stays.
         if uri in written.setdefault(t, set()) or await _held_uri(run.ch, *t, uri):
             run.count(d, "documents_present")
@@ -1757,6 +1764,7 @@ async def _documents(run: _Run) -> None:
             agent="" if doc.get("agent") in (None, "-") else doc["agent"],
             session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
             source_class="imported",
+            evidence_class=doc.get("evidence_class") or "",
         )
         hidden = hidden_text.stored(
             doc["content"], doc.get("hidden_json") or "", doc.get("hidden_checked") or 0
@@ -1771,6 +1779,9 @@ async def _documents(run: _Run) -> None:
                     # The target's source of the same name screens it; text another
                     # instance stored is masked where a policy refuses, never left out.
                     rewrite=True,
+                    # Its writer's kind on the source instance, '' from a build before it:
+                    # the importer did not write the text.
+                    author_kind=doc.get("author_kind") or "",
                 )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing

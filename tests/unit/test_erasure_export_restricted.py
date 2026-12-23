@@ -22,6 +22,7 @@ from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
 # The handler's memory read, which the `exports` fixture replaces.
@@ -146,6 +147,52 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
     set_current_auth(_admin("*", role=Role.ORG_ADMIN))
     out = await h.handle_erasure_export(export)
     assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("signed_in", "scope_type", "scope_value"),
+    [
+        (True, "user_id", "u1"),
+        (True, "namespace_list", f'["{STD}", "payroll"]'),
+        (True, "namespace", "-"),
+        (False, "user_id", "u1"),
+        (False, "namespace_list", f'["{STD}", "payroll"]'),
+        (False, "namespace", "payroll"),
+        (False, "namespace", "-"),
+    ],
+)
+async def test_an_export_leaves_out_a_namespace_with_a_default_label(
+    signed_in: bool, scope_type: str, scope_value: str, exports, monkeypatch
+) -> None:
+    """The gate refuses a namespace whose settings carry a default label to every caller,
+    and only a namespace export signed in names it to the gate: every other export, and
+    every export with auth off, leaves its rows out by name."""
+    from server.auth import namespace_labels
+    from server.core import grant_cache
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "payroll", "default_label": ["hr"]}])
+
+    hidden: list[tuple[str, ...]] = []
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        hidden.append(shown.hidden)
+        rows = [{"namespace": STD, "value": "ok"}, {"namespace": "payroll", "value": "SECRET"}]
+        kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
+        return kept, len(kept), False
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN) if signed_in else None)
+    out = await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@x"
+        )
+    )
+    assert "payroll" in hidden[0]
+    assert "SECRET" not in str(out.memory.rows)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -916,17 +963,19 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
                 "memory_id": "00000000-0000-0000-0000-000000000001",
                 "memory_key": "k",
                 "version": 7,
-                "content_key": None,
-                "row": {
-                    "memory_type": "semantic",
-                    "value": '"v"',
-                    "confidence": 0.5,
-                    "source_trace": "t",
-                    "sensitivity": "low",
-                    "created_at": "2026-01-02T03:04:05",
-                    "expires_at": None,
-                    "tombstoned_at": None,
-                },
+                "content_key": CONTENT_KEY,
+                "row": sealed(
+                    {
+                        "memory_type": "semantic",
+                        "value": '"v"',
+                        "confidence": 0.5,
+                        "source_trace": "t",
+                        "sensitivity": "low",
+                        "created_at": "2026-01-02T03:04:05",
+                        "expires_at": None,
+                        "tombstoned_at": None,
+                    }
+                ),
             }
         ]
 
@@ -947,7 +996,8 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     [(sql, args)] = seen
     assert "FROM loom.memory_current" in sql and "user_id = $2" in sql
     assert "row->>'tombstoned_at' IS NULL" in sql
-    assert "namespace !~ '^(acl|crs)-[0-9a-f]{24}$'" in sql  # no mirror or code store is exported
+    # No mirror, code store or derived shadow is exported.
+    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'" in sql
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
 
 

@@ -156,8 +156,8 @@ def test_default_read_path_tables_are_written_synchronously(rel_path: str, table
 
 
 # (module, table, window). "switched": batched_insert_settings(), committed with the switch
-# off; "audit" adds the rows nobody waits for, an op's audit row and the live broker's
-# (unawaited_insert_settings); "brief": a deletion's tombstone is batched, and a save
+# off; "audit" adds the rows nobody waits for, an op's audit row and the live broker's and
+# handles' (unawaited_insert_settings); "brief": a deletion's tombstone is batched, and a save
 # under its claim is committed so the next holder's head read sees it
 # (mirrored_insert_settings, for its revisions view).
 # The others are waited async inserts whether or not batching is on
@@ -249,14 +249,14 @@ def test_the_read_batch_flush_takes_the_background_window(
     assert sent == [(table, async_insert_settings(background=True))]
 
 
-def test_only_the_op_and_live_broker_audit_rows_are_unawaited() -> None:
+def test_only_the_op_and_live_audit_rows_are_unawaited() -> None:
     """The "audit" window above lets audit.py send `unawaited_insert_settings()`; only the
-    op's audit row (`_insert_unawaited`) and the live broker's rows (`emit_many` with a
-    `wait` other than True) may. The broker's leg outcomes and breaker changes are read by
-    the leg states summary (`broker.leg_states`), and its service runs only by readers of
-    the whole audit log; none is read by the request that writes it. `emit` and every
-    other `emit_many` write their rows before the call answers, and some are read right
-    after it."""
+    op's audit row (`_insert_unawaited`) and the live broker's and handles' rows
+    (`emit_many` with a `wait` other than True) may. The broker's leg outcomes and breaker
+    changes are read by the leg states summary (`broker.leg_states`), and its service runs
+    and a handle's reductions (`live.reduce`) only by readers of the whole audit log; none
+    is read by the request that writes it. `emit` and every other `emit_many` write their
+    rows before the call answers, and some are read right after it."""
     tree = ast.parse((ROOT / "server/observability/audit.py").read_text())
     users = [
         fn.name
@@ -280,7 +280,7 @@ def test_only_the_op_and_live_broker_audit_rows_are_unawaited() -> None:
             for k in node.keywords
         )
     }
-    assert unawaited == {"server/live/app/broker.py"}
+    assert unawaited == {"server/live/app/broker.py", "server/live/app/handles.py"}
 
 
 class _WriteMarksCH:

@@ -164,7 +164,9 @@ Under the Postgres authority a task is one Postgres row that carries its lease: 
 another create stored first answers with that task, so no create waits on a lease or leaves its `created` event out.
 Text Postgres cannot store (a NUL character or a lone surrogate) in a field a task stores answers 422 before the
 write, naming the task column that would hold it: the caller's `agent` is stored as `from_agent`, `owner` and
-`last_actor`.
+`last_actor`. A task whose org, inbox, poster and idempotency key take more than 2,560 bytes in UTF-8 together, more
+than Postgres indexes, answers 422 and writes nothing, naming `idempotency_key` when a shorter key would fit and
+`from_subject` otherwise.
 
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
@@ -178,6 +180,15 @@ issue its `origin` names with [a receiver it runs](../guides/post-task-results.m
 | Policy denies this poster or kind       | 403 `TASK_POSTER_DENIED`                               |
 | Disclosure not accepted                 | 422, with the accepted values                          |
 | Brief misses a `require_evidence` field | 422, with the missing field names                      |
+| Brief over 256 KiB                      | 422 `VALIDATION_FAILED`, naming `brief`                |
+
+A brief or an outcome is measured as compact JSON in UTF-8, and `task.update`, `task.complete` and `task.fail` hold
+it to the same 256 KiB. `task.accept` takes `constraints` of up to 8,000 characters that keep the brief within it.
+A poster name is at most 512 characters, in `inbox.register`'s `posters`, `inbox.policy_set`'s `poster`, the dev-mode
+`from_subject` of `task.create` and `task.updates`, and `task.list`'s `posted_by`. A task stored with a larger brief
+or outcome still reads, moves and finishes, and an inbox that lists a longer poster name still takes posts from a
+token with that subject; an edit that sends such a value back is refused (422), as is an accept with constraints on a
+brief that has no room for even empty ones.
 
 The kind `namespace_reminder` is reserved for the
 [reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for
@@ -240,6 +251,11 @@ if upd["events"]:
 
 A crash between the read and the save replays events, so `reconcile` must tolerate repeats. The cursor stays about
 3 s behind the newest events so a row still landing on another replica is not skipped.
+
+`task.history` reads one task's events, oldest first, at most 1000 a call. `truncated` says the task has more:
+`since_seq` set to the last event's `seq` reads the events after it. A page holds the events stored when it is read,
+with no lag, so the next page can pass over an event of a running task that was still landing: follow a task that is
+still moving with `task.updates`.
 
 ### Operations
 
@@ -373,11 +389,13 @@ statement form is revised rather than restated by the same fields, whether they 
 `decision.outcome`, which rebuilds the statement too. A row whose value is locked refuses either with 423 `LOCKED`
 until the lock ends or is released; an attested row takes the write, and its attestation reads stale until
 `memory.verify` binds it again; a pinned row refuses `decision.record` until it is unpinned, and the pin is set again
-only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
-otherwise, the call is refused with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with
-`memory.unpin` first. The pin guards only its writer's row: another identity's decision on the same scenario still
-supersedes the record. The new record holds only what the new decision states: fields it leaves out, and an earlier
-`realized_outcome` or `success`, are not carried over, whether it is written by `decision.record` or
+only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the
+pin. An outcome for a decision that is not pinned itself, but whose key is pinned in another agent's or session's row,
+or in a shared one, is refused with 409 `PINNED_CONFLICT`. When a pinned decision is decided otherwise, by its writer,
+under another agent or session of the same user, or by anyone when the pinned decision is shared, the call is refused
+with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with `memory.unpin` first. A user's own pinned
+decision refuses no other user's. The new record holds only what the new decision states: fields it leaves out, and an
+earlier `realized_outcome` or `success`, are not carried over, whether it is written by `decision.record` or
 `memory.record.write`. A `decision.outcome` without `success` keeps the record's verdict.
 
 The record holds the text of its last writer, the agent, user and session that recorded it, so a delete of that
@@ -1036,7 +1054,9 @@ when a stored decision looks gone, also in a dry run. Its model calls are not ga
 namespace's cost cap. A model call held for the org (its model calls switched off, or refused or deferred by the
 inference gateway), for a model read or for an embedding a write needs, stops the run: nothing more is written,
 nothing is retired, and it exits 1. The document-source sync runs the same extraction on each document it writes,
-within a share of the namespace's cost cap ([mining decisions](knowledge.md#mining-decisions)).
+within a share of the namespace's cost cap ([mining decisions](knowledge.md#mining-decisions)). A copy of a Slack
+channel whose members were not told that a model reads it is refused, a dry run too, and exits 1
+([turning mining on](../guides/slack-channels.md#turning-mining-on)).
 
 ```bash
 loom decisions extract --org O --namespace NS --source-uri URI            # dry run: prints what it would write
@@ -1125,6 +1145,19 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   stated only when every window says so; it is then read once more without candidates, and counts as no longer stated
   only when every window's second check agrees. Anything else (a check that fails or comes back unreadable, a reply
   that leaves the decision out) gives no verdict, and a check that is lost also loses its window's candidates.
+- **Entities**: the read also names up to 8 entities of each decision (people, places and organizations, then
+  projects, products, tools and technologies, then file paths and identifiers, the kinds the `entity_extractor` worker
+  asks for). A name none of the decision's quotes holds as words of their own, letter case aside, is left out, and so
+  is one that only a quote holding a credential, contact details or another shape the sensitivity check labels writes;
+  the rest are stored on the decision's row in canonical form, which `memory.related` and the entity filters match on
+  ([entity graph](entity-graph.md#how-the-graph-is-built)). They cost no model call of their own, and the worker does
+  not read the decision again. Its `content_sha256` is the text's, so they change no attestation or review. A `high`
+  decision stores none. An outcome, a correction and a later read that writes the row again but names none keep the
+  stored names, except one they take out of the decision's quotes or text; a later read that would take out every name
+  while the text stays keeps them all. None of these stores a name its new text adds while the row keeps another, and
+  the worker does not add it either: it tags only a decision with no name (one the read named none for, one recorded
+  through `decision.record`, one a later write left with none), at a new version that changes nothing else on the row.
+  It skips a superseded or rejected decision, which `memory.related` leaves out.
 - **Image-only sections**: a section whose own text has no words (a heading alone or over an image), or holds an image
   and at most 80 characters of other text (a caption), is not sent to the model and gets the line
   `image-only, rationale not extracted`; a heading alone over its subsections is not one. The text above the first
@@ -1848,6 +1881,10 @@ Each leaf takes `within` (`30s`, `15m`, `1h`, `7d`; capped by `LOOM_POLICY_MAX_W
 compiler pins the caller, so a rule never reads another principal's events. `args_equal` compares event arguments to
 a literal or to `$args.<field>` of the current call.
 
+The session of a call that names none, or sends an empty one, is the conversation its client declared
+(`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts
+by the declared session, which the client chooses; a limit that must hold against the client is keyed on agent or user.
+
 ```python
 await agent.policy.set(
     "read-before-delete",
@@ -1886,17 +1923,21 @@ repository the call names. A repository the caller cannot read answers as an unk
 namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
 the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read.
+handler's own answer, and no rule is read. A `knowledge.get` of several documents (`items`) is judged by the rules of
+the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
+is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
+as a missing document, and no rule is read for it.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
-or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call that
-names no agent, or names its connection's, is recorded under the connection's agent
-([sessions and identity](../reference/mcp.md#sessions-and-identity)), whatever the op. The decision row carries
-the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is
-judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
-session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
-call of that op sent with the same three.
+or not the op takes the field, `-` for one it did not send, the user a token is pinned to, and the declared conversation
+as the session of a call that names none or sends an empty one, which is kept as it is only when the client declared no
+conversation. Over MCP a call that names no agent, or names its connection's, is recorded under the connection's agent
+([sessions and identity](../reference/mcp.md#sessions-and-identity)), whatever the op. The decision row carries the same
+three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is judged as
+a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and session
+the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a call of
+that op sent with the same three.
 A `breadth_within` leaf keyed by agent, user or session counts the exposure rows. The rows a call files carry the agent
 of the call's own input, whatever read its handler makes, and the user and session of that read. Where the call names
 no agent, that is the op's own default: `*` for `memory.search`, `memory.ask`, `decision.precedents`,
@@ -1907,20 +1948,23 @@ holds the agent the transport fills in instead: the connection's, or `*` for the
 ([sessions and identity](../reference/mcp.md#sessions-and-identity)); a `code.*` call is filled none, a `memory.update`
 holds an empty agent, and a call on the assistant toolset keeps the op's own default where it has one. The leaf is bound
 to the agent, user and session of the judged call's input, to the user a token is pinned to whether or not the op takes
-a user, and for a call judged in its handler to the ones the call is recorded under. For user and session it is bound to
-the label without the white space around it, `-` when nothing is left, which is the label the exposure rows carry; an
-empty agent is bound to `-` too. A call that reads a per-reader mirror of a connected source is marked in the trace and
-files no exposure row ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while
-the namespace's trace holds a marked call in its window, among its `operation` where it names any, under either label of
-the judged call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the
-call, a read included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+a user, and for a call judged in its handler to the ones the call is recorded under, but for a declared conversation: no
+exposure row carries it, so the session is then `-`. For user and session it is bound to the label without the white
+space around it, `-` when nothing is left, which is the label the exposure rows carry; an empty agent is bound to `-`
+too. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
+([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
+holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
+one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
+included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
 `errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
 and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
 to the same three, with `-` for an empty one and, for user and session, without the white space around the label (`-`
 when nothing is left), and such a leaf reads the marked calls recorded under the label it is sent and under the label
-it is bound to.
+it is bound to. A dry run knows no declared conversation. For a call that names no session but whose client declares
+one, send that conversation as `session_id` to get the verdict of the leaves over the event trace; a `breadth_within`
+leaf keyed by session then counts under the conversation, where the call itself counts under `-`.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,

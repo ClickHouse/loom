@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 # A key may hold `@` (an email): it runs to the last `@v<version>]`.
 _MEMORY = re.compile(r"\[memory:(?P<key>[^\]\s]+)@v(?P<version>\d+)\]")
@@ -46,6 +47,16 @@ class Citation:
             "help": self.path,
             "code": self.path,
         }.get(self.kind, "")
+
+
+def statement_ran(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The statement an `insights.query` call that ran returned: the SQL headed by one
+    comment line per document set. A call with no set ran the SQL it sent, which its
+    result does not return."""
+    statement, sql = result.get("statement"), arguments.get("sql")
+    if isinstance(statement, str) and statement:
+        return statement
+    return sql if isinstance(sql, str) else ""
 
 
 def section_path(section: str) -> tuple[str, ...]:

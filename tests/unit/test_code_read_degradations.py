@@ -189,6 +189,7 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
     monkeypatch.setattr(search_cursor, "get_pool", get_pool)
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(search, "search", no_retrieval)
     request = CodeSearchInput(query="q", top_k=1)
     pool = [CodeUnit(unit_id="L1", path="src/a.cpp"), CodeUnit(unit_id="L2", path="src/b.cpp")]
@@ -250,6 +251,7 @@ async def test_a_later_grep_page_names_its_scans_notes(monkeypatch: pytest.Monke
     monkeypatch.setattr(grep, "_read_pool_settling", pool)
     monkeypatch.setattr(grep, "definitions_for", empty)
     monkeypatch.setattr(grep, "index_as_of", empty)
+    monkeypatch.setattr("server.code.app.common.index_as_of", empty)
     monkeypatch.setattr(grep, "schedule_code_trace", lambda **_: None)
     query = CodeGrepInput(pattern="target", include_body=False, limit=1)
     hits = [{"path": "a.py", "line": 1}, {"path": "b.py", "line": 2}]
@@ -338,6 +340,7 @@ def test_a_later_page_reads_its_own_risk_block_and_names_only_its_own_failure(
     monkeypatch.setattr(search_cursor, "get_pool", get_pool)
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     monkeypatch.setattr(handler, "_annotate_served", annotate_failed)
     monkeypatch.setattr(search, "search", ranked)
@@ -400,6 +403,7 @@ def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
     monkeypatch.setattr(embedder, "get_embedder", no_embedder)
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     monkeypatch.setattr(search, "search", ranked)
     monkeypatch.setattr(search_memo, "get", miss)

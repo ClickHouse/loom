@@ -70,7 +70,7 @@ def call_roots(exporter):
 
 
 def tool_call(params):
-    return invocation.mcp_call(params, {}, "tools/call")
+    return invocation.mcp_call(params, {}, "tools/call", toolset="core")
 
 
 def metadata(prompt="prompt-a"):
@@ -1463,7 +1463,7 @@ def test_a_refusal_row_names_no_org_for_a_wildcard_or_empty_org(
     monkeypatch.setattr(
         "server.observability.ledger.emit_agent_event", lambda **row: rows.append(row)
     )
-    auth = SimpleNamespace(org=token_org, subject="alice", consumer="")
+    auth = SimpleNamespace(org=token_org, subject="alice", consumer="", impersonated_by="", act="")
     emit_token_refusal("memory.set", auth, error_code="ORG_MISMATCH", org=requested_org)
     assert [row["identity"]["org"] for row in rows] == ["-"]
 
@@ -1502,3 +1502,25 @@ def test_stamp_names_the_client_and_the_conversation_under_its_genai_name(spans)
     assert named.attributes["loom.prompt.conversation_id"] == "c-1"
     assert unnamed.attributes["loom.call.client"] == "codex"
     assert "gen_ai.conversation.id" not in unnamed.attributes
+
+
+def test_recall_labels_are_parsed_and_never_stamped(spans):
+    """What a hook declares about its recall is read from a header or an MCP call's
+    `_meta.loom`, a word outside the trigger list is dropped, and no span holds either."""
+    declared = {"recall_trigger": "error", "recall_cause": "npm\ttest"}
+    headers = {"x-loom-" + key.replace("_", "-"): value for key, value in declared.items()}
+
+    def labels():
+        return invocation.declared("recall_trigger"), invocation.declared("recall_cause")
+
+    with invocation.http_call(headers, "context.pack"):
+        assert labels() == ("error", "npm test")
+    with tool_call({"_meta": {"loom": declared}}):
+        assert labels() == ("error", "npm test")
+    with invocation.bind(invocation.parse({"recall_trigger": "unknown", "recall_cause": ["a"]})):
+        assert labels() == ("", "")
+    exported = spans.get_finished_spans()
+    assert len(exported) == 2
+    for span in exported:
+        assert not [key for key in span.attributes if "recall" in key]
+        assert not {"error", "npm test"} & set(map(str, span.attributes.values()))

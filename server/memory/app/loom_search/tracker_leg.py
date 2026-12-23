@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.core.errors import BackendUnavailableError
+from server.llm import endpoint_posture
+from server.memory.api.models_loom_search import TRACKER_HIT_FIELDS
 from server.observability import degradations
 from server.tracker.app.handlers import search_record
 
@@ -61,24 +63,6 @@ _INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# fields of a duplicate-check item the reader acts on; the rest is the fit's bookkeeping
-_ITEM_KEEP = (
-    "namespace",
-    "kind",
-    "number",
-    "title",
-    "state",
-    "url",
-    "confidence",
-    "relation",
-    "why",
-    # The linked fix / in-progress PR and the release
-    "links",
-    "fixed_in",
-    "fixed_in_source",
-    "backported_to",
-)
-
 
 def defect_report_shape(query: str) -> dict[str, Any] | None:
     """{title, body, frames, signals} when `query` reads like a defect report
@@ -118,7 +102,7 @@ def lean_tracker_section(out: Any, shape: dict[str, Any]) -> dict[str, Any]:
     read, and the items a reader acts on."""
     dump = out.model_dump() if hasattr(out, "model_dump") else dict(out or {})
     items = [
-        {k: it.get(k) for k in _ITEM_KEEP if it.get(k) not in (None, "", [], {})}
+        {k: it.get(k) for k in TRACKER_HIT_FIELDS if it.get(k) not in (None, "", [], {})}
         for it in (dump.get("items") or [])
         if isinstance(it, dict)
     ]
@@ -135,7 +119,7 @@ def lean_tracker_section(out: Any, shape: dict[str, Any]) -> dict[str, Any]:
         section["answer"] = str(dump["answer"])
     # A same-titled record the fit scored out, and what to pass
     closest = [
-        {k: it.get(k) for k in _ITEM_KEEP if it.get(k) not in (None, "", [], {})}
+        {k: it.get(k) for k in TRACKER_HIT_FIELDS if it.get(k) not in (None, "", [], {})}
         for it in (dump.get("closest") or [])
         if isinstance(it, dict)
     ]
@@ -229,13 +213,18 @@ async def tracker_leg(
 def _noted(plan: TrackerSearchPlan, section: dict[str, Any] | None) -> dict[str, Any] | None:
     """`section`, each of its records noted where a reply budget cut parks it: under the
     org the plan read, which a record does not name, and, for the records of a duplicate
-    check of one tracker, which name none, in that tracker (`parked.note_records`)."""
+    check of one tracker, which name none, in that tracker (`parked.note_records`). Each
+    tracker the plan read is noted for a caller that hands the answer to a model
+    (`endpoint_posture.note_quoted`): the leg reads trackers the caller may read, up to
+    the fan-out cap (`prepare_tracker_search`), whatever namespace the search addresses."""
     # Imported here: `parked` imports the plan module, which imports this one.
     from server.memory.app.loom_search import parked
 
     if section is not None:
         only = plan.namespaces[0] if len(plan.namespaces) == 1 else ""
         parked.note_records(plan.org, section, only)
+        for namespace in plan.namespaces:
+            endpoint_posture.note_quoted(plan.org, namespace, records="tracker")
     return section
 
 

@@ -26,7 +26,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -67,6 +67,7 @@ _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
     {
         "conversations.info": Declared(50 / 60, burst=1),
         "conversations.history": Declared(50 / 60, burst=1),
+        "conversations.list": Declared(20 / 60, burst=1),
         "conversations.members": Declared(100 / 60, burst=1),
         "conversations.replies": Declared(50 / 60, burst=1),
         "users.conversations": Declared(50 / 60, burst=1),
@@ -306,6 +307,22 @@ async def app_channels(
     return found, _next_cursor("users.conversations", body, cursor)
 
 
+async def public_channels(token: str, *, cursor: str = "") -> tuple[list[ChannelInfo], str]:
+    """One page of the workspace's public channels, archived ones left out, each with
+    whether the app is in it, and the cursor of the next page ('' at the end). Nothing
+    joins a channel: the stored token may not (`ALLOWED_SCOPES`)."""
+    params: dict[str, Any] = {"types": "public_channel", "exclude_archived": "true", "limit": 1000}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "conversations.list", params)
+    found = [
+        _channel(c, member=bool(c.get("is_member")))
+        for c in body.get("channels") or []
+        if isinstance(c, dict)
+    ]
+    return found, _next_cursor("conversations.list", body, cursor)
+
+
 async def channel_members(token: str, channel: str, *, cursor: str = "") -> tuple[list[str], str]:
     """One page of a channel's member ids, and the cursor of the next page ('' at the
     end). A value that is no member id is left out."""
@@ -321,6 +338,10 @@ async def channel_members(token: str, channel: str, *, cursor: str = "") -> tupl
     return found, _next_cursor("conversations.members", body, cursor)
 
 
+# Asks for each message's metadata, which the store leaves out by default.
+_WITH_METADATA: Final = {"include_all_metadata": "true"}
+
+
 async def history(
     token: str,
     channel: str,
@@ -332,11 +353,11 @@ async def history(
     limit: int = 0,
 ) -> Page:
     """One page of a channel's messages from `oldest` (to `latest` when given), newest
-    first; `inclusive` counts both bounds and is sent only with both. `limit` 0 asks for
-    the most a page holds."""
+    first, each with its metadata (which marks a post `loom_answer`); `inclusive` counts
+    both bounds and is sent only with both. `limit` 0 asks for the most a page holds."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, oldest, "oldest")
-    params: dict[str, Any] = {"channel": channel, "oldest": oldest}
+    params: dict[str, Any] = {"channel": channel, "oldest": oldest, **_WITH_METADATA}
     if latest:
         _checked(_TS_RE, latest, "latest")
         params["latest"] = latest
@@ -346,10 +367,11 @@ async def history(
 
 
 async def replies(token: str, channel: str, ts: str, *, cursor: str = "", limit: int = 0) -> Page:
-    """One page of a thread: its parent, then its replies, oldest first."""
+    """One page of a thread: its parent, then its replies, oldest first, each with its
+    metadata."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, ts, "ts")
-    params: dict[str, Any] = {"channel": channel, "ts": ts}
+    params: dict[str, Any] = {"channel": channel, "ts": ts, **_WITH_METADATA}
     return await _page(token, "conversations.replies", params, cursor, limit)
 
 
@@ -560,6 +582,7 @@ __all__ = [
     "history",
     "lookup_by_email",
     "parse_credential",
+    "public_channels",
     "replies",
     "user_info",
     "workspace_members",

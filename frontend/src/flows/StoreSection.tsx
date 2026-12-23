@@ -2,7 +2,7 @@
  * Privacy and retention…'s store deletions: a Zoom source's switch **Delete transcripts Zoom
  * has deleted**, turned on in two steps (a Zoom check that runs on its own, then a review of
  * what it found, confirmed with the source's name), and for a kind that always removes what
- * its store deleted, the line that says so.
+ * its store deleted, or a Zoom source that reads people's meetings, the line that says so.
  */
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -20,6 +20,7 @@ import {
   PRIVACY_WORDS,
   previewDeletes,
   previewSentences,
+  readsPeople,
   STORE_FIELD_LABELS,
   STORE_WORDS,
   type StoreCheck,
@@ -134,6 +135,15 @@ export function StoreSection({
         <p className="text-sm">{always}</p>
       </section>
     ) : null;
+  // The server refuses such a source the check and the switch; one left following can
+  // still turn it off.
+  if (readsPeople(detail.config) && !following)
+    return (
+      <section className="space-y-2">
+        <SectionHeading label="Deleted at Zoom" level={3} />
+        <p className="text-sm">{STORE_WORDS.scoped}</p>
+      </section>
+    );
 
   const refused = (e: unknown) => {
     if (e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "change_pending") {

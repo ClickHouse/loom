@@ -6,19 +6,23 @@ A ref's namespace must still be one the caller reads. A chunk of the namespace's
 documents is read through the fresh search's statement scope (`search._where`), its filters
 and the copy freshness check included, so a predicate that scope gains holds on a page too.
 A chunk of the repository a code scope added is read under that leg's filters, and a
-passage the glossary added under its pass's `match`. A mirrored copy is admitted to the
-reader as a search admits one (`ReadPlan.check`), under the original namespace it was
-served in, and read at its key once admitted (`hydrate`). These reads run at once. Under
-`lifecycle: exclude_archived` a hit archived since the cut is left out, as a search leaves
-one out; when the archives cannot be read the hits are served as `include` would serve
-them, and the page names it in `applied`, as a search does. The survivors get their
-document's fields as a search serves them (`dressed_hits`), each in its parked place, and
-what the first answer set on each beside its chunk (`_as_served`). A ref that any step
-leaves out fails: a document changed, removed or archived since, an excluded one, a copy
-whose access list no longer admits the reader, a read that failed. A page of a search with
-`include_hidden` is refused, before any read, to whom the search would refuse it
-(`document_rules.require_person`): the page call does not name the field, its list does.
+passage the glossary added, with the copies it lists, under its pass's `match`. A mirrored
+copy is admitted to the reader as a search admits one (`ReadPlan.check`), under the
+original namespace it was served in, and read at its key once admitted (`hydrate`). These
+reads run at once. Under `lifecycle: exclude_archived` a hit archived since the cut is left
+out, as a search leaves one out; when the archives cannot be read the hits are served as
+`include` would serve them, and the page names it in `applied`, as a search does. The
+survivors get their document's fields as a search serves them (`dressed_hits`), each in its
+parked place, and what the first answer set on each beside its chunk (`_as_served`). A ref
+that any step leaves out fails: a document changed, removed or archived since, an excluded
+one, a copy whose access list no longer admits the reader, a read that failed. A page of a
+search with `include_hidden` is refused, before any read, to whom the search would refuse
+it (`document_rules.require_person`): the page call does not name the field, its list does.
 The refusal raises, and the page lists the documents leg `refused`.
+
+A page of a search ordered by date also asks whether its listing changed since the first
+page: the digest of the scope it reads (`scope_digest`) and whether a document it lists
+was written since (`written_since`).
 """
 
 from __future__ import annotations
@@ -26,35 +30,56 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
-from typing import Any
+from datetime import datetime
+from typing import Any, cast
 
 from server.core import request_work
 from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import private_work
+from server.core.evidence import FoldReason
 from server.core.read_envelope import Applied
 from server.embedding import get_embedder
 from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
-from server.knowledge.app import bm25, document_rules, hit_marks, lifecycle, search, source_access
-from server.knowledge.app.knowledge_search import _as_search_hits, dressed_hits, scoped_query
+from server.knowledge.app import (
+    document_rules,
+    hit_copies,
+    hit_documents,
+    hit_marks,
+    lifecycle,
+    search,
+    source_access,
+)
+from server.knowledge.app.knowledge_search import (
+    SearchRequest,
+    _as_search_hits,
+    dressed_hits,
+    query_words,
+    scoped_query,
+)
 from server.knowledge.app.readable import readable_subset
 from server.knowledge.app.repo_docs import repo_input
 from server.knowledge.app.search import ChunkHit
-from server.knowledge.app.source_search import hydrate
+from server.knowledge.app.source_search import collect_leg, hydrate
 from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.search_order import UNSCORED_SOURCE
 from server.knowledge.store import source_candidates
 from server.knowledge.store.source_candidates import HIT_FIELDS, ChunkKey, VersionKey
+from server.observability import degradations
 
 # A parked ref of a document chunk, with its index in the parked list.
 Ref = tuple[int, Mapping[str, Any]]
 # The keys a keyed chunk read takes at a time.
 # not a setting: `source_candidates.chunks_at` refuses more in one statement.
 _BATCH = 64
+# not a setting: the hex digits of a listing's scope digest
+_SCOPE_DIGEST_CHARS = 32
 
 
 async def serve_parked_chunks(
@@ -70,20 +95,26 @@ async def serve_parked_chunks(
         return [], 0, []
     if input.include_hidden:  # before any read, as the search it continues
         document_rules.require_person("include_hidden")
+    # Each hit's alternates are read with it, each under its own index below 0.
+    copies = [(alt, ref) for _, ref in refs for alt in ref.get("alternates") or ()]
+    every = [*refs, *((-1 - k, alt) for k, (alt, _) in enumerate(copies))]
+    # A copy is read as the hit that lists it: a glossary passage's copies came from its pass.
+    named = {i for i, ref in refs if _named(ref)}
+    named |= {-1 - k for k, (_, owner) in enumerate(copies) if _named(owner)}
     readable = await readable_subset(
-        input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in refs})
+        input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in every})
     )
-    held = [(i, ref) for i, ref in refs if ref.get("ns") in readable]
+    held = [(i, ref) for i, ref in every if ref.get("ns") in readable]
     mirrored = [(i, ref) for i, ref in held if ref.get("stored")]
     model = get_embedder().model_name
     plan = await source_access.prepare(input.org, readable) if mirrored else None
     own = [(i, r) for i, r in held if not r.get("stored")]
     repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
     searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
-    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if not _named(r)])]
-    if named := [(i, r) for i, r in searched if _named(r)]:
+    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in named])]
+    if passed := [(i, r) for i, r in searched if i in named]:
         # The glossary's pass wants any of the names' words, not every word of the query.
-        reads.append(_own_chunks(input.model_copy(update={"match": "any"}), model, named))
+        reads.append(_own_chunks(input.model_copy(update={"match": "any"}), model, passed))
     if repo:
         reads.append(_own_chunks(repo_input(input, repo_namespace), model, repo))
     if plan is not None:
@@ -121,8 +152,43 @@ async def serve_parked_chunks(
             proofs=None,
             keep_order=True,
         )
-    served = [(index_of[id(hit)], hit) for hit in hits]
+        served = [(index_of[id(hit)], hit) for hit in hits]
+        await _with_alternates(input, served, refs, chunks)
     return served, len(refs) - len(served), applied
+
+
+async def _with_alternates(
+    input: KnowledgeSearchInput,
+    served: Sequence[tuple[int, _SearchHit]],
+    refs: Sequence[Ref],
+    chunks: Mapping[int, ChunkHit],
+) -> None:
+    """Give each served hit the alternates its ref parked that the caller reads now,
+    checked as the hit was: each one's chunk read under the same scope and admission
+    (`chunks`, by its index below 0), its document read again (`hit_documents.fill`,
+    which takes off a copy past the withhold bound), and under `lifecycle:
+    exclude_archived` one archived since left out. An alternate that fails is left out
+    and counted nowhere, as a copy the search could not read."""
+    kept = dict(served)
+    owners = [
+        (i, str(alt.get("why") or "")) for i, ref in refs for alt in ref.get("alternates") or ()
+    ]
+    read = [(-1 - k, owner) for k, owner in enumerate(owners) if -1 - k in chunks]
+    read = [(j, owner) for j, owner in read if owner[0] in kept]
+    if not read:
+        return
+    copies = _as_search_hits([(chunks[j].namespace, [chunks[j]]) for j, _ in read])
+    owner_of = {id(hit): owner for hit, (_, owner) in zip(copies, read, strict=True)}
+    await hit_documents.fill(input.org, copies)
+    if input.lifecycle == "exclude_archived":
+        lmap = await lifecycle.read(input.org, copies, reach_of(input.org))
+        if lmap is not None:
+            copies, _, _ = lifecycle_domain.apply(
+                copies, input.lifecycle, functools.partial(lifecycle.archive_for, lmap=lmap)
+            )
+    for hit in copies:
+        i, why = owner_of[id(hit)]
+        kept[i].alternates.append(hit_copies.alternate(hit, cast(FoldReason, why)))
 
 
 def served_note(hits: Sequence[_SearchHit]) -> str:
@@ -172,7 +238,7 @@ async def _own_chunks(
         model=model,
         query_vec=[],
         top_k=len(refs),
-        words=bm25.tokenize(input.query),
+        words=query_words(input),
     )
     # A chunk at its parked version keeps its write time, which met `since_seconds` when
     # the search ran: counted back from now again, the window could leave out only hits
@@ -235,7 +301,10 @@ async def _mirrored_chunks(
     # the document reads after them.
     with private_work(), query_tag(current_query_tag()):
         for start in range(0, len(candidates), _BATCH):
-            admitted += await plan.check(candidates[start : start + _BATCH], chunks=True)
+            # `hydrate` asks the sources of the copies shown (`ReadPlan.confirm`).
+            admitted += await plan.check(
+                candidates[start : start + _BATCH], chunks=True, live=False
+            )
         admitted = [
             item
             for item in admitted
@@ -258,4 +327,66 @@ async def _mirrored_chunks(
     return out
 
 
-__all__ = ["serve_parked_chunks", "served_note"]
+def scope_digest(request: SearchRequest) -> str:
+    """The digest of what the search `request` lists: the namespaces it reads, the sources
+    its filter selected (their ids, and where their documents live with the tag that
+    marks them), and the kinds, date basis and window it keeps. A later page whose scope
+    digests otherwise lists another set."""
+    input, selection = request.input, request.sources
+    scope = {
+        "namespaces": sorted(request.namespaces),
+        "sources": None if selection is None else sorted(s.source_id for s in selection.sources),
+        "homes": None if selection is None else [list(h) for h in selection.homes],
+        "kinds": sorted(input.kinds),
+        "date": input.date,
+        "since": input.since.isoformat() if input.since is not None else None,
+        "until": input.until.isoformat() if input.until is not None else None,
+    }
+    canonical = json.dumps(scope, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:_SCOPE_DIGEST_CHARS]
+
+
+async def written_since(
+    request: SearchRequest, plan: source_access.ReadPlan, listed_at: datetime
+) -> bool | None:
+    """Whether a document the search by date `request` lists was written in the second
+    of `listed_at`, when its first page was read, or after: write times hold whole
+    seconds, so a write earlier in that second reads as one too. One read of its order
+    statement over its namespaces' own documents, ended at the first row
+    (`recent_statement`'s `written_after`), and when none, the same statement over the
+    copies in their mirrors that `plan` reads, ended at the first copy the caller's
+    access admits (`source_search.collect_leg`). None when a mirror could not be read,
+    which is noted in `degraded`."""
+    input = request.input
+    if request.selects_nothing() or not request.namespaces:
+        return False
+    words = query_words(input)
+    query = scoped_query(
+        input,
+        list(request.namespaces),
+        model=get_embedder().model_name,
+        query_vec=[],
+        top_k=1,
+        words=words,
+        tokens=words,
+        source_homes=request.sources.homes if request.sources is not None else (),
+    )
+    ch = get_client()
+    where, params = await search._where(query, ch)
+    sql, bound = source_candidates.recent_statement(
+        where,
+        {**params, "toks": query.tokens},
+        page_k=1,
+        written_after=listed_at,
+        list_all=query.list_all,
+    )
+    if await ch.query_all(sql, params=bound):
+        return True
+    copies = await collect_leg(plan, query, "recent", limit=1, written_after=listed_at)
+    if plan.failed or plan.unread:
+        degradations.partial("search.query", "set_changed_unread", "mirror_unread")
+        return None
+    return bool(copies)
+
+
+__all__ = ["scope_digest", "serve_parked_chunks", "served_note", "written_since"]

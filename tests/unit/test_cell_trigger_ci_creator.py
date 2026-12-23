@@ -221,6 +221,7 @@ def test_replication_waits_for_primary_tcp_after_temporary_socket_ready(tmp_path
             super().__init__(tmp_path, tmp_path, "fixture", {"run_id": "123"})
             self.tcp_attempts = 0
             self.tcp_ready = False
+            self.repack = False
 
         def _clickhouse_ready(self, port):
             return True
@@ -236,10 +237,15 @@ def test_replication_waits_for_primary_tcp_after_temporary_socket_ready(tmp_path
                     raise RuntimeError("simulated TCP startup refusal")
                 self.tcp_ready = True
                 return "127.0.0.1:5432 - accepting connections"
+            if argv[:2] == ("bash", str(tmp_path / "dev/ci_pg_repack.sh")):
+                assert self.tcp_ready and argv[2:] == ("extension", "pg-primary")
+                self.repack = True
+                return ""
             if "psql" in argv:
                 query = argv[-1]
                 if query == "SELECT 1":
                     return "1"  # The temporary init server accepts Unix sockets only.
+                assert self.repack, "Configure the cell template before replication"
                 assert self.tcp_ready, "Replication configuration raced the temporary init server"
                 return "sync" if "SELECT sync_state" in query else ""
             return "1" if "clickhouse-client" in argv else "network-id"
@@ -472,8 +478,19 @@ def keeper_config_case(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_keeper_config_allows_creation_without_sql_server_setting(
-    keeper_config_case, monkeypatch
+@pytest.mark.parametrize(
+    ("role", "statement"),
+    [
+        ("ch_schema", "CREATE DATABASE `bench_schema` ENGINE=Atomic"),
+        ("pg_cell", """CREATE DATABASE "bench_cell" ENCODING 'UTF8' TEMPLATE template1"""),
+        (
+            "pg_directory",
+            """CREATE DATABASE "bench_directory" ENCODING 'UTF8' TEMPLATE template0""",
+        ),
+    ],
+)
+async def test_owned_stores_use_the_keeper_config_and_only_the_cell_copies_pg_repack(
+    keeper_config_case, monkeypatch, role, statement
 ):
     from contextlib import asynccontextmanager
 
@@ -487,6 +504,9 @@ async def test_keeper_config_allows_creation_without_sql_server_setting(
     class Postgres:
         async def fetchval(self, query, *args):
             return {
+                "SELECT EXISTS(SELECT FROM pg_database WHERE datname=$1)": False,
+                "SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname=$1": "UTF8",
+                "SELECT oid FROM pg_database WHERE datname=$1": 42,
                 "SELECT NOT pg_is_in_recovery()": True,
                 "SELECT pg_is_in_recovery()": True,
                 "SHOW server_version_num": "160000",
@@ -496,6 +516,9 @@ async def test_keeper_config_allows_creation_without_sql_server_setting(
                 "SELECT EXISTS(SELECT FROM pg_stat_replication WHERE state='streaming' "
                 "AND sync_state='sync' AND flush_lsn IS NOT NULL)": True,
             }[query]
+
+        async def execute(self, query):
+            commands.append(query)
 
         async def close(self, **kwargs):
             assert kwargs["timeout"] > 0
@@ -527,10 +550,14 @@ async def test_keeper_config_allows_creation_without_sql_server_setting(
     monkeypatch.setattr(asyncpg, "connect", connect)
     monkeypatch.setattr(native, "connections", connections)
     monkeypatch.setattr(native, "rows", rows)
-    instance.s["stores"]["pg_primary"] = {"shared_buffers_bytes": 128 * 1024**2}
+    instance.s["databases"].update(pg_cell="bench_cell", pg_directory="bench_directory")
+    instance.s["stores"]["pg_primary"] = {
+        "shared_buffers_bytes": 128 * 1024**2,
+        "container_id": "pg",
+    }
     instance.s["stores"]["pg_standby"] = {"shared_buffers_bytes": 128 * 1024**2}
-    await native.stores(instance.s, "ch_schema", instance.w / "created.json")
-    assert commands == ["CREATE DATABASE `bench_schema` ENGINE=Atomic"]
+    await native.stores(instance.s, role, instance.w / "created.json")
+    assert commands == [statement]
     assert len(calls) == 2 and calls[-1][0][-1] == "keeper_map_path_prefix"
     assert not any("keeper_map_path_prefix" in query for query in queries)
 

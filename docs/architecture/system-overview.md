@@ -123,7 +123,7 @@ from the injected success response do not transfer to an error response.
 | Phase                | Code                                                                            | Refusal                                                                                                                                                                                                                                                                                                                                               |
 | -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Begin                | `_begin_request`                                                                | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                                                                                                          |
-| Verify token         | `_extract_auth`                                                                 | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                                                                                                              |
+| Verify token         | `_extract_auth`, `_bind_token_identity`                                         | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded; 429 `SERVER_BUSY` when a pool's [tenant reserve](failure-and-recovery.md#tenant-reserve) refuses the token's org what the request holds (`admission.identify`).                                              |
 | Parse body           | `_parse_body`                                                                   | 400 `VALIDATION_FAILED` on invalid JSON; 429 `SERVER_BUSY` or 413 `PAYLOAD_TOO_LARGE` when the process cannot hold the parsed body.                                                                                                                                                                                                                   |
 | Early charge         | `_charge` → `gates.charge_call`                                                 | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                                                                                                                     |
 | Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`                                       | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                                                                                                                   |
@@ -166,10 +166,11 @@ Why this order:
   the row and is served once the caller holds the op's role there. Otherwise the call
   runs as one sent with no key.
 
-**Fail-open gates.** Traffic classification and the rate limiter are availability
-controls. When either raises, the call is admitted and the failure is counted and logged
-at most once a minute (`fail_open.note` in `server/core/fail_open.py`). Authentication
-and authorization fail closed.
+**Fail-open gates.** Traffic classification is an availability control. When it raises,
+the call is admitted as `interactive` and the failure is counted and logged at most once a
+minute (`fail_open.note` in `server/core/fail_open.py`). A rate limiter that raises follows
+`ratelimit_on_error` (`server/core/limiter_errors.py`), which refuses the call with a 503
+by default. Authentication and authorization fail closed.
 
 **Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
@@ -302,8 +303,10 @@ challenge pointing at the protected-resource metadata, so a native connector can
 OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
-(`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
-name, except the ops in `_MCP_HIDDEN_OPS`, which MCP neither lists nor calls (HTTP still
+(`server/operations/toolsets.py`). The byte size of each listing is in the
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). A roster is visibility
+only: every op stays callable by name, except the ops in `_MCP_HIDDEN_OPS`, which MCP
+neither lists nor calls (HTTP still
 serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
 as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text
@@ -555,9 +558,10 @@ flowchart LR
   S3-compatible bucket instead. Under the Postgres authority, Postgres holds the tables
   [storage authority](storage-authority.md#the-tables) lists, among them the idempotency
   cache, its own erasure ledger and a copy of the recorded authority. A new Loom with
-  the same ClickHouse (and Postgres, under that authority), env config and
-  `LOOM_JWT_SECRET`, and that bucket while rows name objects in it, gets every feature
-  back.
+  the same ClickHouse (and Postgres, under that authority), env config,
+  `LOOM_JWT_SECRET` and sealing root (`LOOM_SEALING_SECRET`, or the key manager's
+  `LOOM_SEALING_KMS_KEY`, and `LOOM_SEALING_SECRET_PREVIOUS` while a reseal moves values
+  off it), and that bucket while rows name objects in it, gets every feature back.
 - **State outside ClickHouse and Postgres.** The code plane's git mirrors under
   `var/code_repos` (a cache: a host without them re-clones) and the rate-limit buckets
   on the `loom-shared` volume, neither the system of record; and, while any catalog row

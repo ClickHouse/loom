@@ -181,7 +181,7 @@ async def test_an_unreadable_source_is_named_by_its_state_alone_on_every_read() 
     assert "one you cannot read changed;" in mark["note"]
     hit = _hit()
     page = hit_marks.ServedPage({PAGE: doc}, {})
-    hit_marks.apply([hit], {PAGE: _title_row(PAGE, "Summary")}, page, order="recent")
+    hit_marks.apply([hit], {PAGE: _title_row(PAGE, "Summary")}, page, order="recent", fenced=False)
     assert [c.model_dump() for c in hit.derived_from_changes] == got
     _no_hidden_name([got, mark, hit.model_dump(mode="json")])
 

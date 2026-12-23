@@ -1212,6 +1212,48 @@ async def test_an_overtaken_open_draft_expires_30_days_after_the_revision(
     assert _versions(ch_client, held.draft_id) == 0
 
 
+async def test_an_overtaken_open_draft_expires_30_days_after_a_revision_that_kept_its_text(
+    ns: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft still stored open that a revision of the document's own text overtook, its
+    outdating missed, ages from when that revision was stored, whatever the time of the
+    text the revision keeps: the text written 60 days ago and the draft last changed 40
+    days ago, it is kept until 30 days after the revision, then deleted with every
+    version."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.app import drafts as drafts_app
+    from server.knowledge.store import document_drafts
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit.document_admission import admitting
+
+    held = await _agent_draft(ns, TEXT + "\nWait.\n")
+    (row,) = await document_drafts.full_rows(ORG, [(ns, URI, held.draft_id)])
+    now = naive_utc_now_ms()
+    old = dataclasses.replace(row, updated_at=now - timedelta(days=40), version=row.version + 1)
+    await document_drafts.insert([old])
+    doc = await documents_repo.get_one(ORG, ns, URI)
+    assert doc is not None
+    written = (now - timedelta(days=60)).replace(microsecond=0)
+    aged = documents_repo.build_document_row(
+        doc, version=documents_repo.version_past(doc.version), ingested_at=written
+    )
+    await documents_repo.insert_one(aged, admission=admitting(aged), over=doc.version)
+
+    async def missed(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafts_app, "outdate_after", missed)
+    with acting(PERSON, ns):
+        again = await _write(ns, URI, TEXT)  # unguarded: the text the document holds
+        got = await _get(ns)
+    assert (again.outcome, got.revision, got.ingested_at) == ("published", 2, written)
+    assert {d.draft_id: d.state for d in got.drafts} == {held.draft_id: "outdated"}
+    await drafts_app.expire(ORG, now=now)
+    assert _versions(ch_client, held.draft_id) > 0
+    await drafts_app.expire(ORG, now=now + timedelta(days=31))
+    assert _versions(ch_client, held.draft_id) == 0
+
+
 def _versions(ch_client: Any, draft_id: str) -> int:
     return int(
         ch_client.query(
@@ -1480,10 +1522,10 @@ async def test_the_single_user_reads_the_drafts_their_agent_holds(
 async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
     ns: str, ch_client: Any, subject: str, user_id: str
 ) -> None:
-    """A user erasure's documents step puts `<erased>` in place of the person, or the end
-    user, who published a revision from a draft and protected the document, on every
-    version: the document stays protected, still reads as published from a draft, and the
-    census counts nothing of them."""
+    """A user erasure's `document_people.scrub` puts `<erased>` in place of the person, or
+    the end user, who published a revision from a draft and protected the document, on
+    every version: the document stays protected, still reads as published from a draft,
+    and the census counts nothing of them."""
     from server.core.datetimes import naive_utc_now
     from server.core.errors import DocumentLockedError
     from server.erasure.app import saga_steps
@@ -1502,7 +1544,7 @@ async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
     assert await living_steps.count_document_people_before(ORG, [user_id], verified_at=later) > 0
     # A re-verification's repair rewrites only what was published or protected before its cut.
     assert await living_steps.scrub_document_people(ORG, [user_id], before=earlier) == 0
-    await saga_steps._step_delete_documents_by_user(ORG, user_id)
+    await saga_steps._step_scrub_document_people_by_user(ORG, user_id)
     assert await living_steps.count_document_people_before(ORG, [user_id], verified_at=later) == 0
     with acting(PERSON, ns):
         got = await _get(ns)
@@ -1528,21 +1570,33 @@ async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
 
 @pytest.mark.parametrize(("subject", "user_id"), [(PERSON, PERSON), (END_USER, "ada")])
 async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
-    ns: str, subject: str, user_id: str
+    ns: str, subject: str, user_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority the publish commits the draft's revision as the
-    document's head, published by the person (or the end user). A re-verification's
-    repair bounded before the publish leaves the head as it is; one bounded after it puts
-    `<erased>` in place of them, as a user erasure does in the head and on ClickHouse's
-    versions, and the census of the Postgres heads then counts nothing of them."""
+    document's head, published by the person (or the end user). A re-verification
+    counts the head and an owed row that name them by the time the name was set, outside
+    a legal-hold filter. Its repair bounded before the publish leaves the head as it is;
+    one bounded after it puts `<erased>` in place of them, but for a name set at no known
+    time, as a user erasure does in the head and on ClickHouse's versions, and the census
+    of the Postgres heads then counts nothing of them. The rewrites run in pages of one
+    head and one owed row."""
     from server.core import pg
 
     pg.enabled() or pytest.skip("this process does not run the Postgres authority")
     from server.core.datetimes import naive_utc_now
     from server.erasure.app import saga_steps
-    from server.erasure.store.steps_pg import pg_residue, scrub_pg_document_people
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store.mutations import doc_filter_scope
+    from server.erasure.store.steps_pg import (
+        count_pg_document_people,
+        pg_residue,
+        scrub_pg_document_people,
+    )
     from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
     from server.knowledge.app.writes import handle_knowledge_update_metadata
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
 
     held = await _agent_draft(ns, TEXT + "\nWait for green.\n", note="adds the wait")
     with acting(subject, ns):
@@ -1572,16 +1626,61 @@ async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
     assert rewritten == 0 and (ns, URI) in heads
     assert await head() == before
     later = naive_utc_now() + timedelta(minutes=1)
+    # What a re-verification counts before it rewrites: the head, and an owed row at
+    # another address that names them (parked, so no publisher takes it), each by the
+    # time its name was set, and neither under a legal-hold filter that leaves it out.
+    owed = "runbooks/owed.md"
+    await pg.execute(
+        "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, user_id,"
+        " row, targets, lease_until, fenced_until) SELECT org, namespace, $4, version, user_id,"
+        " row, 1, 'infinity', now() FROM loom.knowledge_heads"
+        " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        ORG,
+        ns,
+        URI,
+        owed,
+    )
+    try:
+        with doc_filter_scope(DocFilter(mode="include", docs=((ns, URI), (ns, owed)))):
+            assert await count_pg_document_people(ORG, [user_id], before=later) == 2
+            assert await count_pg_document_people(ORG, [user_id], before=earlier) == 0
+        with doc_filter_scope(DocFilter(mode="include", docs=((ns, owed),))):
+            assert await count_pg_document_people(ORG, [user_id], before=later) == 1
+        in_org = await count_pg_document_people(ORG, [user_id], before=later)
+        with doc_filter_scope(DocFilter(mode="exclude", docs=((ns, URI),), namespaces=(ns,))):
+            # The head is left out; the owed row of the other address is still counted.
+            assert await count_pg_document_people(ORG, [user_id], before=later) == in_org - 1
+    finally:
+        await pg.execute(
+            "DELETE FROM loom.knowledge_deliveries"
+            " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            ORG,
+            ns,
+            owed,
+        )
+    # A name set at no known time, which no writer leaves (each sets a name with its
+    # time): its `hidden_visible_at` stays null. Postgres reads its bounded condition as
+    # NULL, which is no match: the head's other names are still rewritten.
+    await pg.execute(
+        "UPDATE loom.knowledge_heads SET row = row || jsonb_build_object("
+        "'hidden_visible_by', row->'published_by')"
+        " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        ORG,
+        ns,
+        URI,
+    )
     rewritten, heads = await scrub_pg_document_people(ORG, [user_id], before=later)
     assert rewritten >= 2 and (ns, URI) in heads
     assert {k: v for k, v in (await head()).items() if k.endswith("_by")} == {
         "published_by": "<erased>",
         "protected_by": "<erased>",
-        "hidden_visible_by": "",  # no one reviewed its hidden passages
+        "hidden_visible_by": f"human:{subject}",  # outside every bound
     }
-    await saga_steps._step_delete_documents_by_user(ORG, user_id)
+    await saga_steps._step_scrub_document_people_by_user(ORG, user_id)
     after = await head()
-    assert (after["published_by"], after["protected_by"]) == ("<erased>", "<erased>")
+    assert {k: v for k, v in after.items() if k.endswith("_by")} == dict.fromkeys(
+        ("published_by", "protected_by", "hidden_visible_by"), "<erased>"
+    )
     assert {k: v for k, v in after.items() if not k.endswith("_by")} == {
         k: v for k, v in before.items() if not k.endswith("_by")
     }
@@ -1590,3 +1689,93 @@ async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
     with acting(PERSON, ns):
         got = await _get(ns)
     assert (got.revision, got.published_by, got.protected) == (2, "<erased>", True)
+
+
+async def test_the_postgres_name_rewrite_runs_in_pages_and_a_rerun_waits_out_a_stopped_run(
+    ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority, in pages of one head and one owed row: fails when the
+    pages leave a document head naming the person who protected it, or when a run that
+    stopped in the wait of the page that rewrote an owed row a lane holds (the process
+    died) leaves the next run without that lane's lease. The page keeps the lease in the
+    row's `fenced_until` and keeps its token (no lane renews a document delivery's lease),
+    and the next run, which finds the row rewritten, waits that lease out before its first
+    page."""
+    import asyncio
+
+    from server.core import pg
+
+    pg.enabled() or pytest.skip("this process does not run the Postgres authority")
+    from server.erasure.store.steps_pg import scrub_pg_document_people
+    from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+    from server.knowledge.app.writes import handle_knowledge_update_metadata
+    from server.settings import settings
+
+    uris = [URI, "runbooks/rollback.md", "runbooks/restore.md"]
+    with acting(PERSON, ns):
+        for uri in uris[1:]:
+            await _write(ns, uri, TEXT)
+        for uri in uris:
+            await handle_knowledge_update_metadata(
+                KnowledgeUpdateMetadataInput(org=ORG, namespace=ns, source_uri=uri, protected=True)
+            )
+    # A lane's claim of an owed row naming the person, read before the rewrite, its lease
+    # running past the test: its holder (a slow publish) sends the row as it was.
+    owed = "runbooks/owed.md"
+    await pg.execute(
+        "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, user_id,"
+        " row, targets, lease_token, lease_until) SELECT org, namespace, $4, version, user_id,"
+        " row, 1, 2, now() + interval '10 minutes' FROM loom.knowledge_heads"
+        " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        ORG,
+        ns,
+        URI,
+        owed,
+    )
+    named = (
+        "SELECT source_uri, row->>'protected_by' AS by FROM loom.knowledge_heads"
+        " WHERE org = $1 AND namespace = $2 ORDER BY source_uri"
+    )
+    waited: list[list[float]] = []
+
+    async def stopped(leases: list[float]) -> None:
+        waited.append(leases)
+        if max(leases, default=0) > 300:  # the page that rewrote the held row
+            raise asyncio.CancelledError  # the process shutting down in its wait
+
+    async def wait_out(leases: list[float]) -> None:
+        waited.append(leases)  # recorded, not slept: the checks below run inside the lease
+
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    monkeypatch.setattr(pg, "wait_out", stopped)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await scrub_pg_document_people(ORG, [PERSON])
+        held = await pg.fetchrow(
+            "SELECT row->>'protected_by' AS by, lease_token, lease_until, fenced_until"
+            " FROM loom.knowledge_deliveries"
+            " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            ORG,
+            ns,
+            owed,
+        )
+        # Rewritten under the holder's token, its lease kept for the next run.
+        assert held["by"] == "<erased>" and held["lease_token"] == 2, dict(held)
+        assert held["fenced_until"] == held["lease_until"], dict(held)
+
+        waited.clear()
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        rewritten, _ = await scrub_pg_document_people(ORG, [PERSON])
+        # The fenced lease, read before the first page of this run, which finds the held
+        # row rewritten; then a wait per page.
+        assert rewritten >= 1 and len(waited) >= 2 and max(waited[0]) > 300, waited
+    finally:
+        await pg.execute(
+            "DELETE FROM loom.knowledge_deliveries"
+            " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            ORG,
+            ns,
+            owed,
+        )
+    heads = [(r["source_uri"], r["by"]) for r in await pg.fetch(named, ORG, ns)]
+    assert heads == [(uri, "<erased>") for uri in sorted(uris)], heads

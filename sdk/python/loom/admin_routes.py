@@ -38,13 +38,13 @@ class AdminRoutes:
         )
 
     async def bots_disable(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.disable` (platform_admin). Disable a bot: its proofs are refused and the tokens it holds revoked."""
+        """`POST /v1/admin/bots.disable` (platform_admin). Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.disable", json=body or {}
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (platform_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs."""
+        """`POST /v1/admin/bots.list` (org_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )
@@ -214,7 +214,7 @@ class AdminRoutes:
         )
 
     async def ratelimit_set(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override."""
+        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override, or a bot's own quota."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/ratelimit.set", json=body or {}
         )
@@ -237,6 +237,24 @@ class AdminRoutes:
             "GET", "/v1/admin/schema.status", params=params
         )
 
+    async def security_canary_remove(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.remove` (platform_admin). Disable the security canary's principal and erase and delete its namespaces."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.remove", json=body or {}
+        )
+
+    async def security_canary_results(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.results` (platform_admin). Read a security canary round: running, finished with each check, or unknown."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.results", json=body or {}
+        )
+
+    async def security_canary_run(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.run` (platform_admin). Start a security canary round, or attach to the one running in the deployment."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.run", json=body or {}
+        )
+
     async def settings_history(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/settings.history` (platform_admin). The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after."""
         return await self._agent.transport.request_json(
@@ -244,7 +262,7 @@ class AdminRoutes:
         )
 
     async def settings_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor."""
+        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/settings.list", json=body or {}
         )

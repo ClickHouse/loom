@@ -89,9 +89,18 @@ SUM_TOLERANCE: Final = 0.005  # the components of a call sum to its usage within
 EXIT_OK, EXIT_SETUP, EXIT_SUM = 0, 2, 3
 UNASSIGNED: Final = "unassigned"
 MAX_ENTRIES: Final = 64  # cohort rules in a cohort file, integrations in a map
+PATTERN_CHARS: Final = 200  # the longest question pattern a cohort rule takes
 COUNT_TIMEOUT_S: Final = 10.0
 NAME_RE: Final = re.compile(r"[a-z0-9_-]{1,40}")
 SPAN_SUFFIXES: Final = (".json", ".jsonl", ".json.gz", ".jsonl.gz")
+# Decision questions: what was decided, who owns it, and how it changed. The shipped
+# cohort file bench/fixtures/spans/cohorts_decisions.json puts the questions this pattern
+# matches in the DECISION_QUESTIONS cohort.
+DECISION_QUESTION_PATTERN: Final = (
+    r"\b(what (did we|was) decide[d]?|who (owns|is responsible for|decided)|"
+    r"(when|how) did .{1,80} change|why did we (choose|decide|pick)|decision (on|about))\b"
+)
+DECISION_QUESTIONS: Final = "decision_questions"
 
 # Both generations of the GenAI conventions, newest first. A cohort file's
 # `attribute_aliases` go before these, per logical key.
@@ -151,7 +160,9 @@ _COHORT_FILE_KEYS: Final = frozenset(
         "live_query_tools",
     }
 )
-_COHORT_RULE_KEYS: Final = frozenset({"name", "attribute", "equals", "prefix"})
+_COHORT_RULE_KEYS: Final = frozenset(
+    {"name", "attribute", "equals", "prefix", "question_pattern", "text_attribute"}
+)
 _QUERY_LOG_KEYS: Final = frozenset({"cohort", "columns", "error_classes"})
 _INTEGRATION_MAP_KEYS: Final = frozenset({"version", "integrations", "holdback_attribute"})
 _INTEGRATION_KEYS: Final = frozenset({"name", "cohorts", "read_tools", "lookup_tools", "cutover"})
@@ -178,18 +189,33 @@ Bad = Callable[[str, str], SetupError]
 
 @dataclass(frozen=True, slots=True)
 class CohortRule:
+    """A question takes the first rule whose tests all hold: the attribute test on any of
+    its spans, and the pattern test on the first user message of its first generation
+    span, or on `text_attribute` of its earliest span that carries it."""
+
     name: str
-    attribute: str
+    attribute: str = ""  # '' = no attribute test
     equals: str | None = None
     prefix: str | None = None
+    question_pattern: re.Pattern[str] | None = None  # None = no pattern test
+    text_attribute: str = ""  # the span attribute the pattern reads; '' = the first user message
 
     def matches(self, attrs: Mapping[str, Any]) -> bool:
+        """The attribute test on one span's attributes."""
+        if not self.attribute:
+            return True
         value = attrs.get(self.attribute)
         if value is None:
             return False
         if self.equals is not None:
             return str(value) == self.equals
         return str(value).startswith(self.prefix or "")
+
+    def pattern_holds(self, text: str | None) -> bool:
+        """The pattern test on a question's text; None, a question with no text, fails it."""
+        if self.question_pattern is None:
+            return True
+        return text is not None and self.question_pattern.search(text) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,15 +379,38 @@ def _cohort_rules(raw: Any, bad: Bad) -> tuple[CohortRule, ...]:
         if any(r.name == name for r in rules):
             raise bad(f"{where}.name", f"repeats {name!r}")
         attribute, equals, prefix = rule.get("attribute"), rule.get("equals"), rule.get("prefix")
-        if not isinstance(attribute, str) or not attribute:
-            raise bad(f"{where}.attribute", "must be a span attribute name")
-        if (equals is None) == (prefix is None):
-            raise bad(where, "needs exactly one of equals or prefix")
-        value = equals if prefix is None else prefix
-        if not isinstance(value, str) or not value:
-            raise bad(where, "equals or prefix must be a non-empty string")
-        rules.append(CohortRule(name, attribute, equals, prefix))
+        pattern = _question_pattern(rule.get("question_pattern"), where, bad)
+        if attribute is None and equals is None and prefix is None:
+            if pattern is None:
+                raise bad(where, "needs an attribute or a question_pattern")
+        else:
+            if not isinstance(attribute, str) or not attribute:
+                raise bad(f"{where}.attribute", "must be a span attribute name")
+            if (equals is None) == (prefix is None):
+                raise bad(where, "needs exactly one of equals or prefix")
+            value = equals if prefix is None else prefix
+            if not isinstance(value, str) or not value:
+                raise bad(where, "equals or prefix must be a non-empty string")
+        text_attribute = rule.get("text_attribute", "")
+        if not isinstance(text_attribute, str):
+            raise bad(f"{where}.text_attribute", "must be a span attribute name")
+        if text_attribute and pattern is None:
+            raise bad(f"{where}.text_attribute", "needs a question_pattern")
+        rules.append(CohortRule(name, attribute or "", equals, prefix, pattern, text_attribute))
     return tuple(rules)
+
+
+def _question_pattern(raw: Any, where: str, bad: Bad) -> re.Pattern[str] | None:
+    """A rule's question pattern, compiled case-insensitive; None for a rule without one."""
+    if raw is None:
+        return None
+    at = f"{where}.question_pattern"
+    if not isinstance(raw, str) or not 0 < len(raw) <= PATTERN_CHARS:
+        raise bad(at, f"must be a regular expression of 1 to {PATTERN_CHARS} characters")
+    try:
+        return re.compile(raw, re.IGNORECASE)
+    except re.error as e:
+        raise bad(at, "does not compile") from e
 
 
 def _tool_classes(raw: Any, bad: Bad) -> tuple[tuple[str, ToolClass], ...]:
@@ -555,7 +604,23 @@ class QuestionInfo:
     end_ns: int
     held_back: bool = False
     prompt_versions: dict[str, list[int]] = field(default_factory=dict)  # [first, last]
-    rule: int = 0  # index of the first cohort rule a span matched; past the end = none
+    matched: int = 0  # bit i: a span passed cohort rule i's attribute test
+    # rule index -> (the start of the span whose text rule i's pattern test read, whether
+    # it held); a rule with a pattern and no entry read no text
+    pattern_tests: dict[int, tuple[int, bool]] = field(default_factory=dict)
+
+    def holds(self, i: int, rule: CohortRule) -> bool:
+        """Whether cohort rule `i`'s tests all hold on the question."""
+        if not self.matched >> i & 1:
+            return False
+        tested = self.pattern_tests.get(i)
+        return rule.question_pattern is None or (tested is not None and tested[1])
+
+    def reads_earlier(self, i: int, start_ns: int) -> bool:
+        """Whether a span starting at `start_ns` comes before the one whose text cohort
+        rule `i`'s pattern test read: the earliest span with the text decides."""
+        tested = self.pattern_tests.get(i)
+        return tested is None or start_ns < tested[0]
 
 
 @dataclass(slots=True)
@@ -839,7 +904,8 @@ class DefinitionCounts:
 
 class _SpanReader:
     """Turns spans into Calls and ToolSpans as it reads them, keeping sizes and digests
-    only: each text is measured, hashed and matched against the citation map, then dropped.
+    only: each text is measured, hashed and matched against the citation map and the
+    cohort rules' question patterns, then dropped.
 
     A span names its question by the cohort file's question attribute. A span without it
     belongs to the question another span of its trace names, else to its trace."""
@@ -892,16 +958,19 @@ class _SpanReader:
         return any(self._get(attrs, k) is not None for k in ("input_tokens", "output_tokens"))
 
     def _note(self, span: _Span, own: str) -> None:
-        rules = self.spec.cohorts
-        rule = next((i for i, r in enumerate(rules) if r.matches(span.attrs)), len(rules))
         seen = self._seen.setdefault(
-            (span.trace_id, own), QuestionInfo("", [], span.start_ns, span.end_ns, rule=rule)
+            (span.trace_id, own), QuestionInfo("", [], span.start_ns, span.end_ns)
         )
         seen.start_ns, seen.end_ns = (
             min(seen.start_ns, span.start_ns),
             max(seen.end_ns, span.end_ns),
         )
-        seen.rule = min(seen.rule, rule)
+        for i, rule in enumerate(self.spec.cohorts):
+            if rule.matches(span.attrs):
+                seen.matched |= 1 << i
+            said = span.attrs.get(rule.text_attribute) if rule.text_attribute else None
+            if said is not None and seen.reads_earlier(i, span.start_ns):
+                seen.pattern_tests[i] = (span.start_ns, rule.pattern_holds(_content_text(said)))
         seen.held_back |= bool(self.holdback) and _truthy(span.attrs.get(self.holdback))
         version_key = self.spec.prompt_version_attribute
         if version_key and span.attrs.get(version_key) is not None:
@@ -924,7 +993,8 @@ class _SpanReader:
             definitions = tuple((_definition_name(d), _est(_canonical(d))) for d in items)
             if items and self.counts:
                 self.counts.count("definitions", definitions_hash, model, blob)
-        messages, system_texts = self._read_messages(span.trace_id, attrs, span.events)
+        messages, system_texts, first_user = self._read_messages(span.trace_id, attrs, span.events)
+        self._match_question_text(span, own, first_user)
         if (raw := self._get(attrs, "system")) is not None:
             system_texts = [_content_text(_json_value(raw))]
         system_tokens = system_hash = None
@@ -957,27 +1027,44 @@ class _SpanReader:
 
     def _read_messages(
         self, trace: str, attrs: Mapping[str, Any], events: Sequence[tuple[str, dict[str, Any]]]
-    ) -> tuple[tuple[Message, ...] | None, list[str]]:
-        """The call's input messages, and the texts of its system messages apart."""
+    ) -> tuple[tuple[Message, ...] | None, list[str], str | None]:
+        """The call's input messages, the texts of its system messages apart, and the text
+        of its first user message (None without one)."""
         bodies: list[tuple[str, Mapping[str, Any]]]
         if (raw := self._get(attrs, "messages")) is not None:
             decoded = _json_value(raw)
             if not isinstance(decoded, list):
-                return None, []
+                return None, [], None
             bodies = [(str(m.get("role") or ""), m) for m in decoded if isinstance(m, dict)]
         else:
             bodies = [(MESSAGE_EVENTS[n], _event_body(a)) for n, a in events if n in MESSAGE_EVENTS]
             if not bodies:
-                return None, []
+                return None, [], None
         messages: list[Message] = []
         system: list[str] = []
+        first_user: str | None = None
         for role, body in bodies:
             for part_role, text, call_id, name in _message_parts(role, body):
                 if part_role == "system":
                     system.append(text)
-                else:
-                    messages.append(self._message(trace, part_role, text, call_id, name))
-        return tuple(messages), system
+                    continue
+                if part_role == "user" and first_user is None:
+                    first_user = text
+                messages.append(self._message(trace, part_role, text, call_id, name))
+        return tuple(messages), system, first_user
+
+    def _match_question_text(self, span: _Span, own: str, first_user: str | None) -> None:
+        """Keeps on the question whether its earliest generation span's first user message
+        passes each pattern rule without a `text_attribute` (`_note` reads those), and
+        nothing of the text."""
+        seen = self._seen[(span.trace_id, own)]
+        for i, rule in enumerate(self.spec.cohorts):
+            if (
+                rule.question_pattern is not None
+                and not rule.text_attribute
+                and seen.reads_earlier(i, span.start_ns)
+            ):
+                seen.pattern_tests[i] = (span.start_ns, rule.pattern_holds(first_user))
 
     def _message(self, trace: str, role: str, text: str, call_id: str, name: str) -> Message:
         digest = _sha256(f"{role}\0{call_id}\0{text}")
@@ -1046,8 +1133,7 @@ class _SpanReader:
         questions: dict[str, QuestionInfo] = {}
         for (trace, own), seen in self._seen.items():
             info = questions.setdefault(
-                question_of(trace, own),
-                QuestionInfo("", [], seen.start_ns, seen.end_ns, rule=len(rules)),
+                question_of(trace, own), QuestionInfo("", [], seen.start_ns, seen.end_ns)
             )
             info.trace_ids.append(trace)
             info.start_ns, info.end_ns = (
@@ -1055,11 +1141,16 @@ class _SpanReader:
                 max(info.end_ns, seen.end_ns),
             )
             info.held_back |= seen.held_back
-            info.rule = min(info.rule, seen.rule)
+            info.matched |= seen.matched
+            for i, tested in seen.pattern_tests.items():
+                if info.reads_earlier(i, tested[0]):
+                    info.pattern_tests[i] = tested
             for version, (first, last) in seen.prompt_versions.items():
                 _widen(info.prompt_versions, version, first, last)
         for info in questions.values():
-            info.cohort = rules[info.rule].name if info.rule < len(rules) else UNASSIGNED
+            info.cohort = next(
+                (r.name for i, r in enumerate(rules) if info.holds(i, r)), UNASSIGNED
+            )
             info.trace_ids = sorted(set(info.trace_ids))
         with_calls = {c.question for c in self.calls}
         return SpanSet(

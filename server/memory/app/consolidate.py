@@ -18,14 +18,19 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, org_quota, pg
+from server.core import governance_journal, label_scope, org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
-from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
+from server.core.errors import (
+    ChecksRequiredError,
+    LLMDisabledError,
+    ValidationError,
+    stored_caller_text,
+)
 from server.core.hashing import hash_text, sha256_value
+from server.core.naming import named
 from server.embedding.documents import document_vector
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
     ConsolidateMember,
     ConsolidationRunRow,
@@ -55,6 +60,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
+from server.memory.store import consolidation_runs
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -236,6 +242,7 @@ def _consolidation_canonical_row(
         # Pinned rows are excluded from the candidate query, so the merge
         # never swallows one; the canonical row starts unpinned.
         "pinned": 0,
+        "pinned_by": "",
         "run_id": "-",
         "entities": _union_preserving_order(cluster, "entities"),
         "memory_id": memory_id,
@@ -274,6 +281,8 @@ def _consolidation_canonical_row(
         "verified_by": "",
         "verified_at": None,
         "verified_sha256": "",
+        "verified_via": "",
+        "confirmed_at": None,
         # A consolidated row is synthesised from several sources: its grounding
         # is not any one fact's grade, so it starts ungraded.
         "grounding": "",
@@ -283,6 +292,8 @@ def _consolidation_canonical_row(
         # whoever ran the consolidation (or the worker).
         "actor": writer_actor(fallback="process:consolidation"),
         "source_class": "derived",
+        # How each source's writer knew its text says nothing of the merged text: no class.
+        "evidence_class": "",
         # A canonical row is new: it starts unlocked (locked sources never
         # enter a cluster — the candidate query excludes them).
         "lock_mode": "",
@@ -298,6 +309,8 @@ def _consolidation_canonical_row(
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
+        # A canonical row is a new key: it takes the unlabelled defaults.
+        **label_scope.head_defaults(),
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard
@@ -470,7 +483,7 @@ async def candidates(
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
     is naive UTC."""
-    named = sorted(set(keys))
+    asked_keys = sorted(set(keys))
     rows = await ch.query_all(
         _CONSOLIDATION_CANDIDATES_SQL,
         params={
@@ -482,7 +495,7 @@ async def candidates(
             "ids": list(ids),
             # The keys only narrow the read; `ids` selects the rows. Past one form field,
             # read by id.
-            "keys": named if fits(named) else [],
+            "keys": asked_keys if fits(asked_keys) else [],
             "limit": int(limit),
             "model": model,
             "unmerged": sorted(JUDGED_ALONE_TYPES),
@@ -748,13 +761,15 @@ async def _summary_target(
     the cluster's own (`_cluster_key`) when another cluster of the pass claimed it or it
     holds a live row the merge never read. A merged row at the key must still be as the
     merge read it (`_held_since`). A `high` summary never takes a merged row's key: that
-    row's vectors are retired with it rather than left for a fence to hide."""
+    row's vectors are retired with it rather than left for a fence to hide. The head is
+    read whatever the caller may read, as the merged rows are: a live row the caller
+    cannot read is still one the summary must not replace."""
     for key in (canonical_key, _cluster_key(canonical_key, cluster)):
         over = _canonical_member(cluster, key)
         if key in claimed or (high and over is not None):
             continue
         claimed.add(key)  # before the read: the pass's clusters run concurrently
-        head = await memory_repo.get_by_key(
+        head = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -765,7 +780,6 @@ async def _summary_target(
             memory_key=key,
             fresh=True,
             strong=True,
-            scope=WHOLE_NAMESPACE,
             include_tombstoned=True,  # a deleted head is written over, above it
         )
         live = head if head is not None and head.tombstoned_at is None else None
@@ -1157,7 +1171,8 @@ async def handle_memory_consolidate(
     Fetch active memories under identity (age >= min_age_seconds), cluster by
     cosine similarity + entity overlap, ask the LLM to merge each cluster of >= 2
     into a canonical key/value, then write the canonical row over its key's head and
-    tombstone the merged-from keys. `dry_run=True` skips the write step.
+    tombstone the merged-from keys. `dry_run=True` skips the write step. 409 LLM_DISABLED
+    under LOOM_LLM_PROVIDER=none, before any read.
     """
     import time as _time
 
@@ -1165,6 +1180,11 @@ async def handle_memory_consolidate(
     from server.embedding import get_embedder
     from server.llm.client import get_llm_client
 
+    if settings.llm_disabled():
+        raise LLMDisabledError(
+            "memory.consolidate merges with the server's LLM, and LOOM_LLM_PROVIDER=none runs "
+            "no server-side LLM job"
+        )
     if input.user_id == "-":
         # A merge reads every session of its user and writes its summary under session '-',
         # so a session_id does not make it private.
@@ -1344,42 +1364,14 @@ async def handle_memory_consolidate(
 async def handle_consolidations_list(
     input: ConsolidationsListInput,
 ) -> ConsolidationsListOutput:
-    from server.core.ch import get_client
-
-    ch = get_client()
-    rows = await ch.query_all(
-        """
-        SELECT
-            toString(run_id)             AS run_id,
-            memory_type,
-            arrayMap(x -> toString(x), source_memory_ids) AS source_memory_ids,
-            source_memory_keys,
-            cluster_size,
-            cluster_cohesion,
-            toString(coalesce(
-                output_memory_id,
-                toUUID('00000000-0000-0000-0000-000000000000')
-            )) AS output_memory_id,
-            output_memory_key,
-            llm_provider,
-            llm_model,
-            tokens_in,
-            tokens_out,
-            duration_ms,
-            CAST(status AS String)       AS status,
-            failure_reason,
-            toString(ran_at)             AS ran_at
-        FROM loom.consolidation_runs
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-        ORDER BY ran_at DESC
-        LIMIT {lim:UInt32}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "lim": int(input.limit),
-        },
+    """The namespace's runs, newest first, kept to `agent` and `user_id` where they name
+    one: `*`, `-` and '' name none."""
+    rows = await consolidation_runs.runs(
+        input.org,
+        input.namespace,
+        agent=named(input.agent, wildcard=True),
+        user_id=named(input.user_id, wildcard=True),
+        limit=input.limit,
     )
     out = [
         ConsolidationRunRow(**{**r, "failure_reason": _shown_failure(str(r["failure_reason"]))})

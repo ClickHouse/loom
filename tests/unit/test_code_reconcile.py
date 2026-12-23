@@ -1512,7 +1512,7 @@ async def test_a_branch_added_while_an_older_worker_serves_settles_no_path_its_r
     the path never settles as a row of the branch."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.ingest_pass import _scope_of
+    from server.code.app.index.denylist import scope_at
     from server.code.app.index.repo_registry import indexing_columns, row_to_config
     from server.code.app.repo_admin import inherited_rules
     from server.settings import settings
@@ -1550,7 +1550,7 @@ async def test_a_branch_added_while_an_older_worker_serves_settles_no_path_its_r
         return {".indexignore": b"excluded.py\n"}.get(path, b"")
 
     with patch("server.code.app.index.gitrepo.show_file", new=show_file):
-        old_scope, new_scope = await _scope_of(old, HEAD), await _scope_of(cfg, HEAD)
+        old_scope, new_scope = await scope_at(old, HEAD), await scope_at(cfg, HEAD)
     assert old_scope("excluded.py"), "the older profile lets the path through"
     assert not new_scope("excluded.py"), "the stored rules refuse it"
 

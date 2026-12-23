@@ -356,3 +356,73 @@ tests:
       - eval_time: 25m
         alertname: LoomReadAuditBehind
         exp_alerts: []
+  - name: covered reads refused while their receipts cannot be committed
+    interval: 1m
+    input_series:
+      - series: loom_read_receipts_commit_refused_total{job="loom/loom.loom",instance="loom-web-1:12",table="loom.read_receipts"}
+        values: 0x5 1 4 4x25
+      - series: loom_read_receipts_commit_refused_total{job="loom/loom.loom",instance="loom-web-2:12",table="loom.read_receipts_private"}
+        values: 0x32
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoomReadReceiptsRefused
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoomReadReceiptsRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Reads were refused because their receipts could not be committed
+              description: "audit_reads_required covers these reads, and their receipts were not committed in the last 10 minutes: callers got 503 read_receipts_unavailable and nothing was served."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomreadreceiptsrefused
+      - eval_time: 30m
+        alertname: LoomReadReceiptsRefused
+        exp_alerts: []
+  - name: covered reads whose receipts all commit
+    interval: 1m
+    input_series:
+      - series: loom_read_receipts_commit_refused_total{job="loom/loom.loom",instance="loom-web-1:12",table="loom.read_receipts"}
+        values: 0x30
+      - series: loom_read_receipts_commit_refused_total{job="loom/loom.loom",instance="loom-web-1:12",table="loom.read_receipts_private"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomReadReceiptsRefused
+        exp_alerts: []
+  - name: calls admitted while the rate limiter fails
+    interval: 1m
+    input_series:
+      - series: loom_ratelimit_admitted_on_error_total{job="loom/loom.loom",instance="loom-web-1:12",op="memory.search"}
+        values: 0x5 3x30
+      - series: loom_ratelimit_admitted_on_error_total{job="loom/loom.loom",instance="loom-web-2:12",op="memory.search"}
+        values: 0x35
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoomRateLimiterAdmittedOnError
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoomRateLimiterAdmittedOnError
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Calls were admitted while the rate limiter failed
+              description: "ratelimit_on_error admits calls the limiter could not meter. Find the error kind in the limiter's log line or ops.incidents (kind admission), fix the shared bucket table or the limiter, or set ratelimit_on_error back to refuse."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomratelimiteradmittedonerror
+      - eval_time: 30m
+        alertname: LoomRateLimiterAdmittedOnError
+        exp_alerts: []
+  - name: refused limiter errors admit nothing
+    interval: 1m
+    input_series:
+      - series: loom_ratelimit_refused_on_error_total{job="loom/loom.loom",instance="loom-web-1:12",op="memory.search"}
+        values: 0x5 40x25
+      - series: loom_ratelimit_admitted_on_error_total{job="loom/loom.loom",instance="loom-web-1:12",op="memory.search"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRateLimiterAdmittedOnError
+        exp_alerts: []

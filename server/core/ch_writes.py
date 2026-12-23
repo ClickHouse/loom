@@ -2,8 +2,10 @@
 (`dedup_settings`, `insert_dedup_token`), and the settings a call site passes
 for a batched insert (`batched_insert_settings`), a waited async insert
 (`async_insert_settings`), one nobody waits for (`unawaited_insert_settings`), a committed
-one (`committed_insert_settings`) or a committed one into a table whose views fill other
-tables (`mirrored_insert_settings`), the blocks an insert spanning many partitions is
+one (`committed_insert_settings`), a committed one into a table whose views fill other
+tables (`mirrored_insert_settings`), a committed one a majority of the table's replicas
+acknowledge one at a time (`sequential_quorum_insert_settings`) or a waited async one they
+acknowledge (`quorum_async_insert_settings`), the blocks an insert spanning many partitions is
 split into (`partition_blocks`, by a table's `partition_of`), and the row a ledger writer
 sends (`encodable_row`). Each returns a new dict the caller may change. A committed
 insert uses `committed_insert_settings` in a module that also batches, or where
@@ -23,6 +25,10 @@ from server.settings import settings
 
 # not a setting: a ceiling above the wait windows' reach, so the live windows decide the flush
 _ASYNC_INSERT_MAX_QUERY_NUMBER = 10_000
+# How long a quorum insert waits for a majority of the table's replicas before it fails.
+# not a setting: inside every read's deadline, and longer than a quorum of healthy replicas
+# takes; a request waits on it, unlike a removal's longer wait (`ch.QUORUM_TIMEOUT_MS`)
+QUORUM_INSERT_TIMEOUT_MS = 5_000
 # ClickHouse Cloud pins `max_partitions_per_insert_block` at 100 (READONLY): an insert
 # block spanning more partitions is refused with TOO_MANY_PARTS.
 # not a setting: ClickHouse's limit, which a larger value would exceed
@@ -91,6 +97,41 @@ def mirrored_insert_settings() -> dict[str, Any]:
     that sets it or of a `compatibility` level that predates the default of 1, the
     targets do not deduplicate and every retry adds a row to each."""
     return {**committed_insert_settings(), "deduplicate_blocks_in_dependent_materialized_views": 1}
+
+
+def sequential_quorum_insert_settings() -> dict[str, Any]:
+    """`committed_insert_settings` acknowledged by a majority of the table's replicas
+    (`insert_quorum: auto`: 2 of 2, 2 of 3), or refused within `QUORUM_INSERT_TIMEOUT_MS`,
+    one quorum insert into the table at a time, so a sequentially consistent read on any
+    replica sees every acknowledged one (the authority marker). A table that is not
+    replicated ignores the quorum."""
+    return {
+        **committed_insert_settings(),
+        "insert_quorum": "auto",
+        "insert_quorum_parallel": 0,
+        "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
+    }
+
+
+def quorum_async_insert_settings(wait_max_ms: int) -> dict[str, Any]:
+    """A waited async insert (`async_insert_settings`) whose buffer is written `wait_max_ms`
+    after its first insert joined it, answered once a majority of the table's replicas
+    hold the shared part, or refused within `QUORUM_INSERT_TIMEOUT_MS`. The buffer is
+    shared by every insert into the table with the same settings on one server, whichever
+    process sent it, and its wait is fixed: ClickHouse's adaptive wait writes a part for
+    each insert while they arrive further apart than its shortest wait. So the table takes
+    at most 1000 / `wait_max_ms` parts a second per server. Concurrent quorum inserts are
+    allowed: the rows are durable, and no read waits for them. A table that is not
+    replicated ignores the quorum."""
+    return {
+        **async_insert_settings(),
+        "async_insert_use_adaptive_busy_timeout": 0,
+        "async_insert_busy_timeout_min_ms": wait_max_ms,
+        "async_insert_busy_timeout_max_ms": wait_max_ms,
+        "insert_quorum": "auto",
+        "insert_quorum_parallel": 1,
+        "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
+    }
 
 
 def batched_insert_settings() -> dict[str, Any]:
@@ -227,4 +268,6 @@ __all__ = [
     "encodable_row",
     "insert_dedup_token",
     "mirrored_insert_settings",
+    "quorum_async_insert_settings",
+    "sequential_quorum_insert_settings",
 ]

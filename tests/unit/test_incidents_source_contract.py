@@ -1,5 +1,6 @@
 """ops.incidents' `source_contract` incidents: a source whose newest clocks row says its
-deletion clock is past twice its bound, or whose newest probe row flags its card, read
+deletion clock is past twice its bound, whose newest probe row flags its card, or whose
+newest contract row says a qualification run lost a word, read
 with the failing sources, for a caller who reads the org whole, in the collections it
 reaches, of active sources only."""
 
@@ -84,10 +85,28 @@ async def test_a_failing_card_probe_is_one_incident_with_the_probes_line(
 
     assert [i.detail for i in out.incidents] == [
         "deletion_lag: no complete listing within twice its 259200 s deletion bound",
-        "card_probe_failing: 1 of 2 examples found nothing; fields missing: severity",
+        "card_probe_failing: 1 of 2 examples failed; fields missing: severity",
     ]
     [read] = ch.statements("loom.knowledge_source_stats")
     assert "'card_probe_failing'" in read.sql and "JSONExtractBool(body, 'failing')" in read.sql
+
+
+@pytest.mark.asyncio
+async def test_a_lost_word_is_one_incident_that_names_the_words(monkeypatch, active) -> None:
+    """Fails when a source whose newest contract row says a qualification run lost a word
+    raises no incident, or its detail does not name the words."""
+    lost = {**LAG, "reason": "requalify_failed", "detail": "listing, removal_evidence"}
+    ch = _ch(monkeypatch, contract=[lost])
+
+    out = await _incidents()
+
+    [incident] = out.incidents
+    assert (incident.kind, incident.subject) == ("source_contract", "team/decks")
+    assert incident.detail == (
+        "requalify_failed: a qualification run no longer proves listing, removal_evidence"
+    )
+    [read] = ch.statements("loom.knowledge_source_stats")
+    assert "kind = 'contract'" in read.sql and "JSONExtractRaw(body, 'requalify')" in read.sql
 
 
 @pytest.mark.asyncio

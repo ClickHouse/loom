@@ -54,6 +54,7 @@ from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import CURATOR_ACTOR
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.test_knowledge_reports import _Fleet
 
@@ -1577,7 +1578,8 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert found == {ids[0]: 7}
     ((sql, params),) = asked
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
-    assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
+    assert (params["org"], params["lk_n"], params["ids"]) == (ORG, [NS], ids)
+    assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
 
 
 def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
@@ -1633,7 +1635,8 @@ def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
 
     async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
         record = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
-        return {**record, **head, "content_sha256": "", "row": pg_memory.encode_row(head)}
+        row = sealed(pg_memory.encode_row(head))
+        return {**record, **head, "content_sha256": "", "row": row, "content_key": CONTENT_KEY}
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [

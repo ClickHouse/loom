@@ -78,12 +78,15 @@ WithheldReason = Literal[
     "label",
     "changed_since_page",
     "unplaceable",
+    "recheck_unavailable",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
     "home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"
 ]
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+# The reasons a cut to the reply budget names (`ReplyBudget.cut_reason`).
+BudgetCutReason = Literal["reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 # Why a source in scope served the caller nothing: the caller must connect and present
 # an account to read it, or an admin has not acknowledged what it exposes.
@@ -107,6 +110,8 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "skills": "skills",
     "live": "live sources",
+    # The linked items a search's `expand` adds to its hits.
+    "links_expand": "linked items",
     # The sections of a context pack that no search names otherwise.
     "other_namespaces": "other namespaces",
     "working_memory": "working memory",
@@ -134,6 +139,7 @@ REASON_WORDS: Final = {
     "breaker_open": "paused after repeated failures",
     "fanout_limit": "too many namespaces",
     "scope_ceiling": "past the scope limit",
+    "namespace_bound": "namespaces past its bound left out",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
     "cards_unread": "source cards could not be read",
@@ -143,9 +149,10 @@ REASON_WORDS: Final = {
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
     "reach_unverified": "access could not be verified",
+    "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
     "mapping_changed": "its tool changed and needs approval",
-    "owner": "another person's connected account",
+    "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
 }
@@ -175,6 +182,7 @@ _WITHHELD_WORDS: Final = {
     "label": "labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
+    "recheck_unavailable": "whose access could not be rechecked live",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -208,9 +216,9 @@ class NextCall(BaseModel):
 class Applied(BaseModel):
     """A request option the read served differently from how it was asked."""
 
-    # The input field.
+    # The input field, or the read parameter derived from the request, that was limited.
     field: str
-    # The value the request sent.
+    # The value the request sent, or the value derived for the read parameter.
     requested: Any
     # The value the read used.
     served: Any
@@ -260,11 +268,52 @@ class VectorLeg(_NullsLeftOut):
 
 
 class RerankLeg(_NullsLeftOut):
-    """The second-stage reranker a leg's head went through, or why it did not."""
+    """The second-stage reranker a leg's head went through, or why it did not.
+
+    Built by `rerank_leg`."""
 
     endpoint: str
     state: Literal["applied", "skipped"]
     reason: str | None = None
+    # A skip as one sentence ("Rerank skipped: timed out."), which a client prints as sent.
+    words: str | None = None
+
+
+# Why a rerank kept the input order: its call timed out, or failed or answered no order
+# that could be read; the reranker took no call (a local model loading, failed to load or
+# busy, or a call refused before it was sent); no such reranker runs here; or there was
+# nothing to reorder.
+RerankSkip = Literal["timeout", "error", "unavailable", "not_configured", "too_few"]
+# The skips of a call the reranker received, the rest made none: the incidents the
+# rerank-skipping alert counts against an endpoint's calls.
+RERANK_CALL_SKIPS: Final[frozenset[RerankSkip]] = frozenset({"timeout", "error"})
+
+# Why a reranker was skipped, in words: the one wording of a skip, which the CLI and the
+# dashboard print as the server sends it.
+RERANK_SKIP_WORDS: Final = {
+    "timeout": "timed out",
+    "error": "the endpoint failed",
+    "unavailable": "the reranker was unavailable",
+    "too_few": "too few candidates",
+    "not_configured": "endpoint not configured",
+    "order_recent": "not used when ordering by date",
+}
+
+
+def rerank_leg(
+    endpoint: str, state: Literal["applied", "skipped"], reason: str | None
+) -> RerankLeg:
+    """The leg of reranker `endpoint`; a skip carries its sentence, "Rerank skipped." for a
+    reason with no words."""
+    if state == "applied":
+        return RerankLeg(endpoint=endpoint, state=state)
+    words = RERANK_SKIP_WORDS.get(reason or "")
+    return RerankLeg(
+        endpoint=endpoint,
+        state=state,
+        reason=reason,
+        words=f"Rerank skipped: {words}." if words else "Rerank skipped.",
+    )
 
 
 class HeldBack(BaseModel):
@@ -277,7 +326,8 @@ class HeldBack(BaseModel):
 class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
-    # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
+    # memory, knowledge, profile, conversations, tracker, catalog, live, live:<name>, or
+    # links_expand (the linked items a search added to its hits).
     leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.
@@ -326,13 +376,22 @@ class CoverageNotes:
     rechecked: int | None = None
     # The refs of served hits whose recheck failed, each once.
     recheck_unavailable: list[str] = dataclasses.field(default_factory=list)
+    # The refs of the hits whose access is checked per item, and of those among them whose
+    # item a live recheck admitted the caller to: an answer that leaves hits out after the
+    # read names the unadmitted ones it moves into the rechecked places. The builder reads
+    # neither.
+    per_item_refs: set[str] = dataclasses.field(default_factory=set)
+    admitted_refs: set[str] = dataclasses.field(default_factory=set)
 
     def add(self, other: CoverageNotes) -> None:
-        """Take `other`'s notes after these: its source notes, the larger `rechecked`,
-        and each ref these do not hold yet."""
+        """Take `other`'s notes after these: its source notes, the larger `rechecked` and
+        each ref these do not hold yet."""
         self.sources += other.sources
-        self.rechecked = _larger(self.rechecked, other.rechecked)
+        self.rechecked = larger(self.rechecked, other.rechecked)
         self.recheck_unavailable = _merged(self.recheck_unavailable, other.recheck_unavailable)
+        # New sets: a slot `served_notes` copied shares these with its original.
+        self.per_item_refs = self.per_item_refs | other.per_item_refs
+        self.admitted_refs = self.admitted_refs | other.admitted_refs
 
     @classmethod
     def joined(cls, *slots: CoverageNotes) -> CoverageNotes:
@@ -344,7 +403,8 @@ class CoverageNotes:
         return notes
 
 
-def _larger(held: int | None, more: int | None) -> int | None:
+def larger(held: int | None, more: int | None) -> int | None:
+    """The larger of two counts that may be unknown; None only when both are."""
     return held if more is None else max(held or 0, more)
 
 
@@ -469,6 +529,33 @@ class Coverage(BaseModel):
         return {k: data[k] for k in keys if k in data}
 
 
+# not a setting: the wire bound of a read's `audience`, `user:` and an address of 254
+# characters, with room.
+AUDIENCE_MAX_CHARS: Final = 320
+
+
+class AudienceInput(BaseModel):
+    """The request field of every content read (`Operation.returns_content`)."""
+
+    audience: str | None = Field(
+        default=None,
+        max_length=AUDIENCE_MAX_CHARS,
+        description=(
+            "Who will read the answer: group:<id>, everyone, public or user:<person>; "
+            "serves only what both you and they may read"
+        ),
+    )
+
+
+class AudienceEcho(BaseModel):
+    """The reply field of every content read."""
+
+    # The audience the answer was served for, as sent (lower-cased); left out when none
+    # was sent, so an answer for the caller alone, or a model nested in another answer,
+    # carries no such key.
+    audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Envelope(BaseModel):
     """The reply fields every read op shares.
 
@@ -482,7 +569,8 @@ class Envelope(BaseModel):
     cut: Cut | None = None
     # Request fields this server does not read.
     ignored_args: list[str] | None = None
-    # How many namespaces the caller may read that the read did not.
+    # How many namespaces the request named that the read left out because the caller
+    # cannot read them or they do not exist, counted alike and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # True when the set a continuation reads changed since its first page.
     set_changed: bool | None = None
@@ -522,8 +610,20 @@ def coverage_notes(cov: Coverage, notes: CoverageNotes) -> None:
     and each ref of a failed recheck once, in order."""
     for reason, note in notes.sources:
         coverage_note(cov, reason, note)
-    cov.rechecked = _larger(cov.rechecked, notes.rechecked)
+    cov.rechecked = larger(cov.rechecked, notes.rechecked)
     cov.recheck_unavailable = _merged(cov.recheck_unavailable, notes.recheck_unavailable)
+
+
+def audience_marked(leg: LegCoverage, lost: bool) -> LegCoverage:
+    """`leg`, partly searched for the audience when `lost` (the audience cost the read rows
+    no count covers: a namespace it lost, for a leg that counts none, or part of what a
+    leg that counts left uncounted) and it was searched whole, so the answer is not
+    complete. The marker holds no count and no namespace: legs that run at once share the
+    request's cut, so it may fall on a leg that lost nothing, which only understates
+    completeness."""
+    if lost and leg.state == "searched":
+        return leg.model_copy(update={"state": "partial", "reason": "audience"})
+    return leg
 
 
 def selected_legs(legs: Iterable[LegCoverage]) -> list[LegCoverage]:
@@ -542,6 +642,7 @@ def finish_coverage(
     view: CoverageView,
     past_complete: bool | None = None,
     vector_method: str | None = None,
+    narrowed: bool = False,
 ) -> Coverage:
     """A copy of `cov` with `complete` and `summary` set from its parts, zero counts
     dropped and, under the summary view, cut until it fits `SUMMARY_VIEW_MAX_CHARS` or no
@@ -558,7 +659,9 @@ def finish_coverage(
     configured method) and were not skipped, then cuts names into the `*_more` counts
     and sources and legs to their codes until the block fits (`_FITTING`). No cut drops
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
-    long source names can keep a block above the bound."""
+    long source names can keep a block above the bound. `narrowed`: the read was cut to
+    an audience, and the summary names no leg read partly or skipped for it and gives no
+    count of what it withheld for it (`withheld["audience"]` keeps the count)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -570,7 +673,7 @@ def finish_coverage(
         and not out.withheld
         and past_complete is not False
     )
-    out.summary = summary_sentence(out, empty=empty)
+    out.summary = summary_sentence(out, empty=empty, narrowed=narrowed)
     if view == "summary":
         _summary_view(out, vector_method)
     return out
@@ -586,12 +689,13 @@ def present_coverage(
     view: CoverageView,
     vector_method: str | None = None,
     notes: CoverageNotes | None = None,
+    narrowed: bool = False,
 ) -> Coverage:
     """The finished coverage (`view`) of a read of the present: `legs` in their order,
     the `sources` it drew on, the copies it `withheld` and the items a request option
     `trimmed`, by reason, and the `notes` its producers handed over. Every read that
     answers what is held now builds its block here. `empty` says the answer holds no
-    item."""
+    item; `narrowed` as for `finish_coverage`."""
     cov = Coverage(complete=True, summary="")
     for leg in legs:
         coverage_add_leg(cov, leg)
@@ -602,7 +706,9 @@ def present_coverage(
         coverage_trim(cov, why, n)
     if notes is not None:
         coverage_notes(cov, notes)
-    return finish_coverage(cov, empty=empty, view=view, vector_method=vector_method)
+    return finish_coverage(
+        cov, empty=empty, view=view, vector_method=vector_method, narrowed=narrowed
+    )
 
 
 def fanout_leg(
@@ -699,15 +805,24 @@ def _bare_legs(cov: Coverage) -> None:
             reason=leg.reason,
             namespaces=leg.namespaces,
             namespaces_more=leg.namespaces_more,
+            rerank=leg.rerank,
         )
         for leg in cov.legs
     ]
 
 
+def _rerank_skips_unworded(cov: Coverage) -> None:
+    # A skip keeps its reason, which the ledger reads and its sentence words.
+    for leg in cov.legs:
+        if leg.rerank is not None and leg.rerank.words:
+            leg.rerank = leg.rerank.model_copy(update={"words": None})
+
+
 # The cuts that fit the summary view, in the order they apply while it is too long. The
-# source notes go first, to five and then one per reason; the last three leave each leg
-# its state, its reason and its names, then every name to the counts. No cut drops a
-# leg, a ref of a failed recheck or the summary.
+# source notes go first, to five and then one per reason; the last four leave each leg
+# its state, its reason, its reranker and its names, then every name to the counts, then
+# a skipped reranker its reason without its sentence. No cut drops a leg, a ref of a
+# failed recheck or the summary.
 _FITTING: Final = (
     _keep_notes(SUMMARY_NAMES_MAX),
     _keep_notes(1),
@@ -719,6 +834,7 @@ _FITTING: Final = (
     _bare_legs,
     _keep_namespaces(0),
     _keep_sources(0),
+    _rerank_skips_unworded,
 )
 
 
@@ -817,18 +933,26 @@ def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, str]) -> 
     return _clause(lead, items)
 
 
-def summary_sentence(cov: Coverage, *, empty: bool) -> str:
+def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> str:
     """The block in fixed words for a person: the legs searched, partly searched, not
     searched and skipped by the request, the sources that are not current, the sources
     an admin withheld or the caller must connect to read, the hits whose recheck
     failed, the withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is
     empty or not complete. It names legs and reasons in words, never as codes, and
     names only readable things; a live source searched is named only through the
-    `live` leg (`_folded_live_sources`). `empty` says the answer holds no item."""
-    withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
+    `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
+    `narrowed`: the read was cut to an audience, and neither a leg read partly or skipped
+    for it nor the count it withheld for it is named, so the sentence says nothing of
+    what the audience may not read."""
+    withheld = {
+        r: cov.withheld.get(r, 0)
+        for r in get_args(WithheldReason)
+        if not (narrowed and r == "audience")
+    }
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
+    legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]
     clauses = [
-        *_legs_clauses(_folded_live_sources(cov.legs)),
+        *_legs_clauses(_folded_live_sources(legs)),
         _sources_clause(cov.sources),
         _note_clause("source_withheld", cov.source_withheld),
         _note_clause("connect_to_read", cov.connect_to_read),
@@ -882,9 +1006,12 @@ class ReplyBudget:
     bound_by: BoundBy | None = None
     # The call's `reply_chars` when a lower bound won; the reply names the clamp.
     clamped_from: int | None = None
+    # Whether the transport fences copied text and adds the note on the markers (MCP, for
+    # every client); a handler that fits its own answer measures it fenced only then.
+    fences_copied_text: bool = False
 
     @property
-    def cut_reason(self) -> CutReason:
+    def cut_reason(self) -> BudgetCutReason:
         """The reason a reply cut to this budget names: the transport's ceiling, or a
         bound the call or its connection set."""
         return "transport_ceiling" if self.bound_by == "transport_ceiling" else "reply_budget"
@@ -938,3 +1065,190 @@ def with_clamp(payload: dict[str, Any], budget: ReplyBudget) -> dict[str, Any]:
     held = payload.get("applied")
     entries = held if isinstance(held, list) else []
     return {**payload, "applied": [*entries, applied.model_dump(exclude_none=True)]}
+
+
+# ------------------------------------------------------------------ the offset continuation
+
+# The arguments by which a replayed call names where its earlier pages stopped
+# (`server.operations.reply_shape.ReplyResume`).
+RESUME_ARGS: Final = ("reply_offset", "reply_item_offset", "reply_set")
+
+
+def continues(call: Any) -> bool:
+    """Whether `call`, an op's validated input, continues a cut answer: it names a position
+    earlier pages served, a `reply_offset` past 0 or characters of the item there
+    (`reply_item_offset`), as every `next` that replays a call does. A `reply_offset` of 0
+    alone names none: its call is served and counted as a first page."""
+    return bool(getattr(call, "reply_offset", None) or getattr(call, "reply_item_offset", None))
+
+
+def value_at(payload: Mapping[str, Any], path: str) -> Any:
+    """The value at the dotted `path`, or None."""
+    value: Any = payload
+    for key in path.split("."):
+        value = value.get(key) if isinstance(value, Mapping) else None
+    return value
+
+
+def lists_at(payload: Mapping[str, Any], paths: Sequence[str]) -> list[tuple[str, list[Any]]]:
+    """The lists at `paths`, in order; a path that is missing or holds no list is skipped,
+    never created."""
+    return [(path, value) for path in paths if isinstance(value := value_at(payload, path), list)]
+
+
+def with_values(payload: dict[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`payload` with the value at each dotted path replaced, copying only the dicts on the
+    way."""
+    out = dict(payload)
+    for path, value in values.items():
+        *parents, last = path.split(".")
+        node = out
+        for key in parents:
+            node[key] = dict(node[key])
+            node = node[key]
+        node[last] = value
+    return out
+
+
+@dataclasses.dataclass(frozen=True)
+class Units:
+    """An answer as an offset continuation counts its positions: the characters of its
+    lead or text field, then its items in serve order."""
+
+    # The lead (items) or text (ranges) field; None when the answer has none.
+    field: str | None
+    # Its value; '' when the answer holds no text there.
+    text: str
+    # The lists at the shape's paths, flattened in serve order; [] for a text answer.
+    items: list[Any]
+
+
+def serve_units(
+    payload: Mapping[str, Any], *, kind: str, paths: Sequence[str], lead: str | None
+) -> Units:
+    """The units of `payload` cut by a shape of `kind` over `paths`: a text answer's field
+    is its first path, dotted; a list answer's is its `lead`, served before the items."""
+    field: str | None = None
+    items: list[Any] = []
+    if kind == "ranges":
+        field = paths[0] if paths else None
+    elif kind == "items":
+        field = lead
+        items = [item for _, held in lists_at(payload, paths) for item in held]
+    text = value_at(payload, field) if field is not None else None
+    return Units(field, text if isinstance(text, str) else "", items)
+
+
+def reply_digest(units: Units, per_call: Sequence[str] = (), paired: Sequence[Any] = ()) -> str:
+    """32 hex characters naming `units`, and `paired`, the lists that hold an entry per
+    item: a replay whose answer digests otherwise reads something other than the page it
+    continues. The item fields `per_call` names, which each call counts anew (an age in
+    seconds), are left out."""
+    items = units.items
+    if per_call:
+        items = [
+            {k: v for k, v in item.items() if k not in per_call}
+            if isinstance(item, Mapping)
+            else item
+            for item in items
+        ]
+    canonical = json.dumps(
+        [units.field, units.text, items, *paired],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.blake2b(canonical.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def clip_field(item: Any, fields: Sequence[str]) -> str | None:
+    """The field of `item` a cut clips: the longest of `fields` it holds as text, ties going
+    to the first; None when it holds none."""
+    best: str | None = None
+    if isinstance(item, Mapping):
+        for name in fields:
+            text = item.get(name)
+            if isinstance(text, str) and (best is None or len(text) > len(item[best])):
+                best = name
+    return best
+
+
+@dataclasses.dataclass(frozen=True)
+class Resumed:
+    """An answer served from the position an offset continuation names."""
+
+    payload: dict[str, Any]
+    # The text from the position on ('' once it is all served).
+    text: str
+    # The items no earlier page served whole, the first cut by `item_offset`.
+    items: list[Any]
+    # The items earlier pages served whole, as the uncut answer holds them.
+    skipped: list[Any]
+    # How many of them each list held, by path; a list they took none of is left out.
+    skipped_by_path: dict[str, int]
+    # The characters of the first item's clip field earlier pages served; 0 for none.
+    item_offset: int
+    # That field, as the uncut item holds it, so every page clips the same field.
+    first_clip: str | None
+
+
+def skip_served(
+    payload: dict[str, Any],
+    units: Units,
+    *,
+    paths: Sequence[str],
+    offset: int,
+    item_offset: int,
+    clip: Sequence[str],
+) -> Resumed:
+    """`payload` without the first `offset` positions of `units`, its uncut answer: the text
+    from `offset` while that lies inside it, else no text and the items from
+    `offset - len(text)`, the first of them with its clip field (`clip_field`) starting at
+    `item_offset`. An `item_offset` that does not fall inside an item's clip field is not
+    one a page names, and is read as 0. An offset past the end serves no text and no item."""
+    n = len(units.text)
+    skipped = 0 if offset < n else min(offset - n, len(units.items))
+    items = units.items[skipped:]
+    first = clip_field(items[0], clip) if items else None
+    if offset < n or first is None or not 0 < item_offset < len(items[0][first]):
+        item_offset = 0
+    else:
+        items = [{**items[0], first: items[0][first][item_offset:]}, *items[1:]]
+    out = dict(payload)
+    if offset and units.field is not None and isinstance(value_at(out, units.field), str):
+        out = with_values(out, {units.field: units.text[offset:]})
+    by_path: dict[str, int] = {}
+    if skipped or item_offset:
+        lists, at = {}, 0
+        for path, held in lists_at(payload, paths):
+            lists[path] = items[max(at - skipped, 0) : max(at + len(held) - skipped, 0)]
+            if at < skipped:
+                by_path[path] = min(skipped - at, len(held))
+            at += len(held)
+        out = with_values(out, lists)
+    return Resumed(
+        payload=out,
+        text=units.text[offset:],
+        items=items,
+        skipped=units.items[:skipped],
+        skipped_by_path=by_path,
+        item_offset=item_offset,
+        first_clip=first,
+    )
+
+
+def offset_next(
+    op: str, args: Mapping[str, Any], *, offset: int, item_offset: int, digest: str
+) -> NextCall:
+    """The call that reads the answer on from position `offset`, and `item_offset`
+    characters into the item there: the call's other arguments as sent, a null included
+    (`args` holds only what the call set, and a null filter can mean other than its
+    default, such as every status), and `digest`, the uncut answer's. It names no tool:
+    `render_next` fills one in per listing."""
+    arguments = {k: v for k, v in args.items() if k not in RESUME_ARGS}
+    arguments["reply_offset"] = offset
+    if item_offset:
+        arguments["reply_item_offset"] = item_offset
+    arguments["reply_set"] = digest
+    return NextCall(op=op, arguments=arguments)

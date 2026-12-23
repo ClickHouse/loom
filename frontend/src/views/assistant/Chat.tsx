@@ -1,14 +1,19 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import { CopyButton } from "../../components/CopyButton";
 import { IconButton } from "../../components/IconButton";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { fieldError } from "../../components/ui/fieldError";
+import type { Completion } from "../../api/assistantChat";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
+import { fmtDuration } from "../../lib/duration";
 import { useStore } from "../../lib/state";
+import { usd } from "../../lib/usd";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
+import { CodeBlock } from "./CodeBlock";
 import {
   CITE_SOURCES,
   ask,
@@ -17,6 +22,7 @@ import {
   editLast,
   lastAskedOf,
   latestStep,
+  readSteps,
   retry,
   sentQuestion,
   stop,
@@ -37,20 +43,54 @@ const Card = lazy(() => import("./cards/Card").then((m) => ({ default: m.Card })
 const retryOffered = (t: Turn) =>
   t.state === "done" || t.state === "stopped" || ((t.state === "failed" || t.state === "refused") && !!t.retryable);
 
-/** "What it read (n)"'s list: the answer's tool calls, a disclosure under it once it ends.
- *  A call that failed or was refused is muted, not an error: the answer may still stand. */
+/** What an answer cost and how long it took: "Cost $0.0123 · Took 4s", the cost marked
+ *  "(estimated)" when part of it is, and "Cost unknown" when Loom could not price it. */
+function completionLine(c: Completion): string {
+  const cost =
+    c.costUsd === null ? "Cost unknown" : `Cost ${usd(c.costUsd)}${c.costStatus === "estimated" ? " (estimated)" : ""}`;
+  return `${cost} · Took ${fmtDuration(c.durationMs)}`;
+}
+
+/** "What it read (n)"'s list: the labels of the answer's steps, a disclosure under it once
+ *  it ends, opened by the answer's cost and time. A step that failed is muted, not an
+ *  error: the answer may still stand. A SQL query's step shows the statement it ran under
+ *  its label, as written, in a box of capped height that scrolls, with its copy button
+ *  outside the box; nothing here runs it again. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
-  const steps = turn.steps ?? [];
+  const steps = readSteps(turn);
   return (
-    <ol id={id} hidden={!open} className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
-      {steps.map((step, i) => (
-        // A step's words repeat when the answer made one call twice: keyed by place.
-        <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
-          {step.text}
-        </li>
-      ))}
-      {turn.stepsCut && <li className="text-text-muted">and more</li>}
-    </ol>
+    <div id={id} hidden={!open}>
+      {turn.completion && <p className="mt-1 text-xs text-text-muted">{completionLine(turn.completion)}</p>}
+      <ol className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
+        {steps.map((step, i) => (
+          // A step's words repeat when the answer made one call twice: keyed by place.
+          <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
+            {step.label}
+            {step.statement && (
+              <div className="mt-1 space-y-1">
+                {/* Each name holds the step's place: an answer can run several statements. */}
+                <CopyButton
+                  text={step.statement}
+                  label="Copy statement"
+                  ariaLabel={`Copy statement of step ${i + 1}`}
+                  className=""
+                />
+                <section
+                  aria-label={`Statement of step ${i + 1}`}
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: the statement scrolls in this box, and the keyboard scrolls it only once it has focus
+                  tabIndex={0}
+                  data-testid="assistant-step-statement-region"
+                  className="max-h-80 overflow-auto rounded-lg"
+                >
+                  <CodeBlock testId="assistant-step-statement">{step.statement}</CodeBlock>
+                </section>
+              </div>
+            )}
+          </li>
+        ))}
+        {turn.stepsCut && <li className="text-text-muted">and more</li>}
+      </ol>
+    </div>
   );
 }
 
@@ -83,7 +123,8 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
 }
 
 /** One finished answer's row under it: "What it read" at the start, Copy and Ask again at
- *  the end, then the steps the disclosure shows. */
+ *  the end, then the steps the disclosure shows. An answer that read nothing has its cost
+ *  and time in the row itself. */
 function AnswerActions({
   turn,
   answer,
@@ -100,8 +141,10 @@ function AnswerActions({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const steps = turn.state === "done" && (turn.steps?.length ?? 0) > 0;
-  if (!steps && !canCopy && !askAgain) return null;
+  const read = readSteps(turn).length;
+  const steps = turn.state === "done" && read > 0;
+  const ran = turn.state === "done" && !steps ? turn.completion : undefined;
+  if (!steps && !ran && !canCopy && !askAgain) return null;
   return (
     <div className="mt-1">
       <div className="flex flex-wrap items-center gap-1">
@@ -114,9 +157,10 @@ function AnswerActions({
             aria-controls={id}
             onClick={() => setOpen((v) => !v)}
           >
-            {`What it read (${turn.steps?.length}${turn.stepsCut ? "+" : ""})`}
+            {`What it read (${read}${turn.stepsCut ? "+" : ""})`}
           </Button>
         )}
+        {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}
         <span className="ml-auto inline-flex items-center gap-1">
           {canCopy && <CopyAnswer text={turn.answer} answer={answer} />}
           {askAgain && (
@@ -306,6 +350,8 @@ export function AssistantChat({
                             support={t.support}
                             checkLost={t.checkLost}
                             unknownNames={t.unknownNames ?? []}
+                            scope={t.scope}
+                            coverage={t.coverage}
                             answer={i + 1}
                             blocked={blocked}
                             askAgain={canAskWithSources ? () => askAgain(t, true) : undefined}

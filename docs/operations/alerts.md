@@ -46,10 +46,10 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources` and `access` always render; `postgres` and `delivery`
-  render with `postgres.host`, under the Postgres memory authority. The thresholds are
-  starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
-  in `values.yaml`.
+  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always
+  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
+  authority. The thresholds are starting values: the ones the chart takes from
+  `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
   ([billing](billing.md#what-can-be-lost)).
@@ -104,6 +104,54 @@ First step: the server log's `read_receipts` lines (`rows dropped past the queue
 `system.query_log` for their errors and durations. A refusing insert names its cause (a
 column a migration has not added, a full disk); a slow one points at the ClickHouse server
 that ran it. Rows already lost do not come back.
+
+## LoomReadReceiptsRefused
+
+Reads were refused in the last 10 minutes because their read receipts could not be
+committed before the reply (`loom.read_receipts.commit_refused` rose).
+`audit_reads_required` covers these reads (`bots`: a bot's reads, and the reads a bot makes
+for a person; `all`: every read with a caller's token), and a covered read never drops its
+receipts: it answers 503 `BACKEND_UNAVAILABLE` with reason `read_receipts_unavailable` and
+serves nothing. A commit waits for a majority of the receipt table's replicas, so on a
+two-replica self-hosted ClickHouse one replica down refuses every covered read
+([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+First step: `/v1/health` and `system.replicas` (`active_replicas` below `total_replicas` for
+`read_receipts` or `read_receipts_private`), then the server log, which has a line for
+each cause but one, at most once a minute:
+
+- `read receipts not committed to <table>`: no quorum or the store did not confirm the
+  insert, with the ClickHouse error;
+- `read receipts not written: … (the read was refused)`: a live replica is older than
+  the receipts' migration, or the list of live replicas was not read;
+- `read receipts of <op> not recorded (the read was refused`: the rows could not be built.
+
+A read refused because too many of the process's receipts already waited on their commit
+logs no line: `loom.read_receipts.commit_wait` shows the commits that hold them, running
+near their 5-second quorum wait.
+
+Bring the stopped replica back. To keep serving through one replica's loss, add a third
+replica in a third zone or move to shared storage; until then, `audit_reads_required` set
+to `off` serves the reads with their receipts queued after the answer (`loom settings set
+audit_reads_required off`).
+
+## LoomRateLimiterAdmittedOnError
+
+Calls were admitted in the last 15 minutes while the rate limiter raised
+(`loom.ratelimit.admitted_on_error` rose). `ratelimit_on_error` is `admit`, or
+`admit_interactive` and a person's own interactive read met the error, so those calls ran
+with no bucket drawn: no namespace, org, caller or bot limit held them. Under the default,
+`refuse`, a limiter error answers 503 `BACKEND_UNAVAILABLE` with reason
+`rate_limiter_unavailable` instead, which `loom.ratelimit.refused_on_error` counts and the
+server-fault rules read
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
+kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
+every 15 minutes with the counts. A shared bucket table that cannot be opened or written
+(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
+`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
+to stop admitting unmetered calls while it is fixed.
 
 ## LoomLatencyBudgetFastBurn
 
@@ -205,6 +253,49 @@ cap](cell-administration.md#set-one-orgs-request-cap)), or place it on a cell wi
 pool held by many orgs at once means the cell as a whole is past its peak ([scan
 slots](cell-administration.md#size-a-cells-search-scan-slots)).
 
+## LoomRerankSkipping
+
+Over 15 minutes, more of one rerank endpoint's calls timed out or failed than
+`LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE` (0.2) allows, with at least 20 calls.
+Each of those searches served its fused order instead and named the skip in its coverage
+(`coverage.legs[].rerank`). The `endpoint` label is the endpoint's configured name, or the
+builtin's kind (`builtin:local`, `builtin:cohere`, `builtin:openai`).
+
+First step: compare the endpoint's call time with its timeout. Its median call, with the
+alert's job:
+
+```promql
+histogram_quantile(0.5, sum by (le) (rate(
+  loom_rerank_duration_milliseconds_bucket{job="loom/<name>", endpoint="<endpoint>"}[15m])))
+```
+
+A median close to the endpoint's `timeout_s` (`LOOM_RERANK_ENDPOINT_OPTIONS_JSON`, else
+`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`) means the endpoint is too slow for its head:
+raise the timeout with `loom settings set rerank_endpoint_options_json`, lower
+`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`, or give the endpoint more capacity. Skips by `reason`
+`error` mean the endpoint refused or failed the calls: read its own log, and the
+`rerank.call to <endpoint> failed` lines of the server log, which name the error's kind
+and an answer's status, never the endpoint's URL or token. The searches a namespace ran
+against the endpoint, from the ledger, where a builtin is named with its model or alias
+(`builtin:local:<alias>`), so the `endpoint` label matches it as a prefix:
+
+```sql
+SELECT namespace,
+       countIf(args['out_rerank_state'] = 'skipped'
+               AND args['out_rerank_reason'] IN ('timeout', 'error'))
+         / countIf(args['out_rerank_state'] != '') AS skip_share,
+       count() AS searches
+FROM loom.agent_events
+WHERE org = {org:String} AND ts >= now() - INTERVAL 15 MINUTE
+  AND operation IN ('search.query', 'knowledge.search')
+  AND (args['out_rerank_endpoint'] = {endpoint:String}
+       OR startsWith(args['out_rerank_endpoint'], concat({endpoint:String}, ':')))
+GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
+```
+
+A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
+left, before the call or while it ran, which the alert leaves out.
+
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
@@ -231,7 +322,9 @@ limit needs a higher limit for the container.
 A supervised worker failed three passes in a row; the supervisor logs
 `<worker>: DEGRADED`. A streak counts passes, so an hourly worker fires on its third failed
 pass. A process that loses the workers lease exports a streak of 0 from then on, so the
-new holder's passes decide.
+new holder's passes decide, and a worker held for an LLM under `LOOM_LLM_PROVIDER=none`
+exports 0 from the moment `none` takes effect, whatever wait it is in: it starts no pass,
+and a pass already running exports 0 if it ends while `none` still holds.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
@@ -242,12 +335,40 @@ including the grants to check when a remote replica answers code 497.
 
 ## LoomWorkerFailingOften
 
-A worker failed at least 5 passes in 30 minutes, over half of its passes, without three
-in a row: a frequent worker failing on and off, whose streak keeps resetting.
+A worker failed at least 5 passes in 30 minutes, over half of its passes, while its
+failure streak reads under 3: a frequent worker failing on and off, whose streak keeps
+resetting.
+
+A worker held for an LLM under `LOOM_LLM_PROVIDER=none` runs no further pass, but its
+failures stay in the 30-minute window, including that of a pass running when `none` took
+effect. The alert fires while they meet its condition and clears at most 30 minutes after
+the last of them. A held worker's streak reads 0, so when failures that meet the condition
+end in 3 or more in a row, this alert fires in place of `LoomWorkerFailing`.
 
 First step: the worker's passes in `/v1/admin/workers.status` and its log lines, which
 name the errors; an intermittent failure is often a timeout against ClickHouse or
 Postgres at a busy hour.
+
+## LoomWorkerSuccessOld
+
+A supervised worker has not finished a pass that ended ok or idle within its objective,
+in the process that runs it. The objective is the bound past which
+`/v1/admin/workers.status` reads the worker `stalled`: three of its waits, or one wait and
+one whole pass when that is longer, a wait being the longer of its interval and its idle
+interval. A pass with a failed leg is no success, so a worker that keeps finishing with a
+failed leg fires here even while its passes end. The age starts at the worker's last
+successful pass in the deployment when the process starts it, or at the process start when
+none is recorded, and a process that stops running the worker (a lost lease) stops
+exporting it, so the new holder's passes decide. A worker held for an LLM under
+`LOOM_LLM_PROVIDER=none` exports no age from the moment `none` takes effect, since it runs
+no pass and `workers.status` reads it off; its age starts again at its first look once an
+LLM is in force.
+
+First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
+pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
+that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
+or never end, raises only this alert: look for a pass held at its deadline or a process
+that stopped running it.
 
 ## LoomAuditVerifyBehind
 
@@ -289,16 +410,18 @@ Causes and remedies:
   window; a source with many busy channels needs more turns for one walk. Raise
   `knowledge_source_sync_max_pass_seconds`, or lower
   `knowledge_source_sync_full_interval_seconds` so each walk starts sooner (every source
-  then lists in full more often). A spent `knowledge_source_sync_documents_per_pass`
-  holds writes back too.
-- **More Slack sources than one pass turns.** One Slack app token's sources turn one
-  after another, and up to 16 tokens turn side by side: about 5 typical sources per token
-  and 80 in all at the defaults. Past that, each pass starts the sources it has time for
-  and the next pass resumes at the first that did not start, so `last_synced_at` of the
-  Slack sources falls further behind than one pass plus the sync interval. Split a
-  token's sources over more Slack apps (each app is its own lane and its own Slack
-  limits), or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more turns about
-  5 more sources per token.
+  then lists in full more often). A spent `knowledge_source_sync_documents_per_turn`
+  holds a turn's writes back too.
+- **More sources than the passes turn.** Each workers pod runs up to
+  `knowledge_source_sync_concurrency` sync turns at once (4 by default), Slack and every
+  other kind alike: about 20 typical Slack sources a pass on each pod at the defaults.
+  Past that, each pass starts the sources it has time for and the next pass resumes at
+  the first that did not start, so `last_synced_at` of the Slack sources falls further
+  behind than one pass plus the sync interval. Raise `knowledge_source_sync_concurrency`,
+  add a workers pod, or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more
+  holds about 5 more Slack turns one after another, about 20 more sources a pass on each
+  pod at the default concurrency. When one token's turns end `rate_limited`, split its
+  sources over more Slack apps, each with its own Slack limits.
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).
@@ -314,6 +437,37 @@ Causes and remedies:
   `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
+
+## LoomRecordingDiscoveryStalled
+
+An active recording source that reads the meetings of named people has listed no window
+to its end for more than two full-listing intervals, for 30 minutes (gauge
+`loom.knowledge.recording_window_stall_ratio`: the longest time since a source's
+`window_advanced_at`, in `knowledge_source_sync_full_interval_seconds`). Such a source
+lists its people's meetings month by month, newest first, and records where it stopped,
+so a stalled source keeps the copies it has and finds no new meeting. The gauge reads under
+ClickHouse alone; under the Postgres authority this rule stays silent.
+
+First step: `loom knowledge source list` (`knowledge.source.list`) prints the source's
+sync block: `window_phase`, `days_listed` of `days_total`, `users_walked` of
+`users_total`, `window_advanced_at`, and its `status` and `error`.
+
+Causes and remedies:
+
+- **Rate limited** (`rate_limited`). Every recording source on the same store account and
+  app draws on one upstream budget, so a large backfill on one source slows the others.
+  The source continues at `paused_until`; spread the sources over more apps, or shorten
+  `backfill_days`.
+- **No budget** (`upstream_budget_unavailable`). The upstream budget could not be read;
+  [LoomUpstreamThrottled](#loomupstreamthrottled) lists the budgets of the deployment.
+- **Expired page tokens** (`page_token_expired`). The store answered a page token as
+  expired three times in one window; `page_token_expired` counts the restarts. The next
+  turn starts the window again.
+- **A refused credential** (`credential_invalid`). Rotate it with
+  `loom knowledge source rotate`.
+- **A pass too short for its people.** A turn lists people one after another inside a
+  window; with many people and long windows, raise
+  `knowledge_source_sync_max_pass_seconds`.
 
 ## LoomTranscriberQueueOld
 
@@ -351,14 +505,15 @@ One or more active sources have a card whose examples last failed, for 30 minute
 `loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
 A card's examples are the questions an admin says the source answers. They run as a plain
 reader of the namespace when they change, daily, and again after a complete listing of a
-source whose card they flag. An example fails when its search finds nothing. A card also
-fails when an example relies on a field the source's last complete listing did not provide
-([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
-probe could not run, such as during an embedder outage, flags nothing.
+source whose card they flag. An example fails when its read finds nothing, when the
+answer misses the example's expected property, or when the read it names is refused. A
+card also fails when an example relies on a field the source's last complete listing did
+not provide ([card examples](../features/knowledge.md#card-examples-and-field-checks)). An
+example the probe could not run, such as during an embedder outage, flags nothing.
 
 First step: `ops.incidents` names each source as a `source_contract` incident with the
-reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
-with `fields: ["probe"]` shows the card's examples, each one's outcome and
+reason `card_probe_failing`, such as "1 of 3 examples failed". `knowledge.catalog` with
+`fields: ["probe"]` shows the card's examples, each one's outcome and reason and
 `missing_fields`.
 
 Causes and remedies:
@@ -369,9 +524,83 @@ Causes and remedies:
 - **The data moved.** The upstream renamed a field or stopped sending it, or the source's
   items no longer hold what the example asks for. Fix the source, or change the example
   with `knowledge.source.update` (`examples`), which runs it at once.
+- **The expected call no longer fits.** A reason `call_refused:<CODE>` says the read an
+  example names was refused, such as a search whose `sources` names a source the
+  namespace's readers can no longer read (`VALIDATION_FAILED`). A `knowledge.get` of an
+  address that is gone is not refused: it finds no document and reads `min_hits`. Change
+  the example's `expected_call`
+  ([example questions](../features/knowledge.md#example-questions)).
 - **A mirrored source's items are private.** The probe reads as a viewer in no group, so
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
+
+## LoomSourceRequalifyFailed
+
+One or more active worker sources lost a capability word: their last qualification run
+no longer proves a word an earlier run under the same spec proved (gauge
+`loom.source.requalify_sources`, read by the census holder from each source's newest
+catalogue `contract` row). The source's mode drops with the word at once, so its reads
+take the safer path; the alert says a person must look
+([requalify](../architecture/source-contract.md#requalify)).
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `requalify_failed` and the words it lost. `knowledge.source.inspect`, as a
+namespace admin, shows the stored report's reason for each word.
+
+Causes and remedies:
+
+- **The upstream changed.** A live check now fails, such as a removal the upstream no
+  longer reports. Fix the upstream or the reader's profile; a changed profile is another
+  spec and starts its own proof.
+- **The reader was refused.** A word reads `reader:<code>`, or `live:reader:<code>`:
+  `server_off` or `tool_not_allowed` says the reader's tool is turned off or no longer
+  allowed for the source, and `denied` says the upstream refused a read the credential
+  made. Turn the tool back on, allow it, or grant the read.
+- **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`. Every copy
+  stays read through its own access list whatever the case:
+  - `non_member` or `unmapped`: the read path served the access probe to a reader its
+    list does not admit, as a reader of the member's domain or one named like its group;
+    `stale_served`: it served the probe past the source's bound on a list's age. Report
+    it as a defect with the case.
+  - `member`: the read path refused the one reader the list admits. The probe reads the
+    list at the turn's last commit, so a worker whose clock is behind by more than the
+    source's bound, less the time from the probe's put to that commit, puts a list the
+    server reads as too old, and one whose clock is ahead by more than that time puts a
+    list the server reads as from the future: check the worker host's clock, then
+    report it as a defect if it holds.
+  - `not_stored`: the worker said its put was stored, but at the last commit the
+    source's mirror held no probe copy, or the source names no mirror. Check that the
+    source is still assigned with mirrored access to the same mirror, and whether a
+    removal or an erasure of the mirror ran during the turn.
+  - `namespace_wide`: the source keeps its copies in the namespace, not in a mirror, so
+    no per-document list holds; assign it with mirrored access to prove the word.
+- **The worker did not store the access probe.** `document_permissions` reads
+  `leak_probe:not_put`: find why its put was refused; the worker logs
+  `source access probe not stored` with the server's code or status for each refused
+  put.
+
+A run that could not judge a word stores it unproven and owes nothing, so it raises no
+incident of its own: the upstream's rate limit, timeout or outage
+(`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
+`live:`), a credential the upstream no longer takes (`reader:reconnect_required`,
+`reader:access_revoked`, each also under `live:`), which the source's sync status
+already asks a person to fix, the run's deadline (`deadline`, `live:deadline`), a
+harness or fixtures that could not run (`harness_error`, `fixtures_<rule>`), a probe
+that read nothing (`leak_probe:unread`: its copy, registry or plan read failed, or the
+plan bound no source or held no bound for it), and a run with no probe
+(`leak_probe_pending`: the source reads namespace-wide, its worker puts no probe, or a
+replica of the release before answered the claim). Any other reader error, such as
+`live:reader:protocol` or `live:reader:mapping_changed`, is the upstream's answer or a
+refusal a person must lift: like a live check's rule, it owes a word an earlier run
+proved. A source whose access is widened to the namespace owes `document_permissions` no
+longer, so the next report it stores clears an incident that word alone held. Each probe
+failure logs `source leak probe failed` with its case.
+
+Once fixed, run the qualification again with `knowledge.source.sync_now` and
+`qualify: true`. A run that proves every lost word clears the incident at the
+catalogue's next pass, and the alert within five minutes more. A removed source stops
+counting at once, and under the Postgres authority once its last contract row is two
+days old.
 
 ## LoomCodeTiersFailing
 
@@ -424,6 +653,22 @@ of the tier.
 First step: in Postgres mode, raise `workers.replicaCount`; each workers pod runs the
 entries it owns ([entry shards](code-index-operations.md#entry-shards)). ClickHouse-only,
 one process runs every entry: lower the tier's work with its `LOOM_CODE_SCIP_*` settings.
+
+## LoomCodePathsApplyBehind
+
+The oldest index another Loom instance shipped that is ready to apply has waited more than
+15 minutes since its last part arrived, for 15 minutes: the apply does not keep up with
+what is shipped. A first index of a large repository spans several apply passes and holds
+the gauge up until it is applied. The batches of an org that takes no work on the cell
+(suspended or being deleted) or whose model calls are switched off are not counted: they
+wait for the org, and more workers would not apply them.
+
+First step: `loom.code.paths_apply_pending` says how many batches wait. Under the Postgres
+authority raise `workers.replicaCount`: every workers pod claims the batches of its shard
+group's namespaces. ClickHouse-only, the leader applies them. Check the embedder's rate
+limit, which paces each batch's new chunks, and `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES`,
+which bounds what one org stages
+([the apply](code-index-operations.md#the-apply-of-a-shipped-index)).
 
 ## LoomCodeMirrorClaimFilling
 
@@ -489,10 +734,36 @@ by the exact scan meanwhile. A queue that does not move is builds in flight that
 finish; one that moves without emptying is bounds too low for the namespaces that ask
 for an index.
 
-First step: the `building` rows of the state tables, by org, and their `phase`: a build
-that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_index`
-worker fails its passes, holds its slot. Raise the bound the queued rows name under
-`limit` once the builds in flight move.
+First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
+and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose
+`knowledge_vector_index` or `memory_vector_index` worker fails its passes, holds its
+slot. An `ivf` build whose detail holds `unapplied_deletes` waits for ClickHouse to
+apply the deletes of the rows it moved (`system.mutations`), and fails after an hour.
+Raise the bound the queued rows name under `limit` once the builds in flight move.
+
+## LoomVectorBuildFailed
+
+In the last hour a vector index build wrote `failed`, for the `reason` the alert names,
+under the table the build writes: `index` is the graph's table (`chunk_vectors`) for an
+`hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
+`recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
+of the exact neighbours than its floor. An `hnsw` index stays unread, and its
+namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and
+then the probes up to the scan threshold first. `deletes_unapplied`: an `ivf` build
+waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved. A
+failed `ivf` build leaves the namespace's serving clusters as they were: its searches
+read the generation it served before, or the whole coded copy as one cluster when it
+served none.
+
+First step: `loom knowledge vector-search status` for the namespaces of the index the
+alert names: the failed one reports its state and checked recall. Data whose vectors
+crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
+method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
+after it failed, on a new sample, or at its next reset, such as an erasure in it or an
+embedding model change; a higher `vector_method_threshold_documents` lets its check
+raise the probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf`
+rows of `system.mutations` not yet done, and their `latest_fail_reason`, say what keeps
+them unapplied; the build begins again a day later.
 
 ## LoomDocumentIndexCacheMisses
 
@@ -543,6 +814,124 @@ First step: set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which
 personal orgs and leaves every existing org serving, then list the new orgs with
 `org.list(origin="jit")`.
 
+## LoomDelegationRefusals
+
+Delegation refusals were more than a fifth of the delegation tokens issued plus those
+refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
+`refused`, `inactive`, `unavailable` and `opted_out` against those and `issued` and
+`member_issued`). A per-request check that passes is not counted, so one bot that keeps
+calling with a token whose person left can fire it while its exchanges succeed. Bots that
+read as people get no token, or their calls answer 401 or 503. A person assertion for
+someone no group consent covers (`person_unknown`, `not_member`) counts in neither: the
+SDKs send one at a bot's first contact with any person, before that person approves a
+consent link.
+
+First step: the outcome that rose.
+
+- `unavailable`: a consent, bot or account read failed, ran past its deadline or was shed,
+  or a replica's revocation list is stale, so nothing could be judged and each answer was
+  a 503. Check ClickHouse (and Postgres under the Postgres memory authority) as for
+  [LoomInstanceBackendUnavailable](#loominstancebackendunavailable).
+- `inactive`: `auth_delegation_enabled` was turned off, a bot was disabled, or a person
+  was deactivated (SCIM, or no live grant left). A request answers 401 with the reason
+  `delegation_inactive` while the setting is off, for a disabled bot until the revocation
+  list holds its cutoff, and for a person whose account is not active. At the token
+  endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
+  bot or person, an inactive account or an unprovisioned person, and a person-assertion
+  exchange for a member whose group-consent tokens are revoked while no live consent of
+  their own binds them: within about 21 minutes of approving a consent bound to audiences
+  that has since been revoked or approved again without them, or whose approval failed
+  after the revocation, or before an opt-out's row lands. Each such refusal stops within
+  those 21 minutes, or once the opt-out row lands, when it counts as `opted_out`; a bot
+  that needs the person sooner shows them a consent link (the refusal's `consent_link`, or
+  `delegation.consent_link`). A disabled bot's redemption and exchange answer
+  `invalid_client` at its key proof, and with the setting off the token endpoint answers
+  `unauthorized_client` before any key is proved: neither is counted. Once the revocation
+  list holds a disabled bot or a SCIM deactivation, the request answers `revoked` instead
+  (or `invalid` where SCIM refuses first), which this metric does not count. Turn the
+  setting back on if that was not meant, or tell the bot's owner which people left.
+- `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
+  that do not hold. The people need to approve the bot again through a new consent link.
+- `opted_out`: a bot under an org admin's group consent keeps asking for members who
+  opted out of it. Each such member must approve the bot themselves through the consent
+  link it shows them; tell the bot's owner to stop asking for the others.
+
+## LoomSecurityCanaryFailed
+
+The security canary's newest round holds a check that failed or did not run
+(`loom.security_canary.failing_checks` above 0). A failed check is a refusal the
+deployment must make that did not hold; a check that did not run says nothing of its
+refusal, and the round fails with it. The canary and its checks are described in
+[security](../architecture/security.md#security-canary).
+
+First step: `loom doctor --security --last` with a platform admin token prints each check
+of the newest round, with the answer's status and refusal code or why it did not run.
+
+- `canary_reach`: the canary principal lists namespaces other than its first one at
+  viewer. Read its roles (`loom bot list`) and the grants any admin gave `sa:loom-canary`;
+  remove what was added.
+- `forged_token`, `expired_token`, `revoked_token`: a token signed with another key, one
+  past its expiry, or one revoked was accepted by `namespace.list_mine`, or another 4xx
+  than 401 refused it. Check the signing keys (`loom signing-key list`), the clock of each
+  replica, and the revocation list's age on Health. `revoked_token` does not run when
+  `security_canary_round_timeout_s` leaves no time for the revocation list's refresh.
+- `cross_namespace_id`: reading another namespace's memory by id answered differently
+  from an id nobody holds, so the answer tells the row exists.
+- `reader_cannot_write`: a viewer's write was accepted.
+- `mirror_name`: a search in a mirror name, with a token that is viewer there, was not
+  refused: the gate's mirror rule did not hold.
+- `audience_unresolved`: a read for an audience group nobody has was not refused with
+  `audience_unresolved`.
+- `delegation_without_consent`: a bot's own token approved a consent, which only the
+  person's own session may.
+- `private_addresses`, `egress_unlisted`: a webhook was accepted for an instance metadata,
+  private or unique local address, or, with `outbound_hosts_mode=enforce`, for a host the
+  outbound host allowlist does not list. A host `memory_webhook_private_hosts` lists is
+  admitted by design and fails this check. `egress_unlisted` also fails when the
+  registration is refused without `egress_refused`: the allowlist let the host through,
+  and its lookup refused it.
+- `secret_document`: a document holding a secret was stored and served with the secret.
+  Each round writes the document again, so the check reads the screen as it is now.
+- A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
+  the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
+  namespace name holds another principal's data or namespace; set
+  `security_canary_namespaces`), `principal_in_other_org`, `principal_taken`, `no_roles`,
+  `token_roles_unread` (`namespace.list_mine` could not read the probe token's roles, so
+  `canary_reach` had none to judge), `request_cap`, `timeout`, `seed_pending` (the memory
+  or document the round wrote could not be read yet; the next round writes it again),
+  `error` (the round stopped on a failure of its own, such as a store read; the server log
+  names it), a 5xx status, a 408 or 429 status (the request timed out or was rate limited
+  before it reached the refusal it probes), another 4xx status with its code
+  (`secret_document`'s write was refused for another reason than the secret, such as
+  `VALIDATION_FAILED`), or a 3xx status (`public_base_url` redirects, as an http
+  address behind a proxy that sends to https does; set it to the address the redirect
+  names).
+- `principal_in_other_org`: a bot named `loom-canary` in another org has a key or a CI
+  trust, so a member made it. Bot names are the deployment's and a bot is never deleted,
+  and the canary never takes a bot someone made, so no round runs while it holds the name
+  (`loom bot list` shows it). Once its org no longer uses it, disable it, which revokes
+  its tokens and the consents people gave it, move it into `security_canary_org` with a
+  key you discard, viewer on the first of `security_canary_namespaces`, and disable it
+  there:
+
+  ```bash
+  loom bot disable --name loom-canary
+  loom bot create --name loom-canary --org <canary org> \
+    --namespace-role loom-canary-a=viewer --generate-key ./loom-canary.pem --clear-flags
+  loom bot disable --name loom-canary
+  rm ./loom-canary.pem
+  ```
+
+  The next round makes the disabled bot the canary's principal. The principal a round
+  made in an earlier `security_canary_org` has no key and no trust, and moves to the
+  current org by itself.
+
+- `principal_taken`: an active bot named `loom-canary` in `security_canary_org` has a key
+  or a CI trust, so a member made it; no round uses its roles, and `--remove` leaves it
+  alone. Once nothing uses it, disable it (`loom bot disable --name loom-canary`): the next
+  round makes the disabled bot the canary's principal, and when it read as people, first
+  disables it again, which revokes any consent its disable left.
+
 ## LoomRetentionRestampBehind
 
 A table's oldest retention change is not on the rows written before it after two days.
@@ -580,6 +969,65 @@ worker's `last_outcome` in `loom workers status`: `stopped` names `mutations` or
 A privacy removal has waited more than 12 hours for its purge, for 30 minutes: half of
 the 24-hour bound is gone and the vector copies still have to leave. The causes and
 first steps are those of LoomDocumentPurgeBehind.
+
+## LoomRollingCopiesOverdue
+
+The governance pass's last rolling leg counted a rolling source with a copy past its
+re-derive age by more than two hours (or halfway to its expire age, where the two are less
+than four hours apart), and the count has held for two hours (gauge
+`loom.knowledge.rolling_overdue_sources`). A rolling source's sync turns derive each copy
+again before its window ends; a copy they do not reach is privacy-removed at its window
+less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes
+it again ([rolling sources](../architecture/source-governance.md#rolling-sources)). A strict
+source (`rolling_rederive` off) derives no copy again and is never counted.
+
+Causes: the sync worker cannot fetch the files, through a refused credential, an upstream
+rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; or the sync
+worker is off or behind.
+
+First steps: the alert carries no tenant label, so find the namespaces and sources in the
+WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged
+by the process that holds the workers' lease (the workers pod under the chart's
+`workers.enabled`), where the governance pass runs. For each namespace named,
+`loom knowledge source list --namespace <ns>` shows each source's `sync.status` and, for a
+shared Drive source in its namespace, its oldest copy (`sync.max_derived_age_s`); a
+connected, crawl or mirrored source shows no age, so the WARNING line is where its age is
+read. `loom workers status` shows the passes of `knowledge_source_sync` and
+`knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
+lower `rolling_days` only with the content owner's agreement.
+
+## LoomRevocationPurgeOverdue
+
+One or more rolling sources whose credential was revoked still hold copies past their
+purge bound, for 10 minutes (gauge `loom.knowledge.revocation_purge_overdue`, counted by
+each `knowledge_source_governance` pass). When a connected account stops or a worker
+reports its access withdrawn, Loom queues the source; the pass removes and purges every
+copy within `LOOM_ROLLING_REVOCATION_PURGE_S` of that moment
+([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
+
+First steps: the gauge names no source, so find the overdue entries, each with its org,
+namespace and source:
+
+```sql
+SELECT org, namespace, JSONExtractString(detail, 'name') AS source,
+       JSONExtractString(detail, 'due_by') AS due_by
+FROM loom.code_index_state FINAL
+WHERE startsWith(state_key, 'knowledge_source_revocation:') AND state_value = 'pending'
+ORDER BY due_by
+```
+
+`knowledge.source.list` of that namespace, read by one of its admins, answers each
+entry's state and due time: in the source's `sync.revocation` while it is listed, else in
+`revoked_sources` (a connected source whose account was disconnected). The worker's
+`last_outcome` in `loom workers status` counts `revocations_pending`, and of those
+`mode_unread`, `holds_unread` and `failed`.
+
+Causes:
+
+- **The legal holds or the source's settings cannot be read.** The entry stays pending
+  and nothing is purged. Look for `revocation purge` lines in the server log.
+- **A purged copy's residue never reads clean**, or an unfinished mutation of a purged
+  table stops the leg before its purge: the causes of LoomDocumentPurgeBehind.
 
 ## LoomErasureCompactionBehind
 
@@ -1033,9 +1481,10 @@ More than a quarter of one kind's live legs over 15 minutes, with at least 20 le
 `unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
 reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
 its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
-metrics count only legs run outside private work; a connected source's search runs under
-it and leaves only audit rows that name the source, with no outcome
-([live broker](../architecture/live-broker.md#private-work)).
+metrics count only callers' legs run outside private work; a connected source's search runs
+under it and leaves only audit rows that name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)), and a scheduled probe is
+Loom's own leg, which [`LoomLiveProbeFailing`](#loomliveprobefailing) reports instead.
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
 names the registration (`source_id`, `source_name`), its state and reason, and the request.
@@ -1097,6 +1546,264 @@ never finish within 40 seconds has a slow target or too many objects; the
 `loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
 should not serve any more with `live.source.remove`.
 
+## LoomLiveProbeFailing
+
+For 30 minutes, at least one approved operation of a ready live source failed its
+golden-parameter probe. The `live_registration_check` worker probes each operation with
+the golden parameters of its approved spec every `source_probe_interval_seconds` (300 s
+by default), and sets the gauge on the workers-lease holder each pass. The other
+operations of the source keep serving.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+failing operation reads `probe_state` `failing` with its `probed_at` and `probe_reason`.
+The `live.probe` audit rows (`audit.list` with `event_type` `live.probe`) name each
+operation whose probe changed state. A `live.source.notice` row with `state`
+`probe_failing` is written on a pass in which an operation of the source turned failing,
+and names every operation that pass stored failing. The owners' inbox keeps the first
+notice of each source and UTC day, so an operation that turns failing later in the day is
+named in the next day's notice. The reason says what to fix:
+
+- `upstream_error:unknown_identifier`: a table, view or column the operation reads was
+  renamed or dropped on the target;
+- `upstream_error:columns_mismatch`: the operation answers other columns or types than its
+  spec declares;
+- `upstream_error:access_denied`: the source's user lost a grant;
+- `upstream_error:limit` or `estimate_over_budget`: the golden call now reads more than a
+  limit allows;
+- `param_invalid`: the golden parameters no longer bind to the operation's parameters;
+- `deadline`: the golden call ran past the probe's 60-second bound, or the source's
+  `max_execution_s`;
+- `upstream_error:timeout` or `upstream_error:other`: the target timed out or failed.
+
+Restore the column, view or grant on the target, or set a spec that matches the target
+and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
+seconds.
+
+## LoomCredentialRotationDue
+
+At least one stored credential is older than `credential_max_age_days`. The
+`credential_upkeep` worker counts them each hour on the workers-lease holder, by kind, and
+the gauge `loom.credentials.overdue` reports the count for two hours after a pass. A
+credential's age counts from the owning scope's last rotation: a source's, repository's or
+registration's from when its value was sealed, a connected account's from when it was
+connected, and a delegation's from its consent. A reseal (`loom secrets reseal`) keeps the
+age, so it does not clear the alert.
+
+First step: open Users → Credentials with Overdue only, or run `loom call credentials.list
+overdue_only:=true` as an org admin (`scope=deployment` as a platform admin for every org).
+Each overdue row names its kind, owner and holder, and how its value goes. Replace each
+value through its holder (for example `knowledge.source.rotate` or `live.source.rotate`),
+have its owner reconnect a connected account, or rotate a signing key or save the model
+configuration again, which retires the old value. The mark clears at the next hourly count.
+Set `credential_max_age_days` to 0 to turn the mark and the alert off.
+
+## LoomPermissionRecheckFailing
+
+For 15 minutes, more than a fifth of one source kind's live permission rechecks over the
+last 15 minutes could not be checked, with at least 20 rechecks of that kind in the
+window. An agent that sends `recheck_permissions` on `search.query` or `knowledge.search`
+asks the source whether the caller may still read each of its top per-item hits; a
+recheck that gets no answer serves the hit as last synced and names its ref in
+`coverage.recheck_unavailable`. Likely causes: the upstream rate-limits the source, the
+source's credential expired or was revoked, the source's [upstream
+budget](../architecture/upstream-budgets.md) is spent, or the items' access lists or the
+evidence that checks them cannot be read. Rechecks run as private work and record no
+metric; the gauge is read on the supervisor lease holder, every five minutes, from the
+rechecks' `live.leg` audit rows, which are filed under each copy's mirror. A recheck
+counts as failed when its leg ends other than `searched`; one whose source answered
+that the item is gone or moved, and a kind or caller no recheck can ask about, are not
+counted, though their hits are named as unrechecked too.
+
+First step: name the source. No token reads a mirror's rows, so an operator with
+ClickHouse access runs:
+
+```sql
+SELECT JSONExtractString(subject, 'source_id') AS source_id,
+       JSONExtractString(subject, 'source_name') AS source_name,
+       JSONExtractString(subject, 'state') AS state,
+       JSONExtractString(subject, 'reason') AS reason,
+       count() AS legs
+FROM loom.audit_log
+WHERE ts > now() - INTERVAL 1 HOUR
+  AND event_type = 'live.leg'
+  AND match(namespace, '^acl-[0-9a-f]{24}$')
+  AND JSONExtractString(subject, 'engine') = 'native'
+GROUP BY source_id, source_name, state, reason
+ORDER BY legs DESC
+LIMIT 50;
+```
+
+`rate_limited` rows point at the upstream's limit or the source's budget: lower the
+source's sync pace or the agents' `recheck_permissions`, or lower
+`knowledge_search_recheck_max_items`, which bounds `n`: a page asks its sources about at
+most twice that many items. `unavailable` with `upstream_error` rows point at the
+credential or the upstream, the source's credential refused for the items included:
+check the source with `knowledge.source.inspect` and reconnect its credential.
+`unavailable` with `reach_unverified` rows mean the source returned no access list for
+the items, or the callers' verified identities or the source's group evidence could
+not be read: check that the source's credential may read the items' sharing, and the
+source's group reads ([`LoomAccessListStale`](#loomaccessliststale)). `cut_off` rows
+point at an upstream slower than the search's deadline. Setting
+`knowledge_search_recheck_max_items` to 0 turns rechecks off while the source is fixed.
+
+## LoomGovernanceJournalFailing
+
+A governance outbox row has waited more than 60 seconds for the governance journal
+([governance journal](../architecture/governance-journal.md)). Every change is still served:
+its row waits in the outbox, and the `governance_journal_drainer` worker appends it once the
+store takes it, exactly once. Until then a restore to a point after the change would not
+replay it. The drainer reports `loom.governance.outbox_oldest_undrained_seconds` from the
+process that holds the journal lease: the age of the oldest row past the journal's
+watermark, or, while that process has not read the watermark yet, of the oldest row
+committed since it took the lease. With no journal store, while the genesis waits for every
+replica to run the outbox migration, from every process that does not hold the lease or
+whose workers stopped, and after a pass whose read of the outbox failed, it reports nothing
+and the rule stays quiet.
+
+First step: read the reason `/v1/health/ready` lists for the not-required check
+`governance_journal`, or run `loom doctor`, whose `governance_journal` line names the
+store, the failure and its repair:
+
+- `governance_journal_unavailable: bucket unreachable (…)` or `postgres unreachable (…)`:
+  check the store's credentials and network from a workers pod, and for a bucket that
+  object lock is on with no default retention
+  ([store setup](backup-and-recovery.md#governance-journal-store));
+- `no drainer pass in the last 60 s`: check that a workers process runs
+  (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, under which it runs the drainer,
+  that the drainer's pass takes the `governance_journal_drain` lease, and the
+  `governance_journal_drainer` row on Health → Workers;
+- `the drainer's last pass could not append to the journal store`: the store answers the
+  check's reads and failed the drainer's append, or the audit key does not open on the
+  workers process. The drainer's last error is on its row in `/v1/admin/workers.status`.
+  On a bucket, the `loom doctor` line `object lock is not enabled on the bucket` means the
+  store refuses every locked write: give the document bucket object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket)); the check
+  fails, and the alert fires once a row has waited 60 seconds, until it has;
+- `an outbox row has waited <n> s`: the drainer's passes fail before they append that
+  row, or fall behind; its last error is on its row in `/v1/admin/workers.status`;
+- `the drainer's last pass could not read the outbox`: the pass's read of the outbox
+  failed, whether the pass did or not. Check ClickHouse, or Postgres under the Postgres
+  memory authority, from a workers pod; the drainer's last error is on its row in
+  `/v1/admin/workers.status`;
+- `the audit key the journal signs under has no private part`: the key was blanked after
+  its retirement before the journal appended the record of its rotation, which that key
+  co-signs. Restore the key's private part from a backup of `loom.audit_keys` taken before
+  it was blanked; the next pass appends the rotation. The hourly upkeep keeps that key's
+  private part, so this follows only a key blanked by hand, or by a server of the previous
+  release during a rolling upgrade.
+
+A store that answers can show its chain written over, removed or out of order. The drainer
+then appends nothing until the store is repaired, and the outbox keeps each row. The check
+names the fault when its own read shows it. Otherwise it reads
+`the journal store shows a record written over, removed or out of its chain`, and the
+drainer's last error, on its row in `/v1/admin/workers.status`, names the fault.
+`loom governance-journal export --out DIR` exits 4 and names the first record that does
+not verify. The faults:
+
+- `loom.governance_journal_head does not name the journal's last record (<n>)`, in
+  Postgres: the head row, which the server's role may update, names a record other than
+  the journal's last row, record `<n>`, or is gone. An append would chain from the head
+  row, so none runs. The export names `record <m> (loom.governance_journal_head)` with
+  `gap`. As the server's role, which owns the head table, write the head row again from the
+  last row, then find out what moved it:
+
+  ```sql
+  INSERT INTO loom.governance_journal_head (id, seq, record_hash)
+  VALUES (
+      1,
+      coalesce((SELECT max(seq) FROM loom.governance_journal), 0),
+      coalesce(
+          (SELECT record_hash FROM loom.governance_journal ORDER BY seq DESC LIMIT 1),
+          decode(repeat('00', 32), 'hex')
+      )
+  )
+  ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, record_hash = excluded.record_hash;
+  ```
+
+  With an empty journal, it writes `seq` 0 and 32 zero bytes, as the migration does.
+
+- `journal object <n> does not follow the one before (…)` or
+  `journal object <n> names no first record`, on a bucket: object `<n>`, written after the
+  chain, has a header that claims records another object holds or names no first seq. A
+  header is only its writer's word, so the drainer chains after no such object. When the
+  export names no earlier object as `overwritten`, object `<n>` came from a writer the
+  bucket policy should have refused. Delete each version of
+  `<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/seq/<n>` (`<n>` as 20 digits) and of every
+  object after it, by version id (`aws s3api list-object-versions`, then
+  `aws s3api delete-object --version-id`), and narrow the policy
+  ([store setup](backup-and-recovery.md#governance-journal-store)). A version under its
+  compliance retention cannot be deleted before the retention ends, and the journal stays
+  stopped until then.
+
+- `the journal holds its genesis, and no record of it reads`, on a bucket: a delete marker
+  over the first object hides every record, while the genesis marker shows the journal
+  holds one, so the drainer appends no second genesis. The export names `record 1` with
+  `overwritten`. Delete the delete marker by its version id
+  (`aws s3api list-object-versions --prefix <LOOM_DOCUMENT_S3_PREFIX>-governance-journal/seq/`,
+  then `aws s3api delete-object --version-id`), which makes the locked object current
+  again. Run the export again: it names a delete marker over a later object the same way.
+
+The alert clears once the backlog drains; `loom.governance.outbox_undrained` falls to 0
+and `loom.governance.journal_lag_seconds` shows how long the last records waited. No
+outbox day is dropped before the journal holds each of its rows, however long the
+outage.
+
+## LoomBackupOld
+
+A table group's newest restorable native backup is older than its recovery point: one hour
+for `governance` and `memory`, a day for `content`
+([native backups](backup-and-recovery.md#native-backups)). A restore now would lose more
+than that. The workers-lease holder reads `loom.backup_points`: a group's age runs from its
+newest completed backup at the newest migration head every group has one at, so after a
+migration the governance and memory ages keep rising until the content backup at the new
+head completes. A deployment that never ran `loom backup run` has no series.
+
+First step: run `loom doctor` and read its `backups` line, which names the restorable head,
+each group's age and any group whose backup at a newer head is missing.
+
+- `head <n> waits for a backup of content` after a deploy: run
+  `loom backup run --group content`.
+- A group with a failed run: read the error of its newest failed row,
+  `SELECT point, detail FROM loom.backup_points WHERE table_group = '<group>' ORDER BY point DESC LIMIT 5`,
+  fix it (the destination, a grant, a probe that kept differing), then run
+  `loom backup run --group <group>`.
+- Governance and memory runs that fail while the content backup runs, with the error
+  `another backup or restore is running, and this server takes one backup or restore at a time (allow_concurrent_backups off)`:
+  turn `allow_concurrent_backups` on in the server configuration.
+- No run at all since a restore: run a backup of every group.
+- Every run of a group refuses with `a backup of <group> started at <t> is running` while
+  none runs: a run killed mid-backup, such as an evicted CronJob pod, left its `running`
+  row with no end. Such a row holds back each run of the group for 12 hours and pauses the
+  retention restamp of the group's tables. Check that no `loom backup run` of the group is
+  alive and that no replica still runs its backup,
+  `SELECT id, status FROM system.backups WHERE id LIKE 'loom-<group>-%' AND status = 'CREATING_BACKUP'`
+  on each server, then end the row with the detail it carries, whose migration head the
+  restorable set files it under:
+  `INSERT INTO loom.backup_points (table_group, point, started_at, finished_at, status, detail) SELECT table_group, point, point, now64(3), 'failed', jsonMergePatch(argMax(detail, finished_at), '{"error":"ended by hand"}') FROM loom.backup_points WHERE table_group = '<group>' GROUP BY table_group, point HAVING argMax(status, finished_at) = 'running'`,
+  and run `loom backup run --group <group>`.
+
+The alert clears once a backup of the group completes at the restorable head.
+
+## LoomPatchFoldBehind
+
+A table's oldest lightweight-update patch part that no fold covers was written more than 30
+minutes ago, one backup interval. `BACKUP` copies no patch part, so a backup taken now
+restores the rows that patch changed with their values from before it
+([patch parts](backup-and-recovery.md#patch-parts)). The `patch_fold` worker reports
+`loom.patch.oldest_unfolded_age_seconds` per table from the workers-lease holder.
+
+First step: look for the fold's mutation of that table. The alert's `table` label reads
+`loom.<name>`, while `system.mutations` names the table `<name>` in the database
+`LOOM_CH_DATABASE` names (`loom` by default):
+`SELECT mutation_id, command, latest_fail_reason FROM system.mutations WHERE database = '<database>' AND table = '<name>' AND NOT is_done`.
+A fold that keeps failing names its error there, and the worker kills it and submits
+another at its next pass; check the `patch_fold` row on Health → Workers. A fold runs on a
+part only after every older mutation of it, so one behind a long mutation of the same
+partition, such as an erasure's, runs once that ends; until then a `loom backup run` of the
+table's group fails at once and names the mutation, and the restamp writes no patch part
+into that partition. Otherwise `loom backup run` folds the group's tables itself before it
+backs them up, so the backups stay whole while the worker is behind.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its
@@ -1108,10 +1815,12 @@ source worker reports for its turns
 ([remote holders](../architecture/upstream-budgets.md#remote-holders)). The metrics count
 draws outside private work only, so a connected source's draws raise nothing here.
 
-First step: as a namespace admin, the Library's Sources page shows a Rate column. A paused
-source reads "Paused until" with the time its budget lets the next request out, the same
-time its sync status names; a throttled one reads how many rate limits it met in 24
-hours. `loom knowledge source list` answers each entry's `rate` in its JSON, and
+First step: for an org admin, Health → Sources with its State filter set to Paused lists
+the paused sources of the namespaces the admin administers. A paused source's Rate column
+reads "Paused until" with the time its budget lets the next request out, the same time its
+sync status names; a throttled one reads how many rate limits it met in 24 hours. A
+namespace admin finds the same Rate column on the Library's Sources page.
+`loom knowledge source list` answers each entry's `rate` in its JSON, and
 `loom knowledge source inspect` prints a `rate:` line.
 
 Across the deployment: the alert's labels name only the upstream (`kind`) and the method
@@ -1160,6 +1869,46 @@ Causes and remedies:
   `upstream_budget_sync_weight` to favour sync turns over live reads.
 - A long `Retry-After`: nothing to do, the pause ends by itself.
 
+## LoomSourceSyncBehind
+
+A source's last successful turn is older than its freshness bound: the sync interval
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`) times
+`LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR`, or for a source assigned to a worker subject
+the time its copies may go unverified. A source that never succeeded counts from when it
+was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
+source last succeeded is kept apart (`last_ok_at` in its sync state). The sync pass
+publishes the count per kind from the states it reads; sources an admin paused are left
+out. The alert's label names the kind alone, never a source or an org.
+
+First step: Health → Sources, as an org admin, lists every source with its state, the last
+turn's status and error, and for a status that names its remedy what to do; as a namespace
+admin, `loom knowledge source list` shows the same within one namespace, and prints a line
+on stderr for each source whose upstream API is turned off.
+
+Causes and remedies:
+
+- A failing status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked`): the
+  status and error name it; rotate the credential, reconnect, or fix what the error says.
+- `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
+  namespace admin updates the source or asks for a sync, or a check of the source that
+  reads the upstream API passes (`loom knowledge source check`). Ask an admin of the
+  upstream account to turn the API back on, then sync the source now.
+- A held dependency (`dependency_hold`): the embedder, an extractor, a store or the
+  upstream did not answer, and the turns charge no item while the hold lasts
+  ([a dependency that is down](../architecture/failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+- A budget pause: the upstream's rate limit keeps the source's turns waiting
+  ([LoomUpstreamThrottled](#loomupstreamthrottled)); lower the declared rate or spread the
+  sources over credentials.
+- More work than the passes reach: each workers pod (the leader alone without Postgres)
+  runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, and a pass starts no
+  turn once its time bound is spent, so the late sources are the ones no pass started in
+  time. A turn that its own document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`) cuts short still ends ok, with
+  `cut_reason` `documents`, and dates its source, so raising that bound does not clear
+  this alert. Raise `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`, add a workers pod, raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
+  pass.
+
 ## LoomAccessListStale
 
 For 15 minutes, a mirrored source assigned to a worker subject held copies whose access
@@ -1193,6 +1942,55 @@ Then, for the source it names:
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
   longer bound. The bound is how late a revoked reader may still be shown a copy.
+
+## LoomChatAppDeadLetters
+
+The chat app's store holds turns in `dead`: each failed `store.max_attempts` times (5 by
+default) and is not asked again until someone replays it. The rule is the
+[chat app chart's](../../chat_app/chart/README.md), with no wait: the app reads its store
+every few seconds into `loom.chat_app.dead_turns` and exports it each
+`telemetry.export_interval_s`.
+
+First step: list the dead turns, newest first, with each one's attempts and the reason of
+its last failure:
+
+```bash
+chat-app --config /etc/loom-chat-app/config.yaml replay --list
+```
+
+The same rows are in the store, for a store you can query (Postgres, or the embedded
+file with `sqlite3`):
+
+```sql
+SELECT turn_id, attempts, reason, updated_at FROM chat_turns
+WHERE state = 'dead' ORDER BY updated_at DESC LIMIT 50;
+```
+
+A reason such as `backend_unavailable` or `loom_5xx` says Loom failed for longer than the
+attempts last; fix that first ([chat app failures](../architecture/chat-app.md#failures)).
+Then `chat-app replay <turn_id>` sends one turn back to be answered with its attempts
+reset, and the alert clears once no dead turn is left. A turn left dead is deleted with
+the others after `store.retention_days`.
+
+## LoomChatAppNotReady
+
+For 5 minutes, a chat app replica failed a readiness check, named by the alert's `check`
+label, or no replica of the release exported its readiness for 10 minutes (`check`
+`no_telemetry`). A replica that is not ready still stores and acknowledges its events,
+but every question it picks gets the unavailable sentence and none reaches Loom.
+
+First step: the [readiness table](chat-app.md#readiness) gives each check's cause and its
+fix. The replica's `readiness_changed` log line names every failing check with what it
+points at, such as `namespace_unreachable:policies`, its status file
+(`/run/chat-app/ready.json` under the chart) holds the check names, and each question
+refused meanwhile logs a `not_ready_refusal` error line with its request id.
+
+- `no_telemetry`: no replica runs, or none reaches the collector. Check the Deployment's
+  Pods, `telemetry.otlpEndpoint` and the NetworkPolicy's egress to the collector.
+- `contract_too_old` during a Loom upgrade: replicas of the old build answer without a
+  field the app reads, and the check clears once every Loom replica serves the new one.
+- `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
+  replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
 
 ## Related
 

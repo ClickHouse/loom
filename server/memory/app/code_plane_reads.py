@@ -22,7 +22,7 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
 from server.memory.domain import memory_stage, pr_block_select, record_kinds
-from server.memory.domain.code_change import LOCATED, relocation, worst
+from server.memory.domain.code_change import confirmed, located, relocation, worst
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
@@ -149,7 +149,7 @@ async def lessons_for_symbol(
     served, _dropped = await current_file_rows(org, served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
-    names_trunk = any(relocation({**a, "state": state}) for a, state, _ in matched) and bool(
+    names_trunk = any(relocation(_on_branch(a, state)) for a, state, _ in matched) and bool(
         await readable_namespaces(org, {trunk})
     )
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
@@ -189,6 +189,16 @@ async def lessons_for_symbol(
     )
 
 
+def _on_branch(a: LinkRow, state: str) -> dict[str, Any]:
+    """Link `a` as the branch read has its code: in `state`, and found."""
+    return {
+        **a,
+        "state": state,
+        "stored_state": state,
+        "changed_since": a["changed_since"] if state == "changed" else "",
+    }
+
+
 def _moved_here(
     a: LinkRow, state: str, here: dict[tuple[str, str], Definition] | None
 ) -> list[dict[str, Any]]:
@@ -202,11 +212,7 @@ def _moved_here(
     now = here.get((a["path"], a["qualified_name"])) if here is not None else None
     if here is not None and now is None:
         return []
-    link: dict[str, Any] = {
-        **a,
-        "state": state,
-        "changed_since": a["changed_since"] if state == "changed" else "",
-    }
+    link = _on_branch(a, state)
     if now is not None:
         link |= {"start_line": now.start_line, "end_line": now.end_line}
     return [moved.model_dump(exclude_defaults=True) for moved in relocated([link])]
@@ -281,8 +287,8 @@ async def decisions_for_paths(
     if trunk_ns not in await readable_namespaces(org, {trunk_ns}):
         return DecisionRows([], [], refused=True)
     unique = list(dict.fromkeys(paths))
-    # One pre-edit read per path. The read follows code links only into the trunk an
-    # extra namespace names, so the trunk is named there too (it is not read twice).
+    # One pre-edit read per path: with no other repository named, it follows the trunk's
+    # own code links.
     per_path = await asyncio.gather(
         *(
             listing_rows(
@@ -291,7 +297,6 @@ async def decisions_for_paths(
                     namespace=trunk_ns,
                     path=p,
                     top_k=PER_PATH_ROWS,
-                    extra_namespaces=[trunk_ns],
                 ),
                 whole_only=True,
             )
@@ -486,7 +491,7 @@ def _as_trunk_has_it(links: list[LinkRow], qualified_name: str) -> list[tuple[Li
     """(link, code state, suggestion) of each link to the symbol, as trunk's last check
     left it: what is served where the branch's own files cannot be read. A link trunk
     lost is left out, since nothing here shows the code exists."""
-    live = [a for a in links if a["state"] in LOCATED]
+    live = [a for a in links if located(a)]
     defs = [
         Definition(a["path"], a["qualified_name"], bare_name(a["qualified_name"])) for a in live
     ]
@@ -521,10 +526,12 @@ def _lesson_state(
 ) -> str:
     """The code state of link `a` for the definition `now` a read found it at: where
     trunk has it now (`at_current`), where it was before a move (with the `baseline` it
-    had there), or where the memory was written against (`at_anchor`).
+    had there), or where the memory was written against (`at_anchor`). The text trunk's
+    check last found is as good as the baseline once somebody said the memory still
+    holds (`code_change.standing`).
     A verified read needs a comparison under the current fingerprint rules."""
     stored = a["state"] if a["state"] in ("changed", "moved") else "fresh"
-    if a["carried"] and not at_anchor:
+    if a["carried"] and not at_anchor and not confirmed(a):
         return "changed"  # a renamed class carried it: what surrounds it is not the original
     if a["fingerprint_version"] != fingerprint_version():
         return "unresolved" if require_fingerprint else stored
@@ -534,7 +541,7 @@ def _lesson_state(
         on_trunk
         and at_current
         and now.body_hash == a["checked_hash"]
-        and (not require_fingerprint or a["state"] in LOCATED)
+        and (not require_fingerprint or located(a))
     ):
         return stored  # trunk's definition as the worker last checked it
     # compare with the baseline; a branch that still has the code under its anchored
@@ -542,6 +549,8 @@ def _lesson_state(
     linked = {a["body_hash"], baseline}
     if at_anchor:
         linked.add(a["anchored_hash"])
+    if confirmed(a):
+        linked.add(a["checked_hash"])
     linked.discard("")
     if require_fingerprint and not linked:
         return "unresolved"
@@ -554,15 +563,15 @@ async def user_file_dirs(
     org: str, user_id: str, namespaces: Sequence[str] | None, *, scope: ReadFilters
 ) -> list[str]:
     """The parent directories of the files the user's live memories in
-    `namespaces` (None: every namespace) and inside `scope` name, in path order,
-    each once."""
+    `namespaces` (None: every namespace but the reserved ones) and inside `scope` name, in
+    path order, each once."""
     dirs: dict[str, None] = {}
     for f in await reads.user_file_paths(org, user_id, namespaces, scope=scope):
         dirs.setdefault(f.rsplit("/", 1)[0] if "/" in f else f, None)
     return list(dirs)
 
 
-async def undecided_pr_decisions(pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
-    """Per (org, trunk) with any, the live undecided decisions read back from merged PRs:
+async def undecided_pr_decisions(org: str, trunks: Sequence[str]) -> dict[str, int]:
+    """Per trunk of `org` with any, the live undecided decisions read back from merged PRs:
     the repository card's Review count."""
-    return await reads.undecided_pr_decisions(pairs)
+    return await reads.undecided_pr_decisions(org, trunks)

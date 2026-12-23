@@ -173,6 +173,52 @@ def test_an_entry_for_any_op_names_the_target_for_every_op() -> None:
     assert mode_shapes.unlisted("memory.pin", sent, (), cached) == []
 
 
+_CENSUS = "seq:*@identity.app.directory.in_use"
+_CENSUS_READ = {
+    "seq:memory@identity.app.directory.in_use",
+    "seq:chunks@identity.app.directory.in_use",
+}
+# The same tables read by another site, and a FINAL read of one of them.
+_OTHER_READ = {"seq:memory@memory.app.query.handle_memory_list", "final:chunks"}
+
+
+def test_an_entry_for_every_table_of_a_site_names_each_table_the_site_reads() -> None:
+    # Fails when such an entry leaves a table its site read unlisted, names a table another
+    # site read or a FINAL read, or stays once its site reads nothing.
+    every = (Kept(("memory.set",), _CENSUS, "a census"),)
+    assert mode_shapes.problems("memory.set", _CENSUS_READ, -1, (), every) == []
+    assert mode_shapes.problems("memory.set", _OTHER_READ, -1, (), every) == [
+        "unlisted: memory.set sends final:chunks",
+        "unlisted: memory.set sends seq:memory@memory.app.query.handle_memory_list",
+        f"stale: memory.set sent {_CENSUS} in no request; delete its entry",
+    ]
+
+
+def test_an_entry_for_every_table_of_a_site_names_no_table_postgres_answers_for() -> None:
+    # Fails when such an entry passes a sequential read of a table whose rows Postgres
+    # answers for, as the census sends once its caller stops leaving those tables out, or
+    # counts that read as its site's.
+    answered = f"seq:{min(mode_shapes.PG_ANSWERED)}@identity.app.directory.in_use"
+    every = (Kept(("memory.set",), _CENSUS, "a census"),)
+    assert mode_shapes.problems("memory.set", {*_CENSUS_READ, answered}, -1, (), every) == [
+        f"unlisted: memory.set sends {answered}"
+    ]
+    assert mode_shapes.problems("memory.set", {answered}, -1, (), every) == [
+        f"unlisted: memory.set sends {answered}",
+        f"stale: memory.set sent {_CENSUS} in no request; delete its entry",
+    ]
+
+
+def test_an_entry_for_every_table_of_a_site_must_match_a_request_of_the_run() -> None:
+    # Fails when such an entry kept out of every request passes a run in which its site
+    # read nothing, or fails one in which it read a table.
+    cached = (Kept(mode_shapes.ANY, _CENSUS, "a census", sent_by="some_request"),)
+    assert mode_shapes.unmatched({"knowledge.add": _CENSUS_READ}, (), cached) == []
+    assert mode_shapes.unmatched({"knowledge.add": _OTHER_READ}, (), cached) == [
+        f"unmatched: no request sent {_CENSUS} as any op; delete its entry"
+    ]
+
+
 def test_an_entry_kept_out_of_every_request_must_match_a_request_of_the_run() -> None:
     # Fails when such an entry, never stale, stays once its statement has left every path,
     # or fails while a request of an op it names still sends it.

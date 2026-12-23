@@ -145,6 +145,10 @@ const TURN_DIM = { turn: "prompt_id", run: "run_id", session: "session_id" } as 
 type TurnBreakdown = keyof typeof TURN_DIM;
 // What the rows with no id (and an older server's) read as.
 const UNDECLARED = "undeclared";
+// The op whose row is an assistant answer's own; its run also holds the answer's tool calls.
+const ANSWER_OP = "assistant.ask";
+const ANSWER_CACHE_TIP =
+  "An assistant answer's run counts the answer's own model turns, as its completion does, not those of its tool calls.";
 const ESTIMATED_TIP = "Estimated from the response bytes by content class, not the provider's token count.";
 
 function isBreakdown(v: string): v is Breakdown {
@@ -266,13 +270,15 @@ function SpendTab() {
       // With no namespace only the org-wide breakdown reads; the server scopes it to the
       // namespaces the caller reads (`resolve_org_scope`).
       if (!readsUsage) return;
-      listCostRollup(
-        { org: identity.org, namespace: identity.namespace },
-        { days: 7, ...BREAKDOWN_QUERY[breakdown], signal },
-      )
-        .then((r) => {
+      const id = { org: identity.org, namespace: identity.namespace };
+      const query = { days: 7, ...BREAKDOWN_QUERY[breakdown], signal };
+      Promise.all([
+        listCostRollup(id, query),
+        breakdown === "run" ? listCostRollup(id, { ...query, operation: ANSWER_OP }) : null,
+      ])
+        .then(([r, answers]) => {
           if (live()) {
-            setRows(r.rows || []);
+            setRows(answers ? withAnswerCache(r.rows || [], answers.rows || []) : r.rows || []);
             setTotalOps(r.total_ops);
             setTotalUnpriced(r.total_unpriced_ops ?? 0);
             setServed(r.group_by_values ?? []);
@@ -744,6 +750,18 @@ function turnId(r: CostRow, by: TurnBreakdown): string {
   return r[TURN_DIM[by]] ?? "";
 }
 
+/** The run rows, an assistant answer's run carrying the prompt-cache figures of the answer's
+ *  own row (`answers`, the runs' `assistant.ask` rows), which its completion reports: the
+ *  run's other rows are its tool calls, whose model calls read the cache too. */
+function withAnswerCache(runs: CostRow[], answers: CostRow[]): CostRow[] {
+  const own = new Map(answers.map((a) => [a.run_id, a]));
+  return runs.map((r) => {
+    // The undeclared group ('') is many runs, so it holds no answer's own figure.
+    const a = r.run_id ? own.get(r.run_id) : undefined;
+    return a ? { ...r, cache_read_tokens: a.cache_read_tokens, cache_write_tokens: a.cache_write_tokens } : r;
+  });
+}
+
 /** The rows whose id holds `find`, in any case; "undeclared" finds the undeclared group. */
 function matching(rows: CostRow[], by: TurnBreakdown, find: string): CostRow[] {
   const q = find.trim().toLowerCase();
@@ -771,6 +789,7 @@ function turnDetail(r: CostRow): string {
   return [
     `${r.calls_empty ?? 0} empty`,
     `first evidence ${ms(r.first_evidence_ms)} ms`,
+    r.cache_read_tokens != null && `${fmt(r.cache_read_tokens)} cache read`,
     `Loom ${ms(r.loom_ms)} ms`,
     `provider wait ${ms(r.provider_wait_ms)} ms`,
     `${fmt(r.response_tokens ?? 0)} response tokens (estimated)`,
@@ -781,8 +800,10 @@ function turnDetail(r: CostRow): string {
 }
 
 /** One row per turn, run or session: when it started, its calls and the reads among them that
- *  found nothing, the time to its first finding read, and where its time and money went. A
- *  phone shows the id, Started, Calls and $, and says the rest under the id. */
+ *  found nothing, the time to its first finding read, the prompt tokens its model calls read
+ *  from the provider's cache (an assistant answer's run, the answer's own), and where its
+ *  time and money went. A phone shows the id, Started, Calls and $, and says the rest under
+ *  the id. */
 function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; phone: boolean }) {
   const idCell = (r: CostRow) => {
     const id = turnId(r, by);
@@ -813,6 +834,19 @@ function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; ph
     {
       label: "First evidence ms",
       cell: (r) => <span className="tabular text-xs">{ms(r.first_evidence_ms)}</span>,
+    },
+    {
+      label:
+        by === "run" ? (
+          <TipTarget tip={ANSWER_CACHE_TIP} underline>
+            Cache read
+          </TipTarget>
+        ) : (
+          "Cache read"
+        ),
+      cell: (r) => (
+        <span className="tabular text-xs">{r.cache_read_tokens == null ? "—" : fmt(r.cache_read_tokens)}</span>
+      ),
     },
     { label: "Loom ms", cell: (r) => <span className="tabular text-xs">{ms(r.loom_ms)}</span> },
     { label: "Provider wait ms", cell: (r) => <span className="tabular text-xs">{ms(r.provider_wait_ms)}</span> },

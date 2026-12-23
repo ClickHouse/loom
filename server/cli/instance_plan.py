@@ -35,13 +35,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import string
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
+from server.core.ascii_case import ascii_lower
 from server.core.datetimes import as_aware_utc
 from server.core.naming import (
     NAMESPACE_MAX_LEN,
@@ -56,6 +56,7 @@ from server.core.principals import (
     AGENT,
     EVERYONE,
     GROUP,
+    PUBLIC,
     SERVICE_ACCOUNT,
     USER,
     end_user_revocation_subject,
@@ -159,13 +160,10 @@ class Plan:
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
 def gate_fold(subject: str) -> str:
     """A stored subject as the gate folds it to match a person's spelling, lowered by
     `str.lower()`: ClickHouse's `lower()`, which folds ASCII letters only."""
-    return subject.translate(_ASCII_LOWER)
+    return ascii_lower(subject)
 
 
 def gate_keys(name: str) -> set[str]:
@@ -231,7 +229,7 @@ def revoked_subject(revoked: Refusals, org: str, subject: str) -> bool:
 
 def _collection_only(subject: str) -> bool:
     """A subject that holds grants on collections only, which do not move."""
-    return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
+    return subject.startswith((GROUP, AGENT)) or subject in (EVERYONE, PUBLIC)
 
 
 def legacy_name(name: str, *, account: str = "") -> str:

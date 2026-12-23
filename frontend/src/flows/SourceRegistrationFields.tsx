@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -7,29 +8,44 @@ import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { CodeRepoSummary } from "../api/code";
+import { Chip } from "../components/ui/Chip";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
+import { described, fieldError } from "../components/ui/fieldError";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
   accessRuleWords,
+  addFileType,
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
-  INCLUDE_OPTIONS,
+  DEFAULT_FILE_TYPES,
+  FILE_TYPES,
+  FILE_TYPES_SUPPORTED,
+  fileTypesProblem,
+  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
+  LINEAR_CREDENTIAL_OPTIONS,
+  LINEAR_DATA_SETS,
+  LINEAR_SCOPE_OPTIONS,
+  linearApp,
+  linearTeams,
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
+  NO_FILE_TYPE,
+  parseFileTypes,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
+  ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
-  toggleInclude,
+  toggleLinearInclude,
   WAITING_HEADING,
   type PlaceNoun,
   type SourceForm,
@@ -38,7 +54,7 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
-import { FollowPatterns } from "./FollowPatterns";
+import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
@@ -46,26 +62,112 @@ import { SourceAccountField, type useSourceAccount } from "./SourceAccountField"
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
-function SourceIncludes({ form, set }: { form: SourceForm; set: SetField }) {
+/** The File types field's label, what it says under the field, an example for an empty
+ *  field, and the action that puts the defaults back. */
+const FILE_TYPES_LABEL = "File types to pull";
+const FILE_TYPES_HELP =
+  "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
+const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
+const USE_DEFAULT_FILE_TYPES = "Use the default file types";
+
+/** A Drive source's file types: patterns typed in one field, each type Loom reads as a chip
+ *  that adds its pattern, and the action that puts the default types back. */
+function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
+  const field = useRef<HTMLInputElement>(null);
+  const problem = fileTypesProblem(form.fileTypes);
+  const named = parseFileTypes(form.fileTypes).include;
   return (
-    <fieldset>
-      <legend className="mb-1.5 block text-xs font-medium text-text-muted">File kinds to pull</legend>
-      <div className="flex flex-wrap gap-4">
-        {INCLUDE_OPTIONS.map((o) => (
-          <Checkbox
-            key={o.value}
-            label={o.label}
-            checked={form.include.includes(o.value)}
-            onCheckedChange={() => set("include", toggleInclude(form.include, o.value))}
-          />
-        ))}
+    <div>
+      <TextField
+        ref={field}
+        id="ksrc-file-types"
+        label={FILE_TYPES_LABEL}
+        className="font-mono"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={FILE_TYPES_EXAMPLE}
+        value={form.fileTypes}
+        onChange={(v) => set("fileTypes", v)}
+        {...described(
+          "ksrc-file-types-help",
+          fieldError(
+            "ksrc-file-types-error",
+            problem && problem !== NO_FILE_TYPE ? `${problem} ${FILE_TYPES_SUPPORTED}` : problem,
+          ),
+        )}
+      />
+      <p id="ksrc-file-types-help" className="mt-1 text-xs text-text-muted">
+        {FILE_TYPES_HELP}
+      </p>
+      {/* A type the field names already is off: adding it again would change nothing. A chip
+          pressed turns off with its pattern added, so the focus goes to the field it added to. */}
+      <fieldset className="mt-1.5">
+        <legend className="sr-only">Add a file type</legend>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {FILE_TYPES.map((t) => (
+            <Chip
+              key={t.value}
+              label={t.pattern}
+              ariaLabel={`Add ${t.pattern}`}
+              mono
+              outline
+              disabled={named.includes(t.value)}
+              onClick={() => {
+                set("fileTypes", addFileType(form.fileTypes, t.value));
+                field.current?.focus();
+              }}
+            />
+          ))}
+        </div>
+      </fieldset>
+      <div className="mt-1.5">
+        <Link component="button" type="button" size="sm" onClick={() => set("fileTypes", DEFAULT_FILE_TYPES)}>
+          {USE_DEFAULT_FILE_TYPES}
+        </Link>
       </div>
-    </fieldset>
+    </div>
+  );
+}
+
+/** A tracker source's teams (unless it reads the whole workspace) and the data sets each
+ *  reads; customer requests only on a restricted namespace (`restricted`). */
+function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+  return (
+    <>
+      {form.linearScope === "teams" && (
+        <TextAreaField
+          id="ksrc-teams"
+          label="Teams (keys such as ENG, or team ids, one per line)"
+          rows={3}
+          className="font-mono"
+          value={form.teams}
+          onChange={(v) => set("teams", v)}
+        />
+      )}
+      <fieldset>
+        <legend className="mb-1.5 block text-xs font-medium text-text-muted">Data sets to read</legend>
+        <div className="flex flex-wrap gap-4">
+          {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
+            <Checkbox
+              key={o.value}
+              label={o.label}
+              checked={form.linearInclude.includes(o.value)}
+              onCheckedChange={() => set("linearInclude", toggleLinearInclude(form.linearInclude, o.value))}
+            />
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-text-muted">
+          A private team's issues are left out.
+          {restricted ? "" : " Customer requests are offered on a restricted namespace only."}
+        </p>
+      </fieldset>
+    </>
   );
 }
 
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
+function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+  if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
   switch (form.kind) {
     case "gdrive":
       return (
@@ -78,7 +180,7 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
             value={form.folders}
             onChange={(v) => set("folders", v)}
           />
-          <SourceIncludes form={form} set={set} />
+          <SourceFileTypes form={form} set={set} />
         </>
       );
     case "linear":
@@ -146,6 +248,64 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
 export const FOLLOW_CHANNELS_LABEL =
   "Follow channels: read every public channel the app is in, each after its notice is confirmed";
 export const FOLLOW_NOTHING_READ = `Nothing is read until you confirm each channel's notice under ${WAITING_HEADING}.`;
+/** The Propose channels by name switch's label and what the form says under it. */
+export const PROPOSE_CHANNELS_LABEL = "Propose channels by name";
+export const PROPOSE_NOTHING_READ =
+  "Propose public channels whose names match; nothing is joined or read until you confirm each one and add the app.";
+
+/** A slack form's Propose channels by name switch and its patterns, on the add form and
+ *  in Edit items. */
+export function ProposeSwitch({
+  idPrefix,
+  on,
+  include,
+  exclude,
+  onSwitch,
+  onInclude,
+  onExclude,
+}: {
+  idPrefix: string;
+  on: boolean;
+  include: string;
+  exclude: string;
+  onSwitch: (on: boolean) => void;
+  onInclude: (text: string) => void;
+  onExclude: (text: string) => void;
+}) {
+  return (
+    <>
+      <div>
+        <Switch
+          label={PROPOSE_CHANNELS_LABEL}
+          checked={on}
+          onCheckedChange={(v) => onSwitch(v === true)}
+          aria-describedby={`${idPrefix}-propose-note`}
+        />
+        <p id={`${idPrefix}-propose-note`} className="mt-1 text-xs text-text-muted">
+          {PROPOSE_NOTHING_READ}
+        </p>
+      </div>
+      {on && (
+        <FollowPatterns
+          idPrefix={`${idPrefix}-propose`}
+          include={include}
+          exclude={exclude}
+          onInclude={onInclude}
+          onExclude={onExclude}
+          labels={PROPOSE_LABELS}
+          help={PROPOSE_PATTERNS_HELP}
+        />
+      )}
+    </>
+  );
+}
+
+/** What the channel cap is counted beside: the follow item, the propose item, or both. */
+function besideItems(form: SourceForm): string {
+  if (form.follow && form.propose) return " beside the follow and propose items";
+  if (form.follow) return " beside the follow item";
+  return form.propose ? " beside the propose item" : "";
+}
 
 /** A slack source's channels, its follow patterns, its window of earlier threads, and a
  *  contact the notice carries, which stays in the form. */
@@ -172,10 +332,19 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           onExclude={(v) => set("followExclude", v)}
         />
       )}
+      <ProposeSwitch
+        idPrefix="ksrc"
+        on={form.propose}
+        include={form.proposeInclude}
+        exclude={form.proposeExclude}
+        onSwitch={(on) => set("propose", on)}
+        onInclude={(v) => set("proposeInclude", v)}
+        onExclude={(v) => set("proposeExclude", v)}
+      />
       <div>
         <TextAreaField
           id="ksrc-channels"
-          label={form.follow ? "Channels (optional)" : "Channels"}
+          label={form.follow || form.propose ? "Channels (optional)" : "Channels"}
           rows={3}
           className="font-mono"
           value={form.channels}
@@ -183,8 +352,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           aria-describedby="ksrc-channels-help"
         />
         <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {slackChannelCap(form.follow)}
-          {form.follow && " beside the follow item"}. Link a channel, not a message.
+          Links or ids, one per line; up to {slackChannelCap(form.follow, form.propose)}
+          {besideItems(form)}. Link a channel, not a message.
         </p>
       </div>
       <div>
@@ -313,6 +482,7 @@ export function SourceRegistrationFields({
   destination,
   repos,
   slackPrivate,
+  restricted = false,
 }: {
   form: SourceForm;
   set: SetField;
@@ -328,10 +498,14 @@ export function SourceRegistrationFields({
   repos: readonly CodeRepoSummary[];
   /** A shared slack source's Private channels section, under its channels. */
   slackPrivate?: ReactNode;
+  /** The namespace is restricted: a tracker source may read customer requests. */
+  restricted?: boolean;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
+  // A new shared source is no worker's: rolling whenever its kind is.
+  const rolling = isRolling({ kind: form.kind });
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
@@ -415,12 +589,43 @@ export function SourceRegistrationFields({
                 {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
               </>
             ) : (
-              <PasswordField
-                label={credentialLabel(form.kind)}
-                value={form.credential}
-                autoComplete="new-password"
-                onChange={(v) => set("credential", v)}
-              />
+              <>
+                {form.kind === "linear" && (
+                  <ChoiceGroup
+                    label="Credential"
+                    value={form.linearCredential}
+                    onChange={(value) => set("linearCredential", value)}
+                    options={LINEAR_CREDENTIAL_OPTIONS}
+                  />
+                )}
+                {linearApp(form) ? (
+                  <>
+                    <TextField
+                      label="Client ID"
+                      autoComplete="off"
+                      value={form.clientId}
+                      onChange={(v) => set("clientId", v)}
+                    />
+                    <PasswordField
+                      label="Client secret (stored encrypted, never shown again)"
+                      value={form.clientSecret}
+                      autoComplete="new-password"
+                      onChange={(v) => set("clientSecret", v)}
+                    />
+                    <p className="text-xs text-text-muted">
+                      An app installed with the read scope. Loom mints its token, accepts only a read-only one and never
+                      stores it.
+                    </p>
+                  </>
+                ) : (
+                  <PasswordField
+                    label={credentialLabel(form.kind)}
+                    value={form.credential}
+                    autoComplete="new-password"
+                    onChange={(v) => set("credential", v)}
+                  />
+                )}
+              </>
             )}
             {/* A shared credential has one rule, whatever is added; a connected account's rule
                 follows the provider and the account, so only Check's answer states it. A worker
@@ -430,7 +635,15 @@ export function SourceRegistrationFields({
                 ? "Who can read the copies depends on the provider and on this account. Check states it."
                 : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
             </p>
-            {!sharedOnlyKind(form.kind) && (
+            {form.kind === "linear" && form.credentialMode === "shared" && (
+              <ChoiceGroup
+                label="Read"
+                value={form.linearScope}
+                onChange={(value) => set("linearScope", value)}
+                options={LINEAR_SCOPE_OPTIONS}
+              />
+            )}
+            {!sharedOnlyKind(form.kind) && !linearTeams(form) && (
               <ChoiceGroup
                 label="Select content"
                 value={form.inputMode}
@@ -441,7 +654,7 @@ export function SourceRegistrationFields({
                 ]}
               />
             )}
-            {form.inputMode === "links" && !sharedOnlyKind(form.kind) ? (
+            {form.inputMode === "links" && !sharedOnlyKind(form.kind) && !linearTeams(form) ? (
               <>
                 <TextAreaField
                   id="ksrc-links"
@@ -458,23 +671,25 @@ export function SourceRegistrationFields({
                       ? "Paste up to 20 Notion page or database links."
                       : "Paste up to 20 Linear project links. This imports project documents; issues and comments are not imported."}
                 </p>
-                {form.kind === "gdrive" && <SourceIncludes form={form} set={set} />}
+                {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
-              <SourceFields form={form} set={set} />
+              <SourceFields form={form} set={set} restricted={restricted} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+            {/* A connected account's copies are mirrored, which are never mined: no switch.
+                A rolling source is never mined either: the switch stays off. */}
             {form.credentialMode === "shared" && (
               <div>
                 <Switch
                   label={MINE_DECISIONS_LABEL}
-                  checked={form.mineDecisions}
+                  checked={!rolling && form.mineDecisions}
+                  disabled={rolling}
                   onCheckedChange={(on) => set("mineDecisions", on === true)}
                   aria-describedby="ksrc-mining-help"
                 />
                 <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {MINE_DECISIONS_HELP}
+                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
                 </p>
               </div>
             )}

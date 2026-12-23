@@ -17,6 +17,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch import decision_settings
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL, SLACK_ITEM_TYPES, speaker_key
@@ -485,7 +486,8 @@ async def stored_ids(
 
 
 # S6: heads, live or deleted, whose map at the head's revision names one of a person's
-# hashed keys (`person_hash`): what a speaker saga finds beyond the preview's selection.
+# hashed keys (`person_hash`), an upstream id's included: what a speaker saga finds beyond
+# the preview's selection.
 # The kind is inside the hashed string, so a name key never matches an email hash. Under
 # the Postgres authority a head ClickHouse is still owed matches no `d` row: the caller adds
 # it from `owed_heads`. (revision, version): a map rewritten at the same revision leaves two
@@ -497,6 +499,8 @@ MATCHING_BY_HASH = """SELECT t.source_uri AS source_uri, t.revision AS revision,
                    t.keys, t.hashes) AS by_email,
        arrayExists((k, h) -> startsWith(k, 'slack_id:') AND has({slack:Array(String)}, h),
                    t.keys, t.hashes) AS by_slack,
+       arrayExists((k, h) -> startsWith(k, 'uid:') AND has({uids:Array(String)}, h),
+                   t.keys, t.hashes) AS by_uid,
        arrayExists((k, h) -> startsWith(k, 'name:') AND has({names:Array(String)}, h),
                    t.keys, t.hashes) AS by_name
 FROM (
@@ -517,7 +521,8 @@ INNER JOIN (
     WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}
       AND (superseded_at IS NOT NULL) = {deleted:Bool}
 ) AS d ON d.source_uri = t.source_uri AND d.revision = t.revision
-WHERE if({name_only:Bool}, by_name AND NOT by_email AND NOT by_slack, by_email OR by_slack)
+WHERE if({name_only:Bool}, by_name AND NOT by_email AND NOT by_slack AND NOT by_uid,
+         by_email OR by_slack OR by_uid)
 ORDER BY t.source_uri LIMIT {limit:UInt32}"""
 
 
@@ -534,12 +539,13 @@ async def matching_by_hash(
     limit: int,
     after: str = "",
     kind: str = "",
+    uids: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> list[tuple[str, int]]:
-    """S6: (source_uri, revision) of the heads whose map names the person by email or
-    Slack id, or (`name_only`) by a name alone, by address after `after`; with `kind`,
-    only maps of that kind. `prefix` is `person_hash.key_prefix`."""
-    if not (emails or slack_ids or names):
+    """S6: (source_uri, revision) of the heads whose map names the person by email, Slack
+    id or upstream id, or (`name_only`) by a name alone, by address after `after`; with
+    `kind`, only maps of that kind. `prefix` is `person_hash.key_prefix`."""
+    if not (emails or slack_ids or names or uids):
         return []
     params = {
         "org": org,
@@ -548,6 +554,7 @@ async def matching_by_hash(
         "emails": sorted(emails),
         "slack": sorted(slack_ids),
         "names": sorted(names),
+        "uids": sorted(uids),
         "name_only": name_only,
         "deleted": deleted,
         "limit": limit,
@@ -556,6 +563,99 @@ async def matching_by_hash(
     }
     rows = await _client(ch).query_all(MATCHING_BY_HASH, params)
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+# S9: the text an address still holds below its head: each `loom.documents` row of a
+# revision below `revs` (no FINAL: an unmerged older row is a copy until the merge) and
+# each chunk of a version below `vers`, the head's `loom.documents` version. An address
+# with no head floors at the top, so every row of it counts. At most `per` rows an
+# address, each cut to the whole characters within its first `cap` bytes: a character
+# ends there when the next one starts by byte `cap` + 1, so `lengthUTF8` of those
+# `cap` + 1 bytes, less one, counts them. `sized` keys those rows and adds up their byte
+# lengths, each capped at `cap`, in address order from `content.size`, reading no text;
+# only the rows within `total` are read, so one read holds at most `total` bytes whatever
+# the addresses hold.
+# Past `total`, an address answers one row with no text. `cut` says the text went on.
+_ADDRESSES = "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+RETAINED_TEXT = f"""WITH sized AS (
+    SELECT source_uri, kind, model, a, b,
+           sum(least(size, {{cap:UInt32}})) OVER (
+               ORDER BY source_uri, kind, model, a, b ROWS UNBOUNDED PRECEDING) AS carried
+    FROM (
+        SELECT source_uri, kind, model, a, b, size FROM (
+            SELECT source_uri, 0 AS kind, '' AS model, revision AS a, version AS b,
+                   length(content) AS size
+            FROM loom.documents
+            WHERE {_ADDRESSES}
+              AND revision < transform(source_uri, {{uris:Array(String)}}, {{revs:Array(UInt64)}},
+                                       toUInt64(0))
+            UNION ALL
+            SELECT source_uri, 1 AS kind, toString(embedding_model) AS model, doc_version AS a,
+                   toUInt64(chunk_idx) AS b, length(content) AS size
+            FROM loom.chunks
+            WHERE {_ADDRESSES}
+              AND doc_version < transform(source_uri, {{uris:Array(String)}},
+                                          {{vers:Array(UInt64)}}, toUInt64(0))
+        )
+        ORDER BY source_uri, kind, model, a, b
+        LIMIT {{per:UInt32}} BY source_uri
+    )
+)
+SELECT source_uri, if(cut, substringUTF8(content, 1, lengthUTF8(
+           substring(content, 1, {{cap:UInt32}} + 1)) - 1), content) AS kept, cut FROM (
+    SELECT source_uri, content, length(content) > {{cap:UInt32}} AS cut
+    FROM loom.documents
+    WHERE {_ADDRESSES} AND (source_uri, revision, version) IN (
+        SELECT source_uri, a, b FROM sized WHERE kind = 0 AND carried <= {{total:UInt64}})
+    UNION ALL
+    SELECT source_uri, content, length(content) > {{cap:UInt32}} AS cut
+    FROM loom.chunks
+    WHERE {_ADDRESSES}
+      AND (source_uri, toString(embedding_model), doc_version, toUInt64(chunk_idx)) IN (
+        SELECT source_uri, model, a, b FROM sized WHERE kind = 1 AND carried <= {{total:UInt64}})
+    UNION ALL
+    SELECT source_uri, '' AS content, true AS cut FROM sized
+    WHERE carried > {{total:UInt64}} LIMIT 1 BY source_uri
+)"""
+_TOP = 2**64 - 1
+
+
+async def retained_text(
+    org: str,
+    ns: str,
+    floors: Mapping[str, tuple[int, int] | None],
+    *,
+    per: int,
+    cap: int,
+    total: int,
+    ch: _CHClient | None = None,
+) -> dict[str, tuple[list[str], bool]]:
+    """S9: address -> (the texts its rows below the head hold, whether the read stopped
+    short: `per` rows read, a text cut at `cap` bytes or a row past `total` bytes left
+    unread), for each address of `floors` (address -> the head's (revision, version), None
+    for an address with no head). An address no row holds is absent."""
+    if not floors:
+        return {}
+    uris = sorted(floors)
+    params = {
+        "org": org,
+        "ns": ns,
+        "uris": uris,
+        "revs": [(floors[u] or (_TOP, _TOP))[0] for u in uris],
+        "vers": [(floors[u] or (_TOP, _TOP))[1] for u in uris],
+        "per": per,
+        "cap": cap,
+        "total": total,
+    }
+    texts: dict[str, list[str]] = {}
+    cut: set[str] = set()
+    # A decision statement: its answer decides whether the saga purges a passage's copies.
+    for r in await _client(ch).query_all(RETAINED_TEXT, params, settings=decision_settings()):
+        uri = str(r["source_uri"])
+        texts.setdefault(uri, []).append(str(r["kept"]))
+        if r["cut"]:
+            cut.add(uri)
+    return {u: (t, u in cut or len(t) >= per) for u, t in texts.items()}
 
 
 # S6v: live heads whose meeting map names none of a person's hashed email and name keys
@@ -645,6 +745,7 @@ __all__ = [
     "NAMESPACES_MATCHING",
     "OWED_MAP_KEYS",
     "PENDING_URIS",
+    "RETAINED_TEXT",
     "STORED_IDS",
     "TITLES_NAMING",
     "TITLES_NAMING_ORG",
@@ -665,6 +766,7 @@ __all__ = [
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",
+    "retained_text",
     "stored_ids",
     "title_pattern",
     "titles_naming",

@@ -247,6 +247,24 @@
             },
             "type": "array"
           },
+          "stage": {
+            "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",
+            "enum": [
+              "",
+              "decided",
+              "undecided"
+            ],
+            "type": "string"
+          },
+          "only_for": {
+            "description": "Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without.",
+            "enum": [
+              "",
+              "session",
+              "branch"
+            ],
+            "type": "string"
+          },
           "entities": {
             "items": {
               "type": "string"
@@ -535,8 +553,7 @@
               }
             ],
             "default": 5,
-            "minimum": 1,
-            "maximum": 100
+            "minimum": 1
           },
           "tags": {
             "type": "array",
@@ -569,7 +586,7 @@
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results."
+            "description": "Search connected and namespace live sources; nothing kept."
           },
           "reviewed_only": {
             "type": "boolean",
@@ -595,8 +612,7 @@
               "none",
               "unit"
             ],
-            "default": "excerpt",
-            "description": "Memory: excerpt (200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
+            "description": "Memory: unset or full is the stored clip (1,200 chars; a summary its head), excerpt (200 chars)"
           }
         },
         "required": [

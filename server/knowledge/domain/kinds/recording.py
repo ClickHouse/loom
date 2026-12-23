@@ -1,4 +1,6 @@
-"""The `recording` kind's spec: its meetings' transcripts, located by meeting id."""
+"""The `recording` kind's spec: its meetings' transcripts, located by meeting id, dated by
+the meeting's start. Its scope, users and window are `config` keys, never kind options
+(`recording_scope`)."""
 
 from __future__ import annotations
 
@@ -55,6 +57,7 @@ SPEC = KindSpec(
     kind_tag_prefixes=(),
     document_id=document_id,
     synced_at=synced_at,
+    default_date="created",
 )
 
 __all__ = ["SPEC", "document_id", "synced_at"]

@@ -158,11 +158,28 @@ passing run; past it, or while refused or pending, its calls read
 loom live source check --namespace analytics --name events
 ```
 
-It exits 1 while an item fails. `loom live source list --namespace analytics` prints each
-source with its state, when it was last checked and each operation's probe state.
+It prints `<name>: <serving>` and each failing item, and exits 1 while an item fails.
+`loom live source list --namespace analytics` prints each source with its engine, its
+`serving` state and how long ago its checks last passed (when they expired, for a `stale`
+source), then each operation's probe state:
+
+```text
+events  clickhouse  ready  last passing check 3h ago
+  db.example.com  loom_live_reader
+  analytics/events/errors_by_service  probe ok
+```
 
 A run cut at 40 seconds changes only when it ran, and answers 422 `check_timeout` with
 the time the last passing run stands until.
+
+The same worker probes each approved operation with its golden parameters every
+`source_probe_interval_seconds` (five minutes by default). A table, column or grant that
+changes under an approved spec shows as the operation's `probe_state: failing` with a
+`probe_reason`, in `live.source.list` and on the source's catalogue card; the source and
+its other operations keep serving, and the namespace's reminder inbox, if it names one,
+gets one notice a day that names the failing operations
+([probes](../features/live-queries.md#probes)). Choose golden parameters that answer well
+inside 60 seconds.
 
 ### Change, rotate or remove it
 
@@ -178,10 +195,18 @@ the time the last passing run stands until.
   the new one first; a failed check keeps the old password.
   `loom live source rotate --namespace analytics --name events --credential-file -` reads
   the new one from standard input.
-- `live.source.remove` without `apply` says what it would remove; with `apply` it removes
-  the source and its stored password. A source added again under the name starts afresh.
-  `loom live source remove --namespace analytics --name events` prints what it would
-  remove and the command that removes it, which adds `--confirm events`.
+- `live.source.remove` without `apply` says what it would remove; with `apply` it retires
+  the source's [schema cards](#schema-cards), which the answer's `cards_retired` counts,
+  then removes the source and its stored password. A card under a legal hold stays, and
+  the answer's `cards_kept` counts it, as a dry run counts those a hold would keep; once
+  the hold is released, send the applied remove again to retire it. A card kept while the
+  legal holds could not be read is counted too, and the `summary` says so: send the
+  applied remove again later. A source added again under the name starts afresh.
+  `loom live source remove --namespace analytics --name events` prints the answer's
+  `summary`, the sentence of what it would remove, and the command that removes it, which
+  adds `--confirm events`. For a name no source holds, it offers that command only when a
+  card left under the name would be retired, and it exits 1 when none would be, or, with
+  `--confirm`, when none was.
 
 At most `live_sources_max_per_namespace` sources (50 by default) live in one namespace.
 
@@ -327,12 +352,24 @@ an approval adds no host then, and refuses until a platform admin lists each one
 spec replaces a pending one. The approved spec sent again reads `state: unchanged` and
 withdraws a pending one; where its golden check does not stand, after a move to another
 target, it reads `state: pending` and waits for approval there. The command prints the
-digest, the operations approval adds, changes and removes, the hosts it lets the live
-broker reach, and the command that approves it:
+digest, then each operation approval adds, changes or removes with the fields that
+differ, the audience first and each statement as its own lines, before and after; then the
+hosts approving it lets this live source reach, and the command that approves it:
 
-```bash
-loom live source approve --namespace analytics --name events --digest <digest>
+```text
+spec stored for events, waiting for approval; digest <digest>
+  errors_by_service: changed, widens audience
+    audience: Admins -> Every reader of this namespace
+    sql before:
+      SELECT service, count() AS n FROM analytics.events GROUP BY service
+    sql after:
+      SELECT service, count() AS n FROM analytics.events WHERE level = 'error' GROUP BY service
+Approving lets this live source reach these hosts: db.example.com
+approve it with `loom live source approve --namespace analytics --name events --digest <digest>`
 ```
+
+`loom live source list` prints the same lines under a source whose spec waits for
+approval, with who set it and when, for a namespace admin.
 
 Approval takes the digest, never the text. It reads the pending spec back, checks it
 against the source's limits as they are now, and runs item 12. A spec those limits refuse
@@ -366,7 +403,80 @@ item 12 there, or set the approved spec again to make its digest the pending one
 
 `live.source.list` shows each source's approved `operations` that the caller's audience
 admits, each with its `address` (`<namespace>/<source>/<operation>`), card text,
-parameters and columns. The answer to an add, rotate, check or approval lists every one.
+parameters, columns and last probe (`probe_state`, `probed_at`, `probe_reason`). The
+answer to an add, rotate, check or approval lists every one.
+
+A namespace admin's list also fills each source's `breaker`, `opened_at`, `outcomes_24h`,
+`rate` and `pending`. Each process keeps a namespace's breaker and outcomes for 15
+seconds, so a breaker that just opened can read closed for up to that long. A read that
+fails leaves its columns null and is named in `degraded`: `leg_states_unread` for the
+breaker and outcomes, `rate_unread` for the rate and `pending_unread` for the pending
+spec.
+
+## From the dashboard
+
+The dashboard's Library → Sources → **Live** tab
+(`/library?namespace=<namespace>&sources=open&sources_tab=live`) lists the namespace's
+live sources for every reader, with each one's state and when its checks last passed. A
+namespace admin also sees each source's breaker, its outcomes over 24 hours and its rate,
+and does there what the commands above do:
+
+- **Add live source** takes the host, port, database, login and password, the tables it
+  may read and, under **Advanced**, the limits, replica hosts, required filters, value
+  columns and **Ad hoc SQL**. A failing checklist lists each failing item with its sentence
+  and the statement that fixes it, and nothing is registered. The password field empties
+  as soon as the request is sent.
+- **Edit** is a re-add that sends only the fields you changed. **Rotate credential**
+  replaces the password; a failing checklist keeps the old one.
+- **Check** under a source's checklist runs items 1 to 11 again. The call may run for a
+  minute; when it ends without an answer, the tab reads the list again before it says
+  anything, since the run may have finished.
+- **Set spec** takes the spec as JSON, typed or read from a file, and lists each finding of
+  a refused one. The next step shows the digest, what approving it changes operation by
+  operation (the audience first, each value before and after, a widened audience marked)
+  and the hosts approving it lets this live source reach. **Approve spec** names the first
+  12 characters of that digest and sends the whole digest shown: a spec set since then is
+  refused, and the dialog reads the source again and shows the spec pending now in place of
+  the refused one, or the spec form when no whole spec is pending.
+- **Remove** shows the server's summary of what it would remove, then removes the source
+  once its name is typed. A source removed since the list was read shows the server's
+  sentence that nothing was removed, with **Close** alone.
+
+## Schema cards
+
+Loom writes a schema card for each table in `objects`: a knowledge document at
+`live-card:<source>:<db>.<table>` in the namespace, which agents find by searching for a
+column or a table ([schema cards](../features/live-queries.md#schema-cards)). Loom builds
+it from what the checklist stored of the table and from the approved spec, right after an
+add, a rotate and an approval, and after a scheduled check finds the tables described
+differently (a row count that moved within its band is no change) or passes for a source
+it refused. A refused source's cards stay as they are until a check passes. Nobody edits a
+card as a document: a write, move, restore or delete at its address answers 422
+`LIVE_CARD_LOCKED`, unless it stores the card exactly as it is with no change note, as
+`loom rechunk` does, and no other document may name it in `replaces`. To change what it
+says:
+
+- Write a comment on the table and on each column, on the target. The card counts the
+  columns that have one (`Columns with a comment: 7 of 9.`), and its description is the
+  first sentence of the table's comment.
+- Give the spec's `cards` an entry for the table: its `description`, and `columns` with
+  the text that replaces a column's comment. Loom lints that text as it lints an
+  operation's, and refuses an entry for a table outside `objects`, or for a column the
+  table did not have at the last check, with `reason` `card_unknown` and the `field` it
+  names. The text serves once the spec is approved.
+- To list a column's values on its card, name it in `value_columns`
+  (`<db>.<table>.<column>`) and attest its table in `attested_objects`: a card shows a
+  table's values, and a band of its row count, only for a table whose rows no row policy
+  hides. Prefer an `Enum` column, whose values come from its type with no statement sent;
+  any other column's values are read from the first 100,000 rows of the table, so they are
+  a sample. Choose columns that hold categories, never a column of people's names,
+  identifiers or contact details: every reader of the namespace reads the card.
+  `live_value_index_max_values` (1000 by default) bounds the distinct values of one
+  column; a column past it is listed as not indexed.
+
+Each value read runs as the registered user with `max_execution_time` of 10 s, its
+`log_comment` `{"loom_check": 10, "part": "values"}` and its `query_id`
+`loom_check_<hex>_values`.
 
 ## Ad hoc SQL
 
@@ -421,24 +531,26 @@ lists.
 ## Where to use it
 
 - `live.source.add` ([reference](../reference/operations/live.md#livesourceadd)): register
-  or change a source with `loom live source add`. Not served over MCP: the call carries a
-  credential.
+  or change a source with `loom live source add`, or in the dashboard, Library → Sources →
+  Live. Not served over MCP: the call carries a credential.
 - `live.source.rotate` ([reference](../reference/operations/live.md#livesourcerotate)):
-  replace the password with `loom live source rotate`. Not served over MCP: the call
-  carries a credential.
+  replace the password with `loom live source rotate`, or in the dashboard, Library →
+  Sources → Live. Not served over MCP: the call carries a credential.
 - `live.source.remove` ([reference](../reference/operations/live.md#livesourceremove)):
-  remove a source with `loom live source remove`. Not served over MCP: a person removes a
-  live source.
+  remove a source with `loom live source remove`, or in the dashboard, Library → Sources →
+  Live. Not served over MCP: a person removes a live source.
 - `live.source.list` ([reference](../reference/operations/live.md#livesourcelist)): list
   the namespace's sources with `loom live source list`, or over MCP through `loom_op`; in
-  the dashboard, Health → Sources reads it for each namespace a namespace admin
-  administers. A namespace admin also sees each source's connection details and checks.
+  the dashboard, Library → Sources → Live, and Health → Sources reads it for each namespace
+  a namespace admin administers. A namespace admin also sees each source's connection
+  details, checks, breaker and pending spec.
 - `live.source.check` ([reference](../reference/operations/live.md#livesourcecheck)): run a
-  source's checklist again now with `loom live source check`, or over MCP through
-  `loom_op`.
+  source's checklist again now with `loom live source check`, over MCP through `loom_op`,
+  or in the dashboard, Library → Sources → Live.
 - `live.source.set_spec` ([reference](../reference/operations/live.md#livesourceset_spec)):
-  set a source's spec for approval with `loom live source set-spec`, or over MCP through
-  `loom_op`.
+  set a source's spec for approval with `loom live source set-spec`, over MCP through
+  `loom_op`, or in the dashboard, Library → Sources → Live.
 - `live.source.approve` ([reference](../reference/operations/live.md#livesourceapprove)):
-  approve a source's spec by its digest with `loom live source approve`. Not served over
-  MCP: a person approves a spec by its digest.
+  approve a source's spec by its digest with `loom live source approve`, or in the
+  dashboard, Library → Sources → Live. Not served over MCP: a person approves a spec by
+  its digest.

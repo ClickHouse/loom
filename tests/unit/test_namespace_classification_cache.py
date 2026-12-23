@@ -114,6 +114,22 @@ async def test_note_restricted_updates_a_live_snapshot(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_note_code_join_updates_a_live_snapshot(monkeypatch) -> None:
+    """Fails when a code namespace's new join rule waits out the TTL on the process that
+    wrote it, whose branch rules would read the old one."""
+    import server.core.ch as ch
+
+    row = {**_row("code-app"), "kind": "code", "join_policy": "closed"}
+    monkeypatch.setattr(ch, "get_client", lambda: _Client(rows=[row]))
+    await nc.restricted_set("clickhouse")
+    assert nc.code_join_policy("clickhouse", "code-app") == "closed"
+    nc.note_code_join("clickhouse", "code-app", "approval")
+    assert nc.code_join_policy("clickhouse", "code-app") == "approval"
+    nc.note_code_join("acme", "code-app", "open")  # no snapshot: the next read has the rule
+    assert nc.code_join_policy("acme", "code-app") is None
+
+
+@pytest.mark.asyncio
 async def test_the_read_notes_the_closed_rows(monkeypatch) -> None:
     """A closed row may be closed and an open one is not; a row both restricted and
     closed is both. With no snapshot of the org the rule is unknown, and after a failed

@@ -96,10 +96,17 @@ class KindSpec:
     # the hook reading a listed record's item meta; empty for a kind that takes none.
     admission: Mapping[str, Stage] = field(default_factory=dict)
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
-    # Its items name their authors by an upstream account its turn maps do not key: a
-    # person preview cannot find the person's items of the kind by email or upstream id,
-    # and answers each such source as `no_author_ids`.
+    # Its items name their authors by an upstream account the person preview does not
+    # match: it cannot find the person's items of the kind by email or upstream id, and
+    # answers each such source as `no_author_ids`.
     authors_unkeyed: bool = False
+    # A rule over a source's options as stored after a change, for one that bounds an
+    # option by another: what it refuses, else None. None for a kind without one.
+    check: Callable[[Mapping[str, Any]], str | None] | None = None
+    # The date a search's `since` and `until` compare for the kind's documents when the
+    # request names none: `modified`, the last change, or `created`, when the item began
+    # at its source (a meeting's start).
+    default_date: Literal["modified", "created"] = "modified"
 
 
 @dataclass(frozen=True, slots=True)

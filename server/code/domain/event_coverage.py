@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from server.code.domain.index.remote import entry_tag, parse_remote
+from server.code.domain.index.remote import AmbiguousHost, entry_tag, parse_remote
 from server.code.domain.index.repos import RepoConfig
 from server.settings import settings
 
@@ -149,12 +149,14 @@ def coverage_cause(cfg: RepoConfig | None, *, has_head: bool) -> CoverageCause:
 
 def forge_host(cfg: RepoConfig) -> str:
     """The host of the entry's remote, read as `RepoConfig.provider` reads it; '' when
-    neither the remote nor the repository parses."""
+    the parser reads a host from neither the remote nor the repository."""
     for value in (cfg.git_remote, cfg.repo):
         if not value:
             continue
         try:
             return parse_remote(value).host
+        except AmbiguousHost as refused:
+            return refused.host
         except ValueError:
             pass
     return ""

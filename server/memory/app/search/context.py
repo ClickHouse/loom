@@ -42,8 +42,8 @@ class SearchContext:
     input: MemorySearchInput
     search_budget: SearchBudget
     embedder: Embedder
-    # No LLM call on this read (`_is_llm_free`): the fast posture, context.pack, or
-    # LOOM_READS_LLM_FREE.
+    # No LLM call on this read (`_is_llm_free`): the fast posture, context.pack,
+    # LOOM_READS_LLM_FREE, or LOOM_LLM_PROVIDER=none.
     llm_free: bool
 
     # --- enrichment / intent signals (settled before any leg runs) ---
@@ -128,6 +128,9 @@ class SearchContext:
     # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the
     # request gets none; `taken_up.finish` joins it.
     taken_up: Any = None
+    # The read of the namespaces the request's audience cut (`audience_count.launch`), None
+    # when the search counts none; `audience_count.count` joins it.
+    audience_count: Any = None
 
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.

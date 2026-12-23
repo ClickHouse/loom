@@ -10,6 +10,7 @@ import asyncio
 import base64
 import datetime
 import ipaddress
+import os
 import shutil
 import ssl
 import subprocess
@@ -28,7 +29,8 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index.git_proxy import NetworkGit
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
-from server.code.domain.index.state import GIT_PROXY_REFUSED
+from server.code.domain.index.remote import remote_host
+from server.code.domain.index.state import GIT_PROXY_REFUSED, UNREAD_REMOTE_REFUSAL
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -162,7 +164,12 @@ async def test_a_refusal_at_an_entry_s_first_contact_names_the_proxy_and_its_sta
         reason = await bootstrap.clone_mirror(entry)
         with pytest.raises(ValueError) as probe:
             await reg.remote_has_branch(
-                "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+                "acme/widgets",
+                "main",
+                "",
+                git_remote=REMOTE,
+                proxy_identity=IDENTITY,
+                by_path=False,
             )
     assert reason == f"git clone failed: {GIT_PROXY_REFUSED} ({status})"
     assert (
@@ -379,3 +386,118 @@ async def test_a_clone_made_with_the_proxy_settings_stores_none_of_them(
     assert (clone / "config").is_file()
     for secret in (TOKEN, ENCODED, "proxy.example"):
         assert secret.encode() not in kept
+
+
+# `https://` URLs that hold user info and that a repository job starts for: a user name,
+# a token, both, percent-encoded characters, a percent-encoded percent sign before `2F`
+# (decoded once it holds no `/`), a port, an address in brackets.
+_USER_INFO_FORMS = [
+    "https://ci@git.example/acme/api.git",
+    "https://ci:made-up@git.example/acme/api.git",
+    "https://:made-up@git.example/acme/api.git",
+    "https://ci:@git.example:8443/acme/api.git",
+    "https://ci:made-up@git.example:8443/acme/api.git",
+    "https://ci%2Bteam:made%3Aup@git.example/acme/api",
+    "https://ci%252Fteam@git.example/acme/api.git",
+    "https://ci:made:up@git.example/acme/api.git",
+    "https://ci:made-up@[2001:db8::1]/acme/api.git",
+    "https://ci:made-up@[2001:db8::1]:8443/acme/api.git",
+]
+
+
+async def _asked_of_the_proxy(remote: str, tmp_path: Path, ssh: str = "false") -> set[str]:
+    """The first line of each request `git ls-remote <remote>` sends a proxy the test
+    starts. git reads no configuration but the proxy, and what it would start as ssh is
+    the command `ssh`, which connects to nothing."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_SSH_COMMAND": ssh,
+    }
+    async with _Proxy() as proxy:
+        argv = ["git", "-c", f"http.proxy={proxy.url}", "ls-remote", "--", remote]
+        await asyncio.to_thread(
+            subprocess.run, argv, env=env, cwd=tmp_path, capture_output=True, timeout=60
+        )
+    return {head[0] for head in proxy.heads}
+
+
+def _refusal(remote: str) -> str:
+    job: Any = {"env": {}, "timeout_s": 5, **gitrepo.remote_access(remote)}
+    return sandbox.unread_remote_refusal(job)
+
+
+@pytest.mark.parametrize("remote", _USER_INFO_FORMS)
+async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_user_info(
+    remote: str, tmp_path: Path
+) -> None:
+    """Fails when a job starts for an `https://` remote that holds user info and git,
+    given that remote, asks the proxy for another host or port than `remote_host` and
+    `remote_port` read from it: the outbound host check and the port a job may reach
+    are read from the same text. Only the proxy the test starts is contacted."""
+    assert _refusal(remote) == ""
+    host = remote_host(remote)
+    authority = f"[{host}]" if ":" in host else host
+    assert await _asked_of_the_proxy(remote, tmp_path) == {
+        f"CONNECT {authority}:{gitrepo.remote_port(remote)} HTTP/1.1"
+    }
+
+
+@pytest.mark.parametrize(
+    "remote", ["HTTPS://ci@git.example/acme/api.git", " https://ci@git.example/acme/api.git"]
+)
+async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white_space(
+    remote: str, tmp_path: Path
+) -> None:
+    """Fails when a job starts for a remote with user info whose `https://` is written in
+    upper case or stands after white space, or when git, given that remote, asks the
+    proxy for a host: git names its transport by the scheme as written, so the refusal
+    stops no clone or fetch that would connect."""
+    assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
+    assert await _asked_of_the_proxy(remote, tmp_path) == set()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "{root}/srv/git/api.git",
+        "srv/git/api.git",
+        "git.example/acme/api.git",
+        "srv/git.example:acme/api.git",
+        "file://{root}/srv/git/api.git",
+        "file://git.example/srv/git/api.git",
+        "acme/api",
+    ],
+    ids=[
+        "absolute",
+        "relative",
+        "host-like",
+        "a colon after a slash",
+        "file",
+        "file, a host",
+        "two-part name",
+    ],
+)
+async def test_a_job_of_a_remote_sorted_as_a_path_asks_for_no_host(
+    written: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a stored remote that `gitrepo.is_local_remote` sorts as a path on the
+    server gives its job the network or is asked the check of a network remote, or when
+    git, handed that remote as a job names it, asks the proxy for a host or starts ssh:
+    a remote is either a path, which a job mounts and reads with no network, or a
+    network remote, which the check decides. The stand-in for ssh writes a file and
+    connects to nothing; git starts it for an `ssh://` remote."""
+    monkeypatch.chdir(tmp_path)
+    remote = gitrepo.job_remote(written.format(root=tmp_path))
+    assert gitrepo.is_local_remote(remote) and remote.startswith(("/", "file://"))
+    assert set(gitrepo.remote_access(remote)) == {"readonly"} and _refusal(remote) == ""
+    started = tmp_path / "ssh-started"
+    stand_in = f"touch {started} #"
+    assert await _asked_of_the_proxy(remote, tmp_path, ssh=stand_in) == set()
+    assert not started.exists()
+    taken = "ssh://git@git.example:2222/acme/api.git"
+    assert await _asked_of_the_proxy(taken, tmp_path, ssh=stand_in) == set()
+    assert started.exists()

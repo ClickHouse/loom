@@ -7,8 +7,9 @@ from typing import Any, Final, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core import turn_labels
 from server.core.naming import declared_id
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # `memory_key` and `user_id` live only on loom.agent_events, not the MV grain —
 # grouping or filtering by either switches cost.summary to a direct
@@ -23,8 +24,8 @@ from server.operations.reply_shape import ReplyChars
 # `prompt_id`, `run_id` and `session_id` roll up a caller-declared turn (`x-loom-prompt-id`),
 # the server's run and the identity tuple's session: each is the summary's only dimension,
 # over at most `TURN_WINDOW_DAYS`. Events-scan only.
-# `bot` is the bot a call ran as, `source` the registered source whose work a row
-# records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
+# `bot` is the bot behind a call, by its name, `source` the registered source whose work
+# a row records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
 # identity-provider groups, by membership at read time: a call counts once in each of
 # its caller's groups, so those rows overlap. Events-scan only.
 GroupDim = Literal[
@@ -59,7 +60,7 @@ def _default_group_by() -> list[GroupDim]:
     return ["operation"]
 
 
-class CostSummaryInput(ReplyChars):
+class CostSummaryInput(ReplyResume):
     """Cost rollup over a date window.
 
     Set `namespace=None` (or omit) to aggregate across all the org's
@@ -145,7 +146,7 @@ class CostSummaryRow(BaseModel):
     # Events-scan only.
     instance_label: str | None = None
     build_commit: str | None = None
-    # The bot the calls ran as ('' when none was recorded). Events-scan only.
+    # The bot behind the calls, by its name ('' when none was recorded). Events-scan only.
     bot: str | None = None
     # The source id the rows record work for ('' for work of no source), and its name, a
     # removed source's included ('' when the registry no longer holds the id, or the
@@ -168,6 +169,11 @@ class CostSummaryRow(BaseModel):
     # on roll-up rows — read the totals instead.
     cache_hits: int = 0
     cache_saved_usd: float = 0.0
+    # Prompt tokens this row's model calls read from, and wrote to, a provider's prompt
+    # cache (both lifetimes); grouped by `model`, that model's own. Events-scan and turn,
+    # run and session rows only; 0 on roll-up rows, as `cache_hits` is.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     # Estimated tokens of what these ops handed back to the agent (UTF-8 bytes / 4 by
     # content class). Events-scan only; null on roll-up rows. Rows an older build wrote
     # count characters / 4 (`build_commit` tells them apart).
@@ -185,8 +191,8 @@ class CostSummaryRow(BaseModel):
     prompt_id: str | None = None
     run_id: str | None = None
     session_id: str | None = None
-    # When the group's first call started (its end less its latency). Turn rows only, as
-    # every field below.
+    # When the group's first call started (its end less its latency), or its first worker
+    # row's work when it made no call. Turn rows only, as every field below.
     started_at: datetime | None = None
     # The group's request rows; `ops` also counts its worker rows.
     calls: int | None = None
@@ -215,8 +221,8 @@ class CostSummaryRow(BaseModel):
 
 class CostSummaryOutput(BaseModel):
     # One row per distinct value of the `group_by` dimensions, most ops first (by turn, run
-    # or session, the undeclared group first, then the most recently started), at most
-    # 5,000; empty when the caller can read no namespace in the org.
+    # or session: the undeclared group, then those with a call, latest started first), at
+    # most 5,000; empty when the caller can read no namespace in the org.
     rows: list[CostSummaryRow]
     # Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under
     # its costliest model; grouped by `idp_group`, each op counts once over the scope.
@@ -260,7 +266,7 @@ class CostSummaryOutput(BaseModel):
 
 
 # namespace=None returns an org-wide rollup across every namespace in the org.
-class BudgetStatusInput(ReplyChars):
+class BudgetStatusInput(ReplyResume):
     org: str
     namespace: str | None = None
     # Named end user's daily budget within namespace; omitted returns namespace totals.
@@ -344,6 +350,29 @@ class CostRecordTurnsInput(BaseModel):
     # The turns to record, 1 to 200 per call; a turn re-sent with the same `message_id`
     # replaces its earlier row.
     turns: list[TurnUsage] = Field(min_length=1, max_length=200)
+    # Version of the client's plugin, at most 32 letters, digits, `.`, `+` or `-`; a
+    # malformed one is stored as '', never refused.
+    plugin_version: str = ""
+    # When the client recalled memory by itself: `first`, `topic`, `on` or `off`; any other
+    # word is stored as ''.
+    recall_mode: str = ""
+    # Arm of the client's recall holdout: `on` or `holdout`; any other word is stored as ''.
+    recall_arm: str = ""
+
+    @field_validator("plugin_version", mode="before")
+    @classmethod
+    def _version_or_empty(cls, value: Any) -> str:
+        return turn_labels.plugin_version_text(value)
+
+    @field_validator("recall_mode", mode="before")
+    @classmethod
+    def _mode_or_empty(cls, value: Any) -> str:
+        return turn_labels.mode_word(value)
+
+    @field_validator("recall_arm", mode="before")
+    @classmethod
+    def _arm_or_empty(cls, value: Any) -> str:
+        return turn_labels.arm_word(value)
 
 
 class CostRecordTurnsOutput(BaseModel):
@@ -369,7 +398,7 @@ class CostRecordTurnsOutput(BaseModel):
 AgentGroupDim = Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]
 
 
-class CostAgentSummaryInput(ReplyChars):
+class CostAgentSummaryInput(ReplyResume):
     """The coding agent's own spend (loom.agent_turn_usage)
     over a date window — the series `cost.summary` does not cover, which
     prices what LOOM spends upstream. `namespace=None` aggregates the

@@ -252,3 +252,16 @@ def test_scoped_token_on_a_deployment_scoped_op_stays_in_its_own_org() -> None:
             _scoped("other"), required_role=Role.VIEWER, org=None, deployment_scoped=True
         )
     )
+
+
+def test_a_bots_own_token_reaches_the_delegation_handlers_in_its_own_org() -> None:
+    """Fails when the gate refuses a bot's own token on `delegation.consent_link` for
+    naming no namespace: the token `/oauth/token` mints a bot carries namespace roles and no
+    org role, and the bot is the op's one caller. The gate admits it on its best namespace
+    role in its own org, and the handler decides; so it does on `delegation.grant`, whose
+    handler refuses the bot, and a person's session reaches the approval as ever."""
+    for op in ("delegation.consent_link", "delegation.grant"):
+        _gate(op, _scoped("acme"))
+        with pytest.raises(PermissionError):
+            _gate(op, _scoped("other"))
+    _gate("delegation.grant", _flat("acme", Role.WRITER))

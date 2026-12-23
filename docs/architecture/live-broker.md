@@ -17,12 +17,12 @@ monotonic deadline and the caller's reach:
 1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
    reads the registration's namespace, and the operation's audience when it names one
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
-   otherwise); a caller with no person behind it reaches no connected or on-behalf-of
-   registration (`skipped: identity`); the registration serves
+   otherwise); a leg that reads a person's account runs only for whom its credential
+   mode allows (`skipped: owner` or `skipped: identity` otherwise,
+   [below](#whom-a-leg-runs-as)); the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
-2. **Start together.** The admitted legs are started in one event-loop turn, so their
-   starts differ by less than 50 ms.
+2. **Start together.** The admitted legs are started in one event-loop turn.
 3. **Read the cache.** A leg whose operation has a cache time answers from this
    process's cache when the same call, by the same principal set, was read within the
    leg's serve bound ([cache](#cache)). Identical legs that miss share one upstream call
@@ -44,11 +44,13 @@ monotonic deadline and the caller's reach:
    or raised, for the breaker.
 8. **Record.** The results, in the order of the legs, join the request's record of live
    legs (`broker.request_legs()`), each leaves one audit row, and each counts once in the
-   metrics unless it ran under [private work](#private-work).
+   metrics unless it ran under [private work](#private-work) or is Loom's own.
 
 `broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
 namespace is admitted, the context's principal is `service`, the rows are
-`live.service_run`, and the results stay out of the request's record.
+`live.service_run`, and the results stay out of the request's record and out of
+`loom.live.legs` and `loom.live.leg_duration`, so a probe's failure never weighs in the
+callers' shares the leg alerts read.
 `broker.run_service(org, namespace, source, operation, params, deadline)` runs one approved
 operation by name through it, always from the source; parameters its declaration refuses
 read `refused` and send nothing.
@@ -92,8 +94,9 @@ process takes its share, the cap divided by the processes the rate limits count
 (replicas × web workers), never below the lower of the cap and `ORG_FLOOR` (4), so a
 request can still run 4 legs at once when the processes outnumber the cap. A request's legs
 past its process's share wait for its own first ones: at the default cap of 32, a search
-of `knowledge_live_search_max_sources` (16) sources runs at most 32 ÷ processes of them at
-once, and 4 from 8 processes on. The deployment then runs at most the larger of the cap and
+of `knowledge_live_search_max_sources` (16) connected sources and as many live sources'
+search operations, 32 legs, runs at most 32 ÷ processes of them at once, and 4 from 8
+processes on. The deployment then runs at most the larger of the cap and
 `min(cap, 4) × processes` legs of one org at once; raise the cap with the process count for
 a full fan-out on every process.
 
@@ -316,7 +319,13 @@ probe: an error with a code, an end at the target's own time limit, and a run st
 kill at the deadline that the target confirmed. What the target answered for a reader's
 statement thus never opens the breaker that the source's named operations share. A plan or
 estimate statement cut at the deadline, a kill the target did not confirm, a dropped
-connection and a client timeout still count: they are how a hung target answers.
+connection and a client timeout still count: they are how a hung target answers. So does
+a Postgres server's own failure, whatever the statement was: a session that a shutdown, a
+crash or an operator ended, a system error and corrupted data. A `search.query` leg of a
+live source's search operation frees the probe on an error the target answered with a
+code, or on Postgres with another SQLSTATE, which the search's words can cause (a needle
+or a pattern the statement refuses); its end at the target's time limit and its cut at
+the deadline still count.
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -350,6 +359,13 @@ A leg run under [private work](#private-work) leaves the same row with only the 
 that name its registration and operation (`source_id`, `source_name`, `engine`,
 `credential_mode`, `operation_id`, `digest`) and `private: true`.
 
+A leg that names an audit namespace (`Leg.audit_namespace`) files its row there instead of
+under its registration's namespace, naming no item. A search's permission recheck
+(`recheck_permissions`) files each `verify` leg's row under the copy's mirror, which no
+token reads, so a reader of the collection cannot set its request's rechecks against the
+hits it was served. Such a row keeps its `state` and `reason` under private work too: only
+an operator's own query and the `LoomPermissionRecheckFailing` gauge read it.
+
 Each reduction leaves one `live.reduce` row per namespace its input was stored in, with
 the caller's writer actor, in fail-open inserts awaited through a shield, so a late
 cancel never drops one: `handle_id`, `op_address`, `plan_digest`, `receipt_digest`,
@@ -367,8 +383,11 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 `broker.leg_states(org, namespaces)` reads each registration's state across the
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
-out). A private leg's row holds no outcome and is left out. Legs in flight are per process
-and not served.
+out). A private leg's row holds no outcome and is left out, and a row filed under a
+mirror is not read. Legs in flight are per process and not served. `live.source.list`
+keeps a namespace's states for 15 seconds in each process, half the dashboard's 30-second
+poll, so tabs open on one namespace share a read; a read that fails is not kept and is
+noted `leg_states_unread`.
 
 ## Reach
 
@@ -381,6 +400,96 @@ An operation's `audience` admits every reader when empty, else a caller holding
 `role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
+
+### Whom a leg runs as
+
+A registration's credential mode says whose account its legs read.
+`leg_identity.identity_for(mode, reach, owner=...)` (`server/live/domain/leg_identity.py`)
+is the one rule, asked before any credential is used. It reads the request's bound reach
+([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
+handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
+under, so an email spelling of the owner is the owner. A person's own sign-in session is
+the one token `reader_identity.signed_in_subject` names, the line
+`connected_accounts.own_subject` holds for a connected account's other readers: a token
+with no sign-in session, one a person minted, one reading as its creator (such as an
+assistant's answer token), a bot's and one reading as another user are not. It is wider
+than `sessions.is_primary_session`, which an act only the person may take requires, such
+as connecting an account: it admits a third-party client's sign-in session and a token
+made from a session (`parents`), as connected search does, so such a client runs
+`connected` legs as the owner and `obo` legs with no bot.
+
+| Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                        |                                                                                                                                                                                                          |
+| `connected`       | the account owner's own sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
+
+A delegation lets a bot read what a person reads in Loom; it never drives the person's
+connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
+check. A request under a narrowed audience skips both modes with `audience` before the
+rule runs, and a request with no reach bound skips both with `identity`. `owner` and
+`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
+bound request reads each login handle once (`reach.login_handle`), so its
+connected-account check and the broker share one directory read. A person whose login
+handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
+it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
+
+### Per-hop grants
+
+An `obo` leg's runner sends its upstream a grant as its only bearer
+(`server/live/domain/hop_grant.py`): an EdDSA JWT signed with the registration's own
+Ed25519 key, made for each request the runner sends (`LegContext.hop_grant()`), and never
+stored, cached or logged. It never carries a Loom token, and none is made past the leg's
+deadline: the call raises `TimeoutError`, which ends the leg `cut_off: deadline`. Nor is
+one made past 4,096 bytes: a claim's bound counts characters, and the grant's JSON writes
+each one beyond ASCII as an escape, so a long login handle beyond ASCII can pass it. The
+leg then reads `unavailable`, sends nothing and leaves the source's breaker alone, since
+the cause is the person's claims, not the upstream. Its claims:
+
+| Claim        | Value                                                               |
+| ------------ | ------------------------------------------------------------------- |
+| `iss`        | `urn:loom:<jwt_issuer>`                                             |
+| `aud`        | `urn:loom:live:<source_id>`                                         |
+| `iat`, `exp` | a lifetime of 1 to 30 s that ends with the leg's deadline           |
+| `jti`        | 32 hex characters, new for every request                            |
+| `org`        | the registration's org                                              |
+| `person`     | the person's login handle                                           |
+| `bot`        | the bot reading for the person, by name; empty in their own session |
+| `audience`   | whom the answer reaches; empty for the person alone                 |
+| `operation`  | `<source>@<spec digest>/<operation>`                                |
+| `request_id` | the Loom request's id                                               |
+
+An add of an `obo` registration makes its key pair: the private key is sealed as the
+registration's credential, and a re-add to the same upstream (`checklist.upstream`: host,
+port, login and replicas) keeps it, so the key the upstream pinned stays valid; a TLS
+change alone keeps it too, since the same upstream verifies the grants. The key is the
+server's, never a caller's secret: an add that sends a credential for an `obo`
+registration is refused, `live.source.rotate` refuses one, and no checklist login, golden
+check, cards run's value read or runner is handed the key: engine code reads an `obo` row
+without it (`registrations.engine_row`), and only the broker opens it, to sign the grants.
+A new key comes from a remove and an add, which also gives the registration a new
+`source_id`, so the upstream pins the new public key and the new audience. A re-add that
+moves an `obo` registration to another upstream makes a new key too, with the same
+`source_id`: a grant sent to the new host never verifies at the old one, and the new host
+pins the new public key before its legs are accepted. A re-add that moves a registration
+into `obo` makes a new key, and one that moves it out asks for the new mode's credential.
+A key that no longer opens (its root secret rotated away) fails the registration's check
+at its login item, and a re-add to the same upstream is refused and stores nothing: a
+replica that lacks the key's sealing root must not replace a key the others still open,
+so the new key comes from a remove and an add.
+`live.source.list` shows a namespace admin the public key (`hop_grant_public_key`, PEM)
+and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts a
+grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
+audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), has an `iat`
+at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it has not
+accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot be
+opened makes the leg `unavailable: credential`, whose `rewrite` asks a namespace admin to
+remove the registration and add it again. A registration row the store does not answer
+for, and a key whose sealing root the key manager has not unwrapped yet, make the leg
+`unavailable` with no reason: the key is intact, so nothing asks for a new one. None of
+the three sends anything. The ClickHouse and Postgres engines
+take `service` only; an engine adapter that lists `obo` among its modes gets the grant
+with no code of its own.
 
 ## Private work
 
@@ -498,7 +607,12 @@ answers the item's current state (`server/live/app/fresh.py`). `fresh.item_of` n
 copy a document row is (`server.core.fresh.FreshItem`): the row must be one a source's
 sync wrote, under the source's tag, or for a mirrored copy under its registration's
 `source-id:` tag and address. `fresh.verify` reads it in one `verify` leg and answers
-`Fresh`, or `FreshUnavailable` with the reason none was read.
+`Fresh`, or `FreshUnavailable` with the reason none was read. `changed` compares the
+item's revision with the copy's; for a copy written without one, the text is asked for
+and its hash compared with the copy's, and no text is answered. `knowledge.get` with `fresh`
+runs one for each document it serves, once the copy is authorized
+(`server/knowledge/app/fresh_reads.py`,
+[reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
 
 Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
@@ -526,8 +640,11 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   `shared` source reads under its own credential, as a `service` leg. A `connected`
   source reads only for its owner, under the owner's own account, checked again around
   the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
-  credential mode, a kind with no reader, an address its reader does not bind, and a
-  mirrored copy of an earlier source of the same name read `no_binding`.
+  credential mode, a kind with no reader, an address its reader does not bind, a
+  mirrored copy of an earlier source of the same name, and a `shared` source's mirrored
+  copy of a kind whose reader reads no access list (every kind but `gdrive`) read
+  `no_binding`, the last with no upstream call, since no list read could admit the
+  caller.
 - **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
   and each is judged on the copy as stored (`read_item.excluded`, through
   `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
@@ -544,13 +661,24 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A caller with no
-  verified identity passes only a list open to anyone. A connected source's list also
+  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
+  its own token passes as the principals the source's `reads_as` mapping names for its
+  labels, as a mirror read admits it
+  ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
+  identity passes only a list open to anyone. A connected source's list also
   admits its owner, whose own account read it, even when the store withholds the share
-  list; any other withheld list, and evidence that cannot be read, admit nobody.
-  Otherwise the answer is `no_access` with every other field empty. A mirrored or
-  connected item is read as [private work](#private-work), in a request that carries the
-  privacy flag.
+  list. A list that leaves the caller out answers `no_access` with every other field
+  empty, as does a connected source's item its owner's account is refused. Any other
+  withheld list and evidence that cannot be read end the leg
+  `unavailable: reach_unverified`, and a shared source's item the upstream refuses the
+  source's own credential ends it `unavailable: upstream_error` (class
+  `access_denied`): none shows that the caller lost access, so each answers
+  `unavailable`, and the access step runs inside the leg, so its audit row records it.
+  Its evidence reads therefore hold the source's upstream slot and count as the
+  request's provider wait, which the op's latency budget and `request_time_left_s`
+  leave out: keyed reads of the directory and the group evidence, the cost of a row that
+  says why the item gave no answer. A mirrored or connected item is read as
+  [private work](#private-work), in a request that carries the privacy flag.
 - **Budget and failures.** The leg draws on the budget its source's sync turns draw on
   (`source_draw.key_parts`), so a sync's pause holds the read too. On the state call, an
   upstream 429 or a budget that refuses reads `rate_limited` with `retry_after_s`, and an
@@ -649,6 +777,18 @@ stops the read. The plan's text counts against the process's live results
 counts the statements it sent before the one that failed (`LegFailure.sent_before`), an
 estimate's included. The broker caches no ad hoc leg.
 
+A Prometheus-compatible API registers as engine `promql` through its own adapter
+(`server/live/app/engines/promql.py`, [guide](../guides/live-promql-registration.md)):
+its checklist reads the API's build information and one query through the pinned
+address, its runner sends one request per leg after `server/live/domain/promql.py` has
+added the source's enforced matchers to every selector and checked the range, step and
+points, and its `golden` check sends one request of each operation's kind outside any
+leg. The adapter derives the mode from the options' `auth`, refuses every table field,
+and draws each request on `promql.range` or `promql.instant`. An answer's body counts
+against the result lease as it is read (`broker.reserve_result_bytes`), so a body the
+process has no room for reads `skipped: budget`, and the rows built from it take that
+reservation over, with only the bytes past it held on top.
+
 A namespace admin adds a ClickHouse target with `live.source.add`
 ([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
 on what it would store before it takes the claim, so a slow target never holds the claim,
@@ -691,13 +831,91 @@ executor, whose threads Loom's own ClickHouse reads need.
 
 The password is sealed (`live_sources.credential`) and opened only to connect. A re-add
 merges first: each field the caller left out keeps its stored value. One without the
-credential may change what the source reads, never where or as whom it connects
-(`checklist.target`), so a stored credential never reaches a host it was not sent for. A
-rotate checks the new credential on the stored target first, so a failed rotate keeps the
-working one. A re-add or rotate that moves the target drops the stored golden check, which
-never ran there, and the registration reads `pending` until its spec is approved on the
-new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
-carry a credential, and a person removes a source.
+credential may change what the source reads, never where, as whom or in which credential
+mode it connects (`checklist.target`), so a stored credential never reaches a host it was
+not sent for. An `obo` registration holds no caller's credential: a re-add may move it,
+and it gets a new key on another upstream ([per-hop grants](#per-hop-grants)). A rotate
+checks the new credential on the stored target first, so a failed rotate keeps the working
+one. A re-add or rotate that moves the target drops the stored golden check, which never
+ran there, and the registration reads `pending` until its spec is approved on the new
+target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two carry a
+credential, and a person removes a source.
+
+### Postgres
+
+`server/live/app/engines/postgres.py` registers the Postgres engine
+([guide](../guides/live-postgres-registration.md)): a service login, port 5432 by
+default, `database`, `login` and `objects` required, and ClickHouse's own fields
+(`cluster_reads`, `required_filters`, `value_columns`, `attested_objects`,
+`replica_hosts`) refused. Its adapter names its SQL dialect, which the guard, the spec
+parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
+
+- **Checklist.** Items 1 to 3 are the host, TLS and login items above; TLS verifies the
+  certificate against the registered host on a connection to the pinned address. Items 4
+  to 13 read the catalog on the login's connection in one read-only transaction, each
+  statement under its own savepoint and `SET LOCAL statement_timeout = '10s'`, and
+  `server/live/domain/pgcheck.py` judges them: read-only by default, no attribute that
+  bypasses privileges, no listed predefined role and no other role it can switch to with
+  `SET ROLE`, no write privilege on a table or sequence, no `SELECT` outside the objects,
+  no `CREATE` on a schema or the database, no foreign server or `dblink` function it may
+  use, a statement timeout of the role's own at most `max_execution_s`, a connection
+  limit of 1 to 32, and each object readable with `USAGE` on its schema, a column grant
+  included, its readable columns alone described. The read-only default and the
+  statement timeout are read from `pg_db_role_setting`, the most specific of the
+  settings stored for the role in the database, for the role and for the database,
+  which every new login applies; a session keeps the values of its own login, so the
+  session's are never judged. A failing item names up to 10 of what it found and the
+  statements that fix them, every name quoted. A catalog read that fails fails its item
+  as unread. A login the role's connection limit refuses runs the check on an idle
+  connection of the process's pool for the same login and password, at an address the
+  host still resolves to, as a call's pool is kept at, which is reset on its return:
+  Loom's own pools are what fill that limit. That connection judges
+  items 4 to 13 but not the login, which the checklist answers as not judged, since no
+  new login ran: a failing item refuses as on a new login, a re-check keeps the stored
+  passing login result and does not renew `check_ok_at`, or writes nothing when none is
+  stored, and an add or a rotate it passes stores nothing and answers 503
+  `connections_in_use`. With none idle, the check does not run: add, rotate, check and
+  approve answer 503 `connections_in_use` and store nothing, and the worker tries again
+  on its next pass. A limit of 0 refuses every new login but leaves open the sessions
+  that logged in before it: a check that finds one of them idle fails item 12 on it, and
+  without one the 503's message says to raise the limit. A re-add that changes
+  `database` moves the source, as another host does: the database decides which tables a
+  connection sees.
+- **Calls.** A pool per (org, source id, generation, host) and process, at most 64, up
+  to `limits.max_in_flight` connections each, opened as calls need them and closed after
+  60 s idle. A pool connects to the address pinned when it was built, and is kept while
+  the host still resolves to it, so a resolver that rotates its answer moves no pool. A
+  newer generation, or an address the host no longer resolves to, retires the pool, as
+  does the least recently used past the bound; a retired pool closes once the calls on
+  it end. The pools and the ClickHouse clients share this cache
+  (`server/live/app/pinned_clients.py`), though a ClickHouse client is keyed by its
+  pinned address too, so another answer builds another client. A call draws on the
+  upstream budget before it takes a pool, then runs `BEGIN READ ONLY`, prepares its one
+  statement through the extended protocol, which refuses a second command, checks an
+  operation's header against its declared columns, reads 256 rows at a time and rolls
+  back. The released connection runs `DISCARD ALL`, or is terminated when that fails.
+  Every connection starts with `standard_conforming_strings` on, so the server reads a
+  string as the guard did. A Postgres leg has no cancel window: the broker cuts it at its
+  deadline, and the leg answers at once while the driver cancels the statement behind it
+  (`cancel_confirmed` null). The role's connection limit reads `skipped: budget` and
+  counts no breaker failure; a failure is classed by its SQLSTATE alone, and no server
+  message is logged or answered. The server's own failure, whatever the statement was,
+  runs once more and counts, as a dropped connection does: a session that a shutdown, a
+  crash or an operator ended (class 57 but the statement timeout), a system or I/O error
+  (class 58) and corrupted data or index (`XX001`, `XX002`). `XX000` is not one: the
+  server raises it for any error without a code of its own, which a statement's input
+  can reach. An ad hoc statement's other error that carries a SQLSTATE, its end at the
+  role's statement timeout included, frees the breaker's probe, as an error with a code
+  does on ClickHouse; its cut at the deadline, which no cancel confirms, counts, as a
+  client timeout does. Every ad hoc reader shares the source's
+  role, which may read and end its own sessions without a grant, so the guard refuses a
+  statement that names the session view or functions, or a function that runs a query
+  written in a string (`pg_refused_name`).
+- **Golden check.** Each operation, bound to its golden parameters, is prepared in one
+  read-only transaction on one connection; the attributes the server describes must
+  equal the declared columns, one row is fetched, and the transaction rolls back. The
+  connection follows a call's rule: a plain one to an address that is not loopback fails
+  the TLS item, and a deadline met after the login fails the golden item as `timeout`.
 
 ### Specs and approval
 
@@ -757,14 +975,17 @@ own run, never the pass. The write reads the head again under the namespace's cl
 drops the verdict when the credential, the target or the objects changed meanwhile. A
 failing run writes `refused` and keeps `check_ok_at` and `objects_json` from the last
 passing one; a run cut at its bound writes only `checked_at`, which moves the registration
-behind the others due. A worker run that turns a registration refused writes a
-`live.source.notice` audit row, and each worker run that reads it refused, when its
-namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
-per registration and UTC day, so a notice a failed read or delivery lost goes out on a
-later run. Under `enforce`, a process that has not read the approved live hosts yet runs
-no re-check: item 1 would refuse a host only they list, and the refused state would stand
-until the next run, so the pass checks nothing and `live.source.check` answers
-`BACKEND_UNAVAILABLE` with a 30 s wait
+behind the others due. A Postgres run whose login the role's connection limit refused,
+with no idle pooled connection to run on, writes nothing, so the next pass tries it
+again; one that ran on an idle pooled connection keeps the stored passing login result
+and `check_ok_at`, or writes nothing when none is stored. A worker run that turns a
+registration refused writes a `live.source.notice` audit row, and each worker run that
+reads it refused, when its namespace names a reminder inbox, sends a
+`live.source.refused` inbox event, stored once per registration and UTC day, so a notice
+a failed read or delivery lost goes out on a later run. Under `enforce`, a process that
+has not read the approved live hosts yet runs no re-check: item 1 would refuse a host
+only they list, and the refused state would stand until the next run, so the pass checks
+nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
 ([approved live hosts](security.md#approved-live-hosts)).
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
@@ -772,6 +993,161 @@ the broker's classify step and by `live.source.list` (`serving`, `check_expires_
 pending or refused registration reads its check state; a ready one serves until
 `check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
 no passing check. Native sources have no checklist and are not aged.
+
+### Probes
+
+Each pass of the `live_registration_check` worker probes first, before its re-checks, so
+slow re-checks never keep a pass from its probes (`server/live/workers/checks.py`). It
+reads the approved operations of serving registrations (ready, their last passing check
+within `live_registration_check_max_age_s`) that call with a credential of their own
+(never `connected` or `obo`, which `run_service` would skip) whose `probed_at` is at
+least the spacing old, 0.9 × `source_probe_interval_seconds` rounded up to whole seconds,
+which the write checks too, the oldest first, the setting read on each pass, of
+the orgs the pass may take work of: the read leaves out the refused orgs and each
+registration's probes check `org_registry.takes_work`. A registration the broker would
+refuse is never called, so its operations cannot lead every pass. A pass starts at most
+200, at most four registrations at once through `bounded_gather` and one operation of a
+registration at a time, starts none after 45 s, and bounds each by 60 s or the
+registration's `max_execution_s` when lower; the due operations it did not start, at
+least that many when more than 200 are due, are its outcome's `probes_left`. Each probe is
+`broker.run_service` with the operation's golden parameters: Loom's own call, under no
+caller's reach, audited as `live.service_run`, holding its rows under its own result
+lease, and kept out of `loom.live.legs`. `server/live/domain/probes.py` reads the call's
+outcome: an answer is `ok`; an upstream error, a deadline, an estimate over its ceiling or
+parameters that no longer bind are `failing` with a fixed reason; anything else (a rate
+limit, an open breaker, a registration that does not serve, an operation an approval
+dropped since the read) writes nothing, so the next pass probes again and the failure
+count neither grows nor resets. A failed read of the due operations or of the failing
+count notes a pass failure and leaves the re-checks to run.
+
+`cards.write_probe` stores the outcome through the one write path: under the namespace's
+registration claim, which it waits for up to 5 s since registrations of a namespace share
+it, it reads the head and the operation's row again, and writes nothing when the
+registration was removed, rotated or re-added (another `generation`) or serves another
+spec, the row is no longer active, or another write probed it within the spacing. The row
+is carried forward one version past its own, with `probe_state`, `probed_at`,
+`probe_reason` and `consecutive_failures`, which counts the failing probes in a row up to
+65,535. A change of state or reason writes a `live.probe` audit row. The operations of a
+registration whose probe the pass stored failing are named in one
+`notices.notify_owner(kind="probe_failing")` call: its `live.source.notice` audit row and
+metric count a pass in which one turned failing, and its inbox event, sent on every such
+pass, keeps one a day per registration, so an event a stop or a failed read lost goes out
+with a later pass. The pass ends by counting the failing operations of serving
+registrations into the gauge `loom.live.probe_failing_operations`, reported for ten
+minutes by the workers-lease holder, which `LoomLiveProbeFailing` reads. A stop of the pass
+reaches the supervisor as `PassStopped` itself, never inside an exception group.
+
+### Cards
+
+`server/live/app/cards.py` builds a registration's
+[schema cards](../features/live-queries.md#schema-cards) and serves its catalogue card. A
+schema card is a knowledge document at `live-card:<source>:<db.table>`, built by
+`server/live/domain/cards.py` from the stored `objects_json`, the approved spec's card
+texts and the value index, and written through `knowledge.upsert`'s handler as
+`worker:live-schema-cards`, class `derived`, with the review route
+`internal:live-schema-cards`. The knowledge plane refuses every other writer
+at that prefix (`require_live_card_writer`, 422 `LIVE_CARD_LOCKED`) on each route that
+writes, moves, restores or removes a document, so a card's text changes only through the
+target's comments or an approved spec. A text write that leaves the card exactly as it is
+and sends no `derived_from`, `replaces` or `change_note` passes (`writes._plan`):
+`loom rechunk` sends a card's own fields again to cut it under new window settings or a
+new embedder, and its rows keep the cards writer as their author. A change note is
+refused, since its revision would store and serve it as the cards writer's. No document
+replaces a card (`link_targets.usable_target`): another document's `replaces` naming one
+answers 422 `replaces_unknown`, and its frontmatter entry is a link warning, so no
+writer's text takes the card's place in what a read serves.
+`loom instance import` leaves a card out, since its bundle carries no live source. The
+document metadata `source_revision` holds the SHA-256 of the card's text, so a card that
+did not change is told apart without reading it: a step compares the stored writer,
+title, description, tags and metadata with the card it builds (`documents.fields_under`),
+the title and description as the write's screen stores them (`screening.masked`). An
+earlier build lets any writer change a card's fields but its text, and the card then keeps
+the cards writer as its author, so this comparison, not the writer alone, finds that edit.
+
+A cards run starts right after an add, a rotate and an approval, and after a re-check
+whose run stored an `objects_json` that differs in more than a row count within its band
+(`server.live.domain.cards.schema_changed`): a row count alone moves at every insert,
+and no card shows it. A re-check that turns a refused registration pending or ready
+starts one too, since a run leaves a refused registration's cards as they are: one
+refused at its add stored the description its cards show, and has none. It starts once
+the namespace's claim is released, in a task with an empty context (`detached_task`), so
+it carries no caller's token and no worker pass: the check worker's pass only schedules
+it, and a pass that stops never cuts it. After an add
+or an approval it first refreshes the namespace's catalogue index, whose lines come from the
+registration's name and id and the approved spec, never from the schema cards, so a run
+that fails leaves no approved operation out of it; a rotate and a re-check change none of
+them. A refresh that finds another one holding the index lease waits up to 60 s for it,
+then reads the lines again, so of two changes in a row the second still reaches the
+index. A process runs one such refresh per namespace: the changes that come while it
+waits or runs cost one more refresh, when it ends.
+
+A run takes steps, each in one of the process's two step slots, so a burst of schema
+changes queues its value reads, and then under the registration's own claim
+(`live.cards/<org>/<namespace>/<name>`, 60 s of work): a step reads the head again, leaves
+a removed or refused registration as it is, and writes or retires at most 8 cards that
+differ from the stored ones. A run retires only the documents the cards writer wrote under
+the prefix. A card the knowledge plane refuses, such as one in which the deployment's
+secret policy (`knowledge_secret_policy_default`, when set to `refuse`) finds a credential
+(422 `SECRET_REFUSED`), one whose text a required regression suite holds until an admin
+records passing results for it (409 `CHECKS_REQUIRED`), or a new card while the org
+holds all the documents its limit allows under the Postgres authority (409
+`QUOTA_EXCEEDED`, which leaves revisions open), is logged by its error's class and not
+tried again in the run, so the cards after it are still written; the next run tries it
+again. A step that finds an applied remove
+waiting for the claim (the remove's mark, `live.cards.removing/<org>/<namespace>/<name>`)
+writes nothing and lets go of the claim. The run is then tried again, as when another
+process holds the claim: it reads the remove's tombstone, or goes on if the remove was
+refused. The values are read once per run, before the first step's writes, and a stored
+card's title and description are screened once per run. A step that finds a card write or
+retirement still waiting on its publication to ClickHouse under the Postgres authority
+(`address_copies.owed`), which its read of the stored cards would miss and write again,
+writes nothing: the run lets go of its slot and the claim and steps again 10 s later, up
+to three times in a row, so a lagging publication holds no slot another run could use. A
+run takes at most 33 steps that write and ends at a step that only met cards a legal hold
+keeps, or when a publication outlasts those waits; the next change resumes it. Another
+process holding the claim is tried three times, 10 s apart. The value reads go to the
+registration's pinned host as its user, at most `limits.max_in_flight` at once and 20 s
+for all of them, each a `SELECT DISTINCT` over the first 100,000 rows that cuts each value
+to 257 characters on the target, with a 10 s `max_execution_time`, the `log_comment`
+`{"loom_check": 10, "part": "values"}` (item 10 described the tables) and the `query_id`
+`loom_check_<hex>_values`; an Enum column's values come from its type.
+
+An applied `live.source.remove` marks itself, then takes the registration's cards claim
+(waiting 20 s for the running step, then 503 `OVERLOADED`; a cards run takes no further
+step while the mark is held), answers the same 503 before it retires anything while a card
+write or retirement still waits on its publication to ClickHouse, which its read of the
+cards would miss, and retires every document under the name's prefix, four at a time,
+whoever wrote it: the prefix is the source's, which the lock keeps every other writer from
+changing, and the admin's remove is the request that deletes what is there, such as a
+document an earlier build let another writer put there. Each delete runs as the cards
+writer, which the lock requires, so the tombstone revision names it, and its
+`knowledge.delete` audit row names the admin who sent the remove, on a single-user server
+its one user (`acting_actor`); a run's retirement names the cards writer in both. For a
+live source it then writes the tombstone under the namespace's claim, waiting up to 5 s
+for it, which a retirement never holds. The answer's `cards_retired` counts the cards
+retired. A card a legal hold keeps stays and is counted in `cards_kept`, as is one kept
+while the holds could not be read, which the `summary` names apart. A failed retirement,
+or a tombstone refused after it (the namespace's claim still held, an erasure of the
+namespace), fails the remove, which may be sent again, and schedules a cards run, which
+writes the cards of the source that still serves again. A remove of a name no source holds
+retires what is left under it: a card a released hold kept, or one an earlier build's
+remove left. A dry run counts the documents under the prefix and those a legal hold would
+keep (all of them while the holds cannot be read, as the delete then refuses), so its
+`summary`, `cards_retired` and `cards_kept` say what the applied remove would. The op's
+client timeout is 180 s, and its latency budget 170 s.
+
+`LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
+card of type `registration` per live registration, read in three statements whatever
+their number (the registrations, then their specs' operations and headers together, kept
+5 s), with the operations each reader's role and subject admit, and an index line of each
+registration and operation once every replica runs migration 341. An operation's line
+names it, its title, the first sentence of its description, its parameters and its tags,
+and holds no probe state, so a probe never embeds a line again; its search hit takes the
+probe state from the card.
+`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
+does a source's, and `fields` without `mode` leaves out their mode. A registration's card
+is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
+source of one name each keep an address of their own.
 
 ## Metrics
 
@@ -788,12 +1164,16 @@ engine, but a `verify` leg's is its source's kind, in the leg metrics and its br
 transitions alike. `loom.live.verifies` {`kind`, `outcome`} counts
 [fresh reads](#fresh-reads): `outcome` is the item's state or the reason none was read.
 They count only the legs and reads outside [private work](#private-work), so a connected
-source's search is in none of them, and its `live.leg` rows hold no outcome. The check
+source's search is in none of them, and its `live.leg` rows hold no outcome. The leg
+metrics count callers' legs alone: a probe, Loom's own leg, is in neither
+`loom.live.legs` nor `loom.live.leg_duration`. The check
 pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
 and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
-lease sets it to 0, since a gauge keeps exporting its last value.
+lease sets it to 0, since a gauge keeps exporting its last value. Its probes set
+`loom.live.probe_failing_operations`, which `LoomLiveProbeFailing` reads
+([alerts](../operations/alerts.md#loomliveprobefailing)).
 `loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not
 stored as a handle: a cut call's rows, and a reduce call's, which then answer
 `unavailable`.
@@ -827,10 +1207,29 @@ no unknown key, so an estimate alone is never answered as a full read. An earlie
 runs a ClickHouse statement with no estimate, no kill at its deadline and no refusal of a
 range that leaves out its start, and answers a too-wide range's `rewrite` with `param`,
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
-more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
+more audit subject field. Whom a leg runs as adds no stored shape: a build before it runs a
+connected leg for any caller with a person behind it, signs no grant and serves no engine
+that takes `obo`. Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build.
+runs this build. A `live.source.list` whose `fields` names a column an earlier build does
+not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
+with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
+list again with every column, which that build answers without the column.
+A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
+add with 422, its check pass leaves the row alone, and a call to the source reads
+`unavailable: registration_refused`, as for any engine a build does not serve, so add a
+Postgres source once every replica runs this build.
+
+A live source's cards add no table: the schema cards are knowledge documents and the
+catalogue lines are rows of the catalogue index. An earlier build has no live provider,
+and an index refresh it runs turns each line it did not produce into a tombstone, so the
+provider adds no line until every replica runs migration 341
+(`server.live.domain.cards.CATALOG_LINES_MIGRATION`), and a refresh that cannot read the
+replicas keeps the lines it has. An earlier build's remove leaves the source's cards,
+which a remove this build serves retires, and it answers a registration card's address as
+no card
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 640).
 
 `loom.live_handles` is written only once every replica runs its migration
 (`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`

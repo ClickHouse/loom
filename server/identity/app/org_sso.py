@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.auth import org_connections
-from server.core import pg
+from server.core import mail_domains, pg
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.identity.api.models_org_sso import (
     OrgSsoConnection,
@@ -27,7 +27,8 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
-from server.identity.app.org_admin import one_org, own_authority
+from server.identity.app.org_admin import answer_after_write, one_org, own_authority
+from server.observability import audit
 from server.settings import settings
 
 
@@ -121,7 +122,9 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
         ) from None
     if written is None:
         raise NotFoundError(f"the org has no connection {input.connection_id!r}")
-    out = await _output(org)
+    # For the audit row, as the answer lists a connection. No refusal: the check above passed.
+    input._written = _view(written, "")
+    out = await answer_after_write(_output(org))
     return OrgSsoSetOutput(**dict(out), connection_id=written.connection_id)
 
 
@@ -135,19 +138,56 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
     one_org(input.org)
     own_authority(input.org)
     _require_postgres()
+    input._removed = await org_connections.delete(input.org, input.connection_id)
     return OrgSsoDeleteOutput(
-        deleted=await org_connections.delete(input.org, input.connection_id),
+        deleted=input._removed is not None,
         takes_effect_within_s=settings.org_identity_cache_s,
     )
 
 
-def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
-    """What org.sso.set's audit row records: the connection the answer names, as it lists
-    it, so the id a create made and each field's value, set, kept or defaulted; never the
-    secret, which no answer holds."""
-    connection_id = output["connection_id"]
-    written = next(
-        (c for c in output["connections"] if c["connection_id"] == connection_id),
-        {"connection_id": connection_id},  # deleted again before the answer was read
-    )
-    return {**written, "secret_changed": bool(input.client_secret)}
+def _domains(stored: list[str]) -> list[Any]:
+    """A connection's email domains for its audit row: an entry that is a domain name
+    (`mail_domains.normalized`) in clear as stored, the text a sign-in's address is matched
+    against, and any other entry (an address typed there, text past `audit.NAMED_CHARS`)
+    as a digest: `loom.audit_log` outlives an erasure."""
+    return [
+        d if len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d) else audit.digest(d)
+        for d in stored
+    ]
+
+
+def set_audit_subject(input: OrgSsoSetInput, _response: Any) -> dict[str, Any]:
+    """What org.sso.set's audit row records: the connection as the call's own statement
+    wrote it, which `handle_set` keeps on the input as the answer lists a connection; the
+    answer is read after the commit and can list a later change, or nothing once a delete
+    landed. So the id a create made and each field's value, set, kept or defaulted, with
+    the issuer, the client id and the email domains in clear and bounded; `secret_changed`;
+    `created`, false for a change of a stored connection; never the secret, which the
+    connection kept does not hold."""
+    written = input._written
+    return {
+        **written.model_dump(mode="json"),
+        "issuer": audit.named_url(written.issuer),
+        "client_id": audit.named(written.client_id),
+        "email_domains": _domains(written.email_domains),
+        "secret_changed": bool(input.client_secret),
+        "created": not input.connection_id,
+    }
+
+
+def delete_audit_subject(input: OrgSsoDeleteInput, response: Any) -> dict[str, Any]:
+    """What org.sso.delete's audit row records: whether the org had the connection the call
+    named, and the id, the issuer and the client id of the one removed, in clear, the last
+    two of which the answer does not hold. The id is the removed row's, as the set's row
+    holds it: the store reads an upper-case or dashless spelling as the same id. An id
+    that named no connection is null, as every name that matched nothing is
+    (`audit.named_if`): it is text the caller typed (the input admits any 64 characters)."""
+    subject = {"org": input.org, "deleted": response.get("deleted")}
+    if input._removed is None:
+        return subject | {"connection_id": None}
+    connection_id, issuer, client_id = input._removed
+    return subject | {
+        "connection_id": connection_id,
+        "issuer": audit.named_url(issuer),
+        "client_id": audit.named(client_id),
+    }

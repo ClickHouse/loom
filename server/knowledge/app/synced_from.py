@@ -21,13 +21,14 @@ item's own address finds its source's id in its namespace's live sources
 here when no search kept it. A page with no such hit reads neither. A document another
 writer wrote, at a copy's address or with the same metadata keys, is no copy: only the
 writer's own row says where a copy came from, and no other writer may change what that
-row says of its source.
+row says of its source. A search hit, a ranked chunk and a read of a document are worked
+out alike, from what each says of its document (`_Read`).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -47,13 +48,16 @@ from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.mcp_worker_source import WORKER_COPIES, copied_at
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import sources as store
-from server.knowledge.store.documents import PageDocument
+from server.knowledge.store.documents import DocumentRow, PageDocument
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
 # A hit as `knowledge.search` serves it, or a chunk as a search leg ranked it.
 type Hit = _SearchHit | ChunkHit
+# Each live document's writer and parsed metadata, by the `(namespace, source_uri)` that
+# stores it: all of a document that says where a copy came from.
+type Writers = Mapping[tuple[str, str], tuple[str, dict[str, Any]]]
 
 
 def _text(value: Any) -> str:
@@ -61,11 +65,32 @@ def _text(value: Any) -> str:
 
 
 @dataclass(frozen=True)
-class _Copy[H: Hit]:
-    """Where a hit's document that may be a worker's copy is stored, and for an MCP
+class _Read:
+    """A document as a hit or a read serves it: the namespace and address it is read at,
+    the mirror row that stores it (None for a document stored where it is read), its tags
+    and its class. All that says where its copy came from, with its row's writer and
+    metadata."""
+
+    namespace: str
+    source_uri: str
+    stored_at: tuple[str, str] | None
+    tags: tuple[str, ...]
+    source_class: str
+
+    @classmethod
+    def of(cls, hit: Hit) -> _Read:
+        """What `hit` reads: a search hit keeps its mirror row as `_stored_at`, a chunk as
+        `stored_at`."""
+        stored_at = hit._stored_at if isinstance(hit, _SearchHit) else hit.stored_at
+        return cls(hit.namespace, hit.source_uri, stored_at, tuple(hit.tags), hit.source_class)
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """Where a read's document that may be a worker's copy is stored, and for an MCP
     worker source's copy the source id and resource digest its address names."""
 
-    hit: H
+    read: _Read
     namespace: str
     uri: str
     resource: tuple[str, str] | None = None
@@ -105,11 +130,11 @@ class _Copy[H: Hit]:
 
 @dataclass(frozen=True)
 class _Written:
-    """A sync's copy at its item's own address: its hit, the source's name and kind as
+    """A sync's copy at its item's own address: its read, the source's name and kind as
     the row records them, the host's document id and the `(namespace, name, source id)`
     its source's state is kept under (None when the source's id is not known)."""
 
-    hit: _SearchHit
+    read: _Read
     name: str
     kind: str
     document_id: str
@@ -123,7 +148,7 @@ class _Written:
         if detail is not None:
             spec = kinds.spec(self.kind)
             clock = spec.synced_at if spec is not None else last_complete
-            at = clock(detail, self.hit.source_uri)
+            at = clock(detail, self.read.source_uri)
         return SyncedFrom(
             name=self.name,
             kind=self.kind,
@@ -132,18 +157,18 @@ class _Written:
         )
 
 
-def _copy_of[H: Hit](hit: H) -> _Copy[H] | None:
-    """A mirrored hit's mirror row when its address is an MCP worker copy's, an assigned
-    source's copy at the hit's own namespace and address, else None. A search hit keeps
-    its mirror row as `_stored_at`, a chunk as `stored_at`."""
-    if hit.source_class != "imported":
+def _copy_of(read: _Read) -> _Copy | None:
+    """A mirrored read's mirror row when its address is an MCP worker copy's, an assigned
+    source's copy at the read's own namespace and address, else None."""
+    if read.source_class != "imported":
         return None
-    stored_at = hit._stored_at if isinstance(hit, _SearchHit) else hit.stored_at
-    if stored_at is not None:
-        namespace, uri = stored_at
+    if read.stored_at is not None:
+        namespace, uri = read.stored_at
         resource = resource_address(uri)
-        return _Copy(hit, namespace, uri, resource) if resource else None
-    return _Copy(hit, hit.namespace, hit.source_uri) if is_copy_address(hit.source_uri) else None
+        return _Copy(read, namespace, uri, resource) if resource else None
+    if is_copy_address(read.source_uri):
+        return _Copy(read, read.namespace, read.source_uri)
+    return None
 
 
 async def _states(
@@ -167,31 +192,22 @@ async def _states(
     return found
 
 
-def _worker_copies[H: Hit](
-    hits: Sequence[H],
-    documents: Mapping[tuple[str, str], PageDocument],
-    metas: Mapping[tuple[str, str], dict[str, Any]] | None = None,
-) -> list[tuple[_Copy[H], dict[str, Any]]]:
-    """Each of `hits` that reads a worker's copy, with its document's metadata: a live
-    document of `documents` at the copy's address that the sync wrote and whose metadata
-    names the host's document id. `metas` holds the rows' metadata a caller already
-    parsed, by address; without it each copy's row is parsed here."""
-    out: list[tuple[_Copy[H], dict[str, Any]]] = []
-    for h in hits:
-        if (c := _copy_of(h)) is None:
+def _worker_copies(reads: Iterable[_Read], writers: Writers) -> list[tuple[_Copy, dict[str, Any]]]:
+    """Each of `reads` that reads a worker's copy, with its document's metadata: a live
+    document of `writers` at the copy's address that the sync wrote and whose metadata
+    names the host's document id."""
+    out: list[tuple[_Copy, dict[str, Any]]] = []
+    for r in reads:
+        if (c := _copy_of(r)) is None:
             continue
-        at = (c.namespace, c.uri)
-        row = documents.get(at)
-        if row is None or row["actor"] != SYNC_WORKER_ACTOR:
-            continue
-        meta = metas[at] if metas is not None else json_object(row["metadata"])
-        if _text(meta.get("source_document_id")):
+        actor, meta = writers.get((c.namespace, c.uri), ("", {}))
+        if actor == SYNC_WORKER_ACTOR and _text(meta.get("source_document_id")):
             out.append((c, meta))
     return out
 
 
 def _wanted(
-    copies: Sequence[tuple[_Copy[Any], dict[str, Any]]],
+    copies: Sequence[tuple[_Copy, dict[str, Any]]],
 ) -> tuple[dict[str, set[tuple[str, str]]], dict[str, dict[str, set[str]]]]:
     """The (name, source id) pairs whose states `copies` read, per namespace, and the
     digests of the MCP worker copies among them ({namespace: {name: digests}})."""
@@ -205,15 +221,15 @@ def _wanted(
     return names, digests
 
 
-async def _named[H: Hit](
-    org: str, hits: Sequence[H], documents: Mapping[tuple[str, str], PageDocument]
-) -> list[tuple[_Copy[H], dict[str, Any], dict[str, Any] | None]]:
-    """Each of `hits` that reads a worker's copy (`_worker_copies`), with its document's
+async def _named(
+    org: str, reads: Iterable[_Read], writers: Writers
+) -> list[tuple[_Copy, dict[str, Any], dict[str, Any] | None]]:
+    """Each of `reads` that reads a worker's copy (`_worker_copies`), with its document's
     metadata and its source's sync state detail (None when the state has no row or was
     not read). The states are read once per namespace that stores such a copy (in
     Postgres mode once more for each further source id a name there has,
     `store.read_states_by_id`), and not at all when there is none."""
-    named = _worker_copies(hits, documents)
+    named = _worker_copies(reads, writers)
     if not named:
         return []
     states = await _states(org, *_wanted(named))
@@ -222,25 +238,20 @@ async def _named[H: Hit](
     ]
 
 
-def _own_rows(
-    hits: Sequence[_SearchHit],
-    documents: Mapping[tuple[str, str], PageDocument],
-    metas: Mapping[tuple[str, str], dict[str, Any]],
-) -> list[tuple[_SearchHit, str, dict[str, Any]]]:
-    """Each imported hit stored at no worker copy's address whose live row in `documents`
-    a sync or the code index wrote, with the row's writer and metadata (from `metas`). A
-    copy's address is a worker's alone: a row there that `_worker_copies` does not take
-    is no copy."""
+def _own_rows(reads: Iterable[_Read], writers: Writers) -> list[tuple[_Read, str, dict[str, Any]]]:
+    """Each imported read stored at no worker copy's address whose live row in `writers`
+    a sync or the code index wrote, with the row's writer and metadata. A copy's address
+    is a worker's alone: a row there that `_worker_copies` does not take is no copy."""
     out = []
-    for h in hits:
-        if h.source_class != "imported":
+    for r in reads:
+        if r.source_class != "imported":
             continue
-        at = h._stored_at or (h.namespace, h.source_uri)
+        at = r.stored_at or (r.namespace, r.source_uri)
         if is_copy_address(at[1]) or resource_address(at[1]):
             continue
-        row = documents.get(at)
-        if row is not None and row["actor"] in (SYNC_WORKER_ACTOR, REPO_DOCUMENTS_ACTOR):
-            out.append((h, row["actor"], metas[at]))
+        actor, meta = writers.get(at, ("", {}))
+        if actor in (SYNC_WORKER_ACTOR, REPO_DOCUMENTS_ACTOR):
+            out.append((r, actor, meta))
     return out
 
 
@@ -259,31 +270,29 @@ async def _source_ids(org: str, namespaces: set[str]) -> dict[tuple[str, str], s
         return {}
 
 
-async def _written(
-    org: str, rows: Sequence[tuple[_SearchHit, str, dict[str, Any]]]
-) -> list[_Written]:
+async def _written(org: str, rows: Sequence[tuple[_Read, str, dict[str, Any]]]) -> list[_Written]:
     """The sync's copies among `rows` (`_own_rows`): a row of the sync that names its
     source. A mirrored copy's state is its source's in the mirror, under the source id its
-    stored address ends in; any other copy's is under its source's name in the hit's
+    stored address ends in; any other copy's is under its source's name in the read's
     namespace, for the id of the live source of that name."""
     synced = [
-        (h, name, meta)
-        for h, actor, meta in rows
+        (r, name, meta)
+        for r, actor, meta in rows
         if actor == SYNC_WORKER_ACTOR and (name := _text(meta.get("source_name")))
     ]
-    ids = await _source_ids(org, {h.namespace for h, _, _ in synced if h._stored_at is None})
+    ids = await _source_ids(org, {r.namespace for r, _, _ in synced if r.stored_at is None})
     out = []
-    for h, name, meta in synced:
-        if h._stored_at is not None:
-            mirror, uri = h._stored_at
+    for r, name, meta in synced:
+        if r.stored_at is not None:
+            mirror, uri = r.stored_at
             source_id = uri.rpartition("#")[2]
             state = (mirror, source_id, source_id) if source_id else None
         else:
-            source_id = ids.get((h.namespace, name), "")
-            state = (h.namespace, name, source_id) if source_id else None
+            source_id = ids.get((r.namespace, name), "")
+            state = (r.namespace, name, source_id) if source_id else None
         out.append(
             _Written(
-                hit=h,
+                read=r,
                 name=name,
                 kind=source_fields.origin_kind(meta),
                 document_id=_text(meta.get("source_document_id"))
@@ -294,46 +303,54 @@ async def _written(
     return out
 
 
-def _freshness(copy: _Copy[Any], detail: dict[str, Any] | None, now: datetime) -> str:
+def _freshness(copy: _Copy, detail: dict[str, Any] | None, now: datetime) -> str:
     return schedule.source_freshness(
         detail, worker_copy_digest=copy.resource[1] if copy.resource else None, now=now
     )
 
 
-async def fill(
-    org: str,
-    hits: list[_SearchHit],
-    documents: Mapping[tuple[str, str], PageDocument],
-    metas: Mapping[tuple[str, str], dict[str, Any]],
-) -> None:
-    """Set `synced_from` on each of `hits` that reads a copy a source wrote: a worker's
-    copy, a sync's copy at its item's own address, a repository's file. Each worker's copy
-    also keeps whether its source is syncing (`_source_state`): `unknown` when its state
-    has no row or was not read. `documents` holds the page's live documents by the
-    `(namespace, source_uri)` that stores each, and `metas` each one's parsed metadata; a
-    document another actor wrote is no copy: only the writer's own row says where a copy
-    came from. The states of every copy are read together, once per namespace."""
-    copies = _worker_copies(hits, documents, metas)
+async def _origins(
+    org: str, reads: Collection[_Read], writers: Writers
+) -> dict[_Read, tuple[SyncedFrom, str]]:
+    """Where the copy each of `reads` reads came from, for each that reads a copy a source
+    wrote: a worker's copy, a sync's copy at its item's own address, a repository's file.
+    With it, whether a worker's copy's source is syncing: `unknown` when its state has no
+    row or was not read, '' for any other copy. A document another actor wrote is no
+    copy: only the writer's own row in `writers` says where a copy came from. The states
+    of every copy are read together, once per namespace."""
+    copies = _worker_copies(reads, writers)
     names, digests = _wanted(copies)
-    taken = {id(c.hit) for c, _ in copies}
-    rows = _own_rows([h for h in hits if id(h) not in taken], documents, metas)
+    taken = {c.read for c, _ in copies}
+    rows = _own_rows([r for r in reads if r not in taken], writers)
     written = await _written(org, rows)
     for w in written:
         if w.state is not None:
             names.setdefault(w.state[0], set()).add(w.state[1:])
     states = await _states(org, names, digests) if names else {}
     now = utc_now()
+    found: dict[_Read, tuple[SyncedFrom, str]] = {}
     for c, meta in copies:
         detail = states.get((c.namespace, c.state_name(meta), c.source_id()))
-        c.hit.synced_from = c.synced_from(meta, detail)
-        c.hit._source_state = _freshness(c, detail, now)
+        found[c.read] = (c.synced_from(meta, detail), _freshness(c, detail, now))
     for w in written:
-        w.hit.synced_from = w.synced_from(states.get(w.state) if w.state else None)
-    for h, actor, _meta in rows:
-        if actor == REPO_DOCUMENTS_ACTOR and (found := repo_document_of(h.source_uri, h.tags)):
-            h.synced_from = SyncedFrom(
-                name=REPO_PREFIX + found[0], kind=source_fields.REPO_FILE_KIND
-            )
+        found[w.read] = (w.synced_from(states.get(w.state) if w.state else None), "")
+    for r, actor, _meta in rows:
+        if actor == REPO_DOCUMENTS_ACTOR and (repo := repo_document_of(r.source_uri, r.tags)):
+            repo_file = SyncedFrom(name=REPO_PREFIX + repo[0], kind=source_fields.REPO_FILE_KIND)
+            found[r] = (repo_file, "")
+    return found
+
+
+async def fill(org: str, hits: list[_SearchHit], writers: Writers) -> None:
+    """Set `synced_from` on each of `hits` that reads a copy a source wrote, and on each
+    worker's copy whether its source is syncing (`_source_state`), by `_origins`.
+    `writers` holds the writer and parsed metadata of the page's live documents. Several
+    hits of one document are worked out once."""
+    reads = [_Read.of(h) for h in hits]
+    found = await _origins(org, dict.fromkeys(reads), writers)
+    for h, r in zip(hits, reads, strict=True):
+        if (origin := found.get(r)) is not None:
+            h.synced_from, h._source_state = origin
 
 
 async def source_states(
@@ -343,11 +360,39 @@ async def source_states(
     the `(namespace, source_uri)` that stores the hit's document: what `fill` keeps as
     `_source_state` for a copy the sync wrote, and '' for a hit whose document in
     `documents` is no such copy. A hit that can be no copy has no entry."""
-    found = {(c.namespace, c.uri): "" for h in hits if (c := _copy_of(h)) is not None}
+    reads = [_Read.of(h) for h in hits]
+    found = {(c.namespace, c.uri): "" for r in reads if (c := _copy_of(r)) is not None}
+    writers = {
+        at: (row["actor"], json_object(row["metadata"]))
+        for at in found
+        if (row := documents.get(at)) is not None
+    }
     now = utc_now()
-    for c, _meta, detail in await _named(org, hits, documents):
+    for c, _meta, detail in await _named(org, reads, writers):
         found[c.namespace, c.uri] = _freshness(c, detail, now)
     return found
 
 
-__all__ = ["Hit", "fill", "source_states"]
+async def of_document(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    row: DocumentRow,
+    metadata: dict[str, Any],
+    *,
+    mirrored: bool,
+) -> SyncedFrom | None:
+    """Where the document `row` holds came from, read in `namespace` at `source_uri` (for
+    a mirrored copy, the reader's namespace and the item's address) with `metadata` its
+    parsed metadata: what `fill` sets on a search hit of it, by the same rules from the
+    same sync state, so the hit and the read of its document name the same origin. None
+    for a document no source wrote, which reads nothing."""
+    stored = (row.namespace, row.source_uri)
+    read = _Read(
+        namespace, source_uri, stored if mirrored else None, tuple(row.tags), row.source_class
+    )
+    origin = (await _origins(org, [read], {stored: (row.actor, metadata)})).get(read)
+    return origin[0] if origin is not None else None
+
+
+__all__ = ["Hit", "fill", "of_document", "source_states"]

@@ -27,6 +27,7 @@ from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.app.report_questions import ReportQuestion
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.gaps import gap_id
+from server.knowledge.domain.rolling import may_be_rolling
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import (
     curator_draft_review,
@@ -120,6 +121,11 @@ class _World:
         self.waits: list[float] = []
         self.clock = 0.0
         self.failures: list[str] = []
+        # Each document's metadata by address, as its live row reads; one not named is an
+        # upload's, None has no row, and an exception fails the read.
+        self.documents: dict[str, dict[str, Any] | None] = {}
+        self.documents_raise: Exception | None = None
+        self.document_reads: list[list[tuple[str, str]]] = []
 
     def walk(
         self, *questions: tuple[BuiltGap | ReportQuestion, list[Any]]
@@ -243,7 +249,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise w.persist_raises
         w.queue[row["candidate_id"]] = row
 
+    async def rolling_rows(org: str, keys: Any) -> dict[tuple[str, str], bool]:
+        assert org == ORG
+        w.document_reads.append(list(keys))
+        if w.documents_raise is not None:
+            raise w.documents_raise
+        found = {k: w.documents.get(k[1], {}) for k in keys}
+        return {k: may_be_rolling(meta) for k, meta in found.items() if meta is not None}
+
     d = curator_drafts
+    monkeypatch.setattr(d.hit_documents, "rolling_rows", rolling_rows)
     monkeypatch.setattr(curator_draft_review, "fleet_ready", fleet_ready)
     monkeypatch.setattr(gates, "provider", provider)
     monkeypatch.setattr(curator_opinions.store, "pass_mode", pass_mode)
@@ -720,6 +735,70 @@ async def test_unchanged_material_is_not_shown_twice(world: _World) -> None:
 
 
 @pytest.mark.parametrize(
+    "metadata",
+    [
+        {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
+        {"source_kind": "gdrive", "source_name": "plans"},
+        None,
+    ],
+    ids=["stamped", "drive-copy", "no-row"],
+)
+async def test_a_copy_of_a_rolling_source_is_not_drafted_from(
+    world: _World, metadata: dict[str, Any] | None
+) -> None:
+    """Fails when a draft, which outlives its passages, is made from a copy Loom keeps
+    only for its source's window: a Drive copy (stamped, or written before the stamp
+    existed) or a document whose row is not read ends `rolling_source` with no call and
+    no candidate, and a second pass over the same material is `unchanged`."""
+    world.documents[DOC] = metadata
+    gap = _gap()
+    first = world.walk((gap, [_hit()]))
+    work = await world.step(first)
+    assert _codes(first) == ["rolling_source"] and world.prompts == [] and world.queue == {}
+    assert world.document_reads == [[(NS, DOC)]] and work.llm_calls == 0
+    world.remember(first)
+    second = world.walk((gap, [_hit()]))
+    await world.step(second)
+    assert _codes(second) == ["unchanged"] and world.prompts == []
+
+
+async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
+    """Fails when a question drafted from no rolling copy loses its call to one that is:
+    in a namespace of mostly Drive documents, one read of every material's row ends
+    those questions `rolling_source` before any gate or call, so the pass's calls go to
+    the rest, and a spent cost cap stops only the questions that would call."""
+    drive = [f"https://docs.example.com/document/d/plan-{n}/edit" for n in range(5)]
+    for uri in drive:
+        world.documents[uri] = {"source_kind": "gdrive", "source_name": "plans"}
+    asked = [*((_gap(n), [_hit(uri=uri)]) for n, uri in enumerate(drive)), (_gap(5), [_hit()])]
+    walked = world.walk(*asked, (_gap(6), [_hit()]))
+    work = await world.step(walked)
+    assert _codes(walked) == ["rolling_source"] * 5 + ["drafted"] * 2
+    assert len(world.prompts) == 2 == work.llm_calls
+    assert world.document_reads == [[*((NS, uri) for uri in drive), (NS, DOC), (NS, DOC)]]
+
+    world.under_cap, world.rows = False, []
+    walked = world.walk(*asked)
+    await world.step(walked)
+    assert _codes(walked) == ["rolling_source"] * 5 + ["over_cap"]
+
+
+async def test_a_failed_read_of_the_document_row_is_tried_again(world: _World) -> None:
+    """Fails when a document row that cannot be read is remembered as a decision, or
+    lets the call run: the question is `store_busy` for this pass."""
+    world.documents_raise = RuntimeError("store down")
+    gap = _gap()
+    first = world.walk((gap, [_hit()]))
+    await world.step(first)
+    assert _codes(first) == ["store_busy"] and first.shown == {} and world.prompts == []
+    world.remember(first)
+    world.documents_raise = None
+    second = world.walk((gap, [_hit()]))
+    await world.step(second)
+    assert _codes(second) == ["drafted"]
+
+
+@pytest.mark.parametrize(
     ("answer", "code"),
     [(TimeoutError(), "timeout"), (RuntimeError("provider down"), "model_error")],
 )
@@ -872,6 +951,35 @@ async def test_each_gate_is_read_again_before_every_call(world: _World) -> None:
         work = await world.step(walked)
         assert _codes(walked) == expected and len(world.prompts) == 1
         assert (work.code, work.mode_changed) == (model, mode_changed)
+
+
+async def test_none_applied_after_the_gate_leaves_the_question_draftable(
+    world: _World,
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied after the gate read a provider, so the client is
+    refused at the second question: it and the one after stay `draftable`, the model
+    work ends `no_provider` counting only the call it sent, and no failure is noted.
+    Fails when the refusal is a model error, which ends the question for the pass and
+    notes a failure, or the refused client counts as a call."""
+    from server.core.errors import LLMDisabledError
+
+    answering = world.model
+
+    def model() -> Any:
+        if world.prompts:
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return answering()
+
+    world.model = model
+    walked = world.walk(*[(_gap(n), [_hit()]) for n in range(3)])
+    work = await world.step(walked)
+    assert _codes(walked) == ["drafted", "draftable", "draftable"]
+    assert (work.code, len(world.prompts), work.llm_calls, world.failures) == (
+        "no_provider",
+        1,
+        1,
+        [],
+    )
 
 
 async def test_a_busy_fence_does_not_suppress_the_question(world: _World) -> None:

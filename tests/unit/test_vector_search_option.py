@@ -24,6 +24,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth.fanout import AudienceCut
 from server.core import naming
 from server.core.errors import PreconditionFailedError
 from server.core.schema import preflight
@@ -50,6 +51,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
 GIB = 1 << 30
@@ -75,6 +77,8 @@ class _World:
         self.refused: str | Exception = ""
         self.asked: list[budget.BuildRequest] = []
         self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
+        # The namespace's `generation` row, as `index_state.read_slots` reads it.
+        self.generation: list[dict[str, Any]] = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -150,8 +154,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def declared_width(spec: vi.IndexSpec) -> int:
         return WIDTH
 
+    async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
+        return [r for r in w.generation if r["slot"] in slots]
+
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "write_method", write_method)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
@@ -444,6 +452,9 @@ async def test_the_status_plans_for_the_rows_a_default_search_asks_its_vector_le
         [0.0] * WIDTH,
         pool,
         knowledge_search._Dropped(),
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
 
     await run([NS])
@@ -815,6 +826,115 @@ async def test_brute_force_on_a_stored_ivf_writes_a_row(world: _World) -> None:
     answer = await _set(vi.BRUTE_FORCE)
     assert world.written == [(NS, vi.METHOD, vi.BRUTE_FORCE, "user:ada")]
     assert (answer.changed, answer.method) == (True, "brute_force")
+
+
+async def test_an_ivf_namespace_read_as_one_cluster_reports_no_clusters(world: _World) -> None:
+    """Below the scan threshold the copy is read whole: generation 0, clusters null, and
+    a sentence that names the threshold and its setting."""
+    world.row.update(
+        method=vi.IVF,
+        build=vi.READY,
+        build_detail=json.dumps({"method": vi.IVF, "reason": "one_cluster"}),
+    )
+    block = (await _status()).ivf
+    assert block is not None
+    assert (block.generation, block.clusters, block.phase) == (0, None, vi.READY)
+    assert "2,200,000 rows (vector_method_threshold_documents)" in block.detail
+
+
+async def test_an_ivf_namespace_reports_its_serving_generation(world: _World) -> None:
+    world.row.update(
+        method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF, "prune": 3})
+    )
+    served = {
+        "clusters": 220,
+        "clusters_capped_by": "",
+        "probes": 128,
+        "codes_multiplier": 100,
+        "fresh_rows": 12,
+        "recall": 0.97,
+        "recall_strict": 0.96,
+    }
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": served}]
+    block = (await _status()).ivf
+    assert block is not None
+    assert (block.generation, block.clusters, block.probes, block.codes_multiplier) == (
+        3,
+        220,
+        128,
+        100,
+    )
+    assert (block.fresh_rows, block.checked_recall, block.checked_recall_strict) == (12, 0.97, 0.96)
+    assert block.detail == ""
+
+
+async def test_an_ivf_namespace_a_user_erasure_emptied_reports_no_recall(
+    world: _World,
+) -> None:
+    """A user erasure empties the `generation` row and leaves the build `ready` until the
+    next pass: its recall was measured on the deleted generation, so none is reported.
+    A failed check's recall is reported over the same row."""
+    measured = {"method": vi.IVF, "recall": 0.981, "recall_strict": 0.975}
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps(measured))
+    world.generation = [{"slot": "generation", "value": "", "detail": {"ids": [1, 4]}}]
+    block = (await _status()).ivf
+    assert block is not None and (block.generation, block.phase) == (0, vi.READY)
+    assert (block.checked_recall, block.checked_recall_strict) == (None, None)
+
+    failed = {**measured, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    block = (await _status()).ivf
+    assert block is not None and (block.checked_recall, block.checked_recall_strict) == (
+        0.981,
+        0.975,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "detail", "said"),
+    [
+        (
+            vi.FAILED,
+            {"reason": vi.RECALL_CHECK_FAILED},
+            rules.IVF_FAILED_DETAIL[vi.RECALL_CHECK_FAILED],
+        ),
+        (vi.FAILED, {"reason": vi.DELETES_UNAPPLIED}, "unapplied for an hour"),
+        (vi.VERIFYING, {"unapplied_deletes": 1200}, "apply 1,200 deletes"),
+        (vi.CLUSTERING, {"unapplied_deletes": 8}, "apply 8 deletes"),
+        (vi.CLUSTERING, {}, ""),
+    ],
+)
+async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
+    world: _World, build: str, detail: dict[str, Any], said: str
+) -> None:
+    world.row.update(
+        method=vi.IVF, build=build, build_detail=json.dumps({"method": vi.IVF, **detail})
+    )
+    block = (await _status()).ivf
+    assert block is not None and block.phase == build
+    assert said in block.detail and bool(block.detail) == bool(said)
+
+
+async def test_a_failed_ivf_build_says_what_its_searches_read(world: _World) -> None:
+    """A failed retrain leaves the generation that served: the sentence names it, and a
+    namespace that served none is read as one cluster."""
+    failed = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(method=vi.IVF, build=vi.FAILED, build_detail=json.dumps(failed))
+    block = (await _status()).ivf
+    assert block is not None and block.detail.endswith(rules.IVF_FAILED_ONE_CLUSTER)
+
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    block = (await _status()).ivf
+    assert block is not None and block.generation == 3
+    assert block.detail == (
+        f"{rules.IVF_FAILED_DETAIL[vi.RECALL_CHECK_FAILED]} "
+        "Searches read the clusters of generation 3."
+    )
+
+
+async def test_a_namespace_of_another_method_has_no_ivf_block(world: _World) -> None:
+    world.row["method"] = vi.BRUTE_FORCE
+    assert (await _status()).ivf is None
 
 
 async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:

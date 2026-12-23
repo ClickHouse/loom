@@ -89,7 +89,15 @@ CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads an
 ROTATE_EVERY_S: Final = 300  # not a setting: the pass interval; re-seeds the page order
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
-    {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+    {
+        "retired",
+        "deleted",
+        "derived_deleted",
+        "kept",
+        "backfilled",
+        "namespaces",
+        "review_records_backfilled",
+    }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
 

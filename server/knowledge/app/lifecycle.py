@@ -112,6 +112,22 @@ async def read(org: str, hits: Sequence[_SearchHit], reach: Reach) -> domain.Lif
         return None
 
 
+async def read_source_grade(org: str, namespace: str, source: str, *, op: str) -> SourceAuthority:
+    """The admin's grade of source `source` (its name) in `namespace`, by the rule a search
+    grades its hits' sources by (`lifecycles`): the card written for the live source of that
+    name, read alone. `unrated` for a source with no such card, and when the read failed,
+    noted under `op`."""
+    try:
+        live = await coverage_sources.live_sources(org, [namespace])
+        source_id = live.get((namespace, source))
+        if not source_id:
+            return AUTHORITY_DEFAULT
+        return _grade(await catalog_store.card_authority(org, namespace, source, source_id))
+    except Exception as e:  # noqa: BLE001 — a failed grade read serves the document unrated
+        degradations.partial(op, "lifecycle_unread", e)
+        return AUTHORITY_DEFAULT
+
+
 def archive_for(hit: _SearchHit, lmap: domain.LifecycleMap) -> domain.Archive | None:
     """The archive `hit` falls under: a mirrored copy's source by the id its stored
     address ends in, any other by its `source:<name>` tag, and its namespace's."""

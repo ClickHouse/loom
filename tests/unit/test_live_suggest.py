@@ -75,6 +75,27 @@ def test_excerpt_tables_take_the_named_then_the_first_operations_then_the_rest()
     assert suggest.excerpt_tables(_asked("SELECT 1 FROM db.private"), (), []) == []
 
 
+def test_a_postgres_statement_and_operation_are_read_in_postgres_s_dialect() -> None:
+    """An operation's `$1` lexes, and an unqualified name is in `public`, not in the
+    database the source connects to."""
+    ops = [
+        _op("a_items", "SELECT id FROM public.items WHERE id = $1"),
+        _op("b_orders", "SELECT id, note FROM orders WHERE id = $1"),
+    ]
+    sql = "SELECT note FROM orders; SELECT 1"
+    named = suggest.asked(sql, sqltext.lex_or_empty(sql, "postgres"), "app", "postgres")
+    assert named.tables == ("public.orders",)
+    tables = suggest.operation_tables(ops, "app", "postgres")
+    assert tables == {
+        "a_items": frozenset({"public.items"}),
+        "b_orders": frozenset({"public.orders"}),
+    }
+    assert [op.id for op in suggest.rank_operations(named, ops, tables)] == ["b_orders", "a_items"]
+    objects = ["public.items", "public.orders"]
+    first = tables["b_orders"]
+    assert suggest.excerpt_tables(named, first, objects) == ["public.orders", "public.items"]
+
+
 def _object(name: str, columns: int, comment: str = "") -> schema_text.ObjectSchema:
     return schema_text.ObjectSchema(
         object=name,
@@ -172,9 +193,11 @@ async def test_a_spec_s_statements_are_read_once_per_digest(
     spec.append(_op("a_open", "SELECT 1 FROM db.events"))
     reads: list[int] = []
 
-    def operation_tables(ops: Any, default_db: str) -> dict[str, frozenset[str]]:
+    def operation_tables(
+        ops: Any, database: str, dialect: sqltext.Dialect
+    ) -> dict[str, frozenset[str]]:
         reads.append(len(ops))
-        return real(ops, default_db)
+        return real(ops, database, dialect)
 
     real = suggest.operation_tables
     monkeypatch.setattr(suggest, "operation_tables", operation_tables)

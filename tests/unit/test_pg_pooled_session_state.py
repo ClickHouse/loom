@@ -34,6 +34,8 @@ _DEDICATED = {
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
     # the partition rewrite lock and pg_repack's own (`pg.dedicated`)
     "server/core/key_rewrite.py": 2,
+    # the plan mode of the user catalog step's session (`pg.dedicated`)
+    "server/erasure/store/steps_pg.py": 1,
     # The boot's carry of the transfer ledger (`pg.migration_session`)
     "server/identity/store/pg_transfers.py": 1,
     # The SQL surface's provisioning lock (`pg.migration_session`), and doctor's try of it

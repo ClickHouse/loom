@@ -156,22 +156,32 @@ def kind_of(row: DocumentRow) -> discussion.Kind | Literal[""]:
     return discussion.discussion_kind(json_object(row.metadata))
 
 
+async def turn_map_of(org: str, row: DocumentRow, *, with_turns: bool) -> discussion.TurnMap | None:
+    """The turn map of `row`'s revision, its turns only `with_turns`; None for none. As the
+    row was read: a replica that has the row but not yet its map would read a revision
+    just written as `section`. A failed read raises."""
+    key = (row.namespace, row.source_uri, row.revision)
+    with own_write_reads():
+        found = await discussion_turns.turn_maps_many(org, [key], with_turns=with_turns)
+    return found.get(key)
+
+
 async def document_discussion(
-    org: str, row: DocumentRow, *, include_turns: bool, start: int = 0
+    org: str,
+    row: DocumentRow,
+    tm: discussion.TurnMap | None,
+    *,
+    include_turns: bool,
+    start: int = 0,
 ) -> DiscussionDocument | None:
-    """The meeting or chat fields of `row`'s revision; with `include_turns`, the page of
-    its turns from index `start` (`turns_start`). None for a document that is no meeting
-    or chat; `section` with no turns for one whose revision has no map. A failed map read
-    raises."""
+    """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
+    `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
+    page of its turns from index `start` (`turns_start`). None for a document that is no
+    meeting or chat; `section` with no turns for one whose revision has no map (`tm`
+    None)."""
     kind = kind_of(row)
     if not kind:
         return None
-    key = (row.namespace, row.source_uri, row.revision)
-    # As the row was read: a replica that has the row but not yet its map would read
-    # a revision just written as `section`.
-    with own_write_reads():
-        found = await discussion_turns.turn_maps_many(org, [key], with_turns=include_turns)
-    tm = found.get(key)
     by = transcribed_by_out(media.transcribed_by_of(row.format, json_object(row.metadata)))
     if tm is None:
         return DiscussionDocument(
@@ -267,22 +277,26 @@ async def links_allowed(org: str, pairs: Iterable[tuple[str, str]]) -> frozenset
 
 
 def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
-    """A search hit's chunk, placed by the chunk's recorded start; a narrowed hit's
-    sentence window too, with `narrow`. Its ranges are served in the hit's content."""
+    """A search hit's text, placed by the chunk's recorded start: the part of the chunk a
+    snippet serves (`hit_evidence.place_snippets`), else the whole chunk; a narrowed
+    hit's sentence window within it too, with `narrow`. Its ranges are served in that
+    text."""
     namespace, uri = hit_documents.stored_at(h)
     start = h._char_start
+    lo, hi = h._snippet or (0, len(h.content))
     narrowed = None
-    if narrow and start >= 0 and h.span_end > h.span_start:
-        narrowed = (start + h.span_start, start + h.span_end)
+    if narrow and start >= 0:
+        a, b = max(lo, h.span_start), min(hi, h.span_end)
+        narrowed = (start + a, start + b) if a < b else None
     return CitedSpan(
         namespace=namespace,
         source_uri=uri,
         revision=h.revision,
-        doc_start=start,
-        doc_end=start + len(h.content) if start >= 0 else -1,
+        doc_start=start + lo if start >= 0 else -1,
+        doc_end=start + hi if start >= 0 else -1,
         narrow=narrowed,
-        base=max(0, start),
-        limit=len(h.content),
+        base=max(0, start) + lo,
+        limit=hi - lo,
         kind=h._discussion_kind,
         title=h.title,
         source_link=h.source_link,

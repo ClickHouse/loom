@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,12 +11,13 @@ from server.core.errors import ValidationError
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import provenance as prov
 from server.memory.domain.delete_marks import amend_trace, move_trace, set_aside_trace
+from tests.unit.principals import principal
 
 
 def test_writer_actor_kind_comes_from_the_token() -> None:
-    set_current_auth(SimpleNamespace(org="o", subject="alice", is_service_account=False))
+    set_current_auth(principal(subject="alice", service_account=False))
     assert writer_actor() == "human:alice"
-    set_current_auth(SimpleNamespace(org="o", subject="ci-bot", is_service_account=True))
+    set_current_auth(principal(subject="ci-bot"))
     assert writer_actor() == "process:ci-bot"
     set_current_auth(None)
     assert writer_actor() == ""

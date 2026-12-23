@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+
 # Response fields that echo the request's own query text; not a leak.
 _ECHO_KEYS = {
     "query",
@@ -169,6 +171,8 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "seed_entity": seed.entity,
         "entity": seed.entity,
         "subject": seed.entity,
+        # grants.resolve: one person to look up, so its model accepts the body.
+        "subjects": ["canary@example.com"],
         "entities": [seed.entity],
         # The two ends of tenant A's canary path, which meet only at its middle entity.
         "entity_a": seed.path_ends[0],
@@ -244,6 +248,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if "since" in model.model_fields and model.model_fields["since"].is_required():
         # A window that opens an hour before the call: the walk reaches an op that needs one.
         hints["since"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    if model is KnowledgeGetInput:
+        # knowledge.get needs `source_uri` or `items`: read tenant A's canary document.
+        hints["source_uri"] = seed.document_uri or "canary"
     if "identifiers" in model.model_fields:
         # erasure.speaker_preview: one person, by email, in the namespace probed.
         hints["namespaces"] = [namespace]

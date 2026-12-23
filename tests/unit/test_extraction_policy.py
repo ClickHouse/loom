@@ -536,7 +536,7 @@ async def test_an_org_admin_sets_reads_and_clears_the_policy(stored) -> None:
         assert (cleared.policy, cleared.effective) == ("", _POLICY), "the org's stays in force"
         assert stored[-1]["deleted"] == 1 and stored[-1]["policy"] == ""
         org = await extraction_policy.handle_extraction_policy_clear(
-            ExtractionPolicyClearInput(org="acme", scope="org", namespace="filled-by-mcp")
+            ExtractionPolicyClearInput(org="acme", scope="org", namespace="filled-in")
         )
         assert (org.scope, org.namespace, org.policy, org.effective, org.updated_at) == (
             "org",

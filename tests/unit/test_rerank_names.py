@@ -13,7 +13,7 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput
 from server.identity.api.models import NamespaceRegisterInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchTraceInput
 from server.memory.app import rerank as R
-from server.settings import Settings
+from server.settings import Settings, rerank_endpoint_map
 
 _ENDPOINTS = '{"acme": "https://rerank.internal/v1"}'
 _MEMORY_IDENT = {"org": "o", "namespace": "n", "query": "q"}
@@ -103,7 +103,9 @@ def test_builtin_lookalike_is_refused() -> None:
 
 @pytest.mark.asyncio
 async def test_a_configured_name_posts_to_the_operator_url(recorder: type[_Recorder]) -> None:
-    out = await R.rerank(endpoint="acme", prompt_template="", query="q", candidates=_cands())
+    out = await R.rerank(
+        endpoint="acme", prompt_template="", query="q", candidates=_cands(), org="o"
+    )
     assert recorder.posts == ["https://rerank.internal/v1"]
     assert [c.memory_key for c in out] == ["b", "a"]
 
@@ -136,7 +138,7 @@ async def test_an_operator_ranking_keeps_every_row_of_a_repeated_key(
 
     monkeypatch.setattr(_Recorder, "post", _post)
     cands = [_cand("a", "s1"), _cand("b", "s1"), _cand("a", "s3")]
-    out = await R.rerank(endpoint="acme", prompt_template="", query="q", candidates=cands)
+    out = await R.rerank(endpoint="acme", prompt_template="", query="q", candidates=cands, org="o")
     assert [c.content_excerpt for c in out] == ["a s1", "a s3", "b s1"]
 
 
@@ -146,7 +148,9 @@ async def test_an_unconfigured_endpoint_posts_nothing(
     recorder: type[_Recorder], endpoint: str
 ) -> None:
     cands = _cands()
-    out = await R.rerank(endpoint=endpoint, prompt_template="", query="q", candidates=cands)
+    out = await R.rerank(
+        endpoint=endpoint, prompt_template="", query="q", candidates=cands, org="o"
+    )
     assert out is cands
     assert recorder.posts == []
 
@@ -192,4 +196,4 @@ def test_the_endpoint_map_is_checked_at_load(raw: str) -> None:
 
 def test_a_valid_endpoint_map_loads() -> None:
     s = Settings(_env_file=None, rerank_endpoints_json=_ENDPOINTS)  # type: ignore[call-arg]
-    assert s.rerank_endpoint_map() == {"acme": "https://rerank.internal/v1"}
+    assert rerank_endpoint_map(s.rerank_endpoints_json) == {"acme": "https://rerank.internal/v1"}

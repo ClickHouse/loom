@@ -1757,8 +1757,11 @@ async def handle_conversation_search(
     whether the caller may delete its session (`deletable_sessions`), unless a caller that
     never shows it passes `deletable=False` and saves the reads. The coverage block is
     finished in `view`: a caller that joins its leg into a block of its own asks for
-    `full`, which leaves every unread namespace named."""
+    `full`, which leaves every unread namespace named. A `page` serves the turns a reply
+    budget cut from an earlier answer (`_parked_page`)."""
     scope = _conversation_read_scope()
+    if input.page.strip():
+        return await _parked_page(input, view)
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
     )
@@ -1797,6 +1800,41 @@ async def handle_conversation_search(
         lexical_truncated=page.lexical_truncated,
         empty_note=page.empty_note,
     )
+
+
+# Why a page of parked turns serves none.
+_PAGE_UNREAD_NOTE = (
+    "No turn of this page can be read now: each was removed or left your reach since the search"
+)
+
+
+async def _parked_page(
+    input: ConversationSearchInput, view: CoverageView
+) -> ConversationSearchOutput:
+    """The page `input.page` names of the turns a reply budget cut from an earlier search:
+    each read again by its ref under the caller's current access, in parked order, those
+    that fail counted `changed_since_page`. No search runs. A handle that is unknown,
+    expired, of another op or parked for another principal answers no hits."""
+    # Imported here: `parked` reads turns through this module.
+    from server.memory.app import search_pages
+    from server.memory.app.loom_search import parked
+
+    found = await parked.read_page("conversation.search", input.org, input.namespace, input.page)
+    answer = await parked.serve_page(op="conversation.search", found=found)
+    if answer is None:
+        return ConversationSearchOutput(
+            hits=[],
+            coverage=parked.expired_coverage("conversations", view=view),
+            empty_note=search_pages.PAGE_EXPIRED_REASON,
+        )
+    hits = answer.hits("conversations")
+    output = ConversationSearchOutput(
+        hits=hits,
+        coverage=parked.page_coverage(answer, view=view),
+        empty_note="" if hits else _PAGE_UNREAD_NOTE,
+    )
+    output._parked_page = answer.parked_page()
+    return output
 
 
 def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHit:
@@ -2225,7 +2263,8 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     already compacted. A summary that cannot be embedded compacts nothing
     (`reason="embed-failed"`). A turn that reads as high is left out of the
     window and stays live; a summary that reads as high anyway compacts nothing
-    (`reason="summary-high-sensitivity"`).
+    (`reason="summary-high-sensitivity"`). Under LOOM_LLM_PROVIDER=none no model writes
+    a summary, so nothing is read or written (`reason="llm-disabled"`).
     """
     import uuid as _uuid
 
@@ -2233,7 +2272,12 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     from server.llm.client import get_llm_client
     from server.memory.app import extraction_policy
     from server.memory.domain.extraction_policy import with_policy
+    from server.settings import settings
 
+    if settings.llm_disabled():
+        return ConversationCompactOutput(
+            compacted=False, messages_summarized=0, reason="llm-disabled"
+        )
     rows = await conversation_repo.live_messages(
         input.org, input.namespace, input.agent, input.thread_id
     )
@@ -2391,7 +2435,9 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
                 "llm_model": llm.model,
             }
         ),
-        tokens=result.tokens_out,
+        # The summary text's length, as a caller reports a turn's: the call's tokens_out
+        # also counts hidden reasoning and any re-sent request.
+        tokens=get_embedder().count_tokens(summary_text),
         ts=earliest_ts,
         writer=summary_writer,
     )

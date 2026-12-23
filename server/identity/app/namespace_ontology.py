@@ -4,20 +4,22 @@ Operator/admin surface for typed entity/relation registration and the team vocab
 an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), an entity
 type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
-and cached (`_snapshot`): the extraction prompt offers the accepted entity types and
-verbs, the triple writer reads the verbs' cardinality, `facts.list` and `facts.related`
-read the accepted types (`load_ontology`), link writers and readers read the relation
-registry, the seed vocabulary merged under the namespace's relation verbs
-(`load_relations`), and a closure walk reads the transitive verbs (`load_transitive`).
+and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
+verbs, `facts.list` and `facts.related` read the accepted types (`load_ontology`), link
+writers and readers read the relation registry, the seed vocabulary merged under the
+namespace's relation verbs (`load_relations`), and the triple writer's cardinality
+(`load_relation_cardinality`) and a closure walk read the relation map, the namespace's
+own verbs in the form triples store them (`relation_map`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shlex
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -46,9 +48,10 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_refs, vocabulary
 from server.identity.app.code_refs import ResolvedRef
-from server.identity.domain import relations
+from server.identity.domain import relation_map, relations
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_refs import STALE_SHOWN
+from server.identity.domain.relation_map import RelationMap
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
 from server.identity.domain.vocabulary import (
     CODE_REFS_MAX,
@@ -63,6 +66,13 @@ from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
+from server.knowledge.domain.addresses import KIND_RE
+from server.memory.domain.entity_kinds import (
+    ENTITY_RECORDS_MIGRATION,
+    EntitySpec,
+    stored_spec,
+    validate_spec,
+)
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -94,14 +104,41 @@ _TEXT = {
     ),
     "code_refs_max": "Not registered: at most {max} code refs; this term would hold {n}{hidden}.",
     "alias_taken": "Not registered: alias {alias} is already {held} of {kind_word} {other}.",
+    "alias_kept": (
+        "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
+        "of {kind_word} {other}; remove {removed} from {name} in the same write: in "
+        "Structure, or by sending `aliases: {rest}`{by_set}{or_fix}."
+    ),
+    "alias_last_field": (
+        "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
+        "of {kind_word} {other}; with no alias {name} would have no relation field set and "
+        "would follow the seed relation, which serves {seed}; remove every alias of {name} "
+        "and set another relation field or alias in the same write: in Structure, or by "
+        "sending `aliases: []` with another relation field, or another alias in "
+        "`aliases`{or_fix}."
+    ),
+    "alias_seed": (
+        "Not registered: with no other relation field set, {name} follows the seed "
+        "relation and serves its alias {alias}, which is already {held} of {kind_word} "
+        "{other}; keep another relation field or alias of {name} set{or_fix}."
+    ),
     "alias_taken_name": (
         "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
         "instead, or remove that alias from it first: in Structure, or with `{set}` (add "
         "`--remove-alias {alias}` to remove it)."
     ),
+    "alias_taken_name_retire": (
+        "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
+        "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
+    ),
     "name_taken": (
         "Not registered: {name} matches the same words as {kind_word} {other}; edit {other} "
         "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
+    ),
+    "name_unreadable": (
+        "Not registered: {name} matches the same words as {held} of relation {other}, whose "
+        "stored relation fields this server cannot read; register another name, or change "
+        "{other} once every server runs a build that reads them."
     ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
@@ -148,8 +185,12 @@ async def handle_namespace_register_ontology(
     org, ns, relation = input.org, input.namespace, input.kind == "relation_verb"
     sent = input.relation_fields()
     _refuse_misplaced(input, sent)
+    _check_entity(input)
     if sent and relation:
         await require_registry_fleet()
+    if input.entity is not None:
+        # Uncached: an older build's register would write the row without the spec.
+        await machines.require_fleet(get_client(), ENTITY_RECORDS_MIGRATION)
     if input.vocabulary_fields():
         # Uncached, as the registry's gate: a build before the columns would drop them.
         await machines.require_fleet(get_client(), VOCABULARY_MIGRATION)
@@ -165,7 +206,7 @@ async def handle_namespace_register_ontology(
         candidate = _candidate(input, stored, sent)
         _check_definition(candidate, rows, attributes_sent="attributes" in sent)
         _check_count(input, stored, rows)
-    _check_names(input, stored, rows)
+    _check_names(input, stored, candidate if relation else None, rows)
     refs = await _final_refs(input, stored, live)
     seed = relations.seed_entry(input.name) if relation else None
     row = {
@@ -182,11 +223,14 @@ async def handle_namespace_register_ontology(
         "updated_at": updated_at,
         **_columns(candidate),
         **_vocabulary_columns(input, stored, refs.final, seed),
+        "entity_spec": _entity_spec(input, stored),
     }
     # The registry row is the source of truth for the entry's refs: written first, never
     # waiting on a lease; the rows follow it.
     await store.insert_entry(row)
     _forget(org, ns)
+    if input.kind == "entity_type":
+        _kind_namespaces.pop((org, input.name), None)
     after = live
     if await _write_ref_rows(input, stored, refs, live, actor):
         with sequential_reads():
@@ -219,15 +263,59 @@ def _check_description(
         raise ValidationError(text, reason="description_too_long", count=n)
 
 
+def _check_entity(input: NamespaceRegisterOntologyInput) -> None:
+    """An entity spec only on an entity type whose name an entity address can hold, and
+    only one the spec checks take: the first refusal answers, every one in `refusals`."""
+    if "entity" not in input.model_fields_set:
+        return
+    if input.kind != "entity_type":
+        raise ValidationError(
+            "entity is accepted only for entity_type", reason="field_not_allowed", field="entity"
+        )
+    if input.entity is None:
+        return
+    if not KIND_RE.fullmatch(input.name):
+        raise ValidationError(
+            "an entity kind's name is lower-case letters, digits and underscores, starting "
+            "with a letter, at most 64 characters",
+            reason="kind_name_invalid",
+            field="name",
+        )
+    refusals = validate_spec(input.entity)
+    if refusals:
+        first = refusals[0]
+        raise ValidationError(
+            first.message,
+            reason=first.reason,
+            field=first.field,
+            refusals=[
+                {"field": r.field, "reason": r.reason, "message": r.message} for r in refusals
+            ],
+        )
+
+
+def _entity_spec(input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None) -> str:
+    """The spec the row stores: the one sent, '' for an explicit null, else the stored
+    text as it is, so a register that sends no spec (a status or description change, an
+    older client) keeps one, fields a later build added included."""
+    if "entity" not in input.model_fields_set:
+        return str((stored or {}).get("entity_spec") or "")
+    return input.entity.model_dump_json() if input.entity is not None else ""
+
+
 async def preview_entry(
     input: NamespaceRegisterOntologyInput, *, status: str | None, description: str | None
 ) -> tuple[dict[str, Any], RefView, list[RefRow]]:
     """The vocabulary fields of the row a register of `input` would store, how the caller
     sees its refs, and the stored entry's live ref rows: `status` and `description` None
     keep the stored ones, and the register's own checks of fields, names and refs run,
-    with the same refusals. Nothing is written. The relation fields are not checked: a
-    preview sends none."""
-    _refuse_misplaced(input, {})
+    with the same refusals. Nothing is written. The relation fields sent make the relation
+    verb the register would store, whose aliases the name check reads: one left with every
+    field at its default follows the seed and serves the seed's. Their definition checks
+    run at the register alone. A relation verb whose stored fields this build cannot read
+    is refused, as a register that does not send all seven is."""
+    sent = input.relation_fields()
+    _refuse_misplaced(input, sent)
     org, ns = input.org, input.namespace
     with sequential_reads():
         stored = await store.read_entry(org, ns, input.kind, input.name)
@@ -241,11 +329,14 @@ async def preview_entry(
             }
         )
         rows = []
-        if input.aliases is not None or _name_checked(input, stored):
+        if sent or _name_checked(input, stored):
             rows = await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
         live = await _live_rows(org, ns, stored)
     _check_description(input, stored)
-    _check_names(input, stored, rows)
+    relation = None
+    if input.kind == "relation_verb":
+        relation = _candidate(input, stored, sent)
+    _check_names(input, stored, relation, rows)
     refs = await _final_refs(input, stored, live)
     row = {
         "kind": input.kind,
@@ -288,9 +379,9 @@ async def _read_for_register(
     input: NamespaceRegisterOntologyInput,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[RefRow]]:
     """The stored entry, the namespace's snapshot rows where a check reads them (a
-    relation's definition and count checks, and the name check of sent aliases and of the
-    entry's name, `_name_checked`), and the entry's live ref rows. Uncached: the checks
-    must see what another replica just stored."""
+    relation's definition and count checks, and the name check of a write that sends
+    aliases or names the entry, `_name_checked`), and the entry's live ref rows.
+    Uncached: the checks must see what another replica just stored."""
     org, ns = input.org, input.namespace
     with sequential_reads():
         rows: list[dict[str, Any]] = []
@@ -328,48 +419,241 @@ def _name_checked(input: NamespaceRegisterOntologyInput, stored: Mapping[str, An
 def _check_names(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
+    relation: RelationDef | None,
     rows: list[dict[str, Any]],
 ) -> None:
-    """Sent aliases, and the entry's name where `_name_checked`, against the names and
-    aliases of every other accepted entry of any kind, compared in the vocabulary's one
-    space (`key_text`): two terms that fold alike would match the same words in every
-    prompt and file. A write that stores the entry retired checks nothing."""
+    """The aliases the entry serves once written, and its name where `_name_checked`,
+    against the names and aliases of every other accepted entry of any kind, the aliases
+    on both sides as the list serves them (`_served_aliases`), compared in the
+    vocabulary's one space (`key_text`): two terms that fold alike would match the same
+    words in every prompt and file, whichever was written first. The aliases are checked
+    with the name and on a write that sends aliases or relation fields, which decide them.
+    `relation` is the relation verb the write stores, None for another kind. A write that
+    stores the entry retired checks nothing."""
     named = _name_checked(input, stored)
-    if input.status == "tombstoned" or (not named and input.aliases is None):
+    if input.status == "tombstoned" or not (named or input.relation_fields()):
         return
     names: dict[str, Mapping[str, Any]] = {}
     aliases: dict[str, tuple[str, Mapping[str, Any]]] = {}
+    # How many other terms hold a word that folds to each key, a term counted once however
+    # many of its words fold to it: retiring that term frees them all, and `_frees` says
+    # whether removing one alias does.
+    holders: Counter[str] = Counter()
+    # The (alias or None, row) of the first relation this build cannot read that holds each
+    # key, in the shape of `held`.
+    unreadable_holders: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
     for r in rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
-        names.setdefault(key_text(r["name"]), r)
-        for alias in r.get("aliases") or ():
-            aliases.setdefault(key_text(alias), (alias, r))
-    for i, alias in enumerate(input.aliases or ()):
-        key = key_text(alias)
-        held, other = ("the name", names[key]) if key in names else ("", None)
-        if other is None and key in aliases:
-            held, other = "an alias", aliases[key][1]
-        if other is not None:
-            text = _TEXT["alias_taken"].format(alias=alias, held=held, **_other(other))
-            raise ValidationError(text, reason="alias_taken", field=f"aliases[{i}]", **_who(other))
+        name = key_text(r["name"])
+        names.setdefault(name, r)
+        # Each key `r` holds, with the alias that holds it (None for the name).
+        row_keys: dict[str, str | None] = {name: None}
+        for alias in _row_aliases(r):
+            folded = key_text(alias)
+            aliases.setdefault(folded, (alias, r))
+            row_keys.setdefault(folded, alias)
+        holders.update(row_keys.keys())
+        if _unreadable(r):
+            for k, holding in row_keys.items():
+                unreadable_holders.setdefault(k, (holding, r))
+    # The term holding each word, by its name (None, row) before its alias (alias, row).
+    held: dict[str, tuple[str | None, Mapping[str, Any]]] = {
+        **aliases,
+        **{key: (None, r) for key, r in names.items()},
+    }
+    # The aliases the row will serve, which need not be the ones sent: a relation verb that
+    # follows the seed serves the seed's, so a refusal names the alias as well as its index
+    # among these, and says how to fix an alias the write did not send.
+    served = relations.inherited(relation) if relation is not None else None
+    own = _served_aliases(kept(input.aliases, (stored or {}).get("aliases"), []), served)
+    for i, alias in enumerate(own):
+        hit = held.get(key_text(alias))
+        if hit is None:
+            continue
+        theirs, other = hit
+        words = {"alias": alias, **_held_words(theirs, other)}
+        if alias in (input.aliases or ()):
+            text = _TEXT["alias_taken"].format(**words)
+        else:
+            template, extra = _unsent_alias(
+                input, stored, relation, alias, own, held, holders, rows
+            )
+            text = _TEXT[template].format(**words, **extra)
+        raise ValidationError(
+            text, reason="alias_taken", field=f"aliases[{i}]", alias=alias, **_who(other)
+        )
     if not named:
         return
     key = key_text(input.name)
-    if key in aliases:
-        alias, other = aliases[key]
+    # Retiring a readable holder leaves the word held by a relation this build cannot read,
+    # so that relation is named first.
+    hit = unreadable_holders.get(key) or held.get(key)
+    if hit is None:
+        return
+    theirs, other = hit
+    if key in unreadable_holders:
+        text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
+    elif theirs is None:
         commands = _commands(other, input.namespace)
-        quoted = shlex.quote(alias)
-        text = _TEXT["alias_taken_name"].format(
-            name=input.name, alias=quoted, set=commands["set"], **_other(other)
+        text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
+    else:
+        # Name the removal only when `other` alone holds the word and `_frees` says it frees
+        # it; else `other`'s retire, which frees all its words. If another term holds the
+        # word too, the refusal after this fix names it.
+        template = "alias_taken_name"
+        if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
+            template = "alias_taken_name_retire"
+        commands = _commands(other, input.namespace)
+        text = _TEXT[template].format(
+            name=input.name, alias=shlex.quote(theirs), **commands, **_other(other)
         )
-        raise ValidationError(text, reason="alias_taken", field="name", **_who(other))
-    if key in names:
-        other = names[key]
-        text = _TEXT["name_taken"].format(
-            name=input.name, **_commands(other, input.namespace), **_other(other)
+    reason = "name_taken" if theirs is None else "alias_taken"
+    raise ValidationError(text, reason=reason, field="name", **_who(other))
+
+
+def _unsent_alias(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    relation: RelationDef | None,
+    alias: str,
+    own: tuple[str, ...],
+    held: Mapping[str, tuple[str | None, Mapping[str, Any]]],
+    holders: Mapping[str, int],
+    rows: list[dict[str, Any]],
+) -> tuple[str, dict[str, str]]:
+    """The key of the refusal text for `alias` and the words that text adds. `alias` is one
+    of `own`, the aliases the term serves after the write; the write did not send it, and
+    another term holds it. `relation` is the relation verb the write stores, None for
+    another kind. `held` maps each folded word another term holds to its holder; `holders`
+    maps the same words to how many other terms hold one that folds to it (`_check_names`);
+    `rows` is the namespace's snapshot. The first fix changes no other term: the same
+    write sending `rest`, the aliases of `own` no other term holds, with another relation
+    field or alias set when that write would follow the seed and serve an alias another
+    term holds (`_still_held`). The second has the holder give `alias` up: by removing it
+    where that frees the term (`_frees`), by retiring otherwise. It is named only when no
+    other alias of `own` is held and `holders` counts one term for `alias`, so that one
+    command frees every alias of `own` other terms hold. It is never named for a relation
+    this build cannot read (`_unreadable`), whose `set` and `retire` this server refuses."""
+    key = key_text(alias)
+    # `rest` leaves out every alias another term holds, so the same write sending it is not
+    # refused for the next one.
+    rest = [a for a in own if key_text(a) not in held]
+    also_held = [a for a in own if a not in rest and key_text(a) != key]
+    or_fix = ""
+    theirs, other = held[key]
+    if not also_held and holders[key] == 1 and not _unreadable(other):
+        commands = _commands(other, input.namespace)
+        if theirs is not None and _frees(theirs, other, input.name, own, rows):
+            fix = f"remove the alias from {other['name']}"
+            command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
+        else:
+            fix, command = f"retire {other['name']}", commands["retire"]
+        or_fix = f"; or {fix}: in Structure, or with `{command}`"
+    words = {"name": input.name, "or_fix": or_fix}
+    # The write keeps the stored aliases only when it sends none.
+    stored_alias = input.aliases is None and alias in ((stored or {}).get("aliases") or ())
+    source = "its stored" if stored_alias else "the seed relation's"
+    seed_alias = None if relation is None else _still_held(input, stored, rest, held)
+    if relation is not None and seed_alias is not None:
+        if not relation.has_relation_fields():
+            return "alias_seed", words
+        # The write as sent keeps only aliases other terms hold as its relation fields, and
+        # without them the seed it would follow serves `seed_alias`: named unless it is
+        # `alias`.
+        served = "it too"
+        if seed_alias != alias:
+            seed_words = _held_words(*held[key_text(seed_alias)])
+            served = "{alias}, already {held} of {kind_word} {other}".format(
+                alias=seed_alias, **seed_words
+            )
+        return "alias_last_field", {**words, "source": source, "seed": served}
+    by_set = ""
+    # `loom ontology set` sends no relation field but aliases, so only such a write can be
+    # one it sent: added to it, `--remove-alias` sends `rest` and keeps every other field.
+    # Another client makes such a write too, so the clause says when it applies.
+    if set(input.relation_fields()) <= {"aliases"}:
+        flags = " ".join(f"--remove-alias {shlex.quote(a)}" for a in own if a not in rest)
+        by_set = (
+            f", or, if `loom ontology set` sent this write, by adding `{flags}` to that command"
         )
-        raise ValidationError(text, reason="name_taken", field="name", **_who(other))
+    removed = "the alias"
+    if also_held:
+        removed = f"it and every other alias another term holds ({', '.join(also_held)})"
+    return "alias_kept", {
+        **words,
+        "source": source,
+        "removed": removed,
+        "rest": json.dumps(rest, ensure_ascii=False),
+        "by_set": by_set,
+    }
+
+
+def _still_held(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    rest: list[str],
+    held: Mapping[str, tuple[str | None, Mapping[str, Any]]],
+) -> str | None:
+    """The first alias whose folded form another term holds (`held`) that the relation verb
+    serves when the same write sends `rest` as its aliases beside the relation fields it
+    sends; None for none. `rest` holds none, so only a relation that write stores
+    (`_candidate`) with no relation field set serves one: it follows the seed relation and
+    serves the seed's."""
+    after = _candidate(input, stored, {**input.relation_fields(), "aliases": rest})
+    return next((a for a in relations.inherited(after).aliases if key_text(a) in held), None)
+
+
+def _frees(
+    theirs: str,
+    other: Mapping[str, Any],
+    name: str,
+    own: Iterable[str],
+    rows: list[dict[str, Any]],
+) -> bool:
+    """Whether removing the alias `theirs` from `other`, as `loom ontology set
+    --remove-alias` does, frees the term `name`, which serves the aliases `own`: the
+    register of `other` that the removal makes passes its definition and name checks over
+    the namespace's `rows`, and `other` then serves no alias that folds as one of the
+    term's words, which would refuse the term again. A word of a third term that folds as
+    `theirs` is left to the callers, which count the terms holding it in `holders`. The
+    callers never pass a relation this build cannot read (`_unreadable`). Another kind serves
+    its other stored aliases. A relation verb is stored as `_candidate` builds it, over the
+    fields it serves: one of a seed relation's name left with no relation field follows
+    that seed, spelling its inverse and aliases; any other becomes a memory verb that
+    serves no alias."""
+    rel = _served_relation(other)
+    left = tuple(a for a in _served_aliases(other.get("aliases"), rel) if a != theirs)
+    if rel is not None:
+        after = replace(rel, aliases=left)
+        if _definition_refusal(after, rows, attributes_max=None) is not None:
+            return False
+        left = relations.inherited(after).aliases
+    keys = {key_text(a) for a in left}
+    if keys & {key_text(name), *map(key_text, own)}:
+        return False
+    # The removal's name check compares `left` with the words of every other accepted term
+    # as stored, the refused term's included (`_check_names`).
+    holder = (other["kind"], other["name"])
+    return not any(
+        key_text(word) in keys
+        for r in rows
+        if r["status"] == "accepted" and (r["kind"], r["name"]) != holder
+        for word in (r["name"], *_row_aliases(r))
+    )
+
+
+def _unreadable(row: Mapping[str, Any]) -> bool:
+    """Whether `row` is a relation verb this build cannot parse (`relations.from_row`): a
+    register of it that sends fewer than all seven relation fields is refused
+    `relation_unreadable` (`_candidate`), so no refusal names a `loom ontology set` or
+    `retire` of it."""
+    return row["kind"] == "relation_verb" and relations.from_row(row) is None
+
+
+def _held_words(theirs: str | None, other: Mapping[str, Any]) -> dict[str, str]:
+    """The words that say how `other` holds a word: as its name, or as its alias `theirs`."""
+    return {"held": "the name" if theirs is None else "an alias", **_other(other)}
 
 
 def _other(row: Mapping[str, Any]) -> dict[str, str]:
@@ -528,21 +812,23 @@ async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> Ref
 def _candidate(
     input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, sent: dict[str, Any]
 ) -> RelationDef:
-    """The entry this call stores, under the call's name, status, description and
-    cardinality. Without a relation field it keeps the stored ones, so an entry at their
-    defaults goes on following the seed. Each one sent replaces its own over the fields
-    the list serves for the name: the stored entry's, or the seed's when the namespace
-    has none, which this call then copies."""
-    kept = RelationDef(input.name)
+    """The entry a call that sends the relation fields `sent` stores, under the call's
+    name, status, description and cardinality. Without a relation field it keeps the
+    stored ones, so an entry at their defaults goes on following the seed. Each one sent
+    replaces its own over the fields the list serves for the name: the stored entry's, or
+    the seed's when the entry follows it or the namespace has none, which this call then
+    copies. A stored entry this build cannot read is replaced only by a call that sends
+    all seven relation fields."""
+    base = RelationDef(input.name)
     if stored is not None:
         parsed = relations.from_row(stored)
         if parsed is None and len(sent) < len(RELATION_FIELDS):
             raise ValidationError(
                 _TEXT["relation_unreadable"].format(name=input.name), reason="relation_unreadable"
             )
-        kept = parsed or kept
+        base = parsed or base
     if sent:
-        kept = relations.inherited(kept)
+        base = relations.inherited(base)
     changed: dict[str, Any] = {}
     for name, value in sent.items():
         if name == "direction":
@@ -553,7 +839,7 @@ def _candidate(
             value = tuple(value)
         changed[name] = value
     return replace(
-        kept,
+        base,
         name=input.name,
         status=input.status,
         description=input.description,
@@ -570,10 +856,8 @@ def _check_definition(
     its name here, so no new spelling takes one of the seed's. The attribute limit holds
     for attributes the call sends, so an entry stored with more before the limit was
     lowered can still be retired."""
-    defs, _unreadable = _relation_defs(r for r in rows if r["name"] != candidate.name)
-    others = relations.index(defs)
     limit = settings.knowledge_relation_attributes_max if attributes_sent else None
-    refused = relations.check_definition(candidate, others, attributes_max=limit)
+    refused = _definition_refusal(candidate, rows, attributes_max=limit)
     if refused is not None:
         text = _TEXT[refused.reason].format(
             field=refused.field,
@@ -583,6 +867,17 @@ def _check_definition(
             rule=relations.NAME_RULE,
         )
         raise ValidationError(text, reason=refused.reason, field=refused.field)
+
+
+def _definition_refusal(
+    candidate: RelationDef, rows: list[dict[str, Any]], *, attributes_max: int | None
+) -> relations.Refusal | None:
+    """The first refusal of `candidate` against the seed and the relations of `rows` but
+    its own (`relations.check_definition`), or None."""
+    defs, _ = _relation_defs(r for r in rows if r["name"] != candidate.name)
+    return relations.check_definition(
+        candidate, relations.index(defs), attributes_max=attributes_max
+    )
 
 
 def _check_count(
@@ -762,12 +1057,38 @@ def ref_states(
 
 def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     """The fields an entry serves by its kind: a relation verb's relation fields, the
-    seed's where the entry follows it, and an entity type's aliases."""
-    if row["kind"] == "relation_verb" and (rel := relations.from_row(row)) is not None:
-        return _relation_wire(relations.inherited(rel))
+    seed's where the entry follows it, an entity type's spec, and the aliases of any kind
+    (`_served_aliases`)."""
+    rel = _served_relation(row)
+    fields = _relation_wire(rel) if rel is not None else {}
     if row["kind"] == "entity_type":
-        return {"aliases": list(row.get("aliases") or [])}
-    return {}
+        fields["entity"] = stored_spec(str(row.get("entity_spec") or ""))
+    return {**fields, "aliases": list(_served_aliases(row.get("aliases"), rel))}
+
+
+def _served_relation(row: Mapping[str, Any]) -> RelationDef | None:
+    """A relation verb row as the registry serves it, the seed's fields where it follows
+    the seed (`relations.inherited`); None for another kind and for a row this build
+    cannot parse (`relations.from_row`)."""
+    if row["kind"] != "relation_verb" or (rel := relations.from_row(row)) is None:
+        return None
+    return relations.inherited(rel)
+
+
+def _served_aliases(aliases: Iterable[str] | None, rel: RelationDef | None) -> tuple[str, ...]:
+    """The aliases an entry serves, from its stored `aliases` and `rel`, its relation as
+    the registry serves it (`_served_relation`): a relation verb serves its relation's, the
+    seed's where it follows the seed; any other entry, a relation row this build cannot
+    parse included, its stored ones. The list serves these (`_kind_fields`), the `names`
+    filter finds a term by them, and a register compares them (`_check_names`): a client
+    checks a new name with the filter before it saves, and a register refuses a name only
+    for a term the filter finds."""
+    return rel.aliases if rel is not None else tuple(aliases or ())
+
+
+def _row_aliases(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """The aliases a stored row serves (`_served_aliases`)."""
+    return _served_aliases(row.get("aliases"), _served_relation(row))
 
 
 def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
@@ -826,11 +1147,7 @@ async def handle_namespace_list_ontology(
     if input.origin != "seed":
         # Filtered by name before the view, so a lookup of one term checks only the
         # repositories of its own refs.
-        shown = [
-            r
-            for r in rows
-            if not wanted or _folds_to(wanted, r["name"], _kind_fields(r).get("aliases", ()))
-        ]
+        shown = [r for r in rows if not wanted or _folds_to(wanted, r["name"], _row_aliases(r))]
         view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
         live = await _listed_rows(input.org, input.namespace, shown)
         if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):
@@ -896,6 +1213,9 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
     )
     return {
         "status": entry.get("status", ""),
+        # The entry's own verdict: a term accepted once and retired from pending is retired,
+        # not rejected, which the two statuses alone cannot tell.
+        "rejected": bool(entry.get("rejected")),
         "cardinality": entry.get("cardinality", ""),
         "origin": entry.get("origin", "namespace"),
         "inverse": entry.get("inverse", ""),
@@ -913,7 +1233,15 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "code_refs_count": len(declared) + hidden,
         "code_refs_sha256": sha256("\n".join([*declared, f"hidden={hidden}"]).encode()).hexdigest(),
         "transitive": bool(entry.get("transitive")),
+        "entity_sha256": _spec_digest(entry.get("entity")),
     }
+
+
+def _spec_digest(spec: Mapping[str, Any] | None) -> str:
+    """The sha256 of an entity spec's canonical JSON; '' for none."""
+    if spec is None:
+        return ""
+    return sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 class OntologyEntry(NamedTuple):
@@ -929,6 +1257,11 @@ class OntologySnapshot:
     entries: tuple[OntologyEntry, ...]
     # the seed merged under the namespace's relation verbs, pending and retired ones kept
     relations: RelationIndex
+    # the namespace's accepted relation verbs in their stored form; a seed relation only
+    # under a namespace entry of its name
+    relation_map: RelationMap
+    # the accepted entity types whose spec this build reads: the namespace's entity kinds
+    entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
 
 
 # (org, namespace) -> (loaded_at_monotonic, snapshot), kept the TTL read at the put; the
@@ -954,7 +1287,7 @@ def _forget(org: str, namespace: str) -> None:
     vocabulary.forget(org, namespace)
 
 
-async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
+async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
     """The namespace's entries, cached per process (`namespace_ontology_cardinality_ttl_s`);
     register_ontology drops the entry so a fresh registration reaches this process's next
     read. A failed read raises and is not cached, so the next call reads again."""
@@ -968,6 +1301,7 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
     with sequential_reads():
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
+    index = relations.index(defs, unreadable=unreadable)
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -979,59 +1313,170 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
             for r in rows
             if r["status"] == "accepted"
         ),
-        relations=relations.index(defs, unreadable=unreadable),
+        relations=index,
+        relation_map=_relation_map(org, namespace, index),
+        entity_kinds=_entity_kinds(org, namespace, rows),
     )
     if _registrations == registrations:
         _ontology_cache.put(key, (now, snapshot), started=now)
     return snapshot
 
 
+def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap:
+    """The relation map of the namespace's own verbs; an entry of a seed name that sets no
+    relation field carries the seed's aliases and inverse (`relations.inherited`). A form
+    the map leaves out declares no cardinality and refuses a closure, and nothing else
+    shows it: one warning per snapshot build names the first, so the line repeats about
+    once per `namespace_ontology_cardinality_ttl_s` per process, and on every build that
+    races a register or another miss."""
+    rmap = relation_map.build(d for d in index.relations.values() if d.origin == "namespace")
+    if rmap.collisions:
+        stored, names = min(rmap.collisions.items())
+        log.warning(
+            "relation_lemma_collision in %s/%s: the stored form %s is claimed more than once, "
+            "by %s; it declares no cardinality and a closure over it is refused (forms left "
+            "out: %d)",
+            org,
+            namespace,
+            stored,
+            " and ".join(names),
+            len(rmap.collisions),
+        )
+    return rmap
+
+
+def _entity_kinds(
+    org: str, namespace: str, rows: Iterable[Mapping[str, Any]]
+) -> dict[str, EntitySpec]:
+    """The accepted entity types' specs by kind. A spec this build cannot read leaves its
+    kind out, as one with no spec: no record of it is written, and resolution reads only
+    the alias rows it has. One warning per snapshot build names them, so the line repeats
+    at most once per cache lifetime."""
+    out: dict[str, EntitySpec] = {}
+    unread: list[str] = []
+    for r in rows:
+        raw = str(r.get("entity_spec") or "")
+        if r["kind"] != "entity_type" or r["status"] != "accepted" or not raw:
+            continue
+        name = str(r["name"])
+        spec = stored_spec(raw)
+        if spec is not None:
+            out[name] = spec
+        else:
+            unread.append(name)
+    if unread:
+        log.warning(
+            "the entity specs of kinds %s in %s/%s cannot be read by this build; the kinds "
+            "are left out",
+            ", ".join(sorted(unread)),
+            org,
+            namespace,
+        )
+    return out
+
+
 async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     """The namespace's accepted ontology entries, by kind and name; empty on a cold
     namespace. Seed relations are not entries: the memory extraction prompt, the triple
     writer and the typed facts reads see only what the namespace registered."""
-    return (await _snapshot(org, namespace)).entries
+    return (await load_snapshot(org, namespace)).entries
 
 
 async def load_relations(org: str, namespace: str) -> RelationIndex:
     """The namespace's relation registry: the seed merged under its relation verbs, every
     status kept, so a retired relation still renders stored links."""
-    return (await _snapshot(org, namespace)).relations
+    return (await load_snapshot(org, namespace)).relations
 
 
-async def load_transitive(org: str, namespace: str) -> frozenset[str]:
-    """The accepted relation verbs marked transitive, as their lemma (the triple writer's
-    stored form, `graph_quality.lemma_relation`). A failed read raises: a closure walk
-    refuses rather than guess."""
-    from server.memory.domain.graph_quality import lemma_relation
-
-    index = (await _snapshot(org, namespace)).relations
-    return frozenset(
-        lemma_relation(r.name)
-        for r in index.relations.values()
-        if r.transitive and r.status == "accepted"
-    )
-
-
-async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
-    """{kind: [accepted names]} for the namespace; empty lists on a cold one. A failed read
-    raises, for the warnings check that reports it."""
-    out: dict[str, list[str]] = {"entity_type": [], "relation_verb": []}
-    for entry in await load_ontology(org, namespace):
-        out.setdefault(entry.kind, []).append(entry.name)
+async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, RelationIndex]:
+    """The relation registry of each of `namespaces`, as `load_relations` reads it, from
+    one statement that reads only their relation verbs: one that registers none holds the
+    seed alone. Not cached, for a check over the many namespaces of a fan-out, which the
+    per-namespace snapshots would read one statement each. A failed read raises."""
+    order = sorted(set(namespaces))
+    if not order:
+        return {}
+    # Sequential: the read after a registration may reach a replica its insert has not.
+    with sequential_reads():
+        rows = await store.read_relation_verbs(org, order)
+    held: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        held[str(r["namespace"])].append(r)
+    seed = relations.index(())
+    out = dict.fromkeys(order, seed)
+    for ns, verbs in held.items():
+        defs, unreadable = _relation_defs(verbs)
+        out[ns] = relations.index(defs, unreadable=unreadable)
     return out
 
 
-async def load_relation_cardinality(org: str, namespace: str) -> dict[str, str]:
-    """{lemma relation: "one" | "many"} declared for the namespace, read by the triple
+async def load_entity_kinds(org: str, namespace: str) -> Mapping[str, EntitySpec]:
+    """The namespace's entity kinds: its accepted entity types with a spec, by name,
+    cached as the ontology is. A failed read raises."""
+    return (await load_snapshot(org, namespace)).entity_kinds
+
+
+async def entity_kind(org: str, namespace: str, kind: str) -> EntitySpec | None:
+    """The spec of entity kind `kind` in the namespace; None when it is none."""
+    return (await load_entity_kinds(org, namespace)).get(kind)
+
+
+# not a setting: the namespaces of one entity kind a resolution reads
+KIND_NAMESPACES_MAX = 100
+# (org, kind) -> (namespaces, capped); a register of the kind drops its entry.
+_kind_namespaces: TtlCache[tuple[str, str], tuple[tuple[str, ...], bool]] = TtlCache(
+    lambda: settings.namespace_ontology_cardinality_ttl_s,
+    name="identity.entity_kind_namespaces",
+    maxsize=10_000,
+)
+
+
+async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
+    """The namespaces of the org with an accepted spec for entity kind `kind`, by name:
+    every alias row an address of the kind can hit lives in one of them. Cached per
+    process for `namespace_ontology_cardinality_ttl_s`; past KIND_NAMESPACES_MAX the first
+    ones, noted `entity_namespaces_capped`. A failed read raises and is not cached."""
+    key = (org, kind)
+    hit = _kind_namespaces.get(key)
+    if hit is None:
+        started, generation = time.monotonic(), _kind_namespaces.generation
+        with sequential_reads():
+            names = await store.entity_kind_namespaces(org, kind, limit=KIND_NAMESPACES_MAX + 1)
+        hit = (tuple(names[:KIND_NAMESPACES_MAX]), len(names) > KIND_NAMESPACES_MAX)
+        _kind_namespaces.put(key, hit, started=started, generation=generation)
+    if hit[1]:
+        degradations.partial("identity", "entity_namespaces_capped")
+    return hit[0]
+
+
+async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
+    """{kind: [accepted names]} for the namespace, but under `relation_verb` the form
+    triples store each accepted verb's name and alias in (`relation_map.stored_form`), as
+    declared cardinality and a closure read them; empty lists on a cold one. A failed read
+    raises, for the warnings check that reports it."""
+    snapshot = await load_snapshot(org, namespace)
+    out: dict[str, list[str]] = {"entity_type": []}
+    for entry in snapshot.entries:
+        if entry.kind != "relation_verb":
+            out.setdefault(entry.kind, []).append(entry.name)
+    out["relation_verb"] = sorted(
+        {
+            relation_map.stored_form(spelling)
+            for d in snapshot.relation_map.defs.values()
+            for spelling, inverse in d.spellings()
+            if not inverse
+        }
+    )
+    return out
+
+
+async def load_relation_cardinality(org: str, namespace: str) -> Mapping[str, str]:
+    """{stored form: "one" | "many"} declared for the namespace's verbs, each name and
+    alias in the form triples store it (`RelationMap.cardinality`), read by the triple
     writer before its seed list on every write; empty when the read fails, so the writer
     falls through to its seed list, never to a guess."""
-    from server.memory.domain.graph_quality import declared_cardinality
-
     try:
-        entries = await load_ontology(org, namespace)
+        snapshot = await load_snapshot(org, namespace)
     except Exception:  # noqa: BLE001 — a cardinality read never blocks a write
         return {}
-    return declared_cardinality(
-        (e.name, e.cardinality) for e in entries if e.kind == "relation_verb" and e.cardinality
-    )
+    return snapshot.relation_map.cardinality()

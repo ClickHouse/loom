@@ -37,7 +37,7 @@ NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 _CONTROLS_COLUMNS = (
     "source_name, toString(source_id) AS source_id, retention_days, retention_scope, "
     "follow_store, recording_links, optout_reaction, secret_policy, secret_allow_patterns, "
-    "updated_by, updated_at, version"
+    "exclude_authors, updated_by, updated_at, version"
 )
 
 
@@ -97,6 +97,7 @@ def controls_row(
         "optout_reaction": controls.optout_reaction,
         "secret_policy": controls.secret_policy,
         "secret_allow_patterns": list(controls.secret_allow_patterns),
+        "exclude_authors": list(controls.exclude_authors),
         "updated_by": actor,
         "updated_at": utc_now(),
         "version": version,

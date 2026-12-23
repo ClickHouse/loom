@@ -19,6 +19,7 @@ import pytest
 from server.core import jobs, pg
 from server.memory.app import record_publish
 from server.memory.store import pg_records, records_copy
+from server.memory.store.decision_purge import EXTRACTOR
 from server.memory.workers import pg_delivery
 from server.settings import settings
 from server.workers import pg_publish_jobs
@@ -349,13 +350,46 @@ async def test_the_decision_purge_scrubs_what_it_read_and_every_head_it_deleted(
     its id scrubbed and answered so the ClickHouse deletes name it. A key Postgres cannot
     store is in no row and costs the others nothing."""
     keys = ["decision:a", "decision:\x00"]
-    gone = await pg_records.purge_decision_heads("acme", "team", keys, [PRIOR])
+    gone = await pg_records.purge_writer_heads(
+        "acme", "team", keys, [PRIOR], writer=EXTRACTOR, schemas=["decision"]
+    )
     assert gone == {"decision:a": {NEW}}
     lock, delete, scrub, commit, wait = postgres
     assert lock[2][2:] == (["decision"], ["decision:a"])
     assert "identity_agent = $5 AND user_id = $6" in delete[1]
+    assert delete[2][2:] == (["decision"], ["decision:a"], *EXTRACTOR)
     assert scrub[2] == [("team", UUID(PRIOR)), ("team", UUID(NEW))]
     assert (commit, wait) == ("commit", ("wait_out", [3.0]))
+
+
+async def test_a_derived_purge_locks_and_deletes_the_schemas_the_writer_holds(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no schema named, the transaction reads the writer's (schema, key) pairs first
+    and takes and deletes exactly those, so another writer's head of the key stays."""
+
+    class _Pairs(_Conn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.log.append(("fetch", sql, args))
+            if sql.startswith("SELECT DISTINCT schema_name"):
+                return [{"schema_name": "task", "memory_key": "note:a"}]
+            return [{"memory_key": "note:a", "rid": NEW}]
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**kw: Any) -> AsyncIterator[_Conn]:
+        yield _Pairs(postgres)
+        postgres.append("commit")
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    writer = ("agent-x", "u1", "s1")
+    gone = await pg_records.purge_writer_heads(
+        "acme", "team", ["note:a"], [], writer=writer, schemas=None
+    )
+    assert gone == {"note:a": {NEW}}
+    read, lock, delete, *_ = postgres
+    assert read[2] == ("acme", "team", ["note:a"], *writer)
+    assert lock[2][2:] == (["task"], ["note:a"])
+    assert delete[2][2:] == (["task"], ["note:a"], *writer)
 
 
 @pytest.mark.parametrize("scope", ["USER_STEPS", "NAMESPACE_STEPS"])

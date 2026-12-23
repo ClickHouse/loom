@@ -33,6 +33,7 @@ from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -274,6 +275,32 @@ async def test_a_carry_forward_behind_a_redaction_copies_the_row_it_scrubbed(
     assert [c["value"] for c in copies] == ["[redacted]"]
 
 
+# The content key each revision of the redaction tests is sealed under.
+_CONTENT_KEY = b"k" * 32
+
+
+async def _stored_secret(conn: Any, memory_id: uuid.UUID) -> str:
+    """The payload of a revision holding a secret as a commit stores it, its row sealed
+    under its memory's content key, which this adds: JSON text."""
+    from server.memory.domain.sealed_memory import seal_row
+
+    await conn.execute(
+        "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', 'n', $1, $2)",
+        memory_id,
+        _CONTENT_KEY,
+    )
+    row = seal_row({"value": "the secret", "memory_type": "semantic"}, _CONTENT_KEY)
+    return json.dumps({"row": row})
+
+
+async def _values(conn: Any) -> list[str]:
+    """The value of each journal row of seq 4, opened with its content key."""
+    from server.memory.domain.sealed_memory import open_row
+
+    rows = await conn.fetch("SELECT payload->'row' AS row FROM loom.memory_journal WHERE seq = 4")
+    return [open_row(json.loads(r["row"]), _CONTENT_KEY)["value"] for r in rows]
+
+
 async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -295,9 +322,10 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
         "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
         "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
         "payload) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', 'asserted', "
-        """'{"row": {"value": "the secret", "memory_type": "semantic"}}')""",
+        "$3::jsonb)",
         at,
         memory_id,
+        await _stored_secret(conn, memory_id),
     )
     await conn.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
@@ -334,10 +362,7 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
         await carry.close()
     assert len(leases) == 1 and leases[0] > 0
     assert await conn.fetchval("SELECT lease_token FROM loom.memory_deliveries") == 2
-    rows = await conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
-    )
-    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
+    assert await _values(conn) == [REDACTED_VALUE] * 2
 
 
 async def _secret(conn: Any, at: datetime, delivered_at: datetime | None = None) -> uuid.UUID:
@@ -348,9 +373,10 @@ async def _secret(conn: Any, at: datetime, delivered_at: datetime | None = None)
         "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
         "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
         "payload, delivered_at) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', "
-        """'asserted', '{"row": {"value": "the secret", "memory_type": "semantic"}}', $3)""",
+        "'asserted', $3::jsonb, $4)",
         at,
         memory_id,
+        await _stored_secret(conn, memory_id),
         delivered_at,
     )
     return memory_id
@@ -439,10 +465,7 @@ async def test_a_marked_revision_is_carried_forward_as_a_redaction_under_way_lef
     finally:
         await stage.close()
     assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
-    rows = await conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
-    )
-    assert [r["value"] for r in rows] == [REDACTED_VALUE]
+    assert await _values(conn) == [REDACTED_VALUE]
 
 
 async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_copy(
@@ -472,10 +495,7 @@ async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_co
         await redacting
     finally:
         await carry.close()
-    rows = await conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
-    )
-    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
+    assert await _values(conn) == [REDACTED_VALUE] * 2
 
 
 def _purge(memory_id: uuid.UUID) -> Any:
@@ -561,10 +581,7 @@ async def test_a_late_row_is_carried_forward_as_a_redaction_under_way_left_it(
     finally:
         await stage.close()
     assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
-    rows = await conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
-    )
-    assert [r["value"] for r in rows] == [REDACTED_VALUE]
+    assert await _values(conn) == [REDACTED_VALUE]
 
 
 async def test_a_redaction_behind_a_late_carry_scrubs_the_copy(
@@ -589,10 +606,7 @@ async def test_a_redaction_behind_a_late_carry_scrubs_the_copy(
         await redacting
     finally:
         await carry.close()
-    rows = await conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
-    )
-    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
+    assert await _values(conn) == [REDACTED_VALUE] * 2
 
 
 async def test_a_late_row_a_purge_under_way_locked_is_not_carried_forward(
@@ -774,6 +788,8 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
         "VALUES ('o', 'n', 'a', 'u', '-', 'k', $1, 5, 50, '', '{}')",
         memory_id,
     )
+    async with pg.dedicated() as sealing:
+        await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
     versions = [(str(memory_id), "a", "u", "-", v) for v in (1, 3, 4, 5, 6)]
     held = await pg_memory.held_revisions("o", "n", "k", versions)
     assert held == {(str(memory_id), 1), (str(memory_id), 3), (str(memory_id), 5)}
@@ -833,6 +849,8 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_
         "VALUES ('o', 'n', 'a', 'u', '-', 'k', $1, 5, 50, '', '{}')",
         c,
     )
+    async with pg.dedicated() as sealing:
+        await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
     page = [(str(m), "a", "u", "-", v) for m, v in ((c, 5), (b, 3), (a, 2), (a, 1))]
     held = await pg_memory.held_revisions("o", "n", "k", page)
     assert held == {(str(a), 1), (str(a), 2), (str(c), 5)}
@@ -1037,6 +1055,7 @@ async def test_migration_138_drops_the_revisions_with_their_trigger_function_and
 async def _older_build_rows(c: Any) -> dict[int, dict[str, Any]]:
     """The rows an older build wrote that migration 137 reads: revisions, heads and
     deliveries, one of them parked. Returns each head's row as a read decodes it, by seq."""
+    from server.memory.domain.head_row import typed_over
     from server.memory.store import pg_memory
 
     first, second, other, fourth = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -1105,7 +1124,7 @@ async def _older_build_rows(c: Any) -> dict[int, dict[str, Any]]:
             f"sha{seq}",
             json.dumps(row),
         )
-        heads[seq] = pg_memory.decode_head({**typed, "row": row})
+        heads[seq] = pg_memory.decode_row(typed_over(row, typed))
     await c.execute("UPDATE loom.memory_revisions SET row = NULL WHERE seq = ANY('{1, 4}')")
     # Unpointed deliveries: seq 1 owes its memory row and audit row, 2 and 6 their memory
     # row under a cleared head, 3 both rows from a kept payload.
@@ -1232,6 +1251,10 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "cell", "")
         try:
+            # The older build stored its rows plain, and the copies keep them so: the boot
+            # seals them before anything serves.
+            async with pg.dedicated() as conn:
+                await seal_as_boot(conn)
             claimed = await pg_memory.claim_due(10, scope=("o", "n"), refused=[])
             # Each claim sends the row its key's head serves.
             assert {c.seq: c.row for c in claimed} == {2: heads[2], 3: heads[3], 6: heads[6]}

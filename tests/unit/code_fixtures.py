@@ -5,8 +5,8 @@ from __future__ import annotations
 import gc
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from server.code.domain.index.repos import RepoConfig
@@ -16,6 +16,18 @@ def git_config(env: dict[str, str]) -> dict[str, str]:
     """The `-c key=value` pairs an environment hands git (`GIT_CONFIG_KEY_i`)."""
     n = int(env.get("GIT_CONFIG_COUNT", "0"))
     return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(n)}
+
+
+def free_leases(monkeypatch: Any) -> None:
+    """Every `leases.cluster_lease` held at once, with no lease store: for a command that
+    takes the entry's refresh lease, such as `loom code backfill`, on stubbed stores."""
+    from server.core import leases
+
+    @asynccontextmanager
+    async def held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield None
+
+    monkeypatch.setattr(leases, "cluster_lease", held)
 
 
 def repo_config(**overrides: Any) -> RepoConfig:
@@ -37,6 +49,25 @@ def repo_config(**overrides: Any) -> RepoConfig:
     }
     fields.update(overrides)
     return RepoConfig(**fields)
+
+
+def configure_repositories(monkeypatch: Any, *entries: RepoConfig) -> None:
+    """`entries` as the configured repositories, with no tracker, no directory row and no
+    row that restricts or closes a namespace: a restricted entry is then one the listings
+    keep from every caller."""
+    from unittest.mock import AsyncMock
+
+    from server.code.domain.index import repos
+    from server.identity.app import namespace_classification, registration
+    from server.tracker.domain import namespaces as trackers
+
+    monkeypatch.setattr(repos, "_configured_entries", lambda: list(entries))
+    monkeypatch.setattr(trackers, "configured_namespaces", list)
+    restricted = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
+    closed = {e.org: frozenset() for e in entries}
+    monkeypatch.setattr(namespace_classification, "_closed", closed)
+    monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
 
 
 def _linear_failure_context() -> dict[str, Any]:

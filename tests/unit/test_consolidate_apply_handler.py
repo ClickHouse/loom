@@ -99,8 +99,8 @@ class _World:
         patch = self.monkeypatch
         _wire(patch, self.ch, llm, guard=guard)
         patch.setattr(embmod, "get_embedder", lambda: self.embedder)
-        patch.setattr("server.memory.store.get_by_key", self._get_by_key)
-        patch.setattr("server.memory.store.heads_by_ids", self._heads_by_ids)
+        patch.setattr("server.memory.store.get_by_key_for_write", self._get_by_key)
+        patch.setattr("server.memory.store.heads_by_ids_for_write", self._heads_by_ids)
         patch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_search_rows)
         patch.setattr(consolidate_apply.leases, "holding", self._holding)
 

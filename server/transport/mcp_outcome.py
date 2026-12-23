@@ -5,6 +5,7 @@ post-handler rows, the failure answer, and the mentor's hint.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import Callable
@@ -13,12 +14,15 @@ from typing import TYPE_CHECKING, Any, Final
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
-from server.core.naming import present
+from server.core.naming import named, present
+from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
+from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
+from server.transport.code_answers import with_source
 from server.transport.lean_results import (
     fit_for_assistant,
     keep_coverage,
@@ -37,6 +41,7 @@ from server.transport.next_render import (
     render_nexts,
 )
 from server.transport.reply_budget import CLIP_MARKER, Measure, fit_answer
+from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -158,25 +163,54 @@ def page_expired_result() -> dict[str, Any]:
     }
 
 
+# What a `_SentText` has not rendered or shaped yet.
+_UNRENDERED: Final = object()
+
+
 class _SentText:
-    """The text block of an MCP reply, rendered once per payload a fit measures: the reply
-    sent reuses the text its last measure rendered, which is the fitted payload's. `lead`
-    is the length of the text blocks the reply sends before it."""
+    """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
+    content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
+    from the payload and that content). The reply sent reuses what the last measure
+    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
+    reply sends before the text, `seed` a payload and the text already rendered of it,
+    shaped only when it is measured or sent, and `fenced` says the structured content is
+    sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
-        self, render: Callable[[Any], str], payload: Any = None, text: str = "", *, lead: int = 0
+        self,
+        render: Callable[[Any, Any], str],
+        shape: Callable[[Any], Any],
+        *,
+        lead: int = 0,
+        seed: tuple[Any, str] | None = None,
+        fenced: bool = False,
     ) -> None:
-        self._render, self._payload, self._text, self._lead = render, payload, text, lead
+        self._render, self._shape, self._lead = render, shape, lead
+        self.fenced = fenced
+        self._payload: Any = _UNRENDERED
+        self._text: str = ""
+        self._sent: Any = _UNRENDERED
+        if seed is not None:
+            self._payload, self._text = seed
 
-    def text_of(self, payload: Any) -> str:
+    def blocks(self, payload: Any) -> tuple[str, Any]:
+        """The text of `payload` and the structured content it is sent as."""
         if payload is not self._payload:
-            self._payload, self._text = payload, self._render(payload)
-        return self._text
+            sent = self._shape(payload)
+            self._payload, self._text, self._sent = payload, self._render(payload, sent), sent
+        elif self._sent is _UNRENDERED:  # the seed, whose text came with it
+            self._sent = self._shape(payload)
+        return self._text, self._sent
 
     def measure(self, payload: Any) -> int:
         """What the reply of `payload` sends: the longer of its text blocks and its
-        structured content as the client counts it (`reply_chars`)."""
-        return max(self._lead + len(self.text_of(payload)), reply_chars(payload))
+        structured content as the client counts it (`reply_chars`): as it is shaped, then
+        fenced as `lean_results.fence_structured` sends it when `fenced`. A fence lengthens
+        each string it wraps, by as much under any nonce."""
+        text, sent = self.blocks(payload)
+        if self.fenced:
+            sent, _ = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+        return max(self._lead + len(text), reply_chars(sent))
 
 
 async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
@@ -200,6 +234,10 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     session = caller_session(call.auth, call.mcp_session_id)
     rule_due = mcp_tools.reading_rule_due(session)
     shape = call.op.reply_shape
+    if shape is not None:
+        # The fit measures each hit whole, as the text summary prints it, so `fields` fits
+        # no more hits: neither the cut's text nor a refusal offers it to narrow by.
+        shape = dataclasses.replace(shape, narrow=tuple(n for n in shape.narrow if n != "fields"))
     # A marked call's flag leads the text as a block of its own.
     marked = request_work.mirror_marked()
     flag = [{"type": "text", "text": json.dumps({"mirrored": True})}] if marked else []
@@ -220,20 +258,37 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
 
     text, structured = rendered(full)
     structured = request_work.flag_response(structured)
-    sent = _SentText(text_of, structured, text, lead=sum(len(block["text"]) for block in flag))
+    sent = _SentText(
+        lambda payload, _: text_of(payload),
+        lambda payload: shaped(payload, call.op.name, asked),
+        lead=sum(len(block["text"]) for block in flag),
+        seed=(structured, text),
+        fenced=call.fenced_structured,
+    )
+    # The text summary prints each hit from the hit whole, whatever `fields` and `format`
+    # ask of the structured content: each hit is measured whole (`list_form`).
     fitted = await fit_answer(
         call.op,
         result,
         structured,
         input_obj=call.input_obj,
         auth=call.auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(
+            whole=sent.measure,
+            ascii=True,
+            form=list_form(call.op.name, asked, whole_hits=True),
+            fenced=sent.fenced,
+        ),
         render=lambda next_call: render_next(next_call, call.listing()),
+        shape=shape,
     )
-    structured, text = fitted.payload, sent.text_of(fitted.payload)
+    text, structured = sent.blocks(fitted.payload)
+    # Before the marking: a read whose receipts must be committed first and were not is
+    # refused, and sends no rule. The receipts follow each kept hit whole, never the form
+    # it is sent as.
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
     if rule_due and mcp_tools.prints_reading_rule(shown["memory"]):
         mcp_tools.reading_rule_sent(session)
-    read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
     answer: dict[str, Any] = {
         "content": [*flag, {"type": "text", "text": text}],
         "isError": False,
@@ -291,16 +346,18 @@ def _kept_hits(
     the hits of a section one for one, in order. A field rendered from a section the cut
     shortened or clipped in (`ReplyShape.derived`: the memory section's reader block,
     rendered from every memory hit whole) is left out, so the text prints the kept hits'
-    own lines and no excerpt of a hit the reply does not carry. An answer the fit did not
-    cut is `full` as it is."""
+    own lines and no excerpt of a hit the reply does not carry, and so is a continuation
+    the reply left out for the cut's `next` (`ReplyShape.replaced_by_next`). The text
+    names the notes the reply does (`degraded`), the cut's own among them. An answer the
+    fit did not cut is `full` as it is."""
     cut = fitted.get("cut")
     if shape is None or not isinstance(cut, dict):
         return full, None
     kept: dict[str, list[Any]] = {}
     left_out: dict[str, int] = {}
     cut_paths: list[str] = []
-    for path, held in reply_budget.lists_at(full, shape.paths):
-        served = dict(reply_budget.lists_at(fitted, (path,))).get(path, [])
+    for path, held in lists_at(full, shape.paths):
+        served = dict(lists_at(fitted, (path,))).get(path, [])
         clips = [_clipped_text(lean) for lean in served[: len(held)]]
         kept[path] = [
             {**hit, **clip} if isinstance(hit, dict) else hit
@@ -310,9 +367,11 @@ def _kept_hits(
             left_out[path.split(".")[0]] = len(held) - len(served)
         if len(served) < len(held) or any(clips):
             cut_paths.append(path)
-    out = reply_budget.without(
-        reply_budget.with_lists(full, kept), reply_budget.derived_of(shape, cut_paths)
-    )
+    replaced = [path for path in shape.replaced_by_next if value_at(fitted, path) is None]
+    left = [*reply_budget.derived_of(shape, cut_paths), *replaced]
+    out = reply_budget.without(with_values(full, kept), left)
+    if "degraded" in fitted:
+        out["degraded"] = fitted["degraded"]
     return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
 
 
@@ -400,25 +459,38 @@ async def _success_response(
         lean_dict = {**lean_dict, "namespace_resolved": resolved}
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+        lean_dict = with_source(lean_dict, call.source)
     lean_dict = fit_for_assistant(op.name, lean_dict)
-    sent = _SentText(lambda p: tool_text(op.output_model, p))
+
+    # The text is the structured content as sent.
+    sent = _SentText(
+        lambda _, structured: tool_text(op.output_model, structured),
+        lambda payload: shaped(payload, op.name, input_obj),
+        fenced=call.fenced_structured,
+    )
     fitted = await fit_answer(
         op,
         handled,
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(
+            whole=sent.measure,
+            ascii=True,
+            form=list_form(op.name, input_obj),
+            fenced=sent.fenced,
+        ),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
-    lean_dict = fitted.payload
-    read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
+    # The receipts follow each kept hit whole, never the form it is sent as.
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
+    text, lean_dict = sent.blocks(fitted.payload)
     return request_work.flag_response(
         _ok(
             req_id,
             request_work.flag_response(
                 {
-                    "content": [{"type": "text", "text": sent.text_of(lean_dict)}],
+                    "content": [{"type": "text", "text": text}],
                     "isError": False,
                     "structuredContent": lean_dict,
                     # A handler that answered from what an earlier send of the key committed.
@@ -617,13 +689,14 @@ def _span_identity(
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
     `agent`, `user_id` and `session_id` are the validated input's. A field the
-    input lacks (`knowledge.get`'s has none of the three), and a user the input
-    leaves empty or "-", is the one the call's op ledger row names
+    input lacks (`knowledge.get`'s has none of the three), and a user or a session
+    the input leaves empty or "-", is the one the call's op ledger row names
     (`ledger_identity`): what `arguments` name (a field the op's input does not
     declare only as a string within the row's bound), the connection's agent for
-    a call that names none, and for the bound token
-    (`current_auth()`, one object with `auth` in a call) pinned to a user that
-    user, whatever they name.
+    a call that names none, the conversation the client declared for a call that
+    names no session, and for the bound token (`current_auth()`, one object with
+    `auth` in a call) pinned to a user that user, whatever they name. A session the
+    ledger row does not name either is the MCP connection's id.
     A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
     in transport/http.py — that fallback exists so federated tokens still tag
     traces with the real user; without it every MCP request from a federated-JWT
@@ -637,18 +710,15 @@ def _span_identity(
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
-    # The conversation session the caller sent. "-" is the unset sentinel and must
-    # not become a literal session named "-".
-    # Payload session first, transport session as the fallback. The payload
-    # `session_id` is the CONVERSATION — a loom concept that scopes memory — and
-    # is what an operator means by "this conversation". `Mcp-Session-Id` is the
-    # transport connection, which is still far better than nothing: it groups one
-    # client's tool calls together.
-    sid = str(getattr(input_obj, "session_id", filed["session_id"]) or "")
-    if sid == "-":
-        sid = ""
-    if not sid:
-        sid = str(mcp_session_id or "")
+    # The conversation is what an operator means by a session: the input's `session_id`,
+    # which scopes memory, else the ledger row's, which is the conversation the client
+    # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
+    # last: it still groups one client's tool calls.
+    sid = (
+        named(getattr(input_obj, "session_id", None))
+        or named(filed["session_id"])
+        or str(mcp_session_id or "")
+    )
     return {
         "op_name": getattr(op, "name", "") or "",
         "org": str(org or getattr(input_obj, "org", "") or "-"),

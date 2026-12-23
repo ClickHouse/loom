@@ -107,6 +107,8 @@ class _World:
         self.retiring: set[str] = set()
         # The retirement entries a commit queued, each with its `pending`.
         self.queued: list[tuple[Any, bool]] = []
+        # The revocation purges a commit queued: (source id, cause).
+        self.purges: list[tuple[str, str]] = []
         # Each read of the registry (org, namespace or '' for the whole org, subject),
         # and the sources each cross-namespace state read named.
         self.reads: list[tuple[str, str, str]] = []
@@ -244,7 +246,9 @@ class _World:
             del self.leases[lease_name]
 
     # No document is stored unless the test has a `library`.
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
         return 0
 
     async def assigned_copies(
@@ -307,6 +311,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(turns.leases, "held_by", held_by)
     monkeypatch.setattr(cleanup, "store", fake)
     monkeypatch.setattr(retirement_queue, "write", fake.queue)
+
+    async def queue_purge(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        fake.purges.append((src.source_id, cause))
+        return True
+
+    monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_retirement_pending", retiring)
     monkeypatch.setattr(turns, "utc_now", lambda: fake.now)
@@ -1301,6 +1311,62 @@ def test_a_worker_commit_never_clears_revoked(world: _World) -> None:
     assert world.detail()["status"] == "ok"
 
 
+def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _World) -> None:
+    """Fails when a claim lets a worker commit `upstream_disabled` while a live process
+    of an older build, which refuses the code, may serve the commit, or never lets it
+    once every process takes the code."""
+    from server.core import ttl_cache
+
+    world.assign()
+    assert "upstream_disabled" not in _claim().server_features
+    world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+    assert _claim().server_features[-1] == "upstream_disabled"
+
+
+def test_a_commit_naming_a_disabled_api_holds_the_source_until_a_request(world: _World) -> None:
+    """Fails when a commit that names a disabled API loses the admin action or keeps its
+    control characters, or the source is claimed again before a person asks for a
+    sync."""
+    world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
+    world.assign()
+    answer = _claim()
+    assert "upstream_disabled" in answer.server_features
+    action = "Turn the API on\x00in the account console\u2028"
+    _done(answer.claim, listing="partial", error="upstream_disabled", disabled_action=action)
+    detail = world.detail()
+    assert (detail["status"], detail["reason"]) == ("upstream_disabled", "upstream_disabled")
+    off = detail["disabled"]
+    assert (off["reason"], off["action"]) == (
+        "upstream_disabled",
+        "Turn the API on in the account console",
+    )
+    world.tick(30 * 86_400)
+    waiting = _claim()
+    assert waiting.status == "none" and waiting.attention[0].status == "upstream_disabled"
+    _sync_now()
+    again = _claim()
+    assert again.status == "claimed"
+    # No action named: the default; and any other ending clears the record.
+    _done(again.claim, listing="partial", error="upstream_disabled")
+    assert world.detail()["disabled"]["action"] == domain.DISABLED_ACTION
+    _sync_now()
+    _done(_claim().claim)
+    assert world.detail()["status"] == "ok" and "disabled" not in world.detail()
+    with pytest.raises(pydantic.ValidationError):
+        KnowledgeSourceWorkerCommitInput(
+            org=ORG, namespace=HOME, name="notes", claim="c", seq=1, disabled_action="x" * 201
+        )
+
+
+def test_a_stored_title_drops_line_and_paragraph_separators() -> None:
+    """Fails when a worker's title keeps a control character, a line or a paragraph
+    separator, each of which breaks the one line a surface shows it on, or is not cut."""
+    assert observations.clean_title(" Q3\u2028plan\u2029review\x07 ") == "Q3 plan review"
+    long = "x" * observations.MAX_TITLE_CHARS
+    assert observations.clean_title(f"{long}\u2028tail") == long
+
+
 def test_a_source_with_a_pending_retirement_is_not_claimed(world: _World) -> None:
     """Fails when a removal that queued its retirement entry before the row went
     inactive still hands out a turn."""
@@ -1867,8 +1933,10 @@ class _Library:
 
     # -- the sources store's reads of the documents ------------------------------------
 
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
-        return len(self.copies(source_id))
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
+        return sum(uri != besides for uri in self.copies(source_id))
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
@@ -2586,6 +2654,8 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         assert _put(claim, _upload(f"page-{n}")).status == "stored"
     answer = _done(claim, error="access_revoked", listing="partial")
     assert answer.retired == 3 and library.copies(src.source_id) == []
+    # A rolling source's purge is queued beside the retirement; the purge reads its mode.
+    assert world.purges == [(src.source_id, "access_revoked")]
     ((entry, pending),) = world.queued
     assert pending and (entry.source_id, entry.reason, entry.namespace, entry.home) == (
         src.source_id,
@@ -3301,7 +3371,9 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
             "drifted": 0,
             "content_sha256": by_address[addresses[0]]["content_sha256"],
         }
-        assert "listed" not in sync.model_dump_json()
+        # The record's mark as a key, in any object of the answer: `days_listed` is a
+        # field of the sync state of its own.
+        assert f'"{holds.LISTED}":' not in sync.model_dump_json()
     for sync in shown(narrowed=True):
         assert [held.source_uri for held in sync.checks_held] == addresses[:CHECKS_HELD_SHOWN]
         assert sync.checks_held_total == CHECKS_HELD_SHOWN + 5 + 3
@@ -3446,7 +3518,7 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     """Fails when a claim does not ask a turn to qualify a spec with no report, when a
     report on a commit that does not end the turn, or for another digest, is stored or
     counted, when a `document_permissions` pass is stored or counted as proven, or when
-    a stored report leaves the next claim asking again."""
+    a stored report leaves the next claim asking again within a day, or not after one."""
     counted: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
         turns.metrics, "record_source_qualification", lambda *result: counted.append(result)
@@ -3455,6 +3527,7 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     answer = _claim()
     assert conformance.CONTRACT_V2 in answer.server_features
     assert answer.source.qualify is not None and answer.source.qualify.reason == "first"
+    assert answer.source.qualify.canary is None  # a namespace source puts no access probe
     claim = answer.claim
     assert _commit(claim, qualification=_qualification()).qualification == "not_last_commit"
     assert conformance.REPORT_KEY not in world.detail()
@@ -3470,14 +3543,39 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     assert {("live", "listing", "proven"), ("live", "document_permissions", "failed")} <= set(
         counted
     )
+    world.tick(3600 * 12)
+    assert _done(_claim().claim).qualification == ""
+    assert world.detail()[conformance.REPORT_KEY] == stored
     world.tick(3600 * 24 * 3)
     following = _claim()
-    assert following.status == "claimed" and following.source.qualify is None
+    assert following.status == "claimed"
+    assert following.source.qualify is not None and following.source.qualify.reason == "nightly"
     other = _qualification("cd" * 32)
     assert _done(following.claim, qualification=other).qualification == "other_digest"
     assert world.detail()[conformance.REPORT_KEY] == stored
     assert _done(following.claim).qualification == ""
     assert len(counted) == len(source_contract.WORDS)
+
+
+def test_a_done_commit_stores_the_contract_its_spec_declares(world: _World) -> None:
+    """Fails when a claim does not offer `contract_declared`, when a commit that does not
+    end the turn stores a contract, or when a done commit's contract is not stored for
+    the assigned digest beside what the state already held."""
+    world.assign()
+    answer = _claim()
+    assert conformance.CONTRACT_DECLARED in answer.server_features
+    declared = {"data_sets": [{"name": "pages", "words": ["listing"]}], "credential_mode": "obo"}
+    _commit(answer.claim, contract=declared)
+    assert conformance.CONTRACT_KEY not in world.detail()
+    _done(answer.claim, 2, contract=declared, qualification=_qualification())
+    stored = world.detail()[conformance.CONTRACT_KEY]
+    assert stored["digest"] == DIGEST
+    assert stored["contract"]["data_sets"] == [{"name": "pages", "words": ["listing"]}]
+    assert conformance.REPORT_KEY in world.detail()
+    # A done commit without one keeps the contract stored.
+    world.tick(3600 * 24 * 3)
+    _done(_claim().claim)
+    assert world.detail()[conformance.CONTRACT_KEY] == stored
 
 
 def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World) -> None:

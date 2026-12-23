@@ -214,3 +214,16 @@ def test_shape_schema_applies_the_three_node_fixes():
     assert props["nested"]["properties"]["n"]["type"] == ["integer", "string"]  # recursive
     # Pure: the input dict is not mutated in place.
     assert schema["properties"]["count"] == {"type": "integer"}
+
+
+@pytest.mark.parametrize("toolset", ["core", "coding"])
+@pytest.mark.parametrize("profile", [None, "full"])
+def test_loom_search_lists_bodies_with_no_default_and_no_body_budget(toolset, profile):
+    """`loom_search` lists `bodies` with no default, since unset serves each section's
+    stored unit, and leaves `body_budget_tokens` out of the listing, though a call that
+    sends it is served."""
+    tools = asyncio.run(mt._tools_descriptor(schema_profile=profile, toolset=toolset))
+    (search,) = [t for t in tools if t["name"] == "loom_search"]
+    properties = search["inputSchema"]["properties"]
+    assert "default" not in properties["bodies"]
+    assert "body_budget_tokens" not in properties

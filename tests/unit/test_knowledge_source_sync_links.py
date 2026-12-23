@@ -62,6 +62,7 @@ def _record(state: str, revision: int = 1) -> DerivationRecord:
         user_id="-",
         session_id="-",
         version=1,
+        failed_alone=False,
     )
 
 
@@ -69,11 +70,12 @@ def _record(state: str, revision: int = 1) -> DerivationRecord:
 def stored(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """doc1 stored at REV1 by a first turn with the gate closed; then the gate open, the
     copies carrying their revision as the store reads them, and what the catch-up was
-    handed. `records` is what the derivation records read answers."""
+    handed. `records` is what the derivation records read answers, `pending` the items
+    whose record the source wrote that read pending."""
     world.files = [_file("doc1", DOCS, REV1)]
     asyncio.run(source_sync.run_sync())
     assert URI in world.docs
-    seen: dict[str, Any] = {"records": {}, "caught_up": [], "record_reads": 0}
+    seen: dict[str, Any] = {"records": {}, "pending": [], "caught_up": [], "record_reads": 0}
 
     def _with_revision(read: Callable[..., Any]) -> Callable[..., Any]:
         async def _read(*a: Any, **kw: Any) -> list[dict[str, str]]:
@@ -92,12 +94,17 @@ def stored(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["record_reads"] += 1
         return {u: r for u, r in seen["records"].items() if u in uris}
 
+    async def _pending(org: str, ns: str, source: str, *, limit: int, **_: Any) -> list[str]:
+        assert ns == NS
+        return list(seen["pending"][:limit])
+
     async def _caught_up(org: str, ns: str, uris: list[str]) -> int:
         seen["caught_up"].append(uris)
         return len(uris)
 
     monkeypatch.setattr(item_links_write, "links_open", _open)
     monkeypatch.setattr(links_store, "derivation_records", _records)
+    monkeypatch.setattr(links_store, "pending_items", _pending)
     monkeypatch.setattr(item_links_write, "_caught_up", _caught_up)
     world.upserts.clear()
     world.requests.clear()
@@ -225,6 +232,18 @@ def test_an_unchanged_copy_with_current_links_is_not_derived_again(
         asyncio.run(source_sync.run_sync(full=full))
     assert world.upserts == [] and stored["caught_up"] == []
     assert stored["record_reads"] >= 1
+
+
+def test_a_turn_with_no_copy_behind_takes_up_its_sources_pending_records(
+    world: _World, stored: dict[str, Any]
+) -> None:
+    """A copy deleted in a failed wave is named by no listing: the turn takes it up from
+    the source's pending records, after the copies it marks behind."""
+    gone = "https://docs.example.com/document/d/gone/edit"
+    stored["records"][URI] = _record("current")
+    stored["pending"].append(gone)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert stored["caught_up"] == [[gone]]
 
 
 def test_the_catch_up_waits_once_the_pass_is_spent(

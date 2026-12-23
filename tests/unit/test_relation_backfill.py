@@ -76,7 +76,7 @@ async def test_backfill_sends_only_the_relationless_two_entity_facts(monkeypatch
     assert "1. The chairperson of Fatah is Mahmoud Abbas." in user
     assert "Thomas Kyd" not in user and "tired" not in user  # already related / one entity
     assert out[0].relations[0][0] == "apple inc." and out[0].relations[0][2] == "tim cook"
-    assert out[0].relations[0][1]  # canonicalised verb, non-empty
+    assert out[0].relations[0][1] == "ceo_of"
     assert out[3].relations and out[3].relations[0][2] == "mahmoud abbas"
     assert out[1] is facts[1] and out[2] is facts[2]
 

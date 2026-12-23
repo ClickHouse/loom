@@ -200,6 +200,7 @@ def _mark(
                 term=claim.term,
                 applies_to=dict(claim.applies_to),
                 body=body,
+                source_class=claim.source_class,
             )
         )
     state = _state([state for _, state in mine])

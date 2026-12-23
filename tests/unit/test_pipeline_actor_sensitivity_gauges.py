@@ -37,7 +37,7 @@ def test_writer_actor_falls_back_to_the_pipeline_actor_only_without_a_token() ->
     with prov.pipeline_actor("process:b5-memo-bench"):
         assert writer_actor() == "process:b5-memo-bench"
         # a live request's own principal wins over the stage's
-        set_current_auth(SimpleNamespace(org="o", subject="alice", is_service_account=False))
+        set_current_auth(principal(org="o", subject="alice", service_account=False))
         assert writer_actor() == "human:alice"
         set_current_auth(None)
         with prov.pipeline_actor(""):  # empty leaves the chain as it was

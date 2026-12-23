@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.naming import mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.store import pg_knowledge_mirrors
@@ -35,11 +35,12 @@ async def _ch_mirrors_of(
     org: str, namespaces: list[str], *, live_only: bool, ch: _CHClient | None
 ) -> dict[str, str]:
     live = " AND NOT deleted" if live_only else ""
+    # However many namespaces are asked, each parameter fits one form field.
+    within, bound = ch_params.one_of("namespace", namespaces, "namespaces")
     rows = await (ch or _default_client()).query_all(
         f"SELECT mirror, namespace FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)}"
-        f"{live} ORDER BY mirror",
-        params={"org": org, "namespaces": namespaces},
+        f"WHERE org = {{org:String}} AND {within}{live} ORDER BY mirror",
+        params={"org": org, **bound},
     )
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
 

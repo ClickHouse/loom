@@ -22,6 +22,9 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers
 from server.erasure.store import ledger
 from server.knowledge.domain.sources import SYNC_STATE_COPY
+from server.memory.store import pg_memory
+from server.memory.store.pg_publish import audit_row_for
+from server.memory.store.rows import build_first_version_row, next_version
 from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
@@ -169,29 +172,30 @@ def connected_source_orgs(client):
 
 async def write_and_erase(org, ns):
     value = "content erased after the backup"
-    async with pg.dedicated() as conn:
-        await conn.execute(
-            "INSERT INTO loom.memory_current "
-            "(org,namespace,agent,user_id,session_id,memory_key,memory_id,version,seq,content_sha256,row) "
-            "VALUES($1,$2,'fixture','user','session','key',$3,1,1,$4,$5)",
-            org,
-            ns,
-            uuid.uuid4(),
-            hashlib.sha256(value.encode()).hexdigest(),
-            # A stored row carries its identity, as a real write's does.
-            {
-                "org": org,
-                "namespace": ns,
-                "agent": "fixture",
-                "user_id": "user",
-                "session_id": "session",
-                "memory_key": "key",
-                "tags": [],
-                "value": value,
-                "actor": "restore-fixture",
-                "source_class": "imported",
-            },
-        )
+    # A stored row carries its identity, as a real write's does.
+    row = build_first_version_row(
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": "fixture",
+            "user_id": "user",
+            "session_id": "session",
+            "memory_key": "key",
+            "value": value,
+            "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+            "actor": "restore-fixture",
+            "source_class": "imported",
+            "version": next_version(),
+        },
+        now=datetime.now(UTC),
+    )
+    # The store's commit writes the head sealed under its content key: the erasure opens it.
+    await pg_memory.commit_versions(
+        [row],
+        [audit_row_for(row, request_id="", writer="restore-fixture")],
+        writer="restore-fixture",
+        rules={},
+    )
     output = await handlers.handle_erasure_request(
         ErasureRequestInput(
             org=org,

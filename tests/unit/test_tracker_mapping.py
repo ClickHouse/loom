@@ -404,6 +404,10 @@ async def test_a_source_row_carries_its_mapping(monkeypatch) -> None:
     inserted: list[dict] = []
 
     class _Ch:
+        async def query_one(self, sql: str, params: dict | None = None) -> dict:
+            assert "max(version) + 1" in sql and "FROM loom.qa_sources" in sql
+            return {"v": 10 * (len(inserted) + 1)}  # `next_version`'s read
+
         async def insert(self, table: str, rows: list[dict], *a: Any, **k: Any) -> None:
             inserted.extend(rows)
 
@@ -411,11 +415,12 @@ async def test_a_source_row_carries_its_mapping(monkeypatch) -> None:
     src = sources.DbSource(
         org="o", name="n", host="h", port=8443, secure=True, database="d", user="u", password="p"
     )
-    await rs.insert_source(src, ch=_Ch())
+    await rs.insert_source(src, password="p", ch=_Ch())
     await rs.insert_source(
-        sources.DbSource(**{**src.__dict__, "mapping_json": '{"x":1}'}), ch=_Ch()
+        sources.DbSource(**{**src.__dict__, "mapping_json": '{"x":1}'}), password="p", ch=_Ch()
     )
     assert inserted[0]["mapping_json"] == "" and inserted[1]["mapping_json"] == '{"x":1}'
+    assert [row["version"] for row in inserted] == [11, 21]  # one past each read
 
 
 def test_checks_follow_the_tracker_then_the_deployment(monkeypatch) -> None:

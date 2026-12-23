@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index, namespace_rows
+from server.auth import fail_closed, identity_index, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -198,6 +198,34 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
     )
 
 
+def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) -> str:
+    """The kind of the registry row a call writes. A new name takes the kind sent; with
+    none sent, `bench` for a bench traffic class, else the name's (`classify_kind`), the
+    same call the first-write hook makes, so registering a bench-prefixed name first and
+    writing to it second lands the same row as the bare write would. A registered
+    namespace takes the kind sent, else its stored one (an empty one reads as `memory`),
+    whatever its name or the class sent. `bench` is a new name's only: the idle collection
+    (`namespace_gc`) erases a bench namespace, so a registered namespace of another kind
+    refuses it."""
+    # Lazy: the auto-register module imports the operation registry, which imports this one.
+    from server.identity.app.namespace_autoregister import classify_kind
+
+    if existing is None:
+        if input.kind is None and input.traffic_class == "bench":
+            return "bench"
+        return input.kind or classify_kind(input.namespace)
+    stored = str(existing.get("kind") or "memory")
+    if input.kind == "bench" and stored != "bench":
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is registered as a {stored} namespace, and kind "
+            "'bench' is given to a new name only: leave kind out to keep its kind, or "
+            "register a new name as bench",
+            field="kind",
+            reason="bench_on_registered",
+        )
+    return input.kind or stored
+
+
 def registry_row(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
@@ -213,12 +241,9 @@ def registry_row(
     defaults and preserve-on-update rules as one born from the form. The row is the whole
     write: per-namespace TTL policy is never applied here, so inserting it issues no ALTER.
     """
-    # The traffic class rides the row as the onboarding kit's tag `traffic_class:<value>`
-    # (one tag; a re-registration replaces it); a bench class with no explicit kind registers
-    # the namespace as bench, so the namespace gc worker retires it by idleness.
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
-    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG, classify_kind
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 
     # A workload trust's mark is the trust's to give, and an agent claim's mark the
     # claim's: dropped from the form, carried forward from the row. Only a trust's
@@ -237,14 +262,13 @@ def registry_row(
         marked = AUTO_REGISTER_TAG in (existing.get("tags") or [])
         kept = marked and owner == str(existing.get("owner_email") or "")
         tags = [t for t in tags if t != AUTO_REGISTER_TAG] + ([AUTO_REGISTER_TAG] if kept else [])
-    kind = input.kind
     if input.traffic_class:
+        # The traffic class rides the row as the onboarding kit's tag
+        # `traffic_class:<value>`: one tag, which a class sent replaces.
         from server.observability.traffic_class import TAG_PREFIX
 
         tags = [t for t in tags if not str(t).startswith(TAG_PREFIX)]
         tags.append(f"{TAG_PREFIX}{input.traffic_class}")
-        if kind is None and input.traffic_class == "bench":
-            kind = "bench"
     # Preserve the logging toggle on omit (None) — a settings-only re-register must not
     # silently re-enable a disabled namespace. A BRAND-NEW namespace starts False:
     # transcript capture is opt-in, so it waits for someone to ask for it rather than
@@ -264,10 +288,7 @@ def registry_row(
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),
-        # A fresh row with no explicit kind is classified by name, the same call the
-        # first-write hook makes, so registering a bench-prefixed name first and writing
-        # to it second lands the same row as the bare write would.
-        "kind": kind or (existing or {}).get("kind") or classify_kind(input.namespace),
+        "kind": _row_kind(input, existing),
         "tags": tags,
         # The classification is carried forward, and set from the form only to restrict
         # (`admit_restrict` judged it). A restricted row stays restricted through every
@@ -368,6 +389,9 @@ def registry_row(
             if input.review_policy is not None
             else str((existing or {}).get("review_policy") or "")
         ),
+        # Not on the form: carried, a rule this build does not know included.
+        "memory_protection": str((existing or {}).get("memory_protection") or ""),
+        "clean_up_auto": str((existing or {}).get("clean_up_auto") or ""),
         # Preserve auth fields written by self_signup, else a
         # settings-only update wipes the user's login silently.
         "contact_email": ((existing or {}).get("contact_email") or ""),
@@ -549,7 +573,12 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     once it is restricted: a token that names the namespace and a live direct admin grant
     of their own. Answers the person's actor, which the change's audit row names. The
     caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
-    from server.auth.authz import note_admitted, restricted_refusal
+    from server.auth.authz import (
+        UnwieldedRefusal,
+        note_admitted,
+        restricted_refusal,
+        unwielded_note,
+    )
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.identity.app import reviewers
@@ -582,10 +611,14 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
         raise ValidationError("Sign in to restrict a namespace.", reason="signed_out")
     refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
     if refused is not None:
-        raise AuthInsufficientError(
+        refusal = (
             f"restricting {quoted_name(input.namespace)} needs a token that names it and a "
-            "direct admin grant of your own there; with this token you would lose access",
-            reason="restrict_would_lock_out",
+            "direct admin grant of your own there; with this token you would lose access"
+        )
+        # Where wielding a held platform_admin would pass, the gate says so.
+        noted = isinstance(refused, UnwieldedRefusal)
+        raise AuthInsufficientError(
+            unwielded_note(refusal, noted, person), reason="restrict_would_lock_out"
         ) from refused
     # Decided here and not by the gate, which notes what it admits. An owner completing
     # the registration passed no admin check in `require_admin_of_existing`, so without
@@ -1199,6 +1232,8 @@ _LISTED = (
     "visibility",
     "curator_mode",
     "review_policy",
+    "memory_protection",
+    "clean_up_auto",
     "user_corrections",
     "link_suggestions",
     "classification",
@@ -1269,21 +1304,26 @@ async def _listed_in_clickhouse(
 
 
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import readable_collections, restricted_namespaces_hidden_from
+    from server.auth.context import listing_hidden_from, readable_collections
     from server.code.domain.index.repos import derived_once
 
     # A restricted namespace shows only to whom its gate admits at viewer, org and
-    # platform admins included. Asked first, so with the restricted set unread nothing
-    # else is read.
+    # platform admins included, and one with a default label to nobody. Asked first, so
+    # with the restricted set unread nothing else is read.
     with derived_once():  # the gate is asked of each restricted namespace
-        hidden = await restricted_namespaces_hidden_from(input.org)
+        hidden = await listing_hidden_from(input.org)
     if hidden == ["*"]:
         # The answer lists no namespace; the note tells it from a filter nothing matches.
         degradations.partial("identity", "restricted_unread")
         return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one.
-    readable = await readable_collections(input.org)
+    # a platform admin sees every one. A failed read leaves only the caller's own
+    # collection: the rest is listed, noted `collections_unread` and counted as the
+    # server's failure, as `restricted_unread` is.
+    readable, cut = await fail_closed.noting_failures(readable_collections(input.org))
+    if cut:
+        fail_closed.note_answered_unverified()
+        degradations.partial("identity", "collections_unread")
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
     after = decode_bound_key(input.cursor, scope) if input.cursor else None
     if pg.enabled():
@@ -1365,6 +1405,8 @@ _GET_COLUMNS = (
     "code_change_policy",
     "curator_mode",
     "review_policy",
+    "memory_protection",
+    "clean_up_auto",
     "user_corrections",
     "link_suggestions",
     "classification",
@@ -1407,6 +1449,8 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                code_change_policy,
                curator_mode,
                review_policy,
+               memory_protection,
+               clean_up_auto,
                user_corrections,
                link_suggestions,
                toString(classification) AS classification,
@@ -1571,14 +1615,19 @@ async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str |
     of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
     once the role gate refused; the token must still pass the gate on the org alone at
     the viewer role, as `namespace.register` does, so every refusal but the namespace's
-    stands (another org, an ended subject, an end user). An unread row admits nobody, and
-    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    stands (another org, an ended subject, an end user). The row is read for that owner
+    alone, so under an audience that narrows the request (`server.auth.reach`) the
+    refusal stands too. An unread row admits nobody, and the refusal is counted as the
+    server's (`fail_closed.note_unreadable`)."""
+    from server.auth import reach
     from server.auth.authz import check_authorized
     from server.auth.fail_closed import note_unreadable
     from server.auth.gateway import is_end_user
     from server.core.errors import IdentityIncompleteError
 
     if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    if reach.narrowed():
         return False
     # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
     if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:
@@ -1693,7 +1742,12 @@ async def handle_namespace_delete(
         # It goes with its user's erasure, which also takes the user's id off its row.
         raise ValidationError("a personal collection goes only with its user's erasure")
     if is_collection(input.namespace):
-        raise ValidationError("a collection is deleted with collection.delete, with what it holds")
+        # MCP serves this op and not collection.delete: the text names where a person asks.
+        raise ValidationError(
+            "a collection is deleted with what it holds: an admin of the collection picks "
+            "Delete collection in its menu on the dashboard's Documents page, or sends "
+            "collection.delete over HTTP, with an SDK or with `loom call`"
+        )
     return await delete_namespace(input.org, input.namespace, record=True)
 
 
@@ -2045,8 +2099,10 @@ async def handle_namespace_browse(
     resolved join policy and the caller's standing on it, so a client can render Join /
     Request / Pending without a second call: for a delegated token, its own grant or request,
     which its leave or withdraw ends, and the role its gate admits (`authz.delegated_role`),
-    as `code.repos` reports them. Member counts come from a LEFT JOIN against
-    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
+    as `code.repos` reports them; for a delegation token, only on the namespaces its role
+    map names, so no closed namespace outside the consent is listed to it. Member counts
+    come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
+    rather than omitting the row.
     """
     from server.auth.context import current_auth
     from server.auth.directory import directory
@@ -2063,6 +2119,15 @@ async def handle_namespace_browse(
         )
     else:
         gate_standing = own_standing = await _my_standing(input.org, who) if who else {}
+    if auth is not None and auth.act:
+        # A delegation token (its subject the person, its creator) learns of the person's
+        # grants and requests only where its role map names the namespace, as
+        # `namespace.list_mine` lists them: never a membership outside the consent.
+        gate_standing = own_standing = {
+            ns: held
+            for ns, held in own_standing.items()
+            if auth.effective_role(input.org, ns) is not None
+        }
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),

@@ -118,7 +118,7 @@ def test_the_repository_ops_leave_the_all_listing_and_keep_their_http_route(monk
     monkeypatch.setattr(settings, "mcp_toolset", "all")
     monkeypatch.setattr(settings, "mcp_code_tools", True)
     listed = {d["name"] for d in asyncio.run(mcp._tools_descriptor())}
-    assert "loom_code_repo_remove" in listed  # a repository op MCP still serves
+    assert "loom_code_repos" in listed  # a repository op MCP still serves
     routes = {r.path for r in build_router().routes}
     for name in _REPO_OPS:
         op = OPERATIONS_BY_NAME[name]
@@ -364,8 +364,9 @@ _SOURCE_ADD = {
         {"members_notified": True, "dry_run": True},
         {"members_notified": False},
         {"members_notified": True},
+        {"kind_options": {"private_channels": {"access": "namespace"}, "audience_attested": True}},
     ],
-    ids=["dry-run", "without-attestation", "with-attestation"],
+    ids=["dry-run", "members-not-notified", "members-notified", "audience-attested"],
 )
 def test_an_add_is_refused_on_mcp_whatever_it_carries(
     monkeypatch: pytest.MonkeyPatch, loom_op: bool, extra: dict

@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from server.core import past_time, read_envelope
-from server.core.read_envelope import Applied, Coverage, Cut, Envelope, NextCall
+from server.core.read_envelope import Applied, AudienceEcho, Coverage, Cut, Envelope, NextCall
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 # The read ops whose answers carry the envelope.
@@ -31,7 +31,8 @@ ENVELOPE_OPS = (
     "conversation.search",
     "skill.list",
 )
-# The envelope's fields, checked on the top level of an answer.
+# The envelope's fields and a content read's audience echo, checked on the top level of an
+# answer.
 ENVELOPE_TYPES: dict[str, Any] = {
     "coverage": Coverage,
     "applied": list[Applied],
@@ -40,6 +41,7 @@ ENVELOPE_TYPES: dict[str, Any] = {
     "ignored_args": list[str],
     "namespaces_unread_count": int,
     "set_changed": bool,
+    "audience": str,
 }
 # A hit's own continuation, checked one level into each list of models.
 HIT_TYPES: dict[str, Any] = {"next": NextCall}
@@ -138,8 +140,9 @@ def test_every_envelope_op_is_registered() -> None:
 
 
 def test_the_types_are_the_envelope_fields() -> None:
-    """The checked names and types are the envelope's own fields."""
-    fields = {k: _bare(v.annotation) for k, v in Envelope.model_fields.items()}
+    """The checked names and types are the envelope's own fields and the audience echo."""
+    echoed = Envelope.model_fields | AudienceEcho.model_fields
+    fields = {k: _bare(v.annotation) for k, v in echoed.items()}
     assert fields == ENVELOPE_TYPES
 
 

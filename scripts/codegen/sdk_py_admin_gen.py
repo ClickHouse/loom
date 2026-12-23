@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, generator_main, ruff_format  # noqa: E402
+from scripts.codegen.common import GeneratedFile, generator_main, prose, ruff_format  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_py_admin_gen.py"
 
@@ -42,6 +42,7 @@ class AdminRoute:
 def _routers() -> list[tuple[Any, str]]:
     """Every router that serves `/v1/admin/*`, with the role its gate requires."""
     from server.identity.app import claim_release
+    from server.identity.app.admin_account_routes import org_router as org_accounts
     from server.identity.app.admin_account_routes import router as accounts
     from server.insights.app.admin_routes import admin_router, org_admin_router
     from server.insights.app.cell_admin_routes import cell_admin_router
@@ -53,6 +54,7 @@ def _routers() -> list[tuple[Any, str]]:
         (org_admin_router, "org_admin"),
         (provider_router, "platform_admin"),
         (accounts, "platform_admin"),
+        (org_accounts, "org_admin"),
         # Gated in the handler (`require_org_admin`), not on the router.
         (claim_release.router, "org_admin"),
     ]
@@ -152,7 +154,7 @@ def build() -> str:
 
 
 def _cell(text: str) -> str:
-    return " ".join(text.replace("|", "\\|").split())
+    return " ".join(prose(text).replace("|", "\\|").split())
 
 
 def render_admin_routes_table() -> str:

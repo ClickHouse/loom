@@ -24,13 +24,18 @@ from __future__ import annotations
 
 import hashlib
 import re
-import string
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from server.core.ascii_case import ascii_lower
+from server.core.errors import ScopeUnknownError, ValidationError
+from server.memory.domain.decision_schema import PROPOSED_TAG
+
 FactScope = Literal["everywhere", "session", "branch", "person"]
+# What a direct save may be kept to (`said_tags`); "" is everywhere.
+OnlyFor = Literal["", "session", "branch"]
 # The scope tags in precedence order.
 SCOPE_TAGS: Final = ("scope:session", "scope:branch", "scope:person")
 _SCOPE_OF_TAG: Final[dict[str, FactScope]] = {
@@ -56,12 +61,16 @@ SCOPE_MARK: Final[dict[str, str]] = {
     "session": "[this session only] ",
     "branch": "[this branch only] ",
 }
+# What memory.set advises when a restatement that names no scope kept its row's.
+KEPT_ADVISORY: Final = (
+    "scope_kept: this text is stored for one session, branch or person and still applies "
+    "only there; memory.apply_everywhere makes it apply everywhere."
+)
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
 DROP_STAGE: Final = "fact_scope"
 
 _BRANCH: Final = re.compile(r"^[a-z0-9._/+-]{1,200}$")
-_ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,11 +126,6 @@ def normalize_branch(raw: object) -> str:
     `[a-z0-9._/+-]{1,200}`."""
     branch = str(raw or "").strip().lower()
     return branch if _BRANCH.match(branch) else ""
-
-
-def ascii_lower(s: str) -> str:
-    """`s` with ASCII letters lowercased, as ClickHouse `lower` does."""
-    return s.translate(_ASCII_LOWER)
 
 
 def in_line(
@@ -250,6 +254,67 @@ def scope_tags(label: str, extra_tags: Iterable[str]) -> list[str]:
     held = [str(t) for t in extra_tags]
     named = all(any(t.startswith(p) for t in held) for p in (BRANCH_PREFIX, REPO_PREFIX))
     return ["scope:branch"] if named else ["scope:session"]
+
+
+def said_tags(
+    tags: Iterable[str],
+    *,
+    stage: str,
+    only_for: str,
+    session: str,
+    lineage: str,
+    branch: str,
+    repo: str,
+    memory_key: str,
+) -> list[str]:
+    """`tags` with what a direct save's `stage` and `only_for` say. `session` is the
+    session the save names; `lineage`, `branch` and `repo` are the request's line as
+    `request_repo` parses it, "" for what is not named. A branch save keeps no other `repo:`
+    tag: `in_line` serves a branch row in every repository its tags name. Refuses an
+    `only_for` the call names no line for, and one that a scope tag in `tags` contradicts;
+    the refusal names `memory_key`, the entry of a batch it is about."""
+    said = [t for t in tags if stage != "decided" or t != PROPOSED_TAG]
+    if stage == "undecided":
+        said.append(PROPOSED_TAG)
+    if only_for == "session":
+        if not (lineage or session):
+            raise ScopeUnknownError(
+                "This call names no session.", field="only_for", memory_key=memory_key
+            )
+        line = ["scope:session", LINEAGE_PREFIX + (lineage or ascii_lower(session))]
+        read = ("scope:", LINEAGE_PREFIX)
+    elif only_for == "branch":
+        if not (branch and repo):
+            raise ScopeUnknownError(
+                "This call names no branch and repository.",
+                field="only_for",
+                memory_key=memory_key,
+            )
+        line = ["scope:branch", BRANCH_PREFIX + branch, REPO_PREFIX + repo]
+        # Dropped, not refused: MCP adds the tag of the namespace's repository to a save.
+        said = [t for t in said if not t.startswith(REPO_PREFIX) or t in line]
+        read = ("scope:", BRANCH_PREFIX)
+    else:
+        return list(dict.fromkeys(said))
+    if other := next((t for t in said if t.startswith(read) and t not in line), ""):
+        raise ValidationError(
+            f"only_for={only_for!r} and the tag {other!r} name different scopes: send one.",
+            field="only_for",
+            memory_key=memory_key,
+        )
+    return list(dict.fromkeys([*line, *said]))
+
+
+def restated_tags(tags: Iterable[str], stored: Sequence[str]) -> list[str]:
+    """`tags` of a restatement of a row with `stored` tags. One that names no scope keeps
+    the row's, which only memory.apply_everywhere lifts: the same words said again do not
+    turn a one-off instruction into a rule. Its own `repo:`, `branch:` and `lineage:` tags
+    go: `in_line` serves a row on any line its tags name, so one would widen the scope."""
+    said = list(tags)
+    if is_scoped(said) or not is_scoped(stored):
+        return said
+    plain = (t for t in said if not t.startswith(SCOPE_TAG_PREFIXES))
+    return list(dict.fromkeys([*scope_tag_subset(stored), *plain]))
 
 
 def scope_mark(kind: str) -> str:

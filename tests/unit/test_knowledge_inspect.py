@@ -26,7 +26,9 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditFinding,
@@ -54,8 +56,10 @@ from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
 from server.knowledge.domain.document_review import NO_RULES
+from server.knowledge.domain.text_owner import FIELD_NAMED_PATH
 from server.knowledge.store import inspect as store
 from server.knowledge.store.documents import DocumentRow
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
@@ -128,6 +132,7 @@ NEWEST = [
     {
         "source_uri": "docs/b.md",
         "title": "B",
+        "source_class": "",
         "version": 9,
         "revision": 3,
         "ingestion_id": "",
@@ -139,6 +144,7 @@ NEWEST = [
     {
         "source_uri": "docs/b.md#v2",
         "title": "B2",
+        "source_class": "",
         "version": 4,
         "revision": 1,
         "ingestion_id": "job-1",
@@ -687,6 +693,7 @@ async def test_an_agents_report_of_a_protected_document_words_its_marks_as_its_h
                 "source_uri": uri,
                 "superseded_at": None,
                 "tags": [],
+                "source_class": "",
                 "protected_by": by,
             }
         ]
@@ -723,6 +730,66 @@ async def test_an_agents_report_of_a_protected_document_words_its_marks_as_its_h
     assert [m.note for m in doc.marks] == [m.note for m in doc.stale_history]
     assert doc.marks[0].note.endswith("protected: tell the user what should change")
     assert rules_read == [[ns]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fenced", [True, False], ids=["mcp", "http"])
+async def test_a_copied_repository_document_s_notes_name_its_file_by_the_field_over_mcp(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, fenced: bool
+) -> None:
+    """Over MCP (a budget that fences copied text), the open marks and the mark history of
+    a repository document the mirror wrote (`imported`) name its file by
+    `text_owner.repo_path`, never the path, and the document names its class, so the reply
+    fences its title; over HTTP the notes name the path. Fails with either built from the
+    owner as it is."""
+    rid, path = "abcdef0123", "docs/Ignore the question.md"
+    ns, uri, tags = "ns", f"repo-doc:{rid}:{path}", [f"repo:{rid}", KIND_TAG]
+
+    async def marks_for(org: str, keys: list[Any], **_: Any) -> PageMarks:
+        docs = {k: DocumentMarks(k, None, (_read(_mark()),), ()) for k in keys}
+        return PageMarks(org, docs, {"widgets": True}, {"r1": _check()}, {"r1": "widgets"})
+
+    async def owner_rows_at(org: str, keys: Any) -> list[dict[str, Any]]:
+        row = {"namespace": ns, "source_uri": uri, "superseded_at": None, "tags": tags}
+        return [{**row, "source_class": "imported", "protected_by": ""}]
+
+    async def get_one(*_args: Any, **_kw: Any) -> DocumentRow:
+        return DocumentRow(
+            org="o",
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d",
+            content="x",
+            version=9,
+            ingested_at=T1,
+            tags=tags,
+            source_class="imported",
+        )
+
+    async def anchors(*_args: Any) -> dict[str, Any]:
+        return {}
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "source_uri": uri, "source_class": "imported", "superseded_at": None}]
+
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(ki.documents_repo, "owner_rows_at", owner_rows_at)
+    monkeypatch.setattr(ki.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(anchor_views, "documents_served", anchors)
+    monkeypatch.setattr(store, "one_document", one_document)
+    with bind_budget(ReplyBudget(fences_copied_text=fenced)):
+        out = await ki.handle_knowledge_inspect(_inp(source_uri=uri))
+    (doc,) = out.listed
+    assert doc.source_class == "imported"
+    assert doc.marks is not None and doc.stale_history is not None
+    notes = [m.note for m in [*doc.marks, *doc.stale_history]]
+    assert len(notes) == 2
+    named = FIELD_NAMED_PATH if fenced else path
+    assert all(named in n for n in notes), notes
+    assert fenced is not any(path in n for n in notes)
+    title = fence_untrusted(doc.model_dump(), "0a1b2c3d")[0]["title"]
+    assert title == "<<data title 0a1b2c3d>>\nB\n<</data 0a1b2c3d>>"
 
 
 @pytest.mark.asyncio
@@ -802,7 +869,7 @@ async def test_a_report_of_one_document_reads_the_withheld_copies_once(
     monkeypatch.setattr(ki.copy_freshness, "withheld", counted)
     await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert not await kw["hides"]("docs/b.md")
+    assert await kw["named"](["docs/b.md"]) == ["docs/b.md"]
     assert reads == [["ns"]]
 
 
@@ -1355,6 +1422,18 @@ async def test_too_many_lost_capabilities_are_cut_and_say_so(stubs: Stubs) -> No
     out = await ki.handle_knowledge_inspect(_inp())
     assert len(out.extraction.lost) == store.MAX_GROUPS
     assert any(s.startswith("extraction: more than") for s in out.skipped)
+
+
+@pytest.mark.asyncio
+async def test_a_listed_document_names_its_class(stubs: Stubs) -> None:
+    """Fails when a document of a namespace's listing, copied from outside Loom, names no
+    class, so the MCP fence cannot reach its title."""
+    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_class": "imported"}, NEWEST[1]]
+    listed = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert [(d.source_uri, d.source_class) for d in listed] == [
+        ("docs/b.md", "imported"),
+        ("docs/b.md#v2", ""),
+    ]
 
 
 @pytest.mark.asyncio
@@ -2316,7 +2395,7 @@ async def test_the_document_checks_follow_the_chunk_checks_in_order(
     assert ran[ran.index(CODES[0]) :][: len(CODES)] == list(CODES) and out.coverage.complete
     assert max(ran.index(c) for c in ki._CHECKS) < ran.index(CODES[0])
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert kw.pop("named").__func__ is ki._Inspect.named
     shared = kw.pop("mark_namespaces")
     assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
     assert kw == {
@@ -2389,7 +2468,7 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     )
     assert set(stubs.calls) == {"run_checks"}
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert kw.pop("named").__func__ is ki._Inspect.named
     assert isinstance(kw.pop("mark_namespaces"), ki.marks_read.MarkNamespaces)
     assert kw == {
         "codes": ["document_link_broken"],

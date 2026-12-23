@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, NamedTuple, Protocol
 
 from server.clients import upstream_draw
-from server.core.ch import current_query_tag, query_tag
+from server.core.ch import query_step_tag
 from server.core.datetimes import as_aware_utc
 from server.core.datetimes import utc_now as _now
 from server.knowledge.app import source_draw, source_sync
@@ -58,8 +58,8 @@ QUERY_TAG = "knowledge.revalidation"
 @dataclass(frozen=True, slots=True)
 class RevalidationCopy:
     """A stored copy the pass hands a revalidator: its address, the item id its listing
-    names (`ingested_from`), its revision, its link, when its live version was written,
-    and the string values of its metadata. Never its text."""
+    names (`ingested_from`), its revision, its link, when its live version's text was
+    written, and the string values of its metadata. Never its text."""
 
     source_uri: str
     file_id: str
@@ -186,7 +186,7 @@ async def run_phase(
         # scope, so it ends the pass and never the turn (`source_sync._budget_ending`).
         with (
             source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
-            query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
+            query_step_tag(QUERY_TAG),
         ):
             scan = await _pick(src, rv, r, run, now=now, age=age, limit=limit)
             if scan.picked:

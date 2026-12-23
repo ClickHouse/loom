@@ -86,16 +86,43 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per
    org, default 10; `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local
    development ClickHouse). The password is stored encrypted and never returned, and a
-   removed source's row keeps none. `inspect` by name needs `admin` on one of the source's
-   namespaces; `set_mapping`, `rotate` and `remove` need it on every one, since each
-   changes what every namespace of the source reads. A standard namespace is decided by the
-   gate at `admin`, and a restricted one by the restricted gate's rules except that the token
-   need not name it; registering the source is not enough once the registrant's grant is
+   removed source's row keeps none. It is sealed under the deployment's sealing root
+   (`LOOM_SEALING_SECRET`, or the root `LOOM_SEALING_KMS_KEY` unwraps). When neither that
+   root nor `LOOM_SEALING_SECRET_PREVIOUS` opens it,
+   Loom does not connect to the source: its namespaces answer as unavailable, and `inspect` by
+   name, `check` and `set_mapping` answer `CREDENTIAL_REFUSED`. Enter the credential again with
+   `tracker.source.rotate`, or have the operator set `LOOM_SEALING_SECRET_PREVIOUS` to the root
+   that sealed it and run `loom secrets reseal`. `inspect` by name needs `admin` on one of the
+   source's namespaces; `set_mapping`, `rotate` and `remove` need it on every one, since
+   each changes what every namespace of the source reads. A standard namespace is decided by
+   the gate at `admin`, and a restricted one by the restricted gate's rules except that the
+   token need not name it; registering the source is not enough once the registrant's grant is
    revoked ([restricted namespaces](../../architecture/security.md#restricted-namespaces)). A
    dashboard session of anyone but a platform admin is a `writer` token, so it cannot change or
    retire a source with a private (restricted) namespace: that takes a token with the `admin`
    role, which an operator mints with `loom mint-token --roles admin`. The page shows those
    buttons disabled with the reason; the server decides.
+
+   A source's changes take turns. `tracker.source.add`, `set_mapping`, `set_audience`,
+   `rotate` and `remove` run their checks first, then hold the source while they read its
+   registry row again and write it with their one change. A change made during another
+   call's checks is kept: two namespaces' audiences declared at once both hold, and an
+   audience declared during a rotation is stored with the new credential. A call answers
+   503 `GRANT_BUSY` and writes nothing when another change of the source holds it for more
+   than 10 seconds, or when what the call checked was replaced meanwhile: for
+   `set_mapping`, `set_audience`, `rotate` and `remove` the source itself, removed and
+   registered again under its name; for `set_mapping` and `rotate` the source's endpoint,
+   credential or mapping (a rotation, another mapping, or the stored password sealed again
+   under the sealing root, which `loom secrets reseal` does and so does another change's
+   write while a previous root opens it); and for those two and `remove` the namespaces
+   the source feeds. Send the same call again: it checks the source as it is then. On
+   `add` and `rotate`, which are not idempotent, the refusal carries `retryable: false`;
+   the call wrote nothing and is safe to send again. A call that cannot read the registry
+   while it holds the source answers 503 `BACKEND_UNAVAILABLE` with
+   `reason: "sources_registry_unread"` and `retryable: true`, on any of the five ops:
+   nothing was written, so send it again. A call that finds the source removed since it
+   began answers `NOT_A_SOURCE`, and an `add` whose name another add registered meanwhile
+   answers `SOURCE_EXISTS`; neither writes anything.
 
    An operator can configure the same source instead ([configuration](#configuration)); a
    configured entry wins over a registered one of the same name and is changed only in
@@ -112,8 +139,8 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
 
 4. **Loom creates the namespaces' directory rows**: `kind = tracker`, private,
    `classification = restricted` for a restricted namespace, `join_policy` `open` (or
-   `approval`) for a standard one and `approval` for a restricted one, or `closed` for one
-   taken back with that rule.
+   `approval`) for a standard one and `approval` for a restricted one, or `closed` when
+   its name is taken back from a closed restricted namespace.
 
 5. **Readers join.** `namespace.join` with `role: "viewer"` on an open tracker namespace
    admits at once, service accounts included. A restricted one takes no join from a reader

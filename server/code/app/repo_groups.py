@@ -271,7 +271,7 @@ async def handle_code_repo_group_delete(
 def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
     """A set's or a delete's audit row: the group, its members, what changed and the
     version written. The description is recorded as a digest, never as text. A reader
-    gets only the members `code.repos` lists to it named (`groups.listed_members`)."""
+    gets only the members `code.repos` lists to it named (`audit_names.listed_namespaces`)."""
     group = response.get("group") or {}
     description = getattr(input, "description", "")
     return {

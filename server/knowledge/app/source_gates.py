@@ -5,7 +5,8 @@ live process runs the migration that teaches it (`machines.fleet_at`).
 `gate_of` names the highest migration a call's shapes need, and every caller hands it the
 shapes the call would write, never the stored ones alone: the source's items and config
 after the call and the option keys it sends. A row keyed on an option fires when the key
-is sent, through the option's own `OptionSpec.gate`.
+is sent, through the option's own `OptionSpec.gate`. A credential's form is gated apart
+(`credential_gate`), by the two calls that send one: an add and a rotation.
 """
 
 from __future__ import annotations
@@ -14,18 +15,24 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.auth import machines
+from server.clients import linear
 from server.core import ch
-from server.knowledge.domain import kinds
+from server.knowledge.domain import kinds, recording_scope
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
+    GITHUB_SOURCE_MIGRATION,
     KIND_OPTIONS_MIGRATION,
+    LINEAR_APP_CREDENTIAL_MIGRATION,
+    LINEAR_ISSUES_MIGRATION,
     SLACK_BACKFILL_MIGRATION,
     SLACK_FOLLOW_MIGRATION,
+    SLACK_NAME_RULES_MIGRATION,
     SLACK_SOURCE_MIGRATION,
     fits_id_list,
     follow_item,
+    propose_item,
 )
 
 # The migration that adds `source_kind`, `items_json` and `secret_enc`: a source stored
@@ -50,6 +57,12 @@ def gate_of(
     `config` are the source's after the call (held ones included: a removal opens no
     gate) and `kind_options` the option keys it sends."""
     gates = [0]
+    if kind == "github":
+        gates.append(GITHUB_SOURCE_MIGRATION)
+    if kind == "linear" and any(
+        i.get("type") in ("team", "workspace") or "include" in i for i in items
+    ):
+        gates.append(LINEAR_ISSUES_MIGRATION)
     if kind == "slack":
         gates.append(SLACK_SOURCE_MIGRATION)
         days = config.get("backfill_days")
@@ -57,17 +70,30 @@ def gate_of(
             gates.append(SLACK_BACKFILL_MIGRATION)
         if follow_item(items) is not None:
             gates.append(SLACK_FOLLOW_MIGRATION)
+        if propose_item(items) is not None:
+            gates.append(SLACK_NAME_RULES_MIGRATION)
     if kind != "recording" and not fits_id_list(kind, [dict(i) for i in items]):
         # Stored with the legacy `kind` empty, which a build without items lists as none.
         gates.append(ITEMS_MIGRATION)
     if kind == "gdrive" and _drive_formats(items, config):
         gates.append(GDRIVE_FORMATS_MIGRATION)
+    if kind == "recording" and not recording_scope.is_id_list(config):
+        # A build before the scope reads any other config as an id list.
+        gates.append(recording_scope.gate_of(config))
     if kind_options:
         gates.append(KIND_OPTIONS_MIGRATION)
         for key in kind_options:
             if (found := kinds.option_spec(kind, key)) is not None:
                 gates.append(found.gate)
     return max(gates)
+
+
+def credential_gate(kind: str, credential: str) -> int:
+    """The migration a sent credential's form needs; 0 for none. Read only to tell the
+    form: the value is never kept or logged here."""
+    if kind == "linear" and linear.client_credentials(credential) is not None:
+        return LINEAR_APP_CREDENTIAL_MIGRATION
+    return 0
 
 
 def _drive_formats(items: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> bool:
@@ -78,4 +104,4 @@ def _drive_formats(items: Sequence[Mapping[str, Any]], config: Mapping[str, Any]
     return not GDRIVE_FORMATS.isdisjoint(named)
 
 
-__all__ = ["ITEMS_MIGRATION", "gate_of", "require_fleet"]
+__all__ = ["ITEMS_MIGRATION", "credential_gate", "gate_of", "require_fleet"]

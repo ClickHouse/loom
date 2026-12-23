@@ -126,7 +126,7 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
             moved.add(name)
     assert {name: values for name, values in asked.items() if values != {"False"}} == {
         "server/clients/_http.py": {"True", "False"},
-        "server/clients/linear.py": {"False if strict else httpx.USE_CLIENT_DEFAULT"},
+        "server/clients/linear.py": {"False", "False if strict else httpx.USE_CLIENT_DEFAULT"},
     }
     assert unread == {
         "server/clients/_http.py",
@@ -138,11 +138,13 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
 
 def test_no_other_http_client_library_is_imported() -> None:
     """Fails when a module takes a name from a client library whose senders these
-    scans do not read, or one of the four modules that do takes another name or uses
+    scans do not read, or one of the five modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
     credential library sends with, and the classifier of another ClickHouse's failures
-    names one error class of its driver. The two command modules name error and message
-    classes of the standard library's client and open no connection with it."""
+    names one error class of its driver. The three command modules name error and message
+    classes of the standard library's client and open no connection with it; the local
+    model download names its error class, which a response cut short raises through the
+    opener the scan above holds."""
     found = {name: names for name, _, tree in _modules() if (names := _taken(tree))}
     assert found == {
         "server/cli/_client.py": [
@@ -158,6 +160,12 @@ def test_no_other_http_client_library_is_imported() -> None:
             "http.client.InvalidURL",
             "http.client.InvalidURL.__name__",
         ],
+        "server/cli/local_llm_preset.py": [
+            "http.client",
+            "http.client.HTTPException",
+            "http.client.HTTPException",
+        ],
         "server/core/remote_ch.py": ["aiohttp", "aiohttp.ClientConnectionError"],
+        "server/embedding/local_models.py": ["http.client", "http.client.HTTPException"],
         "server/llm/vertex_auth.py": ["requests.Session", "requests.Session()"],
     }

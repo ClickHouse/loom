@@ -15,8 +15,9 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage, CoverageView
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
@@ -24,16 +25,17 @@ from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef
+from server.memory.domain.search_types import ChunkRef, PageFilters
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # memory.search
@@ -41,7 +43,8 @@ from server.operations.reply_shape import ReplyChars
 
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
-SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_tokens
+SEARCH_BODY_BUDGET_MIN = 200  # not a setting: the wire bounds of body_budget_tokens
+SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the same bounds
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
@@ -178,11 +181,8 @@ class MemorySearchFields(BaseModel):
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
-    # Carry per-hit `explanation` and `score_components`.
-    # None = the server default: on at top_k <= memory_search_excerpt_bodies_k
-    # (15), off above it. True / False pin it for this call. Above the same k an
-    # unpinned `bodies` serves the excerpt tier (memory_search_excerpt_chars)
-    # instead of the full clip.
+    # Carry per-hit `explanation` and `score_components`: only `true` does; unset and
+    # `false` send neither.
     explain: bool | None = None
     # The legs the caller can show. None = every leg
     # (memory.ask, the MCP tools, the SDKs). The dashboard's
@@ -206,8 +206,8 @@ class MemorySearchFields(BaseModel):
     # from the ranked pool BEFORE the window is assembled, so the window fills
     # from the next-best candidates instead of returning a shorter list. An
     # agent loop re-reads many of the same keys within minutes; keeping what
-    # it saw lets it stop paying for them. Empty = unchanged.
-    exclude_keys: list[str] = Field(default_factory=list, max_length=200)
+    # it saw lets it stop paying for them. At most 2,000 keys; empty = unchanged.
+    exclude_keys: list[str] = Field(default_factory=list, max_length=EXCLUDE_WIRE_MAX)
     # The first page's rows whose `kind:<name>` tag names one of these come first, around
     # the rows that keep their places (rows placed by something other than rank, rows the
     # stale-code move placed), each group in rank order; empty = rank order.
@@ -294,8 +294,10 @@ class MemorySearchFields(BaseModel):
     # known-noise markers (e.g. "recurring_false_positive") that still surface.
     demote_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Decayed-reinforcement boost overrides (None → server default). weight sizes
-    # the boost from reinforcement_count (recall + positive memory.outcome),
-    # half_life_days sets how fast it decays since last reinforcement.
+    # the boost from reinforcement_count (reported use, citations and evidence),
+    # half_life_days sets how fast it decays since last reinforcement. A pinned row
+    # takes no boost, a locked or verified one does not decay, and semantic mode
+    # has none.
     reinforcement_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     # Per-request override of the recency pool re-rank weight
     # applied on a recency-intent query; None = the namespace's
@@ -340,9 +342,9 @@ class MemorySearchFields(BaseModel):
     # (about half the bytes per query on a 30k-row namespace). None = the
     # server setting LOOM_MEMORY_SEARCH_KEY_AXIS.
     key_axis: bool | None = None
-    # What each hit carries back. A hit's key is a handle; the
-    # body is context the agent can be made to repeat, so a
-    # caller that only needs to know WHAT matched should not receive it.
+    # What each hit carries back. A hit's key is a handle;
+    # the body is context the agent can be made to repeat, so a caller that only needs to
+    # know WHAT matched should not receive it.
     #   "full"    — content_excerpt as stored (write-time clip; the default).
     #   "excerpt" — the first LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) chars; a
     #               decision or constraint row keeps its stored clip;
@@ -352,8 +354,8 @@ class MemorySearchFields(BaseModel):
     #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
     #               carry `next` (a memory.get call; for a shared row, this
-    #               search with a larger budget when the largest one serves it
-    #               whole, else empty, and empty under search.query) with
+    #               search with a larger budget when the largest one the reply
+    #               holds serves it whole, else empty) with
     #               body_truncated=true. A record keeps the text the records
     #               leg renders.
     #               For a consumer that must reuse an exact earlier value
@@ -371,7 +373,9 @@ class MemorySearchFields(BaseModel):
     # cites three earlier steps needs three whole traces plus the base; a
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
-    body_budget_tokens: int = Field(default=4000, ge=200, le=SEARCH_BODY_BUDGET_MAX)
+    body_budget_tokens: int = Field(
+        default=4000, ge=SEARCH_BODY_BUDGET_MIN, le=SEARCH_BODY_BUDGET_MAX
+    )
     # True serves a `kind:summary` row by its first 200 characters
     # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
     # memory.get that reads that row; a decision or constraint stays whole. Default false.
@@ -460,6 +464,7 @@ class MemorySearchFields(BaseModel):
     # Personalization arm. "full" = the default ranking. "none"
     # drops every user-derived rank term in every mode — preference boost,
     # discretionary prior group, reinforcement — and keeps relevance terms.
+    # The rows `include_top_n_unmatched` adds are then ordered without their use too.
     # Per request, so the two arms can be compared on one server; the
     # score_components on each hit name what "full" added.
     personalization: Literal["full", "none"] = "full"
@@ -513,9 +518,9 @@ class MemorySearchFields(BaseModel):
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
-    # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
-    # the body budget cut is named no larger budget: its `next` is empty.
-    _no_larger_budget: bool = False
+    # Internal: the call a shared row the body budget cut names in `next` when a larger
+    # budget serves it whole; search.query's memory leg names search.query.
+    _larger_budget_next: str = LARGER_BUDGET_NEXT
     # Internal: the page `page` names, as a caller that checked it read it
     # (`search_pages.read_parked`, search.query), so it is read once.
     _parked: Any = None
@@ -564,7 +569,7 @@ class MemorySearchFields(BaseModel):
         return self
 
 
-class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput):
+class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceInput):
     """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
@@ -679,8 +684,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
         # The fields the handler elided for this response
-        # (`explanation` / `score_components` above the excerpt k without
-        # `explain: true`). Empty for every response that pinned nothing.
+        # (`explanation` / `score_components` without `explain: true`).
         for name in self._elide:
             data.pop(name, None)
         return without_unset_trust(data, self)
@@ -993,7 +997,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     entity_via: Annotated[str | None, CONTENT] = None
 
 
-class MemorySearchOutput(BaseModel):
+class MemorySearchOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_unset_disclosures(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `reinforcement` is on the wire only when the read asked for a
@@ -1015,6 +1019,13 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
+    # The filters a parked page's rows were kept by, as the page holds them (None for a
+    # search): a reply budget's cut of the page parks its dropped rows under them. Private,
+    # never on the wire.
+    _page_filters: PageFilters | None = None
+    # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
+    # as served (False for a search or a page of its ranked tail). Private, never on the wire.
+    _reply_cut: bool = False
     # The hits `reader_block` was rendered from, in its order; private, never on the wire.
     _reader_rows: tuple[_MemorySearchHit, ...] = ()
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
@@ -1039,8 +1050,9 @@ class MemorySearchOutput(BaseModel):
     # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
     # is empty.
     reader_block: Annotated[str, CONTENT] = ""
-    # render="reader" only: the synthesizer instructions memory.ask pairs
-    # with `reader_block`; empty otherwise.
+    # render="reader" only: the synthesizer instructions memory.ask pairs with
+    # `reader_block`, holding, when the block fences copied text, the sentence that says
+    # what its data markers mean before the abstention rule that ends them; empty otherwise.
     reader_instructions: str = ""
     # Whole values the unit step of bodies "unit" and "source" served, where under "source"
     # a hit counted here can then be served its passage instead.
@@ -1222,7 +1234,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity, ReplyChars, PerItemInput):
+class MemoryAggregateInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1251,7 +1263,7 @@ class _AggregateRow(BaseModel):
     metric: float  # float for sum/avg/min/max; int for count
 
 
-class MemoryAggregateOutput(BaseModel):
+class MemoryAggregateOutput(AudienceEcho):
     # One row per group (a single row when `group_by` is empty).
     rows: list[_AggregateRow] = Field(default_factory=list)
     # the exact SQL run, for debugging without trace logs
@@ -1263,7 +1275,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields, ReplyChars, PerItemInput):
+class MemorySearchTraceInput(MemorySearchFields, ReplyResume, PerItemInput, AudienceInput):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1289,7 +1301,7 @@ class _SearchTraceHit(BaseModel):
     parent_memory_key: str = ""
 
 
-class MemorySearchTraceOutput(BaseModel):
+class MemorySearchTraceOutput(AudienceEcho):
     # Every candidate the fact leg scored that is still served (all of them under an
     # `as_of` replay), in the leg's rank order, with its breakdown.
     results: list[_SearchTraceHit]
@@ -1315,7 +1327,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(ReplyChars, PerItemInput):
+class SearchTraceLogInput(ReplyResume, PerItemInput, AudienceInput):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 
@@ -1348,7 +1360,7 @@ class _SearchTraceLogRow(BaseModel):
     operation: str = ""
 
 
-class SearchTraceLogOutput(BaseModel):
+class SearchTraceLogOutput(AudienceEcho):
     # Recorded searches, newest first. A non-admin sees only its own principal's rows;
     # rows recorded while the log was on are served after it is turned off.
     rows: list[_SearchTraceLogRow]

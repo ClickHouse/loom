@@ -393,6 +393,9 @@ def test_a_query_reads_the_live_snapshot_and_names_it_in_its_receipt(stores: Sto
     assert (
         out.receipt.plan["datasets"][0]["dataset_id"] == "orders" and "org" not in out.receipt.plan
     )
+    # A later page of the reply (`reply_offset`) names the plan the first page ran.
+    paged = _run(reply_chars=900, reply_offset=3, reply_set="0" * 32)
+    assert paged.receipt.plan == out.receipt.plan
 
 
 def test_a_dataset_with_no_live_snapshot_is_not_found(stores: Stores) -> None:

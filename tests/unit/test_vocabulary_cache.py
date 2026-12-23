@@ -383,15 +383,15 @@ def test_a_text_longer_than_a_prompt_is_matched_in_a_thread_up_to_its_bound(
     v = _load()
     assert v is not None
     prompt = "which customer pays"
-    found = asyncio.run(voc.find_matches(v, prompt, limit=5))
+    found = asyncio.run(voc.find_matches(v, prompt))
     assert [v.entries[m.entry].id for m in found] == ["entity_type/customer"] and threads == []
     # a pasted log: matched off the loop, read up to MATCH_TEXT_CHARS less the word the
     # cut splits
     log = "x " * 9_998 + "ab customer row"
     assert log[MATCH_TEXT_CHARS - 1 : MATCH_TEXT_CHARS + 1] == "cu"
-    assert asyncio.run(voc.find_matches(v, log, limit=5)) == []
+    assert asyncio.run(voc.find_matches(v, log)) == []
     assert threads == [log[: MATCH_TEXT_CHARS - 1]]
-    found = asyncio.run(voc.find_matches(v, "y " * 2_000 + "customer", limit=5))
+    found = asyncio.run(voc.find_matches(v, "y " * 2_000 + "customer"))
     assert len(found) == 1 and len(threads) == 2
 
 

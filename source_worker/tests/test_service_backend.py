@@ -14,6 +14,7 @@ import httpx
 import pytest
 from loom_source_worker.service_backend import (
     Profile,
+    ProfileRefused,
     ServiceBackend,
     load_profiles,
     parse_profile,
@@ -245,6 +246,27 @@ def test_a_conformance_block_is_part_of_the_digest_and_not_of_the_config() -> No
     ):
         with pytest.raises(ValueError, match="conformance block is malformed"):
             _profile({**_PAGES, "conformance": block})
+
+
+def test_a_link_pattern_is_part_of_the_digest_and_not_of_the_config() -> None:
+    """Fails when a profile's `link_pattern` reaches its reader's configuration, leaves
+    its digest unchanged, or is admitted when the pattern breaks a rule; a refusal names
+    the rule and never the pattern."""
+    plain = _profile(_PAGES)
+    linked = _profile({**_PAGES, "link_pattern": "https://wiki.example.com/pages/{id}"})
+    assert linked.config == plain.config and "link_pattern" not in linked.config
+    assert linked.digest != plain.digest
+    assert (linked.link_pattern, plain.link_pattern) == ("https://wiki.example.com/pages/{id}", "")
+    backend = ServiceBackend([linked, plain], readers={"pages": Pages})
+    assert backend.link_pattern(dataclasses.replace(BINDING, profile_digest=linked.digest)) == (
+        linked.link_pattern
+    )
+    assert backend.link_pattern(dataclasses.replace(BINDING, profile_digest=plain.digest)) == ""
+    with pytest.raises(ProfileRefused, match="breaks the id rule") as refused:
+        _profile({**_PAGES, "link_pattern": "https://wiki.example.com/{id}/{id}"})
+    assert refused.value.where == "$.link_pattern" and "wiki.example.com" not in str(refused.value)
+    with pytest.raises(ProfileRefused, match="one {id}"):
+        _profile({**_PAGES, "link_pattern": ["https://wiki.example.com/{id}"]})
 
 
 async def test_a_qualification_plan_needs_a_block_and_a_reader(tmp_path: Path) -> None:

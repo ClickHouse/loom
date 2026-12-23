@@ -43,11 +43,21 @@ type AssistantAnswer struct {
 	Usage        *AssistantUsage
 }
 
-// AssistantStep is a tool step reported with the final citations.
+// AssistantStep is one step of the answer, reported with the final citations:
+// the op it called ("" for a step the server took itself, such as starting the
+// text), whether it succeeded, who started it (host_context, model_tool or
+// host), how long it took, its phase (such as searching, reading or answering)
+// and its label, one line of at most 80 characters. A SQL query's step also
+// carries the statement it ran, one comment line per document set leading it;
+// "" on any other step and from an older server.
 type AssistantStep struct {
-	Op   string `json:"op"`
-	Text string `json:"text"`
-	OK   bool   `json:"ok"`
+	Op         string `json:"op"`
+	OK         bool   `json:"ok"`
+	Origin     string `json:"origin"`
+	DurationMs int64  `json:"duration_ms"`
+	Phase      string `json:"phase"`
+	Label      string `json:"label"`
+	Statement  string `json:"statement"`
 }
 
 // AssistantUsage holds the token counts reported by the Assistant.
@@ -308,8 +318,9 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 	if raw := fields["object"]; raw != nil && json.Unmarshal(raw, &object) != nil {
 		return false, s.protocolError(errors.New("invalid Assistant event kind"))
 	}
-	// A delta or usage chunk can arrive without a completion object label.
-	chunk := object == "chat.completion.chunk" || object != "loom.step" && (fields["choices"] != nil || fields["usage"] != nil)
+	// A delta or usage chunk can arrive without a completion object label. A loom.*
+	// event this reader does not know, such as one a newer server sends, is skipped.
+	chunk := object == "chat.completion.chunk" || !strings.HasPrefix(object, "loom.") && (fields["choices"] != nil || fields["usage"] != nil)
 	if s.hasCitations && (object == "loom.citations" || chunk) {
 		return false, s.protocolError(errors.New("Assistant event followed final citations"))
 	}
@@ -319,7 +330,12 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 			ID           string               `json:"id"`
 			Citations    *[]AssistantCitation `json:"citations"`
 			UnknownNames []string             `json:"unknown_names"`
-			Steps        []AssistantStep      `json:"steps"`
+			// The outer Label wins over the step's own, so a step with none, as
+			// an older server sends, is told apart from an empty one.
+			Steps []struct {
+				AssistantStep
+				Label *string `json:"label"`
+			} `json:"steps"`
 		}
 		if json.Unmarshal(data, &final) != nil || final.Citations == nil {
 			return false, s.protocolError(errors.New("invalid Assistant citations event"))
@@ -331,8 +347,15 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 		default:
 			support = "unchecked"
 		}
+		var steps []AssistantStep
+		for _, step := range final.Steps {
+			if step.Label != nil {
+				step.AssistantStep.Label = *step.Label
+				steps = append(steps, step.AssistantStep)
+			}
+		}
 		s.answer.Citations, s.answer.Support = *final.Citations, support
-		s.answer.UnknownNames, s.answer.Steps = final.UnknownNames, final.Steps
+		s.answer.UnknownNames, s.answer.Steps = final.UnknownNames, steps
 		s.answer.RunID, s.hasCitations = final.ID, true
 	case chunk:
 		return false, s.foldChunk(data)

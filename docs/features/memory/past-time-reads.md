@@ -455,9 +455,11 @@ to a search:
 - `kinds` names `shared` at level `exact`, with `retained_from` where the history of
   the namespace's shared copies starts, and every kind the op returns with no time
   field and does not read at another time at level `none`, with the reason
-  `this search does not read this kind at a past time`: documents, conversations and
-  tracker records on `search.query`. A read of the kind itself may answer at another
-  level. The coverage sentence says that only this namespace was searched.
+  `this search does not read this kind at a past time`: conversations and tracker
+  records on `search.query`, and documents there under `as_of`; at a record time its
+  knowledge section answers for documents, and the block merges its entry. A read of
+  the kind itself may answer at another level. The coverage sentence says that only
+  this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
@@ -530,8 +532,10 @@ the graph and summary legs, paging) are not read. An option the search cannot ho
 exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
-`min_body_chars` and `source_span_chars`, and on `search.query` a `sections` list
-without `memory` and the literal filters (`contains`, `match: "all"`, `uri_prefix`).
+`min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
+`sections` list that names no section answering then, the literal filters
+(`contains`, `match: "all"`, `uri_prefix`), `expand` and, beside `as_of`, the document
+filters (`session_ids`, `source_classes`, `formats`, `block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
@@ -540,8 +544,11 @@ document, typed record, precedent or cached answer is read, and none is written.
 no hit, or with the text of every hit withheld, it abstains without calling a model.
 `source` is `synthesized`, `retrieval_only` or `abstained`.
 
-**`search.query`** returns the memory section alone; its other sections are empty and
-`coverage`, at the top of the answer, names them. The text of a `loom_search` result
+**`search.query`** returns the memory section and, at a record time, its knowledge
+section: the addressed namespace's passages as `knowledge.search` with the same
+`known_as_of` returns them ([documents](#documents)). Its other sections are listed
+skipped with reason `not_at_record_time`, and `coverage`, at the top of the answer,
+merges the blocks of the sections that read then. The text of a `loom_search` result
 starts with the coverage sentence.
 
 A search at another time counts no recall, credits nothing, parks no page and reads no
@@ -670,6 +677,17 @@ ingestion by its number and is not combined with a time
   then, with today's title, description, tags and metadata, since the full text and the
   row of an earlier ingestion are not stored. A mirrored copy keeps no history: it
   answers `found: false` with the kind at `none`.
+- **Ranges and pages.** On an exact answer `lines` and `chars` serve that span of the
+  text, and a reply budget pages it as it pages a read of today, each `cut.next`
+  carrying the same `known_as_of` or `revision`. An identified answer holds passages, not
+  one text: `lines` or `chars` is refused with `PAST_TIME_UNSUPPORTED`, and a reply budget
+  serves the passages a whole passage at a time, `cut.next` naming the passages served.
+  Each `cut.next` also names what it counts (`reply_unit`: `chars` or `passages`). A
+  document written again between two pages can turn an exact answer identified: a
+  continuation of the whole text is then answered from the first passage with
+  `set_changed: true`, and a `lines` or `chars` continuation is refused, so the read
+  starts again without them. A continuation that names other passages than those
+  recorded now is answered from the first passage the same way.
 - **What is today's.** `todays` names `access` on every answer; `title`, `description`
   and `tags` on a `knowledge.get` of passages of an earlier ingestion of a document live
   now; `title`, `tags`, `ranking` and `vectors` on a search, which ranks with the model,
@@ -724,8 +742,9 @@ ingestion by its number and is not combined with a time
 - **Refusals.** `known_as_of` with `revision` answers `AS_OF_AMBIGUOUS`; either with
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
-  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` and
-  `live_sources` answer `PAST_TIME_UNSUPPORTED`.
+  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`,
+  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` and `expand` answer
+  `PAST_TIME_UNSUPPORTED`.
 
 A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
@@ -881,12 +900,13 @@ sets "As recorded at" to the start of the history.
 | Code                    | When                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                                                                                                                                                                                                                                                          |
-| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                                                              |
+| `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version`, `include_recall_breakdown`, `include_shared` or `include_embedding_models` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned`, `contains`, `instruction_state` or `marker`.                                                                                                                                                                   |
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
-| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` or `live_sources`.                                                                                                                                                                                                       |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or `expand`.                                                                                                                                          |
+| `PAST_TIME_UNSUPPORTED` | `lines` or `chars` on a `knowledge.get` at a past time that answers the passages of an earlier ingestion (`as_recorded: "identified"`).                                                                                                                                                                                                      |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |

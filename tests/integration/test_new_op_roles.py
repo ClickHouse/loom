@@ -5,11 +5,12 @@ The caller below the role holds the next role down on the row's scope; an op a v
 call has none. The caller outside the scope holds the op's own role where the scope does
 not reach: another namespace of the org (`namespace`), another org (`org`), no bearer at
 all (`deployment`), or a person's token where a worker subject's claim is asked for
-(`worker`). Each answers `_REFUSAL[...]`, unless `_REFUSES_AS` names the op with the
-answer it gives and why. A row addressed only by an org-wide id is asked, whatever its
-scope, by a token of the org on namespace B at the row's own role, which the gate admits:
-it answers that caller for a real row of namespace A as it answers a random id, below 500
-and with the same status, code and answer, but for the fields the caller sent.
+(`worker`) or a bot's own token (`bot`). Each answers `_REFUSAL[...]`, unless
+`_REFUSES_AS` names the op with the answer it gives and why. A row addressed only by an
+org-wide id is asked, whatever its scope, by a token of the org on namespace B at the
+row's own role, which the gate admits: it answers that caller for a real row of namespace
+A as it answers a random id, below 500 and with the same status, code and answer, but for
+the fields the caller sent.
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
 from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation
@@ -45,6 +46,8 @@ _REFUSAL: dict[str, tuple[int, str]] = {
     "org": (403, gates.ROLE_REFUSAL_CODE),
     "deployment": (401, "AUTH_INVALID"),
     "worker": (409, "CLAIM_LOST"),
+    # A person's token on an op only a bot's own token calls.
+    "bot": (403, gates.ROLE_REFUSAL_CODE),
 }
 # Op → (status, code, fields of the answer, why), for an op whose outside caller is
 # answered another way.
@@ -61,7 +64,15 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
 _PAYLOADS: dict[str, dict[str, Any]] = {
     "code.repo.remove_all": {"namespaces": ["canary"]},
     "cost.summary": {"from_date": "2026-01-01", "to_date": "2026-01-02"},
+    "delegation.consent_link": {
+        "platform_user_hint": "p@example.com",
+        "return_url": "https://bot.example/cb",
+        "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    },
+    "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
+    # A fresh id: the role gate refuses a writer before any job is read.
+    "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
     "knowledge.query_history.add": {"databases": ["canary"]},
     "knowledge.reports.request_removal": {
@@ -207,7 +218,7 @@ def _outside(ctx: Ctx, row: dict[str, Any]) -> tuple[str, str | None]:
         return scope, ctx.token(role, namespaces=["*"], org=unique_org("op-roles-other"))
     if scope == "deployment":
         return scope, None
-    if scope == "worker":
+    if scope in ("worker", "bot"):
         return scope, ctx.token(role, namespaces=[ctx.ns_a], person=True)
     pytest.fail(f"{row['op']}: add the refusal a {scope} row's outside caller gets to _REFUSAL")
 

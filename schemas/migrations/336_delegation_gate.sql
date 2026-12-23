@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- issues delegation tokens (DELEGATION_MIGRATION in server/auth/consent.py). Code
+-- redemption and the delegation token exchange are served only once every live process
+-- runs this version (machines.fleet_at): an older build would serve a delegation token as
+-- the person's own child token, without its bot, without the ceiling on code reads and
+-- without the checks of every request.

@@ -268,7 +268,13 @@ async def test_a_merge_the_remote_no_longer_serves_is_recorded_and_the_rest_fetc
     sent: list[list[str]] = []
 
     async def _fetch_shas(
-        git_dir: str, remote: str, shas: list[str], *, token: str = "", proxy_identity: str = ""
+        git_dir: str,
+        remote: str,
+        shas: list[str],
+        *,
+        token: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> int:
         sent.append(list(shas))
         if gone in shas:

@@ -51,10 +51,11 @@ class NotAReviewer(Exception):
 
 
 def person() -> AuthInfo | None:
-    """The request's principal when it is signed in under a subject and is not a
-    service account."""
+    """The request's principal when it is signed in under a subject and a person makes
+    its calls: not a service account, nor a bot reading as the person
+    (`context.process_caller`)."""
     auth = context.current_auth()
-    if auth is None or not auth.subject or auth.is_service_account:
+    if auth is None or not auth.subject or context.process_caller(auth):
         return None
     return auth
 

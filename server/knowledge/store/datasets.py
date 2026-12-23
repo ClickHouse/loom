@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
@@ -317,32 +317,40 @@ async def forget(
     dataset costs one catalog read."""
     if bool(before) == bool(only):
         raise ValueError("forget: give before or only")
-    # Under the Postgres authority its catalog first, so the datasets it named are deleted
-    # even where no projection landed.
-    named = (
-        await pg_datasets.forget(org, namespace, source_uris, before=before, only=only)
-        if pg.enabled()
-        else set()
-    )
-    ch = ch or _default_client()
-    ids = sorted(set(await _ids(org, namespace, source_uris, ch)) | named)
-    if not ids:
-        return
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids, "uris": list(source_uris)}
-    which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
-    params["v"] = before or only
-    scope = "org = {org:String} AND namespace = {ns:String}"
-    await ch.execute(
-        f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
-        f" AND source_uri IN {{uris:Array(String)}}{which}",
-        params=params,
-        settings=_NO_WAIT,
-    )
-    await ch.execute(
-        f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
-        params=params,
-        settings=_NO_WAIT,
-    )
+    # A replace for every caller: a newer version serves in place of those before it, or
+    # a writer takes back the version it wrote.
+    with governance_journal.not_journalled("knowledge.reingest"):
+        # Under the Postgres authority its catalog first, so the datasets it named are
+        # deleted even where no projection landed.
+        named = (
+            await pg_datasets.forget(org, namespace, source_uris, before=before, only=only)
+            if pg.enabled()
+            else set()
+        )
+        ch = ch or _default_client()
+        ids = sorted(set(await _ids(org, namespace, source_uris, ch)) | named)
+        if not ids:
+            return
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "ids": ids,
+            "uris": list(source_uris),
+        }
+        which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
+        params["v"] = before or only
+        scope = "org = {org:String} AND namespace = {ns:String}"
+        await ch.execute(
+            f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
+            f" AND source_uri IN {{uris:Array(String)}}{which}",
+            params=params,
+            settings=_NO_WAIT,
+        )
+        await ch.execute(
+            f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
+            params=params,
+            settings=_NO_WAIT,
+        )
 
 
 async def forget_published(

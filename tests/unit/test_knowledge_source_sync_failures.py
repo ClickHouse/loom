@@ -7,7 +7,10 @@ only when most of the orgs it serves had most of their units (sources, or the do
 mining tried) fail: an outage of what every source relies on, or a deployment with a
 single org. One org's failures, however many of the sources are its own, are no failure
 of the worker every org shares. A retirement, which no tenant fails, serves only the
-orgs it retired for."""
+orgs it retired for.
+
+A plain Drive source is rolling and never mined, so the sources of a case that mines
+hold a terms attestation (`rolling.rolling_of`)."""
 
 from __future__ import annotations
 
@@ -19,16 +22,34 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
 from server.workers import pass_context
-from tests.unit.test_knowledge_source_sync import FOLDER, NS, ORG, _detail, _source, _World
+from tests.unit.test_knowledge_source_sync import (
+    ATTESTED,
+    FOLDER,
+    NS,
+    ORG,
+    _detail,
+    _source,
+    _World,
+)
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import _mirrored
+from tests.unit.test_knowledge_source_sync_order import _POD, _as_pods, _TurnLeases
 
 
-def _sources(world: _World, *names: str) -> None:
-    world.sources = [_source(name) for name in names]
+def _mined_source(name: str) -> KnowledgeSource:
+    """A Drive source the pass mines: one holding a terms attestation and no
+    `rolling_days` is not rolling (`sources.mines`)."""
+    return _source(name, kind_options=ATTESTED)
+
+
+def _sources(world: _World, *names: str, mined: bool = False) -> None:
+    world.sources = [_mined_source(name) if mined else _source(name) for name in names]
 
 
 def _noted(leg: str, kind: str, orgs: str = "1 of 1") -> list[tuple[str, str, str]]:
@@ -235,7 +256,7 @@ def test_a_mining_note_names_the_reason_of_most_failed_documents(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        dataclasses.replace(_source(name), org=org) for name, org in (("a", ORG), ("b", "o2"))
+        dataclasses.replace(_mined_source(name), org=org) for name, org in (("a", ORG), ("b", "o2"))
     ]
     docs = {"source:a": 3, "source:b": 2}
 
@@ -273,7 +294,7 @@ def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        dataclasses.replace(_source(name), org=org)
+        dataclasses.replace(_mined_source(name), org=org)
         for name, org in (("d1", "o1"), ("d2", "o2"), ("d3", "o3"), ("a", ORG), ("b", "o5"))
     ]
 
@@ -310,12 +331,13 @@ def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
     ran: list[str] = []
     sync_one = source_sync._sync_one
 
-    async def counted(src: KnowledgeSource, *args: Any) -> Any:
+    async def counted(src: KnowledgeSource, *args: Any, **kw: Any) -> Any:
         ran.append(src.name)
-        return await sync_one(src, *args)
+        return await sync_one(src, *args, **kw)
 
     monkeypatch.setattr(source_sync, "_sync_one", counted)
-    monkeypatch.setattr(source_sync.Pass, "cut_by", lambda self: "time" if len(ran) >= 2 else "")
+    # The pass's time runs out once two turns started.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: len(ran) >= 2)
 
     result, ctx = asyncio.run(_supervised())
 
@@ -350,8 +372,6 @@ def test_a_source_another_copy_holds_is_not_counted(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only the sources whose turn ran count: one another copy syncs is neither."""
-    from server.core import leases
-
     _sources(world, "a", "b", "c")
     _turns(monkeypatch, {"a"})
     held = leases.cluster_lease
@@ -368,6 +388,39 @@ def test_a_source_another_copy_holds_is_not_counted(
     _, ctx = asyncio.run(_supervised())
 
     assert ctx.failures == _noted("sync", "failed")
+
+
+def test_every_turn_failing_on_two_workers_pods_notes_a_failure_on_each(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two workers pods split eight orgs' sources, four turns each at once, and every turn
+    fails: each pod judges the orgs of the turns it ran, not those of the sources it left
+    to the other pod, so the outage reaches both pods' streaks."""
+    _as_pods(monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 4)
+    world.sources = [dataclasses.replace(_source(f"s{i}"), org=f"o{i}") for i in range(8)]
+    monkeypatch.setattr(leases, "cluster_lease", _TurnLeases().lease)
+
+    async def _on(pod: str) -> tuple[source_sync.PassResult, pass_context.PassContext]:
+        _POD.set((pod, True))  # this task's own context
+        return await _supervised()
+
+    async def _both() -> list[tuple[source_sync.PassResult, pass_context.PassContext]]:
+        everyone = asyncio.Barrier(8)  # every turn ends once all eight run
+
+        async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+            async with asyncio.timeout(5):
+                await everyone.wait()
+            out = source_sync.TurnResult()
+            out.fail("failed", "ConnectionError")
+            return out
+
+        monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+        return list(await asyncio.gather(_on("pod-a"), _on("pod-b")))
+
+    for result, ctx in asyncio.run(_both()):
+        assert result.failed == 4 and len(result.left_to_others) == 4
+        assert ctx.failures == _noted("sync", "failed", "4 of 4")
 
 
 def test_mirrored_failures_count_toward_the_pass_with_their_one_code(
@@ -457,7 +510,7 @@ def test_a_failed_store_read_every_source_shares_notes_once(
 ) -> None:
     """The mining leg's read of each source's documents is the store's: when it fails
     for every source, the leg notes one failure, though every turn was ok."""
-    _sources(world, "a", "b", "c")
+    _sources(world, "a", "b", "c", mined=True)
     _turns(monkeypatch, set())
 
     async def down(*args: Any, **kw: Any) -> Any:
@@ -475,12 +528,12 @@ def test_a_failed_store_read_every_source_shares_notes_once(
 def test_a_documents_failed_mining_is_its_sources_unless_most_fail(
     world: _World, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """One document that fails to mine is retried for `_WAIT_PASSES` passes, as many as
-    the worker's streak needs: it is its source's failure, in its sync state. Every
+    """One document that fails to mine is retried for `failures.GIVE_UP_PASSES` passes, as
+    many as the worker's streak needs: it is its source's failure, in its sync state. Every
     source's mining failing (the model) is the worker's."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a", "b", "c")
+    _sources(world, "a", "b", "c", mined=True)
     _turns(monkeypatch, set())
 
     async def revisions(org: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -507,7 +560,7 @@ def test_one_failing_document_does_not_fail_its_source(
     source's mining failing."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
 
     async def revisions(org: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -532,7 +585,7 @@ def test_a_store_read_failing_for_each_orgs_only_source_notes_once(
 ) -> None:
     """A read that fails fails the source's mining whole, so it counts however few
     documents an org has: two orgs of one source each are an outage of the store."""
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
 
     async def down(*args: Any, **kw: Any) -> Any:
@@ -550,7 +603,7 @@ def test_a_failed_store_read_of_a_deployments_only_source_notes_once(
 ) -> None:
     """The two-try floor is for documents: a read of the only source's documents failing
     every pass is the store's, and the worker's failure, however few sources there are."""
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
 
     async def down(*args: Any, **kw: Any) -> Any:
@@ -569,7 +622,7 @@ def test_a_failed_record_write_of_each_orgs_only_source_notes_once(
     """Each org's only source mines its one document, and the write of what it mined
     fails: a source whose mining raised failed whole, so its org counts though it tried
     a single document."""
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
 
     async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -597,7 +650,7 @@ def test_a_failed_record_write_of_documents_left_waiting_notes_once(
     """Documents left for later (mining switched off for the org) still record why they
     wait; that write failing for each org's only source (a store outage) fails the
     source whole."""
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
 
     async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -640,7 +693,7 @@ def test_a_model_outage_on_a_large_source_is_the_workers_failure(
     its mining failing, however many it has left."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
     _documents(monkeypatch, 100)
     world.mine_answer = lambda uri: ExtractReport(uri, False, error="model down")
@@ -658,7 +711,7 @@ def test_one_orgs_failing_documents_are_not_the_others_failure(
     mine has not failed, so one org never makes the worker fail for the other."""
     from server.memory.app.decision_extract import ExtractReport
 
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
     _documents(monkeypatch, 3)
     world.mine_answer = lambda uri: ExtractReport(uri, False, error="no chunks")
@@ -678,9 +731,9 @@ def test_a_model_outage_on_one_document_of_each_org_is_the_workers_failure(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        _source("a"),
-        dataclasses.replace(_source("b"), org="o2"),
-        dataclasses.replace(_source("c"), org="o3"),
+        _mined_source("a"),
+        dataclasses.replace(_mined_source("b"), org="o2"),
+        dataclasses.replace(_mined_source("c"), org="o3"),
     ]
     _turns(monkeypatch, set())
 
@@ -706,7 +759,7 @@ def test_the_only_document_mined_in_a_pass_failing_is_not_the_workers_failure(
     nothing of the model, so it stays the document's own."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
     _documents(monkeypatch, 1)
     world.mine_answer = lambda uri: ExtractReport(uri, False, error="no chunks")
@@ -726,9 +779,9 @@ def test_orgs_the_document_bound_left_waiting_have_not_failed(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        _source("a"),
-        dataclasses.replace(_source("b"), org="o2"),
-        dataclasses.replace(_source("c"), org="o3"),
+        _mined_source("a"),
+        dataclasses.replace(_mined_source("b"), org="o2"),
+        dataclasses.replace(_mined_source("c"), org="o3"),
     ]
     _turns(monkeypatch, set())
 
@@ -826,3 +879,56 @@ def test_a_mining_note_names_the_kind_of_most_failed_documents() -> None:
         pass_context.clear()
 
     assert ctx.failures == _noted("mining", "not_run")
+
+
+@pytest.mark.parametrize("how", ["answered", "report", "raise"])
+def test_none_applied_while_a_document_is_mined_spends_no_try(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied while the leg mines a source's first document: the
+    document finishes with the model it had, or, refused as a report or by its client's
+    raise, waits with no try spent; no later document is mined, and the leg stops with
+    `no_model`, as at its start, so no later source is mined either."""
+    import time
+    from types import SimpleNamespace
+
+    from server.core.errors import LLMDisabledError
+    from server.memory.app.decision_extract import ExtractReport
+    from server.settings import settings
+
+    mined_uris: list[str] = []
+
+    async def mine(src: Any, uri: str, deadline: float, may_write: Any) -> ExtractReport:
+        mined_uris.append(uri)
+        monkeypatch.setattr(settings, "llm_provider", "none")
+        if how == "raise":
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        error = "LOOM_LLM_PROVIDER=none: no model" if how == "report" else ""
+        return ExtractReport(uri, False, error=error)
+
+    async def current(src: Any) -> Any:
+        return src
+
+    async def under(src: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(source_sync, "_mine", mine)
+    monkeypatch.setattr(source_sync, "require_current", current)
+    monkeypatch.setattr(source_sync, "mines", lambda src: True)
+    monkeypatch.setattr(source_sync, "_over_cap", under)
+    monkeypatch.setattr(source_sync, "_time_for_one", lambda run: True)
+    run = SimpleNamespace(left=10, budget=SimpleNamespace(started=time.monotonic()))
+    todo = [
+        {"source_uri": f"https://docs.example.com/a/{i}", "source_revision": "r1"} for i in range(3)
+    ]
+    mined = source_sync._Mined(waits={})
+
+    asyncio.run(
+        source_sync._extract_all(
+            _source("a"), todo, run, source_sync.PassResult(), mined, lambda: True
+        )
+    )
+
+    assert mined_uris == [todo[0]["source_uri"]]
+    assert (mined.deferred, mined.stop, mined.waits) == ("no_model", "no_model", {})
+    assert (mined.tries, mined.extracted) == ((1, 1) if how == "answered" else (0, 0))

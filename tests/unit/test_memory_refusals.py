@@ -7,6 +7,7 @@ import pytest
 
 from server.memory.domain.refusals import fingerprint, matches, tokens
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[str]]]:
@@ -631,15 +632,15 @@ async def test_a_delete_page_writes_its_twin_rows_before_it_commits(monkeypatch,
         "memory_id": "m",
         "version": 2,
         "content_sha256": "c",
-        "content_key": None,
+        "content_key": CONTENT_KEY,
     }
 
     class Connection:
         async def cursor(self, sql, *args):
             if "loom.memory_journal" in sql:
-                yield {**head, "row": {"value": '"the journal fact"'}}
+                yield {**head, "row": sealed({"value": '"the journal fact"'})}
             else:
-                yield {**head, "row": {"value": '"the current fact"'}}
+                yield {**head, "row": sealed({"value": '"the current fact"'})}
 
         @asynccontextmanager
         async def transaction(self):
@@ -698,9 +699,9 @@ async def test_native_erasure_captures_journal_rows_and_heads_under_their_typed_
     class Connection:
         async def cursor(self, sql, *args):
             if "loom.memory_journal" in sql:
-                yield {**journal, "row": older, "content_key": None}
+                yield {**journal, "row": sealed(older), "content_key": CONTENT_KEY}
             else:
-                yield {**head, "row": payload, "content_key": None}
+                yield {**head, "row": sealed(payload), "content_key": CONTENT_KEY}
 
     async def record(conn, rows, **kwargs):
         assert all(isinstance(row, dict) for row in rows)

@@ -21,8 +21,8 @@ server/auth/login.py::_JWT_TTL_SECONDS
 server/auth/machines.py::TOKEN_TTL
 server/auth/machines.py::_ASSERTION_MAX_S
 server/auth/machines.py::_LEEWAY_S
+server/auth/oauth.py::MAX_REDIRECT_URIS
 server/auth/oauth.py::_CODE_TTL
-server/auth/oauth.py::_MAX_REDIRECT_URIS
 server/auth/oauth.py::_MAX_URI_CHARS
 server/auth/oauth.py::_PUT_BACK_S
 server/auth/oauth_store.py::PENDING_TTL
@@ -316,7 +316,6 @@ server/llm/client.py::_MAX_OVERRIDE_CLIENTS
 server/llm/gateway.py::_MAX_LIFE_S
 server/llm/gateway.py::_RENEW_BEFORE_S
 server/llm/gateway.py::_RETRY_S
-server/llm/traits.py::MAX_NEGOTIATION
 server/memory/api/models_apply.py::MAX_KEYS
 server/memory/api/models_common.py::SET_PEERS_MAX
 server/memory/api/models_context_offload.py::DEFAULT_TTL_SECONDS

@@ -8,7 +8,10 @@ its file, so the diff shows it. `make write-shapes` (`LOOM_UPDATE_WRITE_SHAPES=1
 rewrites the files of the server's authority. Against a server that lists no code
 repository, each case and the rewrite fail with one message and write no file
 (`_require_code_repository`): `memory.search` reads a hit's code links only where a
-repository is configured.
+repository is configured. Against one that sends `memory.record.query`'s caller-shaped
+read as its own user, not as `LOOM_CH_READER_USER`, that case fails the same way
+(`_require_reader_user`): the reader's settings profile sets the `readonly=2` its line
+holds.
 
 Under the Postgres authority the rules of `tests/mode_shapes.py` then run over every
 request the test sent, each judged as the op it sent: each KeeperMap statement, FINAL
@@ -826,6 +829,11 @@ _REFRESH_READS = frozenset(
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
+        # An org's label settings, read again once its copy is older than the grant cache
+        # TTL or its watermark moved (`server/auth/namespace_labels.py`).
+        "SELECT namespace, default_label, working_for, declassify_role, label_person_writes,"
+        " declassify_review FROM loom.namespace_label_settings FINAL WHERE org = 'o'"
+        " ORDER BY namespace ASC LIMIT _CAST(1, 'UInt64')",
     )
 )
 # The blacklist's version watermark, read at most once a check interval
@@ -1126,6 +1134,29 @@ async def _require_code_repository(http: httpx.AsyncClient) -> None:
     )
 
 
+# The op whose read of its table holds a `readonly=2` only the reader user's settings
+# profile sets (the other reads that hold one set it in code), and that table.
+_READER_OP, _READER_TABLE = "memory.record.query", "loom.memory_records"
+
+
+def _require_reader_user(op: str, rows: list[dict[str, Any]]) -> None:
+    """Fail unless `_READER_OP`'s caller-shaped read ran as the reader user, whose settings
+    profile sets `readonly=2`: a server started without LOOM_CH_READER_USER sends it as its
+    own user, and so does a change that stops sending it as the reader; this process's
+    environment says nothing about the server's."""
+    if op != _READER_OP or any(
+        _READER_TABLE in r["tables"] and dict(r["settings"]).get("readonly") == "2" for r in rows
+    ):
+        return
+    pytest.fail(
+        f"{op} read {_READER_TABLE} with no readonly=2, so the read did not run as the reader "
+        "user and the snapshot file is not CI's statements: start the server at LOOM_BASE_URL "
+        "with LOOM_CH_READER_USER=loom_reader as .github/workflows/ci.yml does; if it was, "
+        "the server no longer sends the read as the reader user",
+        pytrace=False,
+    )
+
+
 async def _check(
     op: str, http: httpx.AsyncClient, ch_client: Any, run_targets: dict[str, Targets]
 ) -> None:
@@ -1143,6 +1174,7 @@ async def _check(
     keepermap = _keepermap_tables(ch_client)
     sent: Targets = {}
     rows, common, earlier = await _sent_once(op, http, ch_client, authority)
+    _require_reader_user(op, rows)
     _flag(sent, op, rows, earlier, keepermap)
     text = "\n".join(shape_lines(common)) + "\n"
     for _ in range((_UPDATE_REPEATS if update else _REPEATS) - 1):
@@ -1203,6 +1235,21 @@ async def test_a_statement_that_failed_before_it_started_is_reported(ch_client: 
     assert [r["type"] for r in rows] == ["ExceptionBeforeStart"]
 
 
+def _stub_server(paths: list[str], status: int, repos: dict[str, Any]) -> httpx.AsyncClient:
+    """A client of a ClickHouse-authority server that answers `/v1/health`, and
+    `/v1/code.repos` with `status` and `repos`, alone; each path asked goes in `paths`."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"storage_authority": "clickhouse"})
+        if request.url.path == "/v1/code.repos":
+            return httpx.Response(status, json=repos)
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://test")
+
+
 @pytest.mark.parametrize(
     ("status", "body"),
     [
@@ -1217,20 +1264,40 @@ async def test_a_server_that_lists_no_code_repository_is_refused(
     # listing does not answer, sends the op and writes a file without the read of
     # `loom.memory_code_links`.
     paths: list[str] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        if request.url.path == "/v1/health":
-            return httpx.Response(200, json={"storage_authority": "clickhouse"})
-        if request.url.path == "/v1/code.repos":
-            return httpx.Response(status, json=body)
-        return httpx.Response(404)
-
     monkeypatch.setenv("LOOM_UPDATE_WRITE_SHAPES", "1")
     monkeypatch.setitem(globals(), "SNAPSHOTS", tmp_path)
-    transport = httpx.MockTransport(answer)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with _stub_server(paths, status, body) as client:
         with pytest.raises(pytest.fail.Exception, match="LOOM_CODE_REPO"):
             await _check("memory.search", client, None, {})
     assert paths == ["/v1/health", "/v1/code.repos"]
     assert os.listdir(tmp_path) == []
+
+
+async def test_a_record_query_not_sent_as_the_reader_user_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a rewrite writes `memory.record.query`'s file from a caller-shaped read
+    # without the reader profile's `readonly=2`, or the check refuses another op's read
+    # or the reader's.
+    own_user: dict[str, Any] = {
+        "query": f"SELECT count() FROM {_READER_TABLE}",
+        "query_kind": "Select",
+        "tables": [_READER_TABLE],
+        "settings": {"max_execution_time": "30"},
+        "log_comment": f"{_READER_OP} rq1",
+    }
+    reader = {**own_user, "settings": {"readonly": "2"}}
+
+    async def sent_once(*_: Any) -> tuple[list[dict[str, Any]], Counter[str], Earlier]:
+        return [own_user], Counter({own_user["query"]: 1}), []
+
+    monkeypatch.setenv("LOOM_UPDATE_WRITE_SHAPES", "1")
+    monkeypatch.setitem(globals(), "SNAPSHOTS", tmp_path)
+    monkeypatch.setitem(globals(), "_keepermap_tables", lambda _ch: set())
+    monkeypatch.setitem(globals(), "_sent_once", sent_once)
+    async with _stub_server([], 200, {"repos": [{"namespace": _NS}]}) as client:
+        with pytest.raises(pytest.fail.Exception, match="LOOM_CH_READER_USER=loom_reader"):
+            await _check(_READER_OP, client, None, {})
+    assert os.listdir(tmp_path) == []
+    _require_reader_user("memory.search", [own_user])
+    _require_reader_user(_READER_OP, [own_user, reader])

@@ -1,20 +1,24 @@
 """One sync turn of a Zoom `recording` source: transcripts, never audio or video.
 
-The shared pass owns bounds, waits and state. Ended meeting instances are listed
-by stable API address and start time; an unchanged stored revision is skipped.
-Unfinished transcripts are retried until SETTLE_S, then on completed full listings
-or a full sync request. Off-host transcript links are refused.
+The shared pass owns bounds, waits and state. A source of listed meetings (an `ids` scope)
+lists their ended instances by stable API address and start time; a source read by scope
+finds them by dated listings of its users (`recording_discovery`), at the same addresses.
+An unchanged stored revision is skipped. Unfinished transcripts are retried until
+SETTLE_S after the meeting's start, then on completed full listings or a full sync
+request. Off-host transcript links are refused.
 
-A full listing covers ZOOM_LISTING_DAYS; incremental listings reach SETTLE_S before
-the stamp. A recording no longer listed is never retired, unless follow-the-store is
-on: then Loom asks Zoom about each stored transcript and removes those Zoom deleted
-(`store_check`, governance). An inaccessible meeting fails the turn while other ids can
-be written. Rate limits and refused credentials stop the turn.
+A full listing of an ids scope covers ZOOM_LISTING_DAYS; incremental listings reach
+SETTLE_S before the stamp. A recording no longer listed is never retired, unless
+follow-the-store is on: then Loom asks Zoom about each stored transcript and removes those
+Zoom deleted (`store_check`, governance). An inaccessible meeting fails the turn while
+other ids can be written. Rate limits and refused credentials stop the turn.
 
 An instance is described before its transcript is read (`ZoomDiscussionSource`): its
 topic, its share link and its past participants when the token holds a participants
-scope. Every completed transcript file is read, and a meeting stopped and started is
-one document whose turns name their own file. A new instance is titled by its topic.
+scope; a dated listing already carries the first two. Every completed transcript file is
+read, and a meeting stopped and started is one document whose turns name their own file.
+A new instance is titled by its topic. A copy is created at the meeting's start and
+modified when its last transcript file completed.
 
 A source's recording links follow its controls. Reads stop serving them the moment they
 are off; the turn then blanks the stored links before it opens the store (`_links_off_leg`),
@@ -43,6 +47,7 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import discussion_writes, source_controls, source_gate
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain.discussion import (
     DiscussionItem,
     ItemMeta,
@@ -63,9 +68,6 @@ from server.settings import settings
 from server.workers import pass_context
 
 log = logging.getLogger("loom.knowledge.source_sync")
-# How far before the stamp an incremental listing reaches: the time a store may take
-# to finish a transcript after the meeting.
-SETTLE_S = 86400.0  # not a setting: the stores' processing delay, the same on every deployment
 # Bound full listings; older documents stay when an instance is no longer listed.
 ZOOM_LISTING_DAYS = 30  # not a setting: the full listing's history window
 TOPIC_CHARS = 200  # not a setting: a topic's bound in a title and a turn map
@@ -112,6 +114,8 @@ class ZoomRecording:
     share_url: str  # as the store gave it; stored only through `recording.zoom_share_link`
     files: tuple[Mapping[str, Any], ...]  # its completed transcript files, in listing order
     participants: tuple[Participant, ...]  # deduplicated; () when unknown
+    # The `user_key` of the user whose listing found it; '' for a listed meeting id.
+    host_key: str = ""
 
 
 def _provider_error(provider: object) -> str:
@@ -149,7 +153,8 @@ def _since(stamp: str) -> str:
     seen = parse_time(stamp) if stamp else None
     if seen is None:
         return ""
-    return (seen - timedelta(seconds=SETTLE_S)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    settle = timedelta(seconds=recording_scope.SETTLE_S)
+    return (seen - settle).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _day(stamp: str) -> str:
@@ -199,22 +204,39 @@ async def _zoom_listing(token: str, meeting_id: str, since: str) -> list[dict[st
         started = str(instance.get("start_time") or "")
         if not recording.valid_uuid(uuid) or started < since:
             continue
-        out.append(
-            {
-                "id": uuid,
-                "name": f"Meeting {meeting_id} {_day(started)}",
-                "modifiedTime": started,
-                "uri": f"https://api.zoom.us/v2/meetings/{recording.uuid_path(uuid)}/recordings",
-                "meeting_id": meeting_id,
-            }
-        )
+        out.append(listing_item(uuid, meeting_id, started))
     return out
+
+
+def listing_item(
+    uuid: str,
+    meeting_id: str,
+    started: str,
+    *,
+    described: Mapping[str, Any] | None = None,
+    host_key: str = "",
+) -> dict[str, Any]:
+    """A listed meeting instance as the pass handles it: its id, address and revision
+    (its start), and `start` apart from the revision. A dated listing's entry carries what
+    it `described` of the instance (topic, share link, files), which `describe` reads with
+    no request, and the `user_key` of the user it was listed for."""
+    item: dict[str, Any] = {
+        "id": uuid,
+        "name": f"Meeting {meeting_id} {_day(started)}",
+        "modifiedTime": started,
+        "start": started,
+        "uri": f"https://api.zoom.us/v2/meetings/{recording.uuid_path(uuid)}/recordings",
+        "meeting_id": meeting_id,
+    }
+    if described is not None:
+        item |= {"recording": dict(described), "host_key": host_key}
+    return item
 
 
 def listing_meta(f: Mapping[str, Any]) -> ItemMeta:
     """What a listed meeting instance says of itself before its transcript is read: its
-    start is its item time. A listing names no topic and no participant."""
-    when = parse_time(str(f.get("modifiedTime") or ""))
+    start is its item time. A listing names no participant."""
+    when = parse_time(str(f.get("start") or ""))
     return ItemMeta(
         item_id=str(f["id"]),
         address=str(f["uri"]),
@@ -298,7 +320,10 @@ class ZoomDiscussionSource:
         """The instance's recording: its topic and participants on its meta (the
         listing's title kept), its share link and its transcript files. NoTranscript
         when it was not recorded or has no completed transcript file."""
-        found = await recording.zoom_recording(self.session.token, meta.item_id)
+        listed = self.listed.get(meta.item_id, {})
+        found = listed.get("recording")
+        if found is None:
+            found = await recording.zoom_recording(self.session.token, meta.item_id)
         files = _transcript_files(found)
         if found is None or not files:
             raise NoTranscript(meta.item_id)
@@ -312,7 +337,11 @@ class ZoomDiscussionSource:
             participants_known=known,
         )
         return described, ZoomRecording(
-            topic, str(found.get("share_url") or ""), tuple(files), people
+            topic,
+            str(found.get("share_url") or ""),
+            tuple(files),
+            people,
+            host_key=str(listed.get("host_key") or ""),
         )
 
     async def _participants(self, uuid: str) -> tuple[tuple[Participant, ...], bool]:
@@ -385,6 +414,8 @@ class ZoomDiscussionSource:
             title = f"{rec.topic} · {meta.item_time:%Y-%m-%d %H:%M} UTC"
         meeting = meta.meeting_id
         metadata = {"source_meeting_id": meeting} if meeting.isascii() and meeting.isdigit() else {}
+        if rec.host_key:
+            metadata["source_host_key"] = rec.host_key
         return DiscussionItem(meta, title, text, turn_map, metadata)
 
     def _merged(self, rec: ZoomRecording, texts: Sequence[str]) -> MergedTranscript:
@@ -419,28 +450,27 @@ class ZoomDiscussionSource:
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """List the source's recordings and write the transcripts not stored yet; with
     recording links off, first blank every stored link, and with them on, mark them
-    stored before any is written and add them to maps written without one."""
+    stored before any is written and add them to maps written without one. A source read
+    by scope walks its users' dated listings (`recording_discovery`)."""
     detail = json_object(state.get("detail", ""))
-    stamp = state.get("state_value", "")
     result = sync.TurnResult()
     provider = src.config.get("provider")
     if provider != "zoom":
         status = "provider_removed" if provider == "meet" else "failed"
         result.fail(status, _provider_error(provider))
         return result
+    rs = recording_scope.stored_or_none(src.config)
+    if rs is None:
+        result.fail("failed", "the source's config is not one this build reads")
+        return result
     links, applied = await _links_first(src, detail, run, result)
-    result.full = bool(detail.get("full")) or parse_time(stamp) is None or sync.full_due(detail)
-    sync.start_waits(result, detail)
     credential = source_ops.credential_of(src)
     if not credential:
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
         return result
-    listed_at = datetime.now(UTC)
     try:
         session = await open_session(src.config["provider"], credential)
-        source = ZoomDiscussionSource(src, session, recording_links=links)
-        metas = await source.list_items(None if result.full else parse_time(stamp))
     except recording.RateLimited:
         result.fail("rate_limited", "rate_limited")
         return result
@@ -451,6 +481,46 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         result.fail("failed", sync.client_error(e))
         return result
     result.kind_state["participants"] = participants_state(session)._asdict()
+    source = ZoomDiscussionSource(src, session, recording_links=links)
+    if rs.scope == "ids":
+        await _listed_turn(src, state, detail, run, result, source)
+    else:
+        from server.knowledge.app import recording_discovery  # it builds on this module
+
+        await recording_discovery.turn(src, detail, run, rs, result, source)
+    # This turn's count: the instances written from their first transcript file alone.
+    result.kind_state["transcript_files_skipped"] = source.files_skipped
+    # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
+    if links and not applied["applied"] and result.status not in _STORE_STOPPED:
+        result.kind_state["links"] = await _links_on_leg(src, source, applied, run)
+    return result
+
+
+async def _listed_turn(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    detail: dict[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+    source: ZoomDiscussionSource,
+) -> None:
+    """An ids scope's turn: every listed instance of its meetings, since the stamp less
+    SETTLE_S or, in full, over ZOOM_LISTING_DAYS."""
+    stamp = state.get("state_value", "")
+    result.full = bool(detail.get("full")) or parse_time(stamp) is None or sync.full_due(detail)
+    sync.start_waits(result, detail)
+    listed_at = datetime.now(UTC)
+    try:
+        metas = await source.list_items(None if result.full else parse_time(stamp))
+    except recording.RateLimited:
+        result.fail("rate_limited", "rate_limited")
+        return
+    except recording.CredentialRefused as e:
+        result.fail("credential_invalid", sync.client_error(e))
+        return
+    except recording.VendorError as e:
+        result.fail("failed", sync.client_error(e))
+        return
     if source.lost:
         result.fail("failed", source.lost[0][:200])
     items = list(source.listed.values())
@@ -461,22 +531,15 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         listed_ids = {f["id"] for f in items}
         result.waits = {k: v for k, v in result.waits.items() if k in listed_ids}
     stored = await sync.stored_copies_with_room(src, result, listed=[f["uri"] for f in items])
-    for meta in metas:
+    # Newest first: a turn cut at its document bound leaves the oldest for the next.
+    for meta in sync.newest_first(metas, key=lambda m: source.listed[m.item_id]):
         f = source.listed[meta.item_id]
         prior = stored.get(f["id"])
-        fetch_and_write = functools.partial(
-            _fetch_and_write, src, source, f, meta, run, result, new=prior is None
+        write = functools.partial(
+            fetch_and_write, src, source, f, meta, run, result, new=prior is None
         )
-        if not await sync.sync_item(
-            src, f, f["uri"], prior, run, result, fetch_and_write, meta=meta
-        ):
+        if not await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta):
             break
-    # This turn's count: the instances written from their first transcript file alone.
-    result.kind_state["transcript_files_skipped"] = source.files_skipped
-    # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
-    if links and not applied["applied"] and result.status not in _STORE_STOPPED:
-        result.kind_state["links"] = await _links_on_leg(src, source, applied, run)
-    return result
 
 
 async def _links_first(
@@ -498,16 +561,21 @@ async def _links_first(
     return links, applied
 
 
-def _settled(f: dict[str, Any]) -> bool:
-    """Whether a recording's revision is more than SETTLE_S ago: a transcript still
-    missing then is given up on."""
-    seen = parse_time(str(f.get("modifiedTime") or ""))
-    if seen is None:
-        return True
-    return (datetime.now(UTC) - seen).total_seconds() > SETTLE_S
+def _settled(meta: ItemMeta, now: datetime) -> bool:
+    """Whether a meeting started SETTLE_S ago or more, so a transcript still missing is given
+    up on; read from its start, never from its listing revision. A start that did not parse
+    is given up at once."""
+    return meta.starts_at is None or recording_scope.settled(meta.starts_at, now)
 
 
-async def _fetch_and_write(
+def transcript_completed_at(files: Sequence[Mapping[str, Any]]) -> datetime | None:
+    """When the last of a recording's completed transcript files ended; None when none
+    says."""
+    ends = [parse_time(str(f.get("recording_end") or "")) for f in files]
+    return max((e for e in ends if e is not None), default=None)
+
+
+async def fetch_and_write(
     src: KnowledgeSource,
     source: ZoomDiscussionSource,
     f: dict[str, Any],
@@ -532,7 +600,7 @@ async def _fetch_and_write(
             return "skipped"
         item = source.render(described, rec, await source.download(rec), new=new)
     except NoTranscript:
-        if _settled(f):
+        if _settled(meta, datetime.now(UTC)):
             return sync.give_up(f, result, "no_transcript")
         run.left += 1  # a check that found no transcript fetched no document
         result.unconverted_for("no_transcript")
@@ -554,14 +622,19 @@ async def _fetch_and_write(
         if e.refused:
             return sync.give_up(f, result, f"http_{e.status}")
         # A 5xx, a timeout, an answer that is not JSON: it may read next time.
-        reason = f"http_{e.status}" if e.status else "unreachable"
-        return sync.wait(f, result, reason, sync.client_error(e))
+        return sync.wait(f, result, sync.vendor_reason(e), sync.client_error(e))
     except Exception as e:  # noqa: BLE001 — one transcript's conversion must not stop the others
         log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"fetch_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
     await sync.require_current(src)
     try:
-        written = await discussion_writes.write_item(src, f, item, ingested_format="transcript")
+        written = await discussion_writes.write_item(
+            src,
+            f,
+            item,
+            ingested_format="transcript",
+            modified_at=transcript_completed_at(rec.files) or meta.starts_at,
+        )
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
@@ -570,7 +643,7 @@ async def _fetch_and_write(
         return sync.give_up(f, result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one transcript's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     return sync.counted(result, written)
 
 
@@ -719,7 +792,6 @@ async def _link_one(
 __all__ = [
     "LINK_BLANK_BATCH",
     "LINK_FETCHES_PER_TURN",
-    "SETTLE_S",
     "ZOOM_LISTING_DAYS",
     "NoTranscript",
     "ParticipantsState",
@@ -728,10 +800,13 @@ __all__ = [
     "TranscriptOffHost",
     "ZoomDiscussionSource",
     "ZoomRecording",
+    "fetch_and_write",
     "links_stored",
     "list_recordings",
+    "listing_item",
     "listing_meta",
     "open_session",
     "participants_state",
+    "transcript_completed_at",
     "turn",
 ]

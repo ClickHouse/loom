@@ -34,7 +34,7 @@ from server.auth.attempts import client_address
 from server.auth.jwt import AuthInfo
 from server.auth.sessions import is_primary_session
 from server.core.errors import GrantBusyError, PreconditionFailedError
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.observability import audit
 from server.settings import settings
 
@@ -60,7 +60,7 @@ def person_of(auth: AuthInfo | None) -> str:
 def ticket(org: str, person: str, alias_id: str) -> str:
     """The sealed start of a proof of `person`'s alias `alias_id`, valid `TICKET_TTL_S`."""
     record = {"org": org, "person": person, "alias_id": alias_id}
-    return seal(_PURPOSE, json.dumps({**record, "exp": int(time.time()) + TICKET_TTL_S}))
+    return seal_handle(_PURPOSE, json.dumps({**record, "exp": int(time.time()) + TICKET_TTL_S}))
 
 
 def _opened(sealed: str) -> dict[str, str] | None:

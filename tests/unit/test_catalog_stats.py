@@ -406,12 +406,12 @@ def test_the_clocks_round_trip_and_each_lag_is_observed(stores: Stores) -> None:
     }
     _refresh(source())
     [row] = stores.rows("clocks")
-    clocks = catalog_stats.clocks_from_body(row["body"])
+    clocks = modes.clocks_from_body(row["body"])
     assert clocks is not None
     assert clocks.content.state == "current" and clocks.deletion.state == "current"
     assert dict(stores.lags) == {"content": 30.0, "deletion": 90.0}
-    assert catalog_stats.clocks_from_body("{}") is None
-    assert catalog_stats.clocks_from_body('{"clocks": {"content": {}}}') is None
+    assert modes.clocks_from_body("{}") is None
+    assert modes.clocks_from_body('{"clocks": {"content": {}}}') is None
 
 
 def test_the_listing_state_follows_the_permissions_clock() -> None:
@@ -535,17 +535,29 @@ def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
 
 
 @pytest.mark.parametrize("access", ["namespace", "members"])
-def test_a_waiting_channel_of_a_source_of_private_channels_is_private(
-    stores: Stores, access: str
+def test_a_channel_a_source_of_private_channels_does_not_read_is_private(
+    stores: Stores, access: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No viewer of the namespace learns of a channel a source that reads private
-    channels waits to read: its row is private, so only admins see it, whoever reads the
-    source's copies. A channel it reads keeps the source's own rule."""
+    channels does not read: one waiting for its notice, or one the follow limit left out
+    before it was read. Its row is private, so only admins see it, whoever reads the
+    source's copies. A channel it reads, read before the limit left it out, or confirmed
+    for the current notice keeps the source's own rule."""
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    confirmed, since = "2026-02-01T11:00:00+00:00", "2026-02-01T10:00:00+00:00"
     stores.detail = {
         "slack_channels": {
-            "CA": {"name": "alpha", "follow": "reading"},
+            "CA": {"name": "alpha", "follow": "reading", "confirmed_at": confirmed},
+            "CK": {"name": "kept", "follow": "follow_capped", "confirmed_at": confirmed},
+            "CN": {"name": "notified", "follow": "pending_notice", "pending_since": since},
+            "CU": {"name": "unread", "follow": "follow_capped"},
             "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": NOW.isoformat()},
         },
+        "follow_confirmed": {"CN": {"at": confirmed, "notice_sha256": "n" * 64}},
     }
     options = {"private_channels": {"access": access}, "audience_attested": True}
     mirrored = access == "members"
@@ -558,7 +570,13 @@ def test_a_waiting_channel_of_a_source_of_private_channels_is_private(
     )
     _refresh(src)
     items = {r["item_key"]: r["item_private"] for r in stores.rows("item")}
-    assert items == {"channel:CA": mirrored, "channel:CW": True}
+    assert items == {
+        "channel:CA": mirrored,
+        "channel:CK": mirrored,
+        "channel:CN": mirrored,
+        "channel:CU": True,
+        "channel:CW": True,
+    }
 
 
 def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(

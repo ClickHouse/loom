@@ -21,7 +21,12 @@ from datetime import datetime
 from typing import Literal
 
 from server.core.errors import ValidationError
-from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
+from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
+from server.knowledge.domain.sources import (
+    LIVE_CARDS_REVIEW_ROUTE,
+    REPO_DOCUMENTS_ACTOR,
+    SYNC_WORKER_ACTOR,
+)
 from server.memory.domain import review_policy
 
 # The migrations that add protection and Agent drafts: each is turned on only once every
@@ -40,6 +45,9 @@ RouteOutcome = Literal[
 TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job", "always_draft"})
 # the outcomes whose text an agent's write under Agent drafts holds as a draft
 DRAFT_OUTCOMES = frozenset({"text_write", "per_entry"})
+# the outcomes of the routes that store a caller's text (`knowledge.add`, `.upsert`,
+# `.bulk_add`, `.ingest`): none stores a new document at a catalogue card's address
+CALLER_TEXT_OUTCOMES = frozenset({"text_write", "per_entry", "job"})
 # the outcomes whose act over a live document needs a person under Agent drafts: a draft
 # holds no original for a job, and a promotion held as one would answer as published
 REVIEWED_OVER_LIVE = frozenset({"job", "create"})
@@ -124,6 +132,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.held",
             "instance.import",
             "internal:repo-documents",
+            LIVE_CARDS_REVIEW_ROUTE,
             "internal:source-sync",
             "internal:source-retire",
             "internal:rechunk",
@@ -137,10 +146,10 @@ ROUTES: tuple[Route, ...] = (
             "internal:held-release",
             "internal:held-purge",
         ),
-        "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, a privacy removal, namespace deletion, an attribution opt-out, a "
-        "namespace admin's release or purge of a held value) or a rewrite of the stored "
-        "revision's own text: never refused",
+        "the text's owner (a source, the repository mirror, a live source's schema cards, an "
+        "operator command, erasure, retention, a privacy removal, namespace deletion, an "
+        "attribution opt-out, a namespace admin's release or purge of a held value) or a "
+        "rewrite of the stored revision's own text: never refused",
     ),
 )
 
@@ -152,7 +161,7 @@ _CONFIGURES = (
     "configures a source, a worker, an index or ingestion; the source's sync writer, exempt "
     "from review, writes its documents"
 )
-_READS = "reads only, behind a writer or admin role, an audit row or a model call"
+_READS = "reads only, behind a writer, admin or org admin role, an audit row or a model call"
 _HOLDS = "records, changes or releases a legal hold, which keeps documents and writes none"
 _RETENTION = (
     "sets a source's retention: the governance pass, exempt from review "
@@ -222,6 +231,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_resources",
             "knowledge.source.worker_preview",
             "knowledge.source.worker_assign_preview",
+            "knowledge.source.list_org",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
         ),
@@ -236,6 +246,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         _HOLDS,
     ),
     "knowledge.source.set_retention": _RETENTION,
+    "knowledge.ingest_retry": "reopens an ingestion job, whose run is reviewed as its first was",
     "knowledge.source.worker.renew": (
         "renews a worker turn's share of its source's upstream budget; the turn's put, "
         "exempt from review, writes its documents"
@@ -324,6 +335,23 @@ def needs_rules(route_name: str, *, actor: str, owner_kind: str) -> bool:
     if not rules_decide(route_name, actor=actor):
         return False
     return not (owner_kind == "repository" and route(route_name).outcome in TEXT_OUTCOMES)
+
+
+def refuse_card_address(route_name: str, uri: str, *, exists: bool) -> None:
+    """ValidationError 422 `card_address` when a write through `route_name` that stores a
+    caller's text would store a new document at a `catalog://` address, which
+    `knowledge.get` reads as a catalogue card: one where no live document is (`exists`).
+    A write over a live document there, which an earlier release stored, is not refused,
+    nor is an internal writer's, such as a speaker erasure's rewrite or a reindex."""
+    if exists or not uri.startswith(CARD_URI_SCHEME):
+        return
+    if route(route_name).outcome in CALLER_TEXT_OUTCOMES:
+        raise ValidationError(
+            f"A {CARD_URI_SCHEME} address names a catalogue card, which knowledge.get reads: "
+            "store the document at another source_uri.",
+            reason="card_address",
+            field="source_uri",
+        )
 
 
 def covering_prefix(uri: str, prefixes: Sequence[ProtectedPrefix]) -> ProtectedPrefix | None:

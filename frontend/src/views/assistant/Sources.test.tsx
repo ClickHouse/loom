@@ -1,8 +1,9 @@
-import { cleanup, render, screen, within } from "../../test/rtl";
+import { cleanup, fireEvent, render, screen, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Citation } from "../../api/assistantChat";
+import type { AnswerScope, Citation } from "../../api/assistantChat";
 import { useStore } from "../../lib/state";
+import { repositoryText } from "../../test/opNames";
 import { Sources, sourceName, supportLabel } from "./Sources";
 
 const cite = (verified: boolean, kind = "memory"): Citation => ({
@@ -82,6 +83,8 @@ describe("Sources", () => {
     expect(named).toMatchObject({ name, detail });
     // Only a memory's versions tell two rows of one source apart.
     expect(named.versioned).toBe(kind === "memory" ? `${name}, version 3` : undefined);
+    // Only a document's section follows its title.
+    expect(named.section).toBe(kind === "doc" ? "Billing" : undefined);
   });
 
   it("gives a SQL row no tooltip and no tab stop: it would add nothing", () => {
@@ -106,8 +109,9 @@ describe("Sources", () => {
   });
 });
 
-// The drawer and the Library read the header's namespace: a source of a conversation about
-// another would open that namespace's row of the same name, or none.
+// The drawer and the Library read the header's namespace: a memory of a conversation about
+// another would open that namespace's row of the same name, or none, and a document of
+// another is loaded in the Library there.
 describe("Sources of a conversation about another namespace than the header's", () => {
   const found = (kind: string, text: string, ref: string): Citation => ({
     kind,
@@ -131,7 +135,7 @@ describe("Sources of a conversation about another namespace than the header's", 
     useStore.setState({ identity: null, inspectedMemoryKey: null, pendingDocSourceUri: null });
   });
 
-  it("names its memories and documents as text; a docs page stays a link", () => {
+  it("names its memories as text, links its documents to the Library there; a docs page stays a link", () => {
     header("now");
     render(<Sources citations={cited} support="supported" answer={1} namespace="old" />);
     const sources = screen.getByRole("list", { name: "Sources" });
@@ -141,6 +145,11 @@ describe("Sources of a conversation about another namespace than the header's", 
         .map((r) => r.textContent),
     ).toEqual(["billing/invoices", "spec.pdf § Billing", "guides/x.md § Y (opens in a new tab)"]);
     expect(within(sources).queryByRole("button")).toBeNull();
+    const doc = within(sources).getByRole("link", { name: "spec.pdf § Billing" });
+    expect(doc).toHaveAttribute("href", "/library?namespace=old&doc=spec.pdf");
+    // The browser loads it: the Library reads the header's namespace.
+    expect(fireEvent.click(doc)).toBe(true);
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
     expect(within(sources).getByRole("link", { name: /guides\/x\.md § Y/ })).toBeInTheDocument();
   });
 
@@ -150,7 +159,256 @@ describe("Sources of a conversation about another namespace than the header's", 
     const sources = screen.getByRole("list", { name: "Sources" });
     await userEvent.click(within(sources).getByRole("button", { name: "billing/invoices" }));
     expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: "billing/invoices", inspectedAgent: "*" });
-    await userEvent.click(within(sources).getByRole("button", { name: "spec.pdf § Billing" }));
+    await userEvent.click(within(sources).getByRole("link", { name: "spec.pdf § Billing" }));
     expect(useStore.getState().pendingDocSourceUri).toBe("spec.pdf");
+  });
+});
+
+// A verified document citation names the item its read returned: the server's display
+// fields (server/assistant/domain/citation_fields.py).
+describe("Sources of a document citation", () => {
+  const doc = (over: Partial<Citation> = {}): Citation => ({
+    kind: "doc",
+    text: "[doc:kb://a.md]",
+    verified: true,
+    reason: "",
+    ref: "kb://a.md",
+    title: "Refund policy",
+    link: "https://wiki.example.com/p/1",
+    date: "2026-03-14T10:00:00Z",
+    dateKind: "modified",
+    namespace: "",
+    ...over,
+  });
+  const row = () => within(screen.getByRole("list", { name: "Sources" })).getByRole("listitem");
+  const at = (namespace: string) =>
+    useStore.setState({ identity: { org: "dev", namespace, agent: "loom-ui" }, pendingDocSourceUri: null });
+  afterEach(() => {
+    useStore.setState({ identity: null, pendingDocSourceUri: null });
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("links its title to its page at its source, then its month and year", async () => {
+    at("ns");
+    render(<Sources citations={[doc()]} support="supported" answer={1} />);
+    const link = within(row()).getByRole("link", { name: "Refund policy (opens in a new tab)" });
+    expect(link).toHaveAttribute("href", "https://wiki.example.com/p/1");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(row()).toHaveTextContent(/^Refund policy \(opens in a new tab\) · Mar 2026$/);
+    // Its tooltip says which date the month and year are.
+    await userEvent.setup().hover(link);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Document kb://a.md, modified Mar 2026");
+  });
+
+  it.each(["javascript:alert(1)", "http://wiki.example.com/p", "https://user@wiki.example.com/p", ""])(
+    "links one whose link fails the display rule to the Library: %j",
+    (link) => {
+      at("ns");
+      render(<Sources citations={[doc({ link })]} support="supported" answer={1} />);
+      const links = within(row()).getAllByRole("link");
+      expect(links).toHaveLength(1);
+      expect(links[0]).toHaveAccessibleName("Refund policy");
+      expect(links[0]).toHaveAttribute("href", "/library?namespace=ns&doc=kb%3A%2F%2Fa.md");
+      expect(links[0]).not.toHaveAttribute("target");
+    },
+  );
+
+  it("opens one of the header's namespace in place on a plain click; a modified click is the browser's", () => {
+    at("ns");
+    render(<Sources citations={[doc({ link: "" })]} support="supported" answer={1} namespace="ns" />);
+    const link = within(row()).getByRole("link", { name: "Refund policy" });
+    expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
+    expect(fireEvent.click(link)).toBe(false);
+    expect(useStore.getState().pendingDocSourceUri).toBe("kb://a.md");
+  });
+
+  it("loads one of another namespace in the Library there", () => {
+    at("ns");
+    render(<Sources citations={[doc({ link: "" })]} support="supported" answer={1} namespace="col-q3" />);
+    const link = within(row()).getByRole("link", { name: "Refund policy" });
+    expect(link).toHaveAttribute("href", "/library?namespace=col-q3&doc=kb%3A%2F%2Fa.md");
+    expect(fireEvent.click(link)).toBe(true);
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
+  });
+
+  it("loads one the read found in another namespace than the conversation's there", () => {
+    at("ns");
+    render(
+      <Sources citations={[doc({ link: "", namespace: "col-q3" })]} support="supported" answer={1} namespace="ns" />,
+    );
+    expect(within(row()).getByRole("link", { name: "Refund policy" })).toHaveAttribute(
+      "href",
+      "/library?namespace=col-q3&doc=kb%3A%2F%2Fa.md",
+    );
+  });
+
+  it("links an unverified one nowhere and says why", () => {
+    at("ns");
+    const reason = "this answer did not read this source";
+    render(<Sources citations={[doc({ verified: false, reason })]} support="unsupported" answer={1} />);
+    expect(within(row()).queryByRole("link")).toBeNull();
+    expect(row()).toHaveTextContent(`kb://a.md · not confirmed (${reason})`);
+  });
+
+  it("keeps the section each citation names after the document's title", () => {
+    at("ns");
+    const sections = ["Intro", "Refunds"].map((s) => doc({ text: `[doc:kb://a.md § ${s}]` }));
+    render(<Sources citations={sections} support="supported" answer={1} />);
+    const rows = within(screen.getByRole("list", { name: "Sources" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Refund policy § Intro (opens in a new tab) · Mar 2026",
+      "Refund policy § Refunds (opens in a new tab) · Mar 2026",
+    ]);
+  });
+
+  it("shows no month and year for one with no date", () => {
+    at("ns");
+    render(<Sources citations={[doc({ date: "", dateKind: "" })]} support="supported" answer={1} />);
+    expect(row()).not.toHaveTextContent("·");
+  });
+
+  it("names one from a server before the display fields by its address, linked to the Library", () => {
+    at("ns");
+    const before: Citation = {
+      kind: "doc",
+      text: "[doc:spec.pdf § Billing]",
+      verified: true,
+      reason: "",
+      ref: "spec.pdf",
+    };
+    render(<Sources citations={[before]} support="supported" answer={1} />);
+    expect(row()).toHaveTextContent(/^spec\.pdf § Billing$/);
+    expect(within(row()).getByRole("link", { name: "spec.pdf § Billing" })).toHaveAttribute(
+      "href",
+      "/library?namespace=ns&doc=spec.pdf",
+    );
+  });
+});
+
+// An abstention lists what the answer searched and each leg it did not, by the rule and
+// the cases every client shares (lib/abstention.ts). null in a frontend-only checkout,
+// which has no tests tree.
+type Lines = { searched: string | null; not_searched: string[] };
+// The scope of an answer that searched nothing and did not wrap up.
+const NO_SCOPE: AnswerScope = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
+
+const fixtureText = await repositoryText("tests/fixtures", "abstention_lines.json");
+const parity = fixtureText
+  ? (JSON.parse(fixtureText) as { cases: { id: string; scope: AnswerScope; lines: Lines }[] }).cases.find(
+      (c) => c.id === "parity",
+    )
+  : undefined;
+
+describe("Sources of an abstention", () => {
+  const lines = () => [...screen.getByTestId("assistant-abstention").children].map((p) => p.textContent);
+
+  it.skipIf(fixtureText === null)(
+    "lists what it searched and what it did not, in the Sources block and before any sources",
+    () => {
+      if (!parity) throw new Error("the fixture has no parity case");
+      const { rerender } = render(<Sources citations={[]} support="none" scope={parity.scope} answer={1} />);
+      expect(lines()).toEqual([parity.lines.searched, ...parity.lines.not_searched]);
+      expect(screen.getByTestId("assistant-abstention").parentElement).toBe(screen.getByTestId("assistant-sources"));
+      rerender(<Sources citations={[cite(false)]} support="none" scope={parity.scope} answer={1} />);
+      const after = screen.getByTestId("assistant-abstention").compareDocumentPosition(screen.getByText("Sources"));
+      expect(after & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByTestId("assistant-support")).toBeNull();
+    },
+  );
+
+  it("shows nothing for an answer that searched nothing, such as a greeting", () => {
+    render(<Sources citations={[]} support="none" scope={NO_SCOPE} answer={1} />);
+    expect(screen.queryByTestId("assistant-sources")).toBeNull();
+  });
+
+  it("lists nothing on an answer with support", () => {
+    const skipped: AnswerScope = {
+      ...NO_SCOPE,
+      searched: ["Wiki"],
+      coverage: [{ leg: "knowledge", state: "skipped", reason: "" }],
+    };
+    render(<Sources citations={[cite(true)]} support="supported" scope={skipped} answer={1} />);
+    expect(screen.queryByTestId("assistant-abstention")).toBeNull();
+  });
+});
+
+describe("Sources of an answer that wrapped up", () => {
+  const wrapped: AnswerScope = {
+    ...NO_SCOPE,
+    wrappedUp: true,
+    notChecked: [{ op: "memory.search", label: "Searching memories" }],
+  };
+
+  it("says it stopped early and what it did not check, after its label and before any sources", () => {
+    render(<Sources citations={[cite(true)]} support="supported" scope={wrapped} answer={1} />);
+    const line = screen.getByTestId("assistant-wrapped-up");
+    expect(line).toHaveTextContent("I stopped early; not checked: Searching memories.");
+    expect(line.parentElement).toBe(screen.getByTestId("assistant-sources"));
+    const before = screen.getByTestId("assistant-support").compareDocumentPosition(line);
+    expect(before & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const after = line.compareDocumentPosition(screen.getByText("Sources"));
+    expect(after & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says it stopped early before what an abstaining answer searched", () => {
+    const abstaining: AnswerScope = {
+      ...wrapped,
+      searched: ["Wiki"],
+      coverage: [{ leg: "knowledge", state: "skipped", reason: "" }],
+    };
+    render(<Sources citations={[]} support="none" scope={abstaining} answer={1} />);
+    const line = screen.getByTestId("assistant-wrapped-up");
+    expect(line.parentElement).toBe(screen.getByTestId("assistant-sources"));
+    const after = line.compareDocumentPosition(screen.getByTestId("assistant-abstention"));
+    expect(after & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the line alone on an answer with nothing else to list", () => {
+    render(<Sources citations={[]} scope={{ ...NO_SCOPE, wrappedUp: true }} answer={1} />);
+    const line = screen.getByTestId("assistant-wrapped-up");
+    expect(line).toHaveTextContent("I stopped early.");
+    expect([...screen.getByTestId("assistant-sources").children]).toEqual([line]);
+  });
+
+  it("says nothing on an answer that did not wrap up", () => {
+    render(<Sources citations={[cite(true)]} support="supported" scope={NO_SCOPE} answer={1} />);
+    expect(screen.queryByTestId("assistant-wrapped-up")).toBeNull();
+  });
+});
+
+describe("Sources and what the answer's reads covered", () => {
+  const BEHIND = "Source wiki is behind: its newest changes may be missing.";
+
+  // Fails when the server's sentence is reworded, shown for a complete answer, or lost with
+  // an answer that cites nothing.
+  it("says the server's sentence under the sources when the reads were not complete", () => {
+    const { rerender } = render(
+      <Sources
+        citations={[cite(true)]}
+        support="supported"
+        answer={1}
+        coverage={{ complete: false, summary: BEHIND }}
+      />,
+    );
+    const said = screen.getByText(BEHIND);
+    expect(said).toHaveAttribute("role", "status");
+    expect(screen.getByRole("list", { name: "Sources" }).compareDocumentPosition(said)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    rerender(
+      <Sources
+        citations={[cite(true)]}
+        support="supported"
+        answer={1}
+        coverage={{ complete: true, summary: "Every source read is current." }}
+      />,
+    );
+    expect(screen.queryByText("Every source read is current.")).toBeNull();
+    rerender(<Sources citations={[]} support="none" answer={1} coverage={{ complete: false, summary: BEHIND }} />);
+    expect(screen.getByText(BEHIND)).toBeVisible();
+    rerender(<Sources citations={[]} support="none" answer={1} coverage={null} />);
+    expect(screen.queryByTestId("assistant-sources")).toBeNull();
   });
 });

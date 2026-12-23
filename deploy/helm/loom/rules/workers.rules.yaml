@@ -13,6 +13,19 @@ groups:
           summary: "The {{ $labels.worker }} worker failed three passes in a row"
           description: "The supervisor logs '{{ $labels.worker }}: DEGRADED' at this streak. /v1/admin/workers.status names its last pass, the process that ran it and its error."
           runbook_url: __RUNBOOK_URL__#loomworkerfailing
+      # A worker with no pass that ended ok or idle within its stall bound (three waits, or
+      # one wait and one whole pass), in the process that runs it.
+      - alert: LoomWorkerSuccessOld
+        expr: |
+          max by (worker) (loom_worker_success_age_seconds{job="__JOB__"})
+            > on (worker) max by (worker) (loom_worker_success_objective_seconds{job="__JOB__"})
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The {{ $labels.worker }} worker has not finished a pass successfully within its objective"
+          description: "No pass of {{ $labels.worker }} ended ok or idle for {{ $value | humanizeDuration }}. /v1/admin/workers.status names its last pass and error."
+          runbook_url: __RUNBOOK_URL__#loomworkersuccessold
       # A frequent worker failing on and off, whose streak keeps resetting.
       - alert: LoomWorkerFailingOften
         expr: |
@@ -29,7 +42,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "The {{ $labels.worker }} worker failed more than half its passes in 30 minutes"
-          description: "At least 5 failed passes in 30 minutes, without three in a row. /v1/admin/workers.status and the worker's log lines name the errors."
+          description: "At least 5 failed passes in 30 minutes, over half of its passes, while its failure streak reads under 3. /v1/admin/workers.status and the worker's log lines name the errors."
           runbook_url: __RUNBOOK_URL__#loomworkerfailingoften
       # Every process reports the lag from the verifier's durable progress row, so the
       # series grows when the process running the verifier wedges or none runs it.
@@ -81,8 +94,20 @@ groups:
           job: __JOB__
         annotations:
           summary: "A Slack source is behind: Slack's deletions and edits are not followed within 26 hours, or a followed channel waits for its notice past the incident bound"
-          description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more Slack sources than one pass turns: about 5 typical sources per Slack app token and 80 in all at the defaults; split a token's sources over more Slack apps, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources per token). Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
+          description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more sources than the passes turn: each workers pod runs up to knowledge_source_sync_concurrency sync turns at once, about 20 typical Slack sources a pass at the defaults; raise knowledge_source_sync_concurrency, add a workers pod, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources for each turn that runs at once), and split a token's sources over more Slack apps when its turns end rate_limited. Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
           runbook_url: __RUNBOOK_URL__#loomslackfollowbehind
+      # A recording source that reads by scope and has listed no window to its end for two
+      # full-listing intervals: its turns fail, are rate limited, or never get their share.
+      - alert: LoomRecordingDiscoveryStalled
+        expr: max(loom_knowledge_recording_window_stall_ratio{job="__JOB__"}) > 2
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A recording source has advanced no listing window for two full-listing intervals"
+          description: "knowledge.source.list names it: window_advanced_at in its sync block is older than twice knowledge_source_sync_full_interval_seconds. Read its status and error: rate_limited (the upstream budget of the source's store account and app), upstream_budget_unavailable, page_token_expired, credential_invalid, or a pass too short for its users (raise knowledge_source_sync_max_pass_seconds)."
+          runbook_url: __RUNBOOK_URL__#loomrecordingdiscoverystalled
       # The oldest job of each audio or video format waiting for its transcript, as the
       # knowledge_transcribe pass reads it with whether a route the format can go to declares
       # it. Only a format whose route is down pages: a namespace past its daily audio quota or

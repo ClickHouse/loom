@@ -53,6 +53,7 @@ from server.settings import settings
 from tests.fixtures.previous_usage_fold import fold_alter
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._stored_memory import seal_as_boot
 from tests.unit.document_admission import admitting
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -201,8 +202,16 @@ async def _reads(org: str) -> dict[tuple[str, str], Any]:
     return out
 
 
+async def _seal_the_copy() -> None:
+    """The copy's rows, which a pass stores plain, sealed as the first boot under the
+    Postgres authority seals them before anything serves."""
+    async with pg.dedicated() as conn:
+        await seal_as_boot(conn)
+
+
 async def _over_the_copy(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[Any, Any]:
-    """`_reads` under the Postgres authority, reading the copy."""
+    """`_reads` under the Postgres authority, reading the copy, sealed first."""
+    await _seal_the_copy()
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")
         return await _reads(org)
@@ -363,7 +372,9 @@ async def _documents(org: str) -> dict[tuple[str, str], Any]:
 
 
 async def _copied_heads(org: str) -> dict[tuple[str, str], Any]:
-    """Every head the copy holds, as a read under the Postgres authority hydrates it."""
+    """Every head the copy holds, sealed first, as a read under the Postgres authority
+    hydrates it."""
+    await _seal_the_copy()
     out = {}
     for ns in NAMESPACES:
         for uri, head in (await pg_documents.heads(org, ns, list(DOCS))).items():
@@ -646,6 +657,7 @@ async def test_an_export_right_after_a_move_keeps_the_usage_counts(
         ],
     )
     await _pass(stores)
+    await _seal_the_copy()
 
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")
@@ -1096,6 +1108,56 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     await _set_on_head(stores, org, ns, DOCS[2], "human:another")
     await _pass(stores)
     assert await _copied_column(org, ns, DOCS[2], "protected_by") == "human:another"
+
+
+@pytest.mark.asyncio
+async def test_a_users_erasure_takes_a_head_naming_them_as_another_memorys_writer_out_of_the_copy(
+    stores: Any,
+) -> None:
+    """Fails when a user's erasure leaves a copied head of another writer's memory whose
+    current version the user wrote, which the principal rewrite blanks in ClickHouse in
+    place, when the census stops counting that head once ClickHouse no longer names the
+    user, or when the erasure takes out a namespace holding only the user's own memory,
+    which it leaves whole: the copy's heads are matched by the user's own memories, which
+    the rewrite keeps."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASED
+    from server.erasure.store import census, steps_memory
+    from server.memory.app.provenance import acting_as
+
+    org = unique_org("mover-erase-writer")
+    ana, bo = "ana@loom.test", "bo@loom.test"
+    revised, own = NAMESPACES
+    with acting_as(f"human:{ana}"):
+        await handle_memory_set(_set(org, revised, "window", "deploys on Tuesday"))
+    with acting_as(f"human:{bo}"):
+        await handle_memory_set(_set(org, revised, "window", "deploys on Thursday"))
+        await handle_memory_set(_set(org, own, "note", "the cache key holds the lockfile hash"))
+    await _pass(stores)
+    spellings = await saga_steps.census_spellings(org, "user_id", bo)
+
+    async def copied() -> int:
+        counts = await census.residue_census(org, "user_id", bo, ch=stores, spellings=spellings)
+        return counts["copy:loom.memory_current"]
+
+    assert await copied() == 1, "the census counted Bo's own memory, or not Ana's"
+    assert await steps_memory.scrub_principals_by_user(org, spellings, ch=stores)
+    # ClickHouse no longer names Bo on Ana's memory, and the copied head still does.
+    assert await copied() == 1
+    assert await saga_steps.forget_copy_by_user(org, bo) == 1
+    heads = await pg.fetch(
+        "SELECT namespace, row->>'actor' AS actor FROM loom.memory_current WHERE org = $1", org
+    )
+    assert [(r["namespace"], r["actor"]) for r in heads] == [(own, f"human:{bo}")]
+    assert await copied() == 0
+    # The next pass copies the namespace again, with Bo's name blanked.
+    await _pass(stores)
+    window = await pg.fetchval(
+        "SELECT row->>'actor' FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        revised,
+    )
+    assert window == f"human:{ERASED}"
 
 
 @pytest.mark.asyncio

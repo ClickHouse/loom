@@ -1,4 +1,5 @@
-"""A person disconnects their own worker account with `knowledge.source.worker_disconnect`.
+"""A person disconnects their own worker account with `knowledge.source.worker_disconnect`,
+which also takes its read-service connection out of the credential inventory.
 
 The handler runs in this process against real Postgres (accounts, approvals, the erasure
 ledger) and real ClickHouse (the source registry, the audit log). The worker is scripted
@@ -271,6 +272,32 @@ class _Scene:
 
 def _answer(out: WorkerDisconnectOutput) -> tuple[str, int, str, str]:
     return out.status, out.accounts, out.credential, out.copies
+
+
+async def _listed(token: str) -> list[tuple[str, str, str, str, int]]:
+    """The read-service connections `credentials.list` answers the token's caller: each
+    one's collection, owner, worker, connection and generation."""
+    from server.auth.bearer import verify_bearer_header
+    from server.auth.context import set_current_auth
+    from server.identity.api.models_credentials import CredentialsListInput
+    from server.identity.app.credentials import handle_credentials_list
+
+    async def call() -> list[tuple[str, str, str, str, int]]:
+        set_current_auth(await verify_bearer_header(f"Bearer {token}"))
+        out = await handle_credentials_list(CredentialsListInput(kinds=["read_service_connection"]))
+        return [
+            (
+                c.namespace,
+                c.owner,
+                c.reference.worker_id,
+                c.reference.connection_id,
+                c.reference.generation,
+            )
+            for c in out.credentials
+            if c.reference is not None
+        ]
+
+    return await asyncio.create_task(call())
 
 
 @pytest.fixture
@@ -799,3 +826,52 @@ async def test_the_companion_is_down_through_a_disconnect(scene: _Scene) -> None
     assert worker.path(connection, token=True) not in worker.mount.paths
     record = worker.binding(connection)
     assert record is not None and record["state"] == "revoked"
+
+
+@pytest.mark.asyncio
+async def test_an_account_is_listed_in_its_collection_until_it_is_disconnected(
+    scene: _Scene,
+) -> None:
+    """credentials.list lists the account's read-service connection by reference, owned by
+    its collection: to an org admin whose view holds the collection and to the
+    collection's admin, never to an org admin from whom the collection is hidden; the
+    disconnect takes it out of every list."""
+    from dataclasses import replace
+
+    from server.auth import org_view
+    from server.auth.jwt import mint_token
+
+    connection = await scene.connect("alice")
+    org_admin = mint_token(
+        subject="owner@example.com",
+        org=scene.org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        is_service_account=False,
+        ttl_seconds=600,
+    )
+    collection_admin = mint_token(
+        subject="admin@example.com",
+        org=scene.org,
+        namespaces=[scene.namespace],
+        roles=["admin"],
+        is_service_account=False,
+        ttl_seconds=600,
+    )
+    account = (scene.namespace, "alice", str(scene.world.worker_id), str(connection), 1)
+    assert await _listed(org_admin) == [account]
+    assert await _listed(collection_admin) == [account]
+
+    told = org_view.org_wide_view
+
+    async def hidden(auth: Any, org: str, **kw: Any) -> Any:
+        view = await told(auth, org, **kw)
+        return None if view is None else replace(view, hidden=view.hidden | {scene.namespace})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(org_view, "org_wide_view", hidden)
+        assert await _listed(org_admin) == []
+
+    assert _answer(await scene.disconnect("alice"))[0] == "ok"
+    assert await _listed(org_admin) == []
+    assert await _listed(collection_admin) == []

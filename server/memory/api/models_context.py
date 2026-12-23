@@ -22,7 +22,7 @@ from pydantic import (
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Applied, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_vocabulary import VocabularyManifest
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -36,7 +36,7 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity, ReplyChars, PerItemInput):
+class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
@@ -175,10 +175,10 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput):
     # leaves the memories it lists out of its own sections, because the hook prints them
     # in slot 1. The MCP transport always sends false.
     attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # The "Team vocabulary" section: None follows the mode (on in startup and task modes
-    # unless only_sections leaves it out); true adds it even when only_sections leaves it
-    # out, and always answers section_meta.vocabulary (`none` when nothing is delivered
-    # here, `dropped` when it could not be decided); false leaves it out.
+    # The "Team vocabulary" section: None serves it in every mode unless only_sections
+    # leaves it out; true adds it even when only_sections leaves it out, and always
+    # answers section_meta.vocabulary (`none` when nothing is delivered here, `dropped`
+    # when it could not be decided); false leaves it out.
     include_vocabulary: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Vocabulary entries ('<kind>/<name>') the session already holds: not served again,
     # and still counted as held when a governed definition of the same term is weighed.
@@ -276,7 +276,7 @@ class ContextDiscussion(BaseModel):
     )
 
 
-class ContextPackOutput(BaseModel):
+class ContextPackOutput(AudienceEcho):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
@@ -288,11 +288,15 @@ class ContextPackOutput(BaseModel):
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
+    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens). The body of a
+    # section that holds text copied from outside Loom or read live sits inside its tag
+    # between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes
+    # for the same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
-    # Each section's body by name, in block order; sections that rendered nothing are absent.
+    # Each section's body by name, in block order, unfenced; sections that rendered
+    # nothing are absent.
     sections: Annotated[dict[str, str], CONTENT]
-    # One entry per non-empty section: label, body, token estimate, citations,
+    # One entry per non-empty section: label, body (unfenced), token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
     use_guidance: list[ContextUseGuidance] = Field(
@@ -314,7 +318,9 @@ class ContextPackOutput(BaseModel):
     # `taken_up_memories` entry, the third section served on top of the budget (at most
     # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
     # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
-    # of the first three past `search_scope_ceiling_rows`.
+    # of the first three past `search_scope_ceiling_rows`. An entry carries `copied: true`
+    # when its section holds text copied from outside Loom or read live, which `rendered`
+    # fences.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int

@@ -1,22 +1,24 @@
-"""Review records of decisions on the real schema: each person's memory.verify of a
-decision is a record, `confirmation` is folded from the records on every read and
-`verified_by` is their projection (the earliest person other than the writer, at the
-newest confirmation's time); a repeat writes no record; a revoke clears what stands; a
-steward's review is recorded the same way; `include_reviews` serves the records in order
-with a correction's texts; decision.review confirms and withdraws, read back with the
-review actions it offers; a service account's confirm is a process check it cannot
-withdraw; a person corrects a meeting decision, marks it wrong and reopens it, and the
-extractor's re-mine neither writes the meeting's wording back nor brings the marked quote
-back; a mark withdrawn at once reopens the decision; and the record store's keyset pages
-and pair reads name each decision once. A meeting decision no person confirmed reads as a
-lead (`use_guidance`) by id and on the queue until a person confirms it, and
-knowledge.inspect counts it unconfirmed; a reviewer's confirmed correction passes
-`reviewed_only`, and a writer's correction of a decision they recorded under the
-extractor's identity does not. A decision marked wrong is purged by a privacy removal of
-its meeting, stays marked through a restorable delete, a restore and a re-mine, is
-retired once its mark is withdrawn, and a kept one marked wrong is purged by a later
-privacy removal. A legal hold's release keeps it marked when it carries out a held
-retirement and purges it when it carries out a held privacy removal. An edge the
+"""Review records of decisions on the real schema: each person's memory.verify of a decision
+is a record, `confirmation` is folded from the records on every read and `verified_by` is
+their projection (the earliest person other than the writer, at the newest confirmation's
+time); a repeat writes no record; a revoke clears what stands; a steward's review is
+recorded the same way; `include_reviews` serves the records in order with a correction's
+texts; decision.review confirms and withdraws, read back with the review actions it
+offers; a service account's confirm is a process check it cannot withdraw; a user erasure
+leaves each attestation the user made, on a decision or another writer's memory, by
+`<erased>` at its time, and a service account's check as a process check, in the Postgres
+authority's head and journal rows too; a person corrects a meeting decision, marks it
+wrong and reopens it, and the extractor's re-mine neither writes the meeting's wording
+back nor brings the marked quote back; a mark withdrawn at once reopens the decision; and
+the record store's keyset pages and pair reads name each decision once. A meeting
+decision no person confirmed reads as a lead (`use_guidance`) by id and on the queue
+until a person confirms it, and knowledge.inspect counts it unconfirmed; a reviewer's
+confirmed correction passes `reviewed_only`, and a writer's correction of a decision they
+recorded under the extractor's identity does not. A decision marked wrong is purged by a
+privacy removal of its meeting, stays marked through a restorable delete, a restore and a
+re-mine, is retired once its mark is withdrawn, and a kept one marked wrong is purged by
+a later privacy removal. A legal hold's release keeps it marked when it carries out a
+held retirement and purges it when it carries out a held privacy removal. An edge the
 uploader's erasure stamped keeps its cause through a mark, a withdraw and the review leg,
 and the next pass purges the decision.
 
@@ -331,6 +333,175 @@ def test_a_service_accounts_confirm_is_a_process_check_it_cannot_withdraw(
     assert refused.status_code == 403, refused.text
     detail = refused.json()["detail"]
     assert detail["reason"] == "person_required" and "@" not in detail["message"]
+
+
+def _erase_user(team: _Team, user_id: str) -> None:
+    """The user's erasure across the org, requested by an org admin, run to completion."""
+    from server.auth.jwt import mint_token
+
+    admin = mint_token(
+        subject="ops@loom.test",
+        org=team.org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    with httpx.Client(base_url=team.url, timeout=600.0) as c:
+        r = c.post(
+            "/v1/erasure.request",
+            json={
+                "org": team.org,
+                "scope_type": "user_id",
+                "scope_value": user_id,
+                "requester": "ops",
+            },
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+    assert r.status_code == 200, r.text[:400]
+    assert r.json()["status"] == "completed", r.text[:2000]
+
+
+def test_a_user_erasure_leaves_each_attestation_the_user_made_by_erased(
+    control_plane_url: str,
+) -> None:
+    """Fails when a user erasure leaves the erased person as the verifier of a decision
+    they confirmed or of another writer's memory they verified, on the row or in its
+    history, or when it drops the attestation or moves its time."""
+    team = _Team(control_plane_url, "decision-review-erased")
+    decision = team.record("pin the runner image by digest")
+    team.verify(BO, decision)
+    # A repeat moves the attestation's time past the record.
+    team.verify(BO, decision)
+    team.call("memory.set", WRITER, agent=AGENT, memory_key="runner", value="Runners use ubuntu.")
+    fact = team.call("memory.get", WRITER, agent=AGENT, memory_key="runner")
+    assert team.verify(BO, fact)["verified_by"] == f"human:{BO}"
+    before = {r["memory_id"]: team.by_id(r["memory_id"]) for r in (decision, fact)}
+    assert {got["verified_by"] for got in before.values()} == {f"human:{BO}"}
+
+    _erase_user(team, BO)
+    for memory_id, was in before.items():
+        got = team.by_id(memory_id, include_reviews=True)
+        assert (got["verified_by"], got["verification"]) == ("human:<erased>", "human"), got
+        assert _at(got["verified_at"]) == _at(was["verified_at"])
+        assert BO not in str(got), got
+        history = team.call("memory.history", ANA, agent=AGENT, memory_key=got["memory_key"])
+        assert history["rows"] and BO not in str(history["rows"]), history
+    # The record stays, by `<erased>`, and the attestation it projects is not a second one.
+    confirmed = team.by_id(decision["memory_id"], include_reviews=True)["confirmation"]
+    assert confirmed["state"] == "confirmed"
+    assert [b["actor"] for b in confirmed["by"]] == ["<erased>"]
+
+
+# The facts a service account checks, by key.
+_CHECKED = {
+    "runner": "Runners use ubuntu.",
+    "disk": "Build disks are wiped after each job.",
+    "cache": "The dependency cache expires weekly.",
+}
+
+
+def _bot_check(team: _Team, bot: str, key: str = "runner") -> dict[str, Any]:
+    """WRITER's memory of `_CHECKED[key]` that the service account `bot` checked, as
+    `memory.get` and then `memory.verify` answered it, read back by id."""
+    from server.auth.jwt import mint_token
+
+    team.tokens[bot] = mint_token(
+        bot, team.org, [team.ns], ["writer"], ttl_seconds=600, is_service_account=True
+    )
+    team.call("memory.set", WRITER, agent=AGENT, memory_key=key, value=_CHECKED[key])
+    fact = team.call("memory.get", WRITER, agent=AGENT, memory_key=key)
+    assert team.verify(bot, fact)["verified_by"] == f"process:{bot}"
+    was = team.by_id(fact["memory_id"])
+    assert (was["verified_by"], was["verification"]) == (f"process:{bot}", "process"), was
+    return was
+
+
+def _server_authority(url: str) -> str:
+    """`postgres` or `clickhouse`: the authority of the server under test (`/v1/health`)."""
+    with httpx.Client(base_url=url, timeout=10.0) as c:
+        return str(c.get("/v1/health").json().get("storage_authority"))
+
+
+def test_a_user_erasure_rewrites_a_process_check(control_plane_url: str) -> None:
+    """Fails when a user erasure leaves a service account as the verifier of a memory it
+    checked, on the row or in its history, records the check as a person's, or moves its
+    time."""
+    team = _Team(control_plane_url, "decision-review-erased-bot")
+    bot = "ci-bot"
+    was = _bot_check(team, bot)
+
+    _erase_user(team, bot)
+    got = team.by_id(was["memory_id"])
+    assert (got["verified_by"], got["verification"]) == ("process:<erased>", "process"), got
+    assert _at(got["verified_at"]) == _at(was["verified_at"])
+    history = team.call("memory.history", ANA, agent=AGENT, memory_key="runner")
+    assert history["rows"] and bot not in str(history["rows"]), history
+
+
+@pytest.mark.asyncio
+async def test_a_user_erasure_rewrites_a_process_check_in_the_postgres_heads_and_journal(
+    control_plane_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority: fails when the rewrite leaves a service account as the
+    verifier in a memory's head or in one of its journal rows, records the check as a
+    person's or changes its time there, when a page takes more than its heads and commits
+    or the pages leave a row, or when the rewrite bounded to a time before the checks
+    takes one of them. In pages of one head and one commit, the account's three checks
+    take several; the erasure then completes over the rows they left."""
+    from uuid import UUID
+
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    if _server_authority(control_plane_url) != "postgres":
+        pytest.skip("the Postgres authority's heads and journal")
+    assert pg.enabled(), "the pytest process needs the server's Postgres"
+    team = _Team(control_plane_url, "decision-review-erased-bot-pg")
+    bot = "ci-bot"
+    ids = [UUID(_bot_check(team, bot, key)["memory_id"]) for key in _CHECKED]
+    # The stored rows' attestations: each head's and each journal row's that has one.
+    stored = (
+        "SELECT memory_id, row->>'verified_by' AS by, row->>'verified_at' AS at "
+        "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[]) UNION ALL "
+        "SELECT memory_id, payload->'row'->>'verified_by', payload->'row'->>'verified_at' "
+        "FROM loom.memory_journal WHERE org = $1 AND memory_id = ANY($2::uuid[])"
+    )
+
+    async def attested() -> list[tuple[UUID, str, str]]:
+        async with pg.connection() as conn:
+            rows = await conn.fetch(stored, team.org, ids)
+        return sorted((r["memory_id"], r["by"], r["at"]) for r in rows if r["by"])
+
+    held = await attested()
+    assert {by for _, by, _ in held} == {f"process:{bot}"}, held
+    assert len(held) >= 2 * len(ids) and {i for i, _, _ in held} == set(ids), held
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
+    try:
+        # Bounded to a time before the checks, the rewrite takes none of them.
+        cut = min(_at(at) for _, _, at in held) - timedelta(days=1)
+        assert await steps_pg.scrub_pg_principals(team.org, [bot], before=cut) == 0
+
+        waited: list[list[float]] = []
+
+        async def wait_out(leases: list[float]) -> None:
+            waited.append(leases)  # recorded: the fence test waits out a held lease
+
+        monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        assert await steps_pg.scrub_pg_principals(team.org, [bot]) == len(held)
+    finally:
+        await ch.disconnect()
+    # A page per head and per commit, the last finding none left: each waited for.
+    assert len(waited) > len(ids), waited
+    assert await attested() == sorted((i, "process:<erased>", at) for i, _, at in held)
+
+    _erase_user(team, bot)
+    assert await attested() == sorted((i, "process:<erased>", at) for i, _, at in held)
 
 
 @pytest.mark.asyncio

@@ -87,7 +87,7 @@ def test_the_step_walks_the_live_blocks_and_keeps_each_version(
     assert key == pg_working_memory.KEY and "tombstoned_at" not in columns
     assert call["live"] == "tombstoned_at IS NULL"
     assert call["partition"] == ("org", "namespace")
-    assert [(r[6], r[-1]) for r in inserted] == [("notes", 7), ("b", 9)]
+    assert [(r[6], r[11]) for r in inserted] == [("notes", 7), ("b", 9)]
     created = inserted[0][9]
     assert created.tzinfo is not None and created.replace(tzinfo=None) == AT
 
@@ -189,7 +189,24 @@ def test_a_session_or_speaker_scope_the_ledger_cannot_read_stops_nothing(
 
 def test_a_block_at_version_0_is_copied_at_1(monkeypatch: pytest.MonkeyPatch) -> None:
     inserted, _ = _page(monkeypatch, [_block(version=0)], [])
-    assert [r[-1] for r in inserted] == [1]
+    assert [r[11] for r in inserted] == [1]
+
+
+def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The walk reads the label columns; a set id past the signed range is stored as the
+    # bigint of the same 64 bits.
+    label = {
+        "input_namespaces": ["finance#7", "user:alice"],
+        "label_set_id": 2**63 + 5,
+        "reach_removed": ["hr#3:declassified"],
+        "derived_from_run": "run-1",
+    }
+    inserted, calls = _page(monkeypatch, [_block(**label), _block(block_key="plain")], [])
+    assert set(label) <= set(calls[0]["args"][3])
+    assert [r[12:] for r in inserted] == [
+        (["finance#7", "user:alice"], 5 - 2**63, ["hr#3:declassified"], "run-1"),
+        ([], 0, [], ""),
+    ]
 
 
 def test_the_step_keeps_the_clickhouse_rows() -> None:

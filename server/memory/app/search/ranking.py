@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
 from server.llm import endpoint_posture
@@ -38,16 +39,18 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
     entities_by_key: dict[str, list[str]] = {}
     missing = [h.memory_key for h in ctx.all_hits if not getattr(h, "entities", None)]
     if missing:
+        params: dict[str, Any] = {"org": ctx.input.org, "keys": missing}
         try:
+            names = await label_scope.where(params, org=ctx.input.org, targets=ctx.namespaces)
             _rows = await get_client().query_all(
-                """
+                f"""
                 SELECT memory_key, any(entities) AS entities
                 FROM loom.memory_embeddings FINAL
-                WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-                  AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+                WHERE org = {{org:String}} AND {names}
+                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
                 GROUP BY memory_key
                 """,
-                {"org": ctx.input.org, "nss": list(ctx.namespaces), "keys": missing},
+                params,
             )
             entities_by_key = {
                 str(r["memory_key"]): [str(e) for e in (r["entities"] or []) if e] for r in _rows
@@ -158,7 +161,7 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
     """Pluggable rerank: if the request or namespace names a reranker, send the pool's rows
     that no identifier pin holds to it; it returns a permutation of them (the input order
     when it fails). Yields to chronological_intent (the date-sort above owns the order)."""
-    from server.memory.app.rerank import RerankCandidate, rerank
+    from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank
 
     input = ctx.input
     if not (ctx.endpoint and ctx.all_hits and not ctx.chronological_intent):
@@ -190,7 +193,8 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
             prompt_template=ctx.prompt_template,
             query=input.query,
             candidates=candidates,
-            timeout_s=settings.memory_search_rerank_timeout_s,
+            org=input.org,
+            timeout_s=endpoint_timeout_s(ctx.endpoint, settings.memory_search_rerank_timeout_s),
         )
     # Candidates map back to their hits by identity: extraction writes a key once per
     # session, so a key names several hits.

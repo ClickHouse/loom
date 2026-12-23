@@ -50,7 +50,7 @@ AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
 SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # The source kinds whose map builders set `Participant.store_kind`: a participant's store
 # id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
-UID_KINDS: tuple[str, ...] = ("slack",)
+UID_KINDS: tuple[str, ...] = ("slack", "github", "linear")
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 # The author a hit names for a passage with no speaker label.
 UNKNOWN_AUTHOR = "unknown"

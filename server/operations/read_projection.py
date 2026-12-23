@@ -1,18 +1,22 @@
-"""Field projection on the memory point reads.
+"""Field projection on the point reads and their lists.
 
-`memory.get`, `memory.bulk_get` and `memory.list` take `fields: [...]`, a
-whitelist of output field names. The handler resolves it against the output
-model once (an unknown name is a 422, never a silent drop), stores the set
-on the response model's private `_projection`, and the model's wrap
-serializer keeps only those keys plus the ones every reader relies on
-(`found` / `unchanged`, and `resolved_from` and `next` when set, on a get row; `memory_key`,
-`sensitivity`, `said_by`, `stage`, `kind_state` and `instruction_refs` on a list entry).
-Unset, `_projection` is None and the payload is byte-identical to what every existing
-client sees.
+`memory.get`, `memory.bulk_get`, `memory.list`, `knowledge.get` and the other reads that
+take `fields: [...]` name the output fields to keep. The handler resolves the names against
+the fields the op serves once, before any read (`resolve_names`; an unknown name is a 422
+with reason `unknown_field`, never a silent drop), stores the set on the response model's
+private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
+every reader relies on (`found` / `unchanged`, and `resolved_from`, `next` and `audience`
+when set, on a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
+`instruction_refs`, the scope fields and the code state on a list entry; the address, what
+says which answer it is, the span, the class and `audience` on a document read). Unset,
+`_projection` is None and the payload is byte-identical to what every existing client
+sees. The search ops' `fields` names hit fields, which the transport projects once the
+receipts of the whole hits are committed (`server.transport.reply_shaping`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
@@ -23,14 +27,15 @@ from server.core.errors import ValidationError
 # `resolved_from` too: an answer given by another row (a followed redirect, a chunk id's
 # parent) says so whatever the projection; it is absent on every other answer. `next` too:
 # a miss that names how to read the key says so; it is absent on every other answer.
-GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next"})
+# `audience` too: the audience a content read was served for, absent when none was sent.
+GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next", "audience"})
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
-# `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs` and the three
-# `fact_scope*` fields come with every list entry rather than by name: a reader that asked
-# for one by name would get a 422 from a replica still on a build without the field.
+# `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`, the `fact_scope*`
+# fields and the code state come with every list entry rather than by name: a reader that
+# asked for one by name would get a 422 from a replica still on a build without the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
@@ -45,27 +50,82 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
         "fact_branch",
         "fact_scope_label",
         "fact_scope_ended",
+        "code_state",
+        "changed_since",
     }
 )
+
+
+# What a `knowledge.get` answer, and each item of a read of several, keeps under `fields`:
+# whether it was found or deferred, its address and the namespace it is read in; what says
+# which answer it is (`replaced_by` for a renamed address, `your_draft` and `draft` for a
+# document held as a draft, and `as_recorded`, `since` and `history_coverage` on a read at
+# another time, whose answer alone carries them); what says which span of the text it
+# holds and how the read continues (`cut` holds the one continuation); its
+# `source_class`, by which the prompt fence tells the text of a document copied from
+# outside Loom (`prompt_fence.fence_untrusted`); with `fresh`, what the source read now;
+# with `links`, the graph and what says how it was read (`applied`, `ignored_args`,
+# `namespaces_unread_count`); and the audience the answer was served for
+# (`AudienceEcho`), which an item does not carry, as it carries no links.
+FETCH_ALWAYS: frozenset[str] = frozenset(
+    {
+        "found",
+        "deferred",
+        "source_uri",
+        "namespace",
+        "source_class",
+        "replaced_by",
+        "your_draft",
+        "draft",
+        "as_recorded",
+        "since",
+        "history_coverage",
+        "range",
+        "complete",
+        "evidence",
+        "body_total",
+        "truncated",
+        "cut",
+        "set_changed",
+        "fresh",
+        "fresh_unavailable",
+        "graph",
+        "applied",
+        "ignored_args",
+        "namespaces_unread_count",
+        "audience",
+    }
+)
+
+
+def resolve_names(
+    known: Collection[str], fields: list[str] | None, *, always: frozenset[str] = frozenset()
+) -> frozenset[str] | None:
+    """The projection for `fields`: None when the caller asked for nothing (every field);
+    otherwise the requested names plus `always`. Raises ValidationError (422, reason
+    `unknown_field`, with the first unknown name in the order sent as `field`) on a name
+    outside `known`, whose message names the unknown names, sorted, as plain words."""
+    if not fields:
+        return None
+    asked = [str(f) for f in fields]
+    if unknown := [f for f in asked if f not in known]:
+        listed = sorted(set(unknown))
+        raise ValidationError(
+            f"fields: unknown field{'s' if len(listed) > 1 else ''} {', '.join(listed)}; "
+            "known_fields lists the fields this op serves.",
+            reason="unknown_field",
+            field=unknown[0],
+            unknown_fields=listed,
+            known_fields=sorted(known),
+        )
+    return frozenset(asked) | always
 
 
 def resolve(
     model_cls: Any, fields: list[str] | None, *, always: frozenset[str]
 ) -> frozenset[str] | None:
-    """The projection for `fields`: None when the caller asked for nothing
-    (every field); otherwise the requested names plus `always`.
-    Raises ValidationError (422) on a name the model does not have."""
-    if not fields:
-        return None
-    known = set(model_cls.model_fields)
-    unknown = sorted({str(f) for f in fields} - known)
-    if unknown:
-        raise ValidationError(
-            f"fields: unknown output field(s) {unknown}",
-            unknown_fields=unknown,
-            known_fields=sorted(known),
-        )
-    return frozenset(str(f) for f in fields) | always
+    """`resolve_names` against the fields of `model_cls`."""
+    return resolve_names(model_cls.model_fields, fields, always=always)
 
 
 def project(data: dict[str, Any], keep: frozenset[str] | None) -> dict[str, Any]:

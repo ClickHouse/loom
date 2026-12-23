@@ -27,7 +27,12 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.erasure.domain.receipts import receipt_version
-from server.erasure.domain.scopes import census_scope_type
+from server.erasure.domain.scopes import (
+    SPEAKER_SCOPE_HELD,
+    SPEAKER_SCOPE_IDENTIFIERS,
+    SPEAKER_SCOPE_NAMESPACES,
+    census_scope_type,
+)
 from server.erasure.store.rows import (
     CheckpointRow,
     LedgerRow,
@@ -263,29 +268,32 @@ async def insert_request_checkpoint(
     await ch.insert("loom.erasure_requests", [dict(row)])
 
 
-# The ledger holds a list scope as `{"namespaces": [...], ...}`. `only_reserved` also reads
-# the bare-array form, which the ledger never holds: `begin_erasure` stores every list as
-# an object.
-_LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
+# The namespaces a namespace-list scope names: the ledger holds a list scope as
+# `{"namespaces": [...], ...}`. `only_reserved` also reads the bare-array form, which the
+# ledger never holds: `begin_erasure` stores every list as an object. A speaker scope's are
+# `SPEAKER_SCOPE_NAMESPACES`.
+LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # Leaves out the sagas whose scope names mirrors and code stores only (`scopes.only_reserved`),
 # which only a platform admin's list shows.
 NOT_ONLY_RESERVED = (
     f" AND NOT (scope_type = 'namespace' AND {reserved_name_sql('scope_value')})"
-    f" AND NOT (scope_type = 'namespace_list' AND notEmpty({_LIST_NAMESPACES})"
-    f" AND arrayAll(x -> {reserved_name_sql('x')}, {_LIST_NAMESPACES}))"
+    f" AND NOT (scope_type = 'namespace_list' AND notEmpty({LIST_NAMESPACES})"
+    f" AND arrayAll(x -> {reserved_name_sql('x')}, {LIST_NAMESPACES}))"
 )
 
 
 async def speaker_requesters(
     org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored and
-    the namespaces its scope names. A saga past the ledger's 90 days is absent."""
+) -> dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored, the
+    namespaces its scope names, none for a scope the parser refuses
+    (`SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds
+    (`SPEAKER_SCOPE_HELD`). A saga past the ledger's 90 days is absent."""
     if not erasure_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
         "SELECT toString(id) AS erasure_id, requester,"
-        f" {_LIST_NAMESPACES} AS namespaces"
+        f" {SPEAKER_SCOPE_NAMESPACES} AS namespaces, {SPEAKER_SCOPE_HELD} AS held"
         " FROM loom.erasure_requests FINAL"
         " WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'"
         f" AND {LIVE_LEDGER}"
@@ -293,7 +301,11 @@ async def speaker_requesters(
         params={"ids": list(erasure_ids), "org": org, "n": len(erasure_ids)},
     )
     return {
-        str(r["erasure_id"]): (str(r["requester"]), tuple(str(n) for n in r["namespaces"]))
+        str(r["erasure_id"]): (
+            str(r["requester"]),
+            tuple(str(n) for n in r["namespaces"]),
+            tuple(str(n) for n in r["held"]),
+        )
         for r in rows
     }
 
@@ -349,17 +361,19 @@ async def list_requests(
                e.mirror_marked AS mirror_marked, e.reference AS reference,
                JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
                e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
-               e.n_slack AS n_slack, e.n_names AS n_names
+               e.n_slack AS n_slack, e.n_names AS n_names, e.n_upstream AS n_upstream
         FROM (
             -- A speaker scope is read as its fence form and identifier counts: a page
-            -- never carries a selection map.
+            -- never carries a selection map. One the parser refuses names no namespace.
+            -- Its namespaces and identifiers come from one parse of the scope.
             SELECT id, scope_type, {FENCE_SCOPE_VALUE} AS fence_value, requester, status,
                    requested_at, completed_at, failure_reason, steps_completed,
                    residue_count, verified_at, mirror_marked, reference, detail,
-                   JSONExtract(scope_value, 'namespaces', 'Array(String)') AS speaker_namespaces,
-                   JSONLength(scope_value, 'identifiers', 'emails') AS n_emails,
-                   JSONLength(scope_value, 'identifiers', 'slack_user_ids') AS n_slack,
-                   JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names
+                   {SPEAKER_SCOPE_NAMESPACES} AS speaker_namespaces,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'emails') AS n_emails,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'slack_user_ids') AS n_slack,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'speaker_names') AS n_names,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'upstream_ids') AS n_upstream
             FROM loom.erasure_requests FINAL
             WHERE {where}
             ORDER BY requested_at DESC, id DESC

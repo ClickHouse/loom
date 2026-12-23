@@ -122,7 +122,7 @@ def _rerank_fails_then(monkeypatch, *checks):
     from server.knowledge.app import source_access, source_search_passes
     from server.observability import degradations
 
-    async def rerank(_endpoint, _query, hits, _top):
+    async def rerank(_endpoint, _query, hits, _top, *, org):
         degradations.partial("rerank", "input_order_kept", TimeoutError())
         return hits, False
 
@@ -177,7 +177,7 @@ async def test_a_served_render_carries_its_unkeepable_mark_to_the_callers_unit(m
     unit out of its caches, though it names nothing."""
     from server.observability import degradations
 
-    async def marks(_endpoint, _query, hits, _top):
+    async def marks(_endpoint, _query, hits, _top, *, org):
         degradations.unkeepable()
         return hits, True
 

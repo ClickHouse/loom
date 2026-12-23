@@ -19,8 +19,11 @@ named by its statement in `CACHED_SCANS` and not flagged.
 
 Every flagged target of an op must match an entry for that op: `P_ALLOWED` names the
 change that takes the statement off the path and the release it lands in, `P_KEPT` a
-statement the property keeps for good, and why. Over every request the test sent for an
-op (`problems`):
+statement the property keeps for good, and why. An entry's target `seq:*@<site>` names
+every table a sequential read of `site` reads but those Postgres answers for in a name's
+in-use check (`ledger_reads.pg_answered_tables`): it is for a read of every table a
+registry lists, so the entry does not change when the registry gains a table. Over every
+request the test sent for an op (`problems`):
 
 - *unlisted*: a target no entry of the op names fails;
 - *stale*: an entry whose target the op sent in no request fails, so the change that takes a
@@ -44,6 +47,7 @@ from typing import Any, Literal
 
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
+from server.erasure.store import steps_pg
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -78,6 +82,32 @@ class Kept:
 
 def _seq(site: str, *tables: str) -> list[str]:
     return [f"seq:{t}@{site}" for t in tables]
+
+
+# The table of an entry's `seq:` target that names every table its site reads but those
+# of PG_ANSWERED.
+EVERY_TABLE = "*"
+# The tables whose rows Postgres answers for in a name's in-use check, in place of their
+# ClickHouse rows (`ledger_reads.pg_answered_tables`): a sequential read of one is flagged
+# unless an entry names it.
+PG_ANSWERED = frozenset(
+    t.removeprefix("loom.") for t in (*steps_pg.PG_IN_USE_LIVE, *steps_pg.PG_IN_USE_FROZEN)
+)
+
+
+def _naming(target: str) -> tuple[str, ...]:
+    """The entry targets that name the flagged `target`: itself and, for a sequential read
+    of a table not in PG_ANSWERED, `seq:*@<site>`."""
+    kind, _, read = target.partition(":")
+    table, _, site = read.partition("@")
+    if kind == "seq" and table not in PG_ANSWERED:
+        return (target, f"seq:{EVERY_TABLE}@{site}")
+    return (target,)
+
+
+def _named(sent: Iterable[str]) -> set[str]:
+    """The entry targets that name a target of `sent`."""
+    return {n for t in sent for n in _naming(t)}
 
 
 def _allowed(
@@ -146,6 +176,10 @@ _CH_FINAL = "a FINAL read of rows ClickHouse holds in both modes"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
+_CENSUS = (
+    "whether rows are stored under a new name, in the census tables Postgres does not answer "
+    "for: read sequentially, so a row another replica wrote a moment ago counts"
+)
 
 P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
@@ -164,6 +198,17 @@ P_ALLOWED: tuple[Allowed, ...] = (
 )
 
 P_KEPT: tuple[Kept, ...] = (
+    # A name's first write registers it, a single-user server's call without a token too,
+    # and the name's owner is that writer only while no rows are stored under it
+    # (`namespace_autoregister.ensure_registered`). A process remembers a registered name,
+    # so the request that finds it unknown sends the census, whatever its op. Its tables
+    # are the census registry's, so the entry names every table it reads.
+    *_kept(
+        ANY,
+        _seq("identity.app.directory.in_use", EVERY_TABLE),
+        _CENSUS,
+        sent_by="some_request",
+    ),
     # The map rows and decisions of the names a write stores and of a new name's
     # candidates, and the namespace's identity key, which says whether to read the
     # candidates' decisions sequentially.
@@ -385,6 +430,17 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(
         ("knowledge.reports.evidence",), _seq("tasks.app.run.run_exists", "agent_runs"), _CH_ROWS
     ),
+    # A write's link derivation, under its source's claim: the newest links, aliases and
+    # derivation records of the documents it derives, on every replica's writes.
+    *_kept(
+        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
+        [
+            *_seq("knowledge.store.item_links.live_owned", "item_links"),
+            *_seq("knowledge.store.item_links.live_aliases", "address_alias_owners"),
+            *_seq("knowledge.store.item_links.derivation_records", "item_derivations"),
+        ],
+        _CH_ROWS,
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -543,6 +599,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.census.table_residue",
                 "corrections",
+                "delegation_consents",
                 "document_drafts",
                 "entity_decisions",
                 "instance_transfer_orgs",
@@ -602,14 +659,34 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_principals.rewrite_live_rows",
                 "code_index_state",
+                "compliance_exports",
                 "document_rules",
                 "knowledge_source_archive_imports",
             ),
+            # the bot consents the user approved, as each consent's newest version reads
+            *_seq("erasure.store.steps_principals.matched_consents", "delegation_consents"),
             *_seq(
                 "erasure.store.steps_archive_imports.blank_by_user",
                 "knowledge_source_archive_imports",
             ),
+            *_seq("erasure.store.steps_compliance_exports.blank_by_user", "compliance_exports"),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
+            # the links, aliases, facet values, derivation records and audit samples the
+            # user wrote or that name the user, each table pair read by whole key
+            *_seq(
+                "erasure.store.steps_item_links.delete_links_by_user",
+                "item_link_ends",
+                "item_links",
+            ),
+            *_seq(
+                "erasure.store.steps_item_links.delete_whole_keys",
+                "address_alias_owners",
+                "address_aliases",
+                "document_facet_items",
+                "document_facets",
+                "item_derivations",
+                "link_audit_labels",
+            ),
             # the legal holds the steps work beside
             *_seq("erasure.store.steps_held._read", "legal_holds"),
             *_seq("erasure.store.steps_discussion_turns._user_keys", "discussion_turns"),
@@ -809,7 +886,7 @@ def unlisted(
 ) -> list[str]:
     """The targets of `op` in `sent` no entry for `op` names."""
     named = {e.target for e in _entries(allowed, kept) if _for(e, op)}
-    return [f"unlisted: {op} sends {t}" for t in sorted(sent - named)]
+    return [f"unlisted: {op} sends {t}" for t in sorted(sent) if named.isdisjoint(_naming(t))]
 
 
 def problems(
@@ -822,10 +899,11 @@ def problems(
     """Why `op`'s targets `sent`, over every request the test sent for it, break the
     rules for a build at offset `build` from N; none when they keep them."""
     out = unlisted(op, sent, allowed, kept)
+    named = _named(sent)
     out += [
         f"stale: {op} sent {e.target} in no request; delete its entry"
         for e in _entries(allowed, kept)
-        if _for(e, op) and e.sent_by == "every_request" and e.target not in sent
+        if _for(e, op) and e.sent_by == "every_request" and e.target not in named
     ]
     out += [
         f"expired: the entry for {op} and {e.target} was due off the path in {e.release} "
@@ -850,10 +928,11 @@ def unmatched(
     """The entries with `sent_by="some_request"` that no op they name sent in a whole run;
     `sent` maps each op to the targets it sent over the run. Such an entry is never stale,
     so this fails one whose statement has left every path."""
+    named = {op: _named(targets) for op, targets in sent.items()}
     return [
         f"unmatched: no request sent {e.target} as "
         f"{'any op' if e.ops == ANY else ' or '.join(e.ops)}; delete its entry"
         for e in _entries(allowed, kept)
         if e.sent_by == "some_request"
-        and not any(e.target in targets for op, targets in sent.items() if _for(e, op))
+        and not any(e.target in targets for op, targets in named.items() if _for(e, op))
     ]

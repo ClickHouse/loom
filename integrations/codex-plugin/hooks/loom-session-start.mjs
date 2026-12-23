@@ -55,13 +55,16 @@ import {
   envSwitch,
   git,
   gitToplevel,
+  okBody,
   planeEnabled,
   postBounded,
+  postBoundedResult,
   probeHealth,
   promptPointersSetting,
   readStdinJson,
   recordRoundTrip,
   recordSessions,
+  refusedToken,
   repoHeader,
   requestTimeoutMs,
   resolveScope,
@@ -150,7 +153,8 @@ import {
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
-import { teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
+import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
+import { answeredCall, mayRecall, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
@@ -190,8 +194,9 @@ import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mj
  *  checkout's root ("" outside one, without a remote or with the memory plane
  *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
  *  the promise of this start's `namespaceState` (null without the memory
- *  plane). */
-const attentionProviders = [instructionsOfferProvider, captureReviewItems, workPointerProvider];
+ *  plane). workPointerProvider, which names a stored brief, joins them where
+ *  the start may read memory. */
+const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
@@ -324,6 +329,8 @@ async function main() {
   // The endpoint the hooks themselves use (`claudeEntryInUse`).
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
+  // Whether the start reads stored text: its other memory lines are counts and names.
+  const recall = mayRecall({ payload, kind: "start", view }).ok;
   const code = planeEnabled("code");
   const client = hookClient();
   const switches = promptHookWired(client);
@@ -357,7 +364,7 @@ async function main() {
   const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
   const [
     { versionLine, body: healthBody },
-    result,
+    started,
     codeIndex,
     tasks,
     briefsLine,
@@ -368,7 +375,7 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory
+    recall
       ? attentionSlot.then((slot) =>
           startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
         )
@@ -377,7 +384,7 @@ async function main() {
     // additive to the primer's).
     codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInbox(scope, token) : NO_TASKS,
-    memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
+    recall && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
     // on from it (`recordOnce`), beside the other reads.
@@ -385,16 +392,24 @@ async function main() {
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
     // The person's open user-correction offers (lib/user-corrections.mjs).
-    memory ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
+    recall ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
     Promise.all(
-      attentionProviders.map((provide) =>
+      [...attentionProviders, ...(recall ? [workPointerProvider] : [])].map((provide) =>
         provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
       ),
     ).then((lists) => lists.flat()),
   ]);
 
+  if (started) noteCall(payload.session_id, { kind: "start", answered: answeredCall(started) });
+  const result = okBody(started);
   // The prompt and file hooks match the session's team vocabulary from these files.
-  if (memory) startVocabulary(payload.session_id, result, { on: vocabularyMode() !== "off" });
+  // A pack refused for the token leaves none (not a stub), so no prompt of the
+  // session is sent to `namespace.try_ontology` to be refused again. A start that asks
+  // for no pack keeps the files of the session's last one.
+  if (recall) {
+    const on = vocabularyMode() !== "off" && !refusedToken(started);
+    startVocabulary(payload.session_id, result, { on });
+  }
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
@@ -642,22 +657,29 @@ function settledWithin(promise, ms) {
   return Promise.race([promise, bound]).finally(() => clearTimeout(timer));
 }
 
-/** The session-start pack. A new or cleared conversation in a checkout on
- *  another branch than the project's bookmark names is not that note's
- *  session: the pack is asked again without it, and the first answer stands
- *  when the second fails. Such a conversation has had no prompt, so where the
- *  prompt recall follows (`recallFollows`) the pack runs no search and lists
- *  the pinned and newest memories; a continued one keeps the search, since
- *  under `first` its recall may be spent. */
+/** The session-start pack, as postBoundedResult answers it. A new or cleared
+ *  conversation in a checkout on another branch than the project's bookmark
+ *  names is not that note's session: the pack is asked again without it, and
+ *  the first answer stands when the second fails. Such a conversation has had
+ *  no prompt, so where the prompt recall follows (`recallFollows`) the pack
+ *  runs no search and lists the pinned and newest memories; a continued one
+ *  keeps the search, since under `first` its recall may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
-  // The server leaves out what the checkout's instruction file already says.
-  const headers = repoHeader(scope);
+  // The server leaves out what the checkout's instruction file already says and another
+  // repository's memories, and files the pack under the session's run.
+  const headers = {
+    ...repoHeader(scope),
+    ...recallHeaders(payload, {
+      trigger: payload.source === "compact" ? "compaction" : "session_start",
+      repoIds: checkoutRepoIds(scope, checkoutDir(payload)),
+    }),
+  };
   const ask = (bookmark) =>
-    postBounded(
+    postBoundedResult(
       "context.pack",
       startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
       {
@@ -666,14 +688,16 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
         headers,
       },
     );
-  const result = await ask(true);
-  const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
+  const first = await ask(true);
+  const noted = opensConversation(payload) ? bookmarkBranch(okBody(first), scope.project) : "";
   // symbolic-ref reads HEAD alone and names nothing when it is detached. The
   // full ref, as `git status` reads it for the note: the short form of a
   // branch that shares its name with a tag is `heads/<name>`.
   const ref = noted ? git(["symbolic-ref", "-q", "HEAD"], checkoutDir(payload)) : "";
   const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
-  return here && here !== noted ? (await ask(false)) || result : result;
+  if (!here || here === noted) return first;
+  const second = await ask(false);
+  return okBody(second) ? second : first;
 }
 
 /** The Record conversations switch for this scope and whether the token

@@ -16,8 +16,9 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
@@ -28,13 +29,15 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
+from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # memory.bulk_set / memory.bulk_get
@@ -58,7 +61,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -78,8 +81,13 @@ class _BulkSetEntry(BaseModel):
     # `external` / `imported` only — a downgrade the caller may declare; the
     # server decides the rest.
     source_class: str | None = None
+    # How the writer knows the fact, as memory.set's.
+    evidence_class: EvidenceClass = ""
     ttl_seconds: int | None = None
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Whether anyone decided it, and where it applies, as memory.set's.
+    stage: MemoryStage = ""
+    only_for: OnlyFor = ""
     # Extracted named things for memory.related + search entity_filter. Normally
     # populated by the entity worker; set_from_messages gets them from extraction.
     entities: list[str] = Field(default_factory=list, fail_fast=True)
@@ -145,7 +153,7 @@ class _BulkSetEntry(BaseModel):
         return v
 
 
-class MemoryBulkSetInput(_Identity, PerItemInput):
+class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -174,6 +182,10 @@ class MemoryBulkSetInput(_Identity, PerItemInput):
     # key, which the capture's proposal names as the rows it replaces. Set once per
     # extraction, so every admission pass of the batch reads the same map.
     _replaces: dict[str, list[str]] = PrivateAttr(default_factory=dict)
+    # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
+    # applies. An entry that repeats a scoped row's text and names no scope then applies
+    # everywhere, where a caller's keeps the row's scope.
+    _states_scope: bool = PrivateAttr(default=False)
 
 
 class _Message(BaseModel):
@@ -210,7 +222,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity, PerItemInput):
+class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -364,7 +376,7 @@ class _RefusedFact(BaseModel):
     verdict: str
 
 
-class MemorySetFromMessagesOutput(BaseModel):
+class MemorySetFromMessagesOutput(AudienceEcho):
     """One entry per extracted fact that was written. `tokens_in` /
     `tokens_out` are reported back so the caller can attribute LLM cost
     to a save batch."""
@@ -536,7 +548,8 @@ class _BulkSetResult(BaseModel):
     # `blacklisted`, `blacklist_unchecked` (too long for this request's blacklist regexes:
     # send it in a smaller one, or shorten it if it is too long alone; every later entry
     # of its key is answered so too, to be sent again after it), `pinned` or
-    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not),
+    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not,
+    # unless it says `stage: "undecided"` of a pinned one: a pin decides),
     # or `checks_required` (a required regression suite holds the text, version 0;
     # `skipped_checks_required` names the suite and the hash to record results under),
     # or `review_required` (the namespace requires independent review and the key holds
@@ -561,14 +574,16 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     ]
 
 
-class MemoryBulkSetOutput(BaseModel):
+class MemoryBulkSetOutput(AudienceEcho):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
     written: list[_BulkSetResult]
-    # Keys whose live row is pinned: skipped (result version=0) rather than
-    # overwritten, since overwriting would also unpin (entries default pinned=False).
-    # An entry that pins too replaces the value, as on memory.set.
+    # Keys a pinned row holds in the entry's scope, this writer's own or another agent's or
+    # session's: skipped (result version=0) rather than overwritten or contradicted, where
+    # memory.set would answer 409 PINNED_CONFLICT. An entry that pins too is written. An
+    # entry that repeats the pinned value with `stage: "undecided"` is skipped too: a pin
+    # decides.
     skipped_pinned: list[str] = Field(default_factory=list)
     # Keys whose live row is locked read_only: skipped (result version=0), where memory.set
     # would answer 423 LOCKED. Unlocking is the owner's act (memory.unlock).
@@ -625,7 +640,7 @@ class MemoryBulkSetOutput(BaseModel):
 MemorySetFromMessagesOutput.model_rebuild()
 
 
-class MemoryBulkGetInput(_Identity, ReplyChars, PerItemInput):
+class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Fetch many memory entries by key in one CH round-trip."""
 
     # Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a
@@ -644,7 +659,7 @@ class MemoryBulkGetInput(_Identity, ReplyChars, PerItemInput):
     stated_dates_only: bool = False
 
 
-class MemoryBulkGetOutput(BaseModel):
+class MemoryBulkGetOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_unset_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -672,7 +687,7 @@ class MemoryBulkGetOutput(BaseModel):
 # conflicts surface in the response.
 
 
-class MemoryImportCuratedInput(PerItemInput):
+class MemoryImportCuratedInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
@@ -698,7 +713,7 @@ class MemoryImportCuratedRow(BaseModel):
     pinned_blocker_id: str | None = None
 
 
-class MemoryImportCuratedOutput(BaseModel):
+class MemoryImportCuratedOutput(AudienceEcho):
     # One entry per heading section: its key, verdict and bytes written.
     rows: list[MemoryImportCuratedRow]
     # Sections written as memories.
@@ -712,7 +727,7 @@ class MemoryImportCuratedOutput(BaseModel):
     skipped: int
 
 
-class MemoryExtractionStatusInput(_Identity, ReplyChars):
+class MemoryExtractionStatusInput(_Identity, ReplyResume):
     """State of deferred set_from_messages batches.
 
     Scope follows memory.search: agent "*" and the identity sentinel widen the
@@ -776,7 +791,7 @@ class _MineBatches(BaseModel):
     )
 
 
-class MemoryExtractionStatusMineInput(_MineBatches, ReplyChars):
+class MemoryExtractionStatusMineInput(_MineBatches, ReplyResume):
     """Your deferred memory.set_from_messages batches, by the queue_id each call returned.
 
     Each batch's state (`pending`, `running`, `held`, `done`, `failed`), attempts, sizes and last

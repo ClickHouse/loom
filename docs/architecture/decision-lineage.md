@@ -294,11 +294,13 @@ A mined decision answers for its document: once the document leaves every read, 
 decisions mined from it alone go too, and a document restored within 14 days brings
 them back. This is the extractor contracting its own rows (the belief-revision lens:
 Contract), so the cascade touches only extractor decisions, and never a row a person
-stood behind. It runs in the `decision_cascade` worker after the backfill, as a sweep
-over the edges rather than a hook in each removal path: a document leaves through
-`knowledge.delete`, `bulk_delete`, `move`, a sync's retirement, a source's removal, a
-TTL, an N-1 replica's delete or a privacy removal, and one reader of the edges sees all
-of them, whichever build or authority wrote the tombstone.
+stood behind, except that for a provider's terms it also purges, one hop, the rows any
+writer derived from such a decision ([terms causes](#terms-causes)). It runs in the
+`decision_cascade` worker after the backfill, as a sweep over the edges rather than a
+hook in each removal path: a document leaves through `knowledge.delete`, `bulk_delete`,
+`move`, a sync's retirement, a source's removal, a TTL, an N-1 replica's delete or a
+privacy removal, and one reader of the edges sees all of them, whichever build or
+authority wrote the tombstone.
 
 ### Candidates
 
@@ -312,7 +314,11 @@ PR's description reads live), and selects a key when:
 - an own `live` edge cites a gone document;
 - a privacy removal reaches the key: an own `refused`, `retired` or `kept` edge, a `live`
   edge of a standing row that is not served, or an earlier edge in any state;
-- an edge carries a privacy cause it has not acted on (the mark, below);
+- an edge carries a privacy cause it has not acted on (the mark, below): one the cascade's
+  own phase 1 stamped, an erasure's, or the governance pass's rolling leg's, which stamps
+  `rolling_expired` once a window on each markable edge citing a rolling source, state and
+  keeper kept, since every such decision was mined before the window
+  ([rolling sources](source-governance.md#rolling-sources));
 - a `kept` edge's document is live again, or the row changed since it was judged;
 - an own `retired` edge's row is standing again, or its document is live again within
   14 days while the row is tombstoned.
@@ -395,18 +401,108 @@ decisions retire like any deleted document's.
   vector copies left to the purge window, due 22 hours after the privacy record (or
   after the phase-1 tombstone for an erasure's mark). While `mutations_behind()` says a
   table holds two unfinished mutations, phase 2 waits for a later pass; the stamped
-  cause keeps the key selected.
+  cause keeps the key selected. For a provider's terms phase 2 first purges the rows
+  derived from the decision ([terms causes](#terms-causes)).
 
 Every edge write passes the edges as read, versions included, and lands only over that
 version; a short answer leaves the key for the next pass. Each action writes one audit
 subject (`decision.cascade`) with the memory id, the action, `reason:
 source_removed:<cause>` or `source_restored`, and the address's hash, never the address.
-A worker pass writes it under the actor `worker:decision-cascade`; a restore made by a
-request (`knowledge.restore`) writes it under the caller.
+A terms delete also writes one subject per derived row it purged, with
+`reason: derived_from:<cause>` and the memory id only when one was read
+([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
+`worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
+under the caller.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
 with its edges `retired`, and is tried again only while the restore window lasts.
+
+### Terms causes
+
+A provider's terms (`removals.TERMS_CAUSES`: `rolling_expired`) bound everything the
+source's text produced, not only the extractor's decisions. So before phase 2 purges a
+decision deleted for such a cause, `decision_cascade_acts.purge_derived_of` purges the
+rows any writer derived from it, one hop. This is an exception to the rule that Loom
+deletes only what its writer asked to delete, and it holds for these causes alone: every
+other privacy cause purges the extractor's decisions only.
+
+- **Which edges.** The live edges into the decision's key (`operator_edges.edges_into`)
+  are read, and each counted `derived_from` edge is followed (`upstream.counted`: not
+  tombstoned and not a run's reflection), a key of the batch included. A `depends_on`
+  edge is not followed, nor an edge into a derived row: what was derived from a derived
+  row is its own writer's business.
+- **Only this decision's.** A decision key is logical, so an edge declared before the
+  decision's head was created (compared in whole seconds, an edge's write time) was
+  derived from an earlier decision at the key and is not followed, and at a followed key
+  only a writer whose rows were written since the head was created is derived: its last
+  write that is no other hand's delete (the cascade's own privacy tombstone counts), or
+  for a promoted row its last promotion. A key whose head the batch did not read follows
+  no edge: either its purge deleted the head, which it starts only once the derived rows
+  are gone (a retry), or another removal took the head first and left what was derived
+  from it.
+- **Which rows.** Every identity holding a row at a followed `from_key`, found in
+  `loom.memory` and `loom.memory_versions` (a tombstone, an older version and a row whose
+  heads an earlier pass already removed included), the namespace's promoted row at the
+  key with its history, and under Postgres the authority's memory and shared heads. The
+  extractor's row at a key the same call purges is that decision's own and is left to
+  it. Each live row first leaves every read: a memory head by the cascade's tombstone; a
+  promoted row by a demote under the cascade's actor. The tombstone leaves the key's
+  procedure runs to the purge. `decision_purge.purge_derived` then removes them
+  ([the decision purge](#the-decision-purge)). Every other row found at the keys is kept:
+  one not derived, one past the pass's budget, one that did not leave reads. A purged
+  procedure's runs go by its agent and session, unless a kept row at the key has both. A
+  key where none is kept is taken whole, and only such a key loses every procedure run,
+  its learning candidates and the suggestions naming it. The key links and graph rows go
+  at a key no other row holds live, and the cached answers and precedents citing a key go
+  whatever is kept there.
+- **Another terms decision.** An extractor decision found as a derived row whose own
+  edges carry a terms mark that no delete has acted on yet is left to its own cascade,
+  which purges what was derived from it first; the decision derived from it waits for
+  it. A keep clears the mark. Decisions derived from each other, directly or through
+  other decisions such a mark carries, would each wait for another for good, so none
+  waits: when a decision of the call derives, along counted `derived_from` edges through
+  marked decisions, from the one it found, that one is left to its own cascade as a
+  decision of the same call is, and the call goes on. Its reads follow the edges out of
+  the call's keys one hop at a time.
+- **Order.** The decision is purged only once every row derived from it is gone: a pass
+  finds none, or every row it found read clean after its purge. A row left keeps the
+  decision for the next pass, which reads its edges and the history again. A row gets its
+  own audit subject on the pass whose purge deleted its memory head or promoted row (a
+  tombstone included), counted in `derived_deleted`: its `memory_id` (for a promoted row,
+  the id it was promoted from, left out when no source row was read), action `deleted`,
+  reason `derived_from:<cause>`, and the hash of the decision's first gone document. A
+  later pass that finds the row again through its history, while that history's mutation
+  runs, purges it again without a subject.
+- **Cost and failures.** A pass purges at most 50 groups of derived rows
+  (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer, so a writer
+  with more keys counts as several and the last writer taken may give only its first
+  keys; the rest wait with their decisions. The suggestions and the key tables go once
+  per call, before its groups, each statement binding as many keys as one form field
+  holds. The mutations of the rows of every writer go once per call, after its groups and
+  their residue checks, so however many writers derived rows from a decision, the pass
+  after the one that deleted them finds none once the history's mutation is done, and
+  one whose ids hold entity rows a pass later, since its history waits for their
+  mutation: the decision is purged on that pass. A table running another mutation
+  defers it a pass more.
+  The pass's stop is checked before each row leaves reads, before those
+  statements and between groups. A row whose tombstone or demote is contended waits
+  quietly for the next pass, and one whose step or group fails is logged and noted
+  without keeping the other rows back.
+- **Reach.** An edge names keys, not identities: a writer allowed `memory.link` in the
+  namespace can declare another writer's key derived from a decision, and that writer's
+  rows written since the decision's head was created are then purged with it. And an
+  extractor decision found as a derived row while its own removal for a provider's terms
+  is not yet marked is purged as a plain derived row, so the rows derived from it are
+  left to their writers, and its own edges, which quote its own document, to its own
+  cascade, which drops them once that document goes.
+- **Rolling upgrades.** The step writes no new shape, so it needs no fleet gate and runs
+  from the build that ships it. A build without it purges a terms decision's own rows
+  only, and nothing looks for the rows derived from a decision purged that way: the
+  `deleted` edges it leaves name no writer, and a later decision can be mined at the
+  same key. A derived row a build with the step took out of reads but had not purged
+  yet stays out of reads on such a build, and its history stays until an erasure or the
+  retention window removes it.
 
 ### Sweeping
 
@@ -443,7 +539,9 @@ count the cascade's edges by state.
 
 ### Metrics
 
-`loom.decision.cascade` counts decisions acted on by action. `loom.decision.cascade.lag_s`
+`loom.decision.cascade` counts decisions acted on by action, and under
+`derived_deleted` the rows derived from them that a provider's terms purged
+([terms causes](#terms-causes)). `loom.decision.cascade.lag_s`
 is the oldest of: a gone document a served decision still answers for, a namespace left
 with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
 is the longest wait of a decision removed for privacy for its purge. M1, the served
@@ -630,7 +728,8 @@ that fits one form field:
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
    document), only those created before the address's removal: the worker passes each
    address's newest removal time.
-7. The originals in the document bucket that no remaining version names.
+7. The originals in the document bucket that no remaining version names and no stored
+   version of a document under an active legal hold names.
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
@@ -678,7 +777,8 @@ namespace, in groups of at most 500 keys:
    and on every call, and every record id from the record history; under Postgres also
    the record ids of the extractor's decision heads in `records` and of its rows in the
    namespace's pending `record.publish` jobs, since a record whose send is pending is in
-   no ClickHouse table yet.
+   no ClickHouse table yet. Then the names only the group's rows hold leave the entity
+   alias map (below).
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
    usage counters and content keys of every id, in one transaction with the commit's lock
@@ -708,14 +808,80 @@ A transfer job whose payload carries one of the ids loses it in the same Postgre
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
 with the by-id references, every version.
 
+A decision's entities put its names in the alias map (`entity_canonical_map`), its
+blocking keys (`entity_name_keys`) and `entity_degree`. Before its fence, a group reads
+the names its rows hold (their entities, every version, and the names of their link and
+type rows) and prunes those no other row holds and no person decision names, by the
+statements of a user erasure's `entity_names.prune` (`steps_memory.prune_names`): a
+mention mapped onto one is mapped as itself, then every map row, blocking key, degree row
+and one-time pass entry naming one is deleted and counted again. A row left raises before
+any of the group's rows go, so the next call reads the names again. Neither a row of an
+id the group read nor a link or type row whose memory row `loom.memory` no longer holds,
+whatever its writer, holds a name: such a link row waits for the mutation of a delete,
+of an earlier group, call or writer. Under Postgres a link row whose id has a live head
+still holds, since a row whose publication is pending is in no ClickHouse table yet.
+
+Inside the fence, before the deletes, the group reads its names again, since a write that
+landed after the prune (a re-record, an outcome, the entity extractor's tags) may have
+added one; the fence holds back any later write. Once the deletes ran, the group prunes
+the names of both reads again. Two purges of different keys in one namespace whose rows
+held a name together each keep it in their first prune, as the other's rows still hold
+it; the later of their second prunes finds neither set holding it and removes it. Each
+prune first waits for the namespace's graph projections in flight, which write their
+names after their row, and both run outside the fence, whose deadline has no room for
+the mutations they await. A second prune that raises leaves the group's keys unconfirmed;
+its rows are gone by then, so the next call prunes only the names their history and
+link rows, while their mutations run, still give it.
+
 `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
-deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for. The history names
-every id until its mutation finishes, so it is sent only once no entity table holds a row
-of the ids, and never while one of its own runs. An edge is written `deleted` only for a
+deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for, sent by a group
+inside its fence after the heads (`store.send_mutations`): the entity rows by the ids a
+table still holds, the history by identity and key, one statement a table binding what
+one form field holds, the rest left to a later call. The history names every id until its
+mutation finishes, so a row's is sent only once no entity table holds a row of its ids,
+and no table takes one while one of its own runs. An edge is written `deleted` only for a
 key whose rows all read clean; a key with rows left is answered unconfirmed and its caller
 calls again. The purge records no content refusal: a purged decision is not refused.
 `decision_purge.mutations_behind` tells a caller to defer while a table holds two
 unfinished mutations.
+
+`decision_purge.purge_derived` removes the rows derived from a decision a provider's
+terms delete ([terms causes](#terms-causes)) by the same steps, one identity's keys a
+group, over `DERIVED_PURGE_TABLES`. What each statement binds decides whose rows it
+reaches:
+
+- the group's agent, user and session and its keys, or the ids read for them: the heads,
+  history, embeddings, records (of any schema; under Postgres the identity's record
+  heads), conflicts, document statistics, entity rows, by-id references, proposals and
+  corrections;
+- agent, user and key: a long value's chunks (with the session of its `memory.set`,
+  `memory.set:<key>`, so a conversation's chunk naming the key as its parent stays), the
+  reinforcement rows and the entity vectors; agent, session and key: a transcript chunk's
+  links and a procedure's runs (a run names the agent and session that reported it).
+  Each serves every row of those columns at the key, so it leaves a key where a row the
+  call keeps has them;
+- the key alone, for a promoted row (identity `_shared`, `-`, `-`): `loom.shared` and its
+  history, and under Postgres the authority's shared head by its own id;
+- the key alone where no writer is named: the key links and graph rows for the keys no
+  other identity holds live, and the cached answers and precedents citing a key. Once a
+  call, before its groups: the learning candidates of a key taken whole (no row the call
+  keeps is there), with every procedure run there, as a procedure's own delete takes its
+  key's ledger; and every version of a suggestion of a purged row, or naming a key taken
+  whole at either end or as the target, with that suggestion's rejections, by
+  fingerprint.
+
+Its groups send no mutation. Once they ran, the call sends the mutations of the rows they
+left in one fence over them, one statement a table for the rows of every writer: a table
+takes no mutation while one runs, so a mutation each group sent would keep every later
+group's rows waiting a pass. A statement binds what one form field holds, and a list
+longer than that leaves the rest to a later call, which finds it still held. Its residue
+check alone confirms a row, and it answers both the rows whose deletes ran, which the
+cascade audits, and those confirmed. It writes no lineage edge, and under Postgres
+rewrites no key partition: the decision purge that follows rewrites it before any edge
+reads `deleted`. Its reads run as the extractor's do, and so do the cascade's reads of
+the edges and marks that decide which rows it is given: sequential, with the condition
+cache off.
+`DERIVED_NOT_PURGED` names the tables it leaves and why.
 
 ### Restore
 

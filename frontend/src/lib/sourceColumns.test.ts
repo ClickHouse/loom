@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ContractView, RungView } from "../api/catalog";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
 import { progressText, sourceColumns } from "./sourceColumns";
@@ -24,6 +25,26 @@ const SOURCE: KnowledgeSource = {
     error: "",
   },
 };
+/** A contract whose `sets` data sets are each read at `rung`. */
+function contract(rung: string | RungView, sets = 1): ContractView {
+  const computed = typeof rung === "string" ? { name: rung, days: null, ttl_s: null } : rung;
+  const mode = { computed, capability_ceiling: computed, terms_ceiling: computed, admin_choice: null, missing: [] };
+  return {
+    version: 2,
+    engine: "native",
+    spec_digest: "",
+    words: {},
+    lag_bounds: { content_s: 900, permissions_s: 3600, discoverability_s: 3600, deletion_s: 86400 },
+    terms: { storage: "allowed", bounded_days: null, note: "" },
+    credential_mode: "service",
+    data_sets: Array.from({ length: sets }, (_, i) => ({ name: `set${i}`, mode })),
+    deletion_lag_action: "flag",
+    qualification: null,
+    qualify_requested_at: null,
+    link_pattern: null,
+    revision: null,
+  };
+}
 const text = (s: KnowledgeSource) => Object.fromEntries(sourceColumns(s).map((c) => [c.key, c.text]));
 
 describe("a source's list columns", () => {
@@ -57,7 +78,7 @@ describe("a source's list columns", () => {
   it("read the server's mode, progress and rule", () => {
     const columns = text({
       ...SOURCE,
-      mode: "Indexed",
+      contract: contract("index"),
       progress: { summary: "1,200 of 3,000 files read" },
       access_rule: {
         reader_policy: "source_permission_checked",
@@ -67,9 +88,21 @@ describe("a source's list columns", () => {
         limits: [],
       },
     });
-    expect(columns.mode).toBe("Indexed");
+    expect(columns.mode).toBe("index");
     expect(columns.progress).toBe("1,200 of 3,000 files read");
     expect(columns.who_reads).toBe("Per provider permissions");
+  });
+
+  // Fails when a source with one data set does not show the rung it is read at, or one
+  // with several picks one of their rungs for the row.
+  it("word the contract's mode by its data sets", () => {
+    expect(text({ ...SOURCE, contract: contract({ name: "rolling", days: 28, ttl_s: null }) }).mode).toBe(
+      "rolling (28 days)",
+    );
+    const three = contract("index", 3);
+    expect(text({ ...SOURCE, contract: three }).mode).toBe("3 data sets");
+    expect(text({ ...SOURCE, contract: { ...three, data_sets: [] } }).mode).toBe("—");
+    expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

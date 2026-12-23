@@ -169,11 +169,17 @@ class HttpAnswer:
     body: bytes
 
 
+# A tool call as an epoch matches it: the tool's name and its canonical arguments.
+ToolKey = tuple[str, bytes]
+
+
 class Recorded:
     """One epoch's exchanges, matched on the whole request: method, path, sorted query and
     body for HTTP; tool name and canonical arguments for the protocol's tools. `scope` is the
     container item the recording listed, '' for none; `misses` counts the requests no
-    exchange answered."""
+    exchange answered. `files` names the file each exchange was recorded in, and
+    `last_match` the one that answered the last request, '' before one or for an exchange
+    with no file."""
 
     def __init__(
         self,
@@ -181,13 +187,16 @@ class Recorded:
         scope: str = "",
         http: Mapping[HttpKey, HttpAnswer] | None = None,
         tools: tuple[ToolDefinition, ...] = (),
-        calls: Mapping[tuple[str, bytes], ToolResult] | None = None,
+        calls: Mapping[ToolKey, ToolResult] | None = None,
+        files: Mapping[HttpKey | ToolKey, str] | None = None,
     ) -> None:
         self.scope = scope
         self._http = dict(http or {})
         self._tools = tools
         self._calls = dict(calls or {})
+        self._files = dict(files or {})
         self.misses = 0
+        self.last_match = ""
 
     def _miss(self) -> FixtureMiss:
         self.misses += 1
@@ -203,9 +212,11 @@ class Recorded:
 
     def answer(self, request: httpx.Request, body: bytes) -> httpx.Response:
         url = request.url
-        found = self._http.get(http_key(request.method, url.path, _query(url), body))
+        key = http_key(request.method, url.path, _query(url), body)
+        found = self._http.get(key)
         if found is None:
             raise self._miss()
+        self.last_match = self._files.get(key, "")
         return httpx.Response(
             found.status, headers=list(found.headers), content=found.body, request=request
         )
@@ -214,9 +225,11 @@ class Recorded:
         return list(self._tools)
 
     def result(self, name: str, arguments: dict[str, Any]) -> ToolResult:
-        found = self._calls.get((name, canonical(arguments)))
+        key = (name, canonical(arguments))
+        found = self._calls.get(key)
         if found is None:
             raise self._miss()
+        self.last_match = self._files.get(key, "")
         return found
 
 

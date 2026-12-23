@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -24,6 +25,9 @@ from server.code.app import answers_cache, answers_entry
 from server.code.app import search as code_search
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core import governance_journal
+from server.core.governance_journal import GovernanceBypass
+from server.memory.store import redaction
 from server.settings import settings
 from tests.unit.code_search_world import ChunkRepo, chunk_row
 
@@ -108,7 +112,14 @@ class _CH:
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
         p = dict(params or {})
         self.calls.append((sql, p))
-        assert sql.startswith("DELETE FROM loom.code_answers") and "question_id" in sql
+        assert sql.startswith("DELETE FROM loom.code_answers")
+        if "hasAny(memory_keys" in sql:  # every answer of the org quoting one of the keys
+            keys = set(p["keys"])
+            self.rows = [
+                r for r in self.rows if r["org"] != p["org"] or not keys & set(r["memory_keys"])
+            ]
+            return
+        assert "question_id" in sql
         self.rows = [
             r
             for r in self.rows
@@ -953,6 +964,50 @@ def test_a_store_that_raised_but_landed_is_checked_too(
     assert tomb["question_id"] == stored["question_id"] and tomb["tombstoned_at"] is not None
 
 
+@pytest.mark.parametrize("abstains", [False, True], ids=["answer-quoting-memory", "abstain"])
+def test_the_delete_after_a_store_is_inside_the_caches_journal_path(
+    quoted: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    abstains: bool,
+) -> None:
+    """An erasure marks while an ask stores its entry. The delete that follows, of the
+    answers quoting the entry's memory keys or of an abstain by its own key, is sent inside
+    `code.answer_cache` while the guard refuses a delete outside a path that holds
+    `loom.code_answers`. A refused delete is logged and the answer served all the same, so
+    the case reads the guard's count and the rows left."""
+    repo = quoted["repo"]
+    quoted["abstain"] = abstains
+    ch, send = repo._ch, repo._ch.execute
+    scopes: list[frozenset[str]] = []
+
+    async def _execute(sql: str, params: dict[str, Any] | None = None) -> None:
+        scopes.append(governance_journal.scope_tables())
+        await send(sql, params)
+
+    async def _unfinished(org: str, since_s: int, margin_s: int, **kw: Any) -> list[dict[str, Any]]:
+        return [{"erasure_id": "e1"}] if repo.inserts else []
+
+    monkeypatch.setattr(ch, "execute", _execute)
+    census_guard(ch)
+    assert "loom.code_answers" in governance_journal.census()
+    monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_since", _unfinished)
+    _ask(repo, "why is the guard there?")
+
+    assert governance_journal.bypasses() == []
+    stored, _tomb = repo.inserts
+    assert stored["memory_keys"] == ([] if abstains else ["alice/decision", "bob/decision"])
+    assert not ch.rows  # the stored entry and its tombstone went
+    assert scopes == [governance_journal.REMOVAL_PATHS["code.answer_cache"].tables]
+    # Outside the path the guard refuses the same delete.
+    with pytest.raises(GovernanceBypass, match="loom.code_answers written outside"):
+        if abstains:
+            asyncio.run(repo.delete_answer_entry(ORG, NS, str(stored["question_id"])))
+        else:
+            asyncio.run(redaction.delete_code_answers_quoting(ORG, stored["memory_keys"]))
+
+
 def test_an_answer_with_no_memory_reads_no_redaction(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1202,6 +1257,42 @@ def test_an_abstain_is_cached_for_its_exact_text_under_the_index_head(env: dict[
     assert para.cache != "negative" and env["searches"] == 2
     # a new merge re-opens it
     assert _ask(repo, q, head="b" * 40).cache != "negative" and env["searches"] == 3
+
+
+def test_an_abstain_of_a_shipped_entry_is_kept_under_its_last_shipment(
+    env: dict[str, Any],
+) -> None:
+    """The abstain of the index before a shipment is not the answer of the index after
+    it, though a snapshot of the head's own commit leaves the head where it was. The row
+    keeps the real head in `indexed_commit` and the shipment in `cache_key`."""
+    from server.code.app.common import AsOfAcross
+    from server.code.app.shipments import ShipmentWatch
+
+    repo = env["repo"]
+    env["abstain"] = True
+    q = "how does the server encrypt data at rest?"
+
+    def ask(applied: str) -> answers_entry.AskResult:
+        across = AsOfAcross(repo, ORG, NS, ShipmentWatch(head=HEAD, applied=applied))
+        return asyncio.run(
+            ca.ask(
+                repo,
+                ORG,
+                NS,
+                question=q,
+                embedder=_Embedder(),  # type: ignore[arg-type]
+                llm=_LLM(),
+                search_kwargs={"top_k": 10, "token_budget": 4000},
+                index_head=HEAD,
+                across=across,
+            )
+        )
+
+    assert ask("s1").cache == "miss"
+    row = repo.inserts[-1]
+    assert row["indexed_commit"] == HEAD and row["cache_key"].endswith("/s1")
+    assert ask("s1").cache == "negative" and env["searches"] == 1
+    assert ask("s2").cache != "negative" and env["searches"] == 2
 
 
 def test_a_recalled_abstain_is_not_served_after_a_calibration(env: dict[str, Any]) -> None:

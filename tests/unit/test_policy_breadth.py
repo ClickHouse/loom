@@ -321,6 +321,7 @@ class _Judged:
 
     def _search(self, op_name: str, auth, sent: dict, payload):
         from server.memory.app.loom_search import fanout
+        from server.memory.app.loom_search.sections import Seen
         from tests.unit.test_context_pack_session_reads import _pack
 
         if op_name == "context.pack":
@@ -337,6 +338,8 @@ class _Judged:
                 namespace_scope="this",
                 input=payload,
                 parked=None,
+                exclude=Seen(),
+                named=None,
             )
             return fanout._memory_input(plan)
         return payload
@@ -742,7 +745,7 @@ def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(clock):
     assert out[-1].value == {"distinct_keys": 120, "namespace_rows": 1500, "fraction": 0.08}
     sql, params = ch.counts[0]
     assert "FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert params == {"org": "acme", "ns": "shop"}
+    assert params == {"org": "acme", "ls_t0": "shop"}
     clock.advance(29)
     asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out))
     assert len(ch.counts) == 1
@@ -758,14 +761,14 @@ def test_each_org_and_namespace_has_its_own_count(clock):
     class _PerScope(_Counted):
         async def query_one(self, sql, params=None):
             self.counts.append((sql, params))
-            return {"n": totals[(params["org"], params["ns"])]}
+            return {"n": totals[(params["org"], params["ls_t0"])]}
 
     ch = _PerScope([{"protected_history": 0, "n": 1}], total=0)
     out: list = []
     for org, ns in totals:
         asyncio.run(pol._eval_leaf(_FRACTION, _ctx(org=org, namespace=ns), ch, out))
     assert [leaf.value["namespace_rows"] for leaf in out] == [1500, 10, 20]
-    assert [params for _, params in ch.counts] == [{"org": org, "ns": ns} for org, ns in totals]
+    assert [params for _, params in ch.counts] == [{"org": org, "ls_t0": ns} for org, ns in totals]
 
 
 def test_a_count_leaf_reads_no_denominator(clock):

@@ -1,38 +1,146 @@
-"""What list and inspect show of a `slack` source of private channels: its channels and
-items in full to a platform admin, cut to what confirming a waiting channel needs for a
-namespace admin, and none to anyone else, whose follow block names no channel and no
-pattern either; a public source's channels as before."""
+"""What list, inspect and update show of a `slack` source of private channels, per viewer:
+a member its channel in full, counted over the copies that admit it; a platform admin
+every channel, counted over every copy; a namespace admin the copies do not admit each
+channel's name and state alone; anyone else nothing, whose follow block names no channel
+and no pattern either. A source whose copies every reader of the namespace reads shows
+its channels to all of them, over the in-memory registry and the fake Slack of
+`test_knowledge_source_slack`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import slack_sources, source_controls
+from server.knowledge.app import (
+    catalog,
+    slack_sources,
+    source_access,
+    source_items_view,
+    source_titles,
+)
 from server.knowledge.app import sources as app
-from tests.unit.test_knowledge_source_slack import _stored, _World
+from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+from server.observability import degradations
+from tests.unit.test_knowledge_source_slack import _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_sources import NS, ORG
-from tests.unit.test_slack_private_options import MEMBERS, NAMESPACE, SECRET, _added
+from tests.unit.test_slack_private_options import (
+    MEMBERS,
+    MIRROR,
+    NAMESPACE,
+    OTHER_SECRET,
+    SECRET,
+    _added,
+    _waiting,
+)
 from tests.unit.test_slack_private_options import private as private
 
-NAME_ONLY = {"id", "name", "status", "follow", "pending_since", "confirmed_at"}
+MEMBER = to_json(AccessList(emails=("member@example.com",)))
+OTHER = to_json(AccessList(emails=("other@example.com",)))
+# The ts of the oldest message the last walk of the channel saw: a reading position.
+OLDEST_TS = "1765000000.000100"
+# Followed channels a source does not read: one an older source reads, one the follow
+# limit left out before it was read.
+OVERLAP, CAPPED = "G0123THRE", "G0123FOUR"
+# Followed channels waiting for their notice: one an update confirms, one left waiting.
+CONFIRMED, WAITING = "G0123FIVE", "G0123SIXX"
+# Who reads a source's channels as its namespace's admin, before `seen` stands in for it.
+_CHANNEL_ADMIN = app._channel_admin
 
 
-def _viewer(monkeypatch: pytest.MonkeyPatch, *, platform: bool, admin: bool) -> None:
-    async def _admin(org: str, namespace: str) -> bool:
-        return admin
+class _Plan:
+    """The mirror plan a request prepares: marked, binding the source with a current
+    listing unless `stale`, its reader admitted by the stored lists in `lists`."""
 
-    monkeypatch.setattr(slack_sources.authz, "is_platform_admin", lambda auth: platform)
-    monkeypatch.setattr(source_controls, "is_admin", _admin)
+    def __init__(self, source_id: str, *, lists: Sequence[str] = (), stale: bool = False):
+        self.sources = {} if stale else {(MIRROR, source_id): NS}
+        self.lists = frozenset(lists)
+        self.marked, self.unread, self.failed = True, False, False
+
+    def serves(self, namespace: str, source: str) -> bool:
+        return (MIRROR, source) in self.sources
+
+    async def admits(self, sets: Sequence[tuple[str, str, str]]) -> frozenset[Any]:
+        return frozenset(s for s in sets if s[2] in self.lists)
+
+
+@pytest.fixture
+def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Who the caller is (`platform`, `admin`, `lists` its access lists admit, `stale`)
+    and the catalogue's count rows of the source's one channel: two copies for the
+    member and three for another person in the mirror, four in the namespace."""
+    state: dict[str, Any] = {"platform": False, "admin": False, "lists": (), "stale": False}
+    counted = {MIRROR: [(MEMBER, 2), (OTHER, 3)], NS: [("", 4)]}
+
+    async def read_stats(
+        org: str, namespace: str, ids: Sequence[str], kinds: Sequence[str], pin: Any
+    ) -> Any:
+        rows = [
+            {
+                "namespace": namespace,
+                "item_key": f"channel:{SECRET}",
+                "access_json": access_json,
+                "documents": n,
+            }
+            for access_json, n in counted[namespace]
+        ]
+        return catalog._StatsRead(
+            {
+                sid: catalog._Stats(counts=[r | {"source_id": sid} for r in rows], counted=True)
+                for sid in ids
+            }
+        )
+
+    async def prepare(org: str, namespaces: list[str]) -> _Plan:
+        return _Plan(_stored(world).source_id, lists=state["lists"], stale=state["stale"])
+
+    async def admin(src: Any, viewer: Any) -> bool:
+        return bool(state["admin"])
+
+    async def no_titles(*args: Any, **kw: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(catalog, "_read_stats", read_stats)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(source_titles, "collect", no_titles)
+    # Who reads as the namespace's admin: of a source's channels, and of its listing state.
+    monkeypatch.setattr(app, "_channel_admin", admin)
+    monkeypatch.setattr(app, "_admin_reads", admin)
+    monkeypatch.setattr(authz, "is_platform_admin", lambda auth: state["platform"])
+    return state
+
+
+def _with_unread_followed(world: _World) -> None:
+    """The namespace-read source's state names two followed channels it does not read:
+    one an older source reads and one the follow limit left out before it was read."""
+    state = world.store.states["eng-slack"]
+    detail = json.loads(state["detail"])
+    detail.setdefault("slack_channels", {}).update(
+        {
+            OVERLAP: {"name": "secret-three", "follow": "overlap"},
+            CAPPED: {"name": "secret-four", "follow": "follow_capped"},
+        }
+    )
+    world.store.states["eng-slack"] = {**state, "detail": json.dumps(detail)}
+
+
+def _with_entry(world: _World, **fields: str) -> None:
+    """The channel's entry, under the mirror, holds `fields` as a sync turn writes them."""
+    src = _stored(world)
+    detail = json.loads(world.store.states[src.source_id]["detail"])
+    detail["slack_channels"][SECRET].update(fields)
+    world.store.states[src.source_id] = {"state_value": "", "detail": json.dumps(detail)}
 
 
 def _answers(name: str = "eng-slack") -> tuple[Any, Any]:
@@ -48,74 +156,277 @@ def _answers(name: str = "eng-slack") -> tuple[Any, Any]:
     return next(s for s in listed.sources if s.name == name), inspected
 
 
-def _channels(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
-    entry, inspected = _answers(name)
-    return entry.channels, inspected.channels
-
-
-def _items(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
-    entry, inspected = _answers(name)
-    return entry.items, inspected.items
-
-
-@pytest.mark.parametrize("options", [MEMBERS, NAMESPACE])
-def test_a_platform_admin_sees_every_private_channel_in_full(
-    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch, options: Any
+def test_a_member_sees_its_channel_counted_over_the_copies_that_admit_it(
+    world: _World, seen: dict[str, Any]
 ) -> None:
-    _added(world, options)
-    _viewer(monkeypatch, platform=True, admin=True)
-    for channels in _channels():
-        [channel] = channels
-        assert (channel.id, channel.name) == (SECRET, "secret-project")
-        assert channel.read_from and channel.read_floor
-    for items in _items():
-        [item] = items
+    _added(world, MEMBERS)
+    _with_entry(world, oldest_seen=OLDEST_TS)
+    seen["lists"] = (MEMBER,)
+    for answer in _answers():
+        [channel] = answer.channels
+        assert (channel.id, channel.name, channel.documents) == (SECRET, "secret-project", 2)
+        assert channel.listing_state == "fresh" and channel.oldest_seen and channel.read_from
+        [item] = answer.items
         assert (item["id"], bool(item["read_from"])) == (SECRET, True)
 
 
-def test_a_namespace_admin_sees_each_private_channel_by_name_and_state_alone(
-    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+def test_a_reader_the_copies_do_not_admit_sees_neither_the_channel_nor_its_id(
+    world: _World, seen: dict[str, Any]
 ) -> None:
     _added(world, MEMBERS)
-    _viewer(monkeypatch, platform=False, admin=True)
-    for channels in _channels():
-        [channel] = channels
-        assert (channel.id, channel.name, channel.status) == (SECRET, "secret-project", "ok")
-        shown = {k for k, v in channel.model_dump().items() if v not in ("", 0)}
-        assert shown <= NAME_ONLY
-    # The items name each channel alone, with no reading position.
-    assert _items() == ([{"type": "channel", "id": SECRET}], [{"type": "channel", "id": SECRET}])
+    for answer in _answers():
+        assert (answer.channels, answer.items) == ([], [])
+        assert SECRET not in answer.model_dump_json()
 
 
-def test_anyone_else_sees_no_private_channel(
-    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+def test_a_namespace_admin_who_is_not_a_member_sees_names_and_states_alone(
+    world: _World, seen: dict[str, Any]
 ) -> None:
+    _added(world, MEMBERS)
+    _with_entry(world, oldest_seen=OLDEST_TS)
+    seen["admin"] = True
+    for answer in _answers():
+        [channel] = answer.channels
+        assert (channel.id, channel.name, channel.status) == (SECRET, "secret-project", "ok")
+        assert (channel.documents, channel.oldest_seen, channel.read_from) == (None, "", "")
+        assert channel.listing_state == "fresh"
+        shown = {k for k, v in channel.model_dump().items() if v not in ("", 0, None)}
+        assert shown <= NAME_ONLY_FIELDS
+        # The items name each channel alone, with no reading position.
+        assert answer.items == [{"type": "channel", "id": SECRET}]
+
+
+def test_a_platform_admin_sees_every_channel_counted_over_every_copy(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    _added(world, MEMBERS)
+    seen["platform"] = True
+    for answer in _answers():
+        [channel] = answer.channels
+        assert (channel.id, channel.documents, bool(channel.read_from)) == (SECRET, 5, True)
+
+
+def test_a_channel_s_members_read_shows_only_to_a_caller_shown_the_channel_in_full(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    """Fails when a namespace admin the copies do not admit is told how the channel's
+    members were read, which the name-only entry leaves out, or when a member or a
+    platform admin is not told it."""
+    _added(world, MEMBERS)
+    _with_entry(world, acl_state="members_over_limit")
+    seen["platform"] = True
+    for answer in _answers():
+        assert [c.acl_state for c in answer.channels] == ["members_over_limit"]
+    seen.update(platform=False, admin=True)
+    for answer in _answers():
+        assert [c.acl_state for c in answer.channels] == [""]
+    seen.update(admin=False, lists=(MEMBER,))
+    _with_entry(world, acl_state="ok")
+    for answer in _answers():
+        assert [c.acl_state for c in answer.channels] == ["ok"]
+
+
+def test_a_stale_listing_shows_the_channel_to_no_member_and_says_so_to_the_admin(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    _added(world, MEMBERS)
+    seen.update(lists=(MEMBER,), stale=True)
+    for answer in _answers():
+        assert answer.channels == []
+    seen["admin"] = True
+    for answer in _answers():
+        [channel] = answer.channels
+        assert (channel.listing_state, channel.documents) == ("stale", None)
+
+
+def test_every_reader_of_an_attested_source_sees_its_channels_with_their_count(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    """Every reader of the namespace reads an attested source's copies, so its channels
+    show to each of them in full, counted over every copy in the namespace."""
     _added(world, NAMESPACE)
-    _viewer(monkeypatch, platform=False, admin=False)
-    assert _channels() == ([], [])
-    assert _items() == ([], [])
+    for answer in _answers():
+        [channel] = answer.channels
+        assert (channel.id, channel.documents, channel.listing_state) == (SECRET, 4, "")
+        [item] = answer.items
+        assert bool(item["read_from"]) is True
+
+
+def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    """Fails when every reader of the namespace is shown a followed channel the attested
+    source does not read: one an older source reads, maybe for its members alone, or one
+    the follow limit left out before it was read, whose members were never told. An
+    admin sees each by name alone, and a platform admin in full."""
+    follow = {"type": "follow", "include": ["secret-*"]}
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
+    _with_unread_followed(world)
+    for answer in _answers():
+        assert [c.id for c in answer.channels] == [SECRET]
+        text = answer.model_dump_json()
+        assert all(hidden not in text for hidden in (OVERLAP, CAPPED, "secret-three"))
+    seen["admin"] = True
+    _, inspected = _answers()
+    named = {c.id: c for c in inspected.channels if c.id != SECRET}
+    assert {c.follow for c in named.values()} == {"overlap", "follow_capped"}
+    for c in named.values():
+        assert {k for k, v in c.model_dump().items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
+    seen.update(admin=False, platform=True)
+    _, inspected = _answers()
+    assert {c.id for c in inspected.channels} == {SECRET, OVERLAP, CAPPED}
+
+
+def test_with_sign_in_off_the_caller_reads_a_namespace_read_source_as_its_admin(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, with sign-in off, the caller is not shown by name the followed channels
+    a namespace-read source does not read, or its follow item: the update that confirms
+    a waiting channel and the work list that names it take that caller as the
+    namespace's admin, and so do list, inspect and an update's answer."""
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
+    _with_unread_followed(world)
+    monkeypatch.setattr(app, "_channel_admin", _CHANNEL_ADMIN)
+    monkeypatch.setattr(type(app.settings), "auth_actually_required", lambda self: False)
+    listed, inspected = _answers()
+    unread = {c.id: c.follow for c in inspected.channels if c.id != SECRET}
+    assert unread == {OVERLAP: "overlap", CAPPED: "follow_capped"}
+    for answer in (listed, inspected):
+        assert answer.items[-1] == follow and answer.follow.include == ["secret-*"]
+    rated = _update(rate_budget={"declared_rps": 0.5})
+    assert asyncio.run(app.handle_knowledge_source_update(rated)).items[-1] == follow
+
+
+def test_an_update_answers_the_admin_who_sent_it_as_list_shows_an_admin(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update's `channels`, `items` or `added` show the admin who sent it
+    more of a channel than list and inspect show that admin: a reading position of a
+    channel its copies do not admit the admin to."""
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: True)
+    _added(world, MEMBERS)
+    out = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=90, members_notified=True))
+    )
+    [channel] = out.channels
+    assert (channel.id, channel.documents, channel.read_from) == (SECRET, None, "")
+    assert out.items == [{"type": "channel", "id": SECRET}]
+    seen["lists"] = (MEMBER,)
+    out = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=60, members_notified=True))
+    )
+    [channel] = out.channels
+    assert (channel.documents, bool(channel.read_from)) == (2, True)
+    [item] = out.items
+    assert (item["id"], bool(item["read_from"])) == (SECRET, True)
+    # A channel this call adds holds no copy yet, so none admits the admin to it.
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(added))
+    assert out.added == [{"type": "channel", "id": OTHER_SECRET}]
+    assert [i for i in out.items if i["id"] == OTHER_SECRET] == out.added
+    # A channel the call removes is shown as its item was: this one by its id alone.
+    removed = _update(remove_items=[{"type": "channel", "id": OTHER_SECRET}])
+    out = asyncio.run(app.handle_knowledge_source_update(removed))
+    assert out.removed == [{"type": "channel", "id": OTHER_SECRET}]
+
+
+def test_an_update_that_leaves_the_channels_answers_them_as_list_shows_an_admin(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update of a declared rate, a card, the secret policy or discovery,
+    which answers the source's registration as it leaves it, shows the admin who sent it
+    a reading position of a channel whose copies do not admit that admin."""
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: True)
+    _added(world, MEMBERS)
+    rated = _update(rate_budget={"declared_rps": 0.5})
+    assert asyncio.run(app.handle_knowledge_source_update(rated)).items == [
+        {"type": "channel", "id": SECRET}
+    ]
+    seen["lists"] = (MEMBER,)
+    [item] = asyncio.run(app.handle_knowledge_source_update(rated)).items
+    assert (item["id"], bool(item["read_from"])) == (SECRET, True)
+
+
+@pytest.mark.parametrize("options", [MEMBERS, NAMESPACE], ids=["members", "namespace"])
+def test_a_confirmation_answers_the_admin_who_sent_it_as_list_shows_an_admin(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
+) -> None:
+    """Fails when a confirmation's `channels` or `items` show the admin who sent it more
+    of a channel than list and inspect show that admin: on a mirrored source whose copies
+    do not admit the admin, each channel by name and each channel item by its id, with no
+    reading position. A namespace-read source reads the confirmed channel for every
+    reader, so it shows in full, and the one still waiting by name."""
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
+    monkeypatch.setattr(source_items_view, "mark_mirrored", lambda: True)
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, options, items=[{"type": "channel", "id": SECRET}, follow])
+    for cid in (CONFIRMED, WAITING):
+        _waiting(world, _stored(world), cid)
+    body = _update(confirm_channels=[CONFIRMED], members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.confirmed == [CONFIRMED]
+    channels = {c.id: c for c in out.channels}
+    assert set(channels) == {SECRET, CONFIRMED, WAITING}
+    assert (channels[CONFIRMED].follow, channels[WAITING].follow) == ("reading", "pending_notice")
+    full = set() if options is MEMBERS else {SECRET, CONFIRMED}
+    for cid, c in channels.items():
+        assert bool(c.read_from) is (cid in full)
+        if cid not in full:
+            shown = {k for k, v in c.model_dump().items() if v not in ("", 0, None)}
+            assert shown <= NAME_ONLY_FIELDS
+    [item, followed] = out.items
+    assert (item["id"], bool(item.get("read_from")), followed) == (SECRET, bool(full), follow)
+    if not full:
+        assert item == {"type": "channel", "id": SECRET}
+
+
+def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror state read that fails takes list or inspect down with it: the
+    source is answered without its channels' state, so the admin sees each channel by
+    the id its item names and nothing more, nobody else sees any, and the answer names
+    the read."""
+    _added(world, MEMBERS)
+
+    async def unread(src: Any) -> dict[str, str]:
+        raise RuntimeError("the mirror did not answer")
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(slack_sources, "state_of", unread)
+    monkeypatch.setattr(degradations, "partial", lambda op, effect, *_: noted.append((op, effect)))
+    for answer in _answers():
+        assert (answer.channels, answer.items) == ([], [])
+    seen["admin"] = True
+    for answer in _answers():
+        assert [(c.id, c.name, c.documents) for c in answer.channels] == [(SECRET, "", None)]
+        assert answer.items == [{"type": "channel", "id": SECRET}]
+    for op in ("knowledge.source.list", "knowledge.source.inspect"):
+        assert (op, "container_state_unread") in noted
 
 
 def _follows(name: str = "eng-slack") -> tuple[Any, Any]:
     """The follow block of `name` as knowledge.source.list and inspect answer it."""
-    listed = asyncio.run(
-        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
-    )
-    inspected = asyncio.run(
-        app.handle_knowledge_source_inspect(
-            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
-        )
-    )
-    return next(s for s in listed.sources if s.name == name).follow, inspected.follow
+    listed, inspected = _answers(name)
+    return listed.follow, inspected.follow
+
+
+def _items(name: str = "eng-slack") -> tuple[list[Any], list[Any]]:
+    listed, inspected = _answers(name)
+    return listed.items, inspected.items
 
 
 def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_leaves(
-    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    world: _World, seen: dict[str, Any]
 ) -> None:
     """Fails when a viewer who is not an admin is told the names of a private source's
     channels past the follow limit, or of those an older source reads, or its follow
     patterns, in its follow block or its items: they name private channels, as its
-    channel entries do."""
+    channel entries do. A member of one of its channels is no admin either."""
     follow = {"type": "follow", "include": ["secret-*"]}
     _added(world, MEMBERS, items=[{"type": "channel", "id": SECRET}, follow])
     src = _stored(world)
@@ -125,12 +436,13 @@ def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_
         "slack_channels": {"G0123THRE": {"name": "secret-three", "follow": "overlap"}},
     }
     world.store.states[src.source_id] = {"state_value": "", "detail": json.dumps(detail)}
-    _viewer(monkeypatch, platform=False, admin=False)
+    seen["lists"] = (MEMBER,)
     for shown in _follows():
         assert (shown.skipped, shown.overlap, shown.skipped_count) == ([], [], 1)
         assert shown.include == []
-    assert _items() == ([], [])
-    _viewer(monkeypatch, platform=False, admin=True)
+    for items in _items():
+        assert [i["type"] for i in items] == ["channel"]
+    seen.update(lists=(), admin=True)
     listed, inspected = _follows()
     assert (listed.skipped, listed.overlap) == ([], ["secret-three"])
     assert (inspected.skipped, inspected.overlap) == (["secret-two"], ["secret-three"])
@@ -142,16 +454,88 @@ def test_only_an_admin_sees_the_names_of_the_channels_a_private_follow_skips_or_
 def test_the_list_says_whether_private_channels_may_be_added(
     world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    flagged = {"admin": True}
+
+    async def is_admin(org: str, namespace: str) -> bool:
+        return flagged["admin"]
+
+    from server.knowledge.app import source_controls
+
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+
     def flag() -> bool:
         out = asyncio.run(
             app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
         )
         return out.slack_private_channels
 
-    _viewer(monkeypatch, platform=False, admin=True)
     assert flag() is True
-    _viewer(monkeypatch, platform=False, admin=False)
+    flagged["admin"] = False
     assert flag() is False
-    _viewer(monkeypatch, platform=False, admin=True)
+    flagged["admin"] = True
     monkeypatch.setattr(app.settings, "knowledge_slack_private_channels_enabled", False)
     assert flag() is False
+
+
+def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the MCP transport adds to or takes from the channels a handler shows a
+    caller: an agent on a viewer's token reads through `loom_op` what that viewer reads
+    through the op itself, none of a channel it may not see and no count of one, and on
+    an admin's token the same entry by name alone."""
+    from server.auth.jwt import mint_token
+    from server.core import grant_cache
+    from server.operations.base import Role, grant_rank
+    from server.transport import mcp_call
+    from tests.unit.test_mcp_loom_op import _call, _client
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={NS: grant_rank("viewer")})
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role:
+        return Role.VIEWER  # the restricted namespace's direct grant
+
+    async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": ORG, "namespace": NS, "agent": "a"}
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    _added(world, MEMBERS)
+    token = mint_token(
+        subject="human:viewer@example.com",
+        org=ORG,
+        namespaces=[NS],
+        roles=[],
+        ns_roles={NS: "viewer"},
+        ttl_seconds=300,
+    )
+    client = _client(monkeypatch, authed=True)
+
+    def over_mcp(op: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        r = client.post(
+            "/mcp", json=_call(op, arguments), headers={"Authorization": f"Bearer {token}"}
+        )
+        body = r.json()["result"]
+        assert not body.get("isError"), body
+        return dict(body["structuredContent"])
+
+    for admin in (False, True):
+        seen["admin"] = admin
+        listed, inspected = _answers()
+        [entry] = [s for s in over_mcp("knowledge.source.list", {})["sources"]]
+        read = over_mcp("knowledge.source.inspect", {"name": "eng-slack"})
+        for answer, direct in ((entry, listed), (read, inspected)):
+            # The MCP answer leaves out a field at its default: an empty list, a null.
+            channels = answer.get("channels", [])
+            assert (
+                [c["id"] for c in channels]
+                == [c.id for c in direct.channels]
+                == ([SECRET] if admin else [])
+            )
+            for c in channels:
+                assert {k for k, v in c.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
+            assert answer.get("items", []) == direct.items
+            if not admin:
+                assert SECRET not in json.dumps(answer)

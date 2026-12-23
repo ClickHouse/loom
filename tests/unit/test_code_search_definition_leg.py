@@ -2132,7 +2132,7 @@ def test_a_definition_near_the_askers_work_is_still_served_second() -> None:
 
 def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first() -> None:
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     with patch("server.code.app.search.rerank._rerank_units", reversed_head):
         plain = _search(_Repo(), "how does quota enforcement work", rerank_endpoint="builtin:x")
@@ -2147,7 +2147,7 @@ def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first(
 def test_a_definition_the_reranker_read_is_still_served_after_its_first_unit() -> None:
     async def model_order(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
         by_id = {u.unit_id: u for u in units}
-        return [by_id[cid] for cid in "cab"], True
+        return [by_id[cid] for cid in "cab"], len(units)
 
     # b defines load_quota and a content leg found it: the reranker read it and put it
     # last, and it is served after the reranker's first unit, level with it
@@ -2203,7 +2203,7 @@ def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None
             ]
 
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     # c is in the asker's directory and within a near-tie of b: the tie-break runs on
     # the fused order, where c is already ahead of b, and not on the reranker's

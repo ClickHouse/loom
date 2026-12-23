@@ -38,11 +38,13 @@ SOURCE = "notes"
 @dataclass(frozen=True)
 class Principal:
     """A person with `roles` on the probe's namespace and the verified email
-    `<name>@example.com`; `foreign` holds the roles in another org instead."""
+    `<name>@example.com`; `foreign` holds the roles in another org instead. With `bot`,
+    the registered bot `sa:<name>` reading on its own token, which no email names."""
 
     name: str
     roles: tuple[str, ...] = ("viewer",)
     foreign: bool = False
+    bot: bool = False
 
     @property
     def email(self) -> str:
@@ -153,6 +155,14 @@ class Probe:
         the reader's directory finds it, and its role as a grant, which the assistant
         reads before it answers for the person."""
         org = self.foreign if principal.foreign else org or self.org
+        if principal.bot:
+            return self.mint(
+                org=org,
+                namespaces=[self.namespace],
+                roles=list(principal.roles),
+                subject=f"sa:{principal.name}",
+                ttl_seconds=1800,
+            )
         if (org, principal.name) not in self._seeded:
             seed_namespaces(
                 self.ch_client,
@@ -373,6 +383,21 @@ def assert_invisible(
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
 
 
+def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
+    """Fails when a read of any of `principals` names the probe's word, title or either of
+    its addresses in any value but an echo of one the call sent. Unlike `assert_invisible`
+    it compares no count and allows the mirror's mark: a principal a list names may read
+    another copy of the same source, and a source's own state may change its answers."""
+    hidden = (probe.word, probe.title, probe.address, probe.copy_uri)
+    for principal in principals:
+        for op, body in probe_reads(probe):
+            if not registered(op):
+                continue
+            seen = probe.read(principal, op, body)
+            leaked = [s for s in hidden if s in _unsent(seen, body.values())]
+            assert not leaked, (principal.name, op, leaked, seen.text[:400])
+
+
 def _differ(seen: dict[str, int], held: dict[str, int]) -> dict[str, tuple[Any, Any]]:
     return {
         key: (seen.get(key), held.get(key))
@@ -388,6 +413,7 @@ __all__ = [
     "Probe",
     "access",
     "assert_invisible",
+    "assert_unnamed",
     "fake_worker",
     "leak_probe",
     "probe_reads",

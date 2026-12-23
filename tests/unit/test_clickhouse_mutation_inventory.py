@@ -174,10 +174,11 @@ _EXPECTED_MUTATIONS = Counter(
         # replica, at most one per table per pass and none while one is unfinished.
         ("server/memory/store/entity_repair.py", "entity_edge_rows", "DELETE"): 1,
         ("server/memory/store/entity_repair.py", "entity_triple_rows", "DELETE"): 1,
-        # The decision purge (server/memory/app/decision_purge.py) deletes a group's rows of
-        # the tables that carry a projection: each sent once per group of 500 keys, only
-        # when the table holds a row of the group and runs no mutation, never waited on;
-        # the history's only once no entity row of the keys' ids is left.
+        # The decision purge (server/memory/app/decision_purge.py) deletes its rows of the
+        # tables that carry a projection: each sent once per group of 500 keys, or once per
+        # call for the rows a derived purge's groups of every writer left, only for what the
+        # table holds of them and while it runs no mutation, never waited on; the history's
+        # only for rows none of whose ids an entity table holds.
         ("server/memory/store/decision_purge.py", "memory_versions", "DELETE"): 1,
         ("server/memory/store/decision_purge.py", "entity_edge_rows", "DELETE"): 1,
         ("server/memory/store/decision_purge.py", "entity_triple_rows", "DELETE"): 1,
@@ -192,6 +193,9 @@ _EXPECTED_MUTATIONS = Counter(
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
+        # Not a mutation: the governance journal drainer drops a day of the outbox once the
+        # journal holds each of its rows, metadata only.
+        ("server/core/store/governance_outbox.py", "governance_outbox", "DROP PARTITION"): 1,
     }
 )
 
@@ -386,3 +390,18 @@ def test_governance_adds_no_in_place_path() -> None:
             ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
         }
     )
+
+
+_FOLD_RE = re.compile(r"ALTER\s+TABLE\s+\S+\s+APPLY\s+PATCHES\b")
+
+
+def test_only_the_patch_parts_module_folds_patches() -> None:
+    """A fold of patch parts is a mutation of every part a patch changes: one statement,
+    `patch_parts.fold`, which the fold worker and `loom backup` share."""
+    folds = Counter(
+        path.as_posix()
+        for path in Path("server").rglob("*.py")
+        for literal in literals(ast.parse(path.read_text()))
+        if _FOLD_RE.search(literal.text)
+    )
+    assert folds == Counter({"server/core/patch_parts.py": 1})

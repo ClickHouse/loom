@@ -202,7 +202,7 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
     namespace: dict[str, Any],
 ) -> None:
     _put(namespace, (A, THIRTY))
-    _put(namespace, (B, NINETY), version=3)
+    _put(namespace, (B, NINETY), version=3, source_class="imported")
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None
     assert (hit.use_guidance.dispute, hit.use_guidance.next_step) == (
@@ -223,6 +223,7 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
         "term": "active  USER",
         "applies_to": {},
         "body": NINETY["body"],
+        "source_class": "imported",  # the head's, so a reader fences the body as data
     }
     assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     assert hit.model_dump()["use_guidance"]["definition_dispute"]["others"][0]["memory_key"] == B

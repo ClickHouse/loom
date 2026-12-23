@@ -144,9 +144,33 @@ def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
 # pass may declare with `pass_context.public_counts`. A private pass's row carries them
 # beside its code, so a key here holds a number that names no org, namespace or source.
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
+    "governance_journal_drainer": frozenset(
+        {
+            "configured",
+            "audit_key_gone",
+            "store_fault",
+            "store_failed",
+            "appended",
+            "stragglers",
+            "dropped_days",
+            "genesis_waiting",
+            "undrained",
+            "oldest_undrained_seconds",
+            "lag_seconds",
+            "head_seq",
+        }
+    ),
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
     "decision_cascade": frozenset(
-        {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+        {
+            "retired",
+            "deleted",
+            "derived_deleted",
+            "kept",
+            "backfilled",
+            "namespaces",
+            "review_records_backfilled",
+        }
     ),
     "doc_decision_links": frozenset(
         {
@@ -166,6 +190,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "link_suggestions": frozenset({"done", "skipped", "failed", "suggested", "capped_namespaces"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
     "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
+    "knowledge_source_probes": frozenset({"planned", "probed", "failed", "skipped", "left"}),
     "knowledge_source_governance": frozenset(
         {
             "released",
@@ -178,12 +203,27 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "candidates_cancelled",
             "sources",
             "blocked",
+            "retired_links",
             "tags_rewritten",
             "tags_pending",
             "cards_refreshed",
             "cards_probed",
+            "index_refreshed",
             "optout_namespaces",
             "optout_rewritten",
+            "rolling_sources",
+            "rolling_removed_sources",
+            "rolling_purged_unrederived",
+            "rolling_expired_retired",
+            "rolling_versions_purged",
+            "rolling_deferred",
+            "rolling_decisions_marked",
+            "rolling_decisions_held",
+            "rolling_overdue",
+            "advice_namespaces",
+            "advice_moves",
+            "revocations_done",
+            "revocations_pending",
         }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),

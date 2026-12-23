@@ -62,7 +62,7 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError, V
 from server.core.hashing import hash_text
 from server.core.instances import every_live_replica_at
 from server.core.naming import SENTINEL
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder
 from server.identity.app.capture_switches import LINK_SUGGESTIONS
@@ -324,7 +324,9 @@ def _cursor_scope(org: str, namespace: str, scope: ReadFilters) -> tuple[str, ..
 def _cursor(bound: tuple[str, ...], row: Mapping[str, Any]) -> str:
     """The cursor that reads on after `row`: its `suggested_at` and fingerprint, sealed."""
     at = as_aware_utc(row["suggested_at"]).isoformat()
-    return encode_bound_key(bound, seal(_POSITION, json.dumps([at, hash_text(row["fingerprint"])])))
+    return encode_bound_key(
+        bound, seal_handle(_POSITION, json.dumps([at, hash_text(row["fingerprint"])]))
+    )
 
 
 def _after(cursor: str, bound: tuple[str, ...]) -> tuple[datetime, str] | None:
@@ -1116,8 +1118,11 @@ def _client() -> LLMClient:
 
 
 def model_missing() -> str | None:
-    """Why no call can be made, known before any read: no key for the model (the client is
-    the fake stand-in). None when a call can be made."""
+    """Why no call can be made, known before any read: LOOM_LLM_PROVIDER=none, where
+    building the client would refuse, or no key for the model (the client is the fake
+    stand-in). None when a call can be made."""
+    if settings.llm_disabled():
+        return "LOOM_LLM_PROVIDER=none"
     if isinstance(_client(), FakeLLMClient):
         return f"no key for {_model()}"
     return None

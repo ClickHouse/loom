@@ -107,6 +107,16 @@ async function fill() {
   fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
 }
 
+/** A page store's source, which is mined unless its switch is turned off. */
+async function fillPages() {
+  fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("textbox", { name: /^Pages/ }));
+  await user.paste(`https://pages.example/team/Home-${PAGE}`);
+  fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: SECRET } });
+}
+
 /** A shared-credential source's rule, as the server states it on a dry run. */
 const SHARED_RULE: AccessRule = {
   reader_policy: "collection_wide",
@@ -212,18 +222,134 @@ describe("AddSourceDialog", () => {
     expect(vi.mocked(addKnowledgeSource).mock.calls.map(([id]) => id)).toEqual([NS]);
   });
 
-  it("unticking and ticking a file kind again leaves the checked form, so Add stays on", async () => {
+  it("file types retyped in another order leave the checked form, so Add stays on", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
     await fill();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     const add = screen.getByRole("button", { name: "Add source" });
-    const docs = screen.getByRole("checkbox", { name: "Documents" });
-    fireEvent.click(docs);
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    fireEvent.change(field, { target: { value: "*.gdoc, *.gslides, *.pdf" } });
     expect(add).toBeDisabled();
-    fireEvent.click(docs);
+    fireEvent.change(field, { target: { value: "PPTX .pdf *.GSLIDES *.gdoc" } });
     expect(add).toBeEnabled();
+  });
+
+  // Fails when a pattern the form refuses, which adds no key to the body the check read,
+  // leaves Add on beside the field's error.
+  it.each([
+    "*.gdoc, *.gslides, *.pdf, *.pptx, *.zip",
+    "*.gdoc, *.gslides, *.pdf, *.pptx *",
+    "*.gdoc; *.gslides; *.pdf; *.pptx; report.pdf",
+  ])("a passed check does not leave Add on once the file types read %s", async (typed) => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeEnabled();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    fireEvent.change(field, { target: { value: typed } });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(vi.mocked(addKnowledgeSource)).toHaveBeenCalledTimes(1);
+    // Taking the refused pattern out gives the checked form back.
+    fireEvent.change(field, { target: { value: "*.gdoc, *.gslides, *.pdf, *.pptx" } });
+    expect(add).toBeEnabled();
+  });
+
+  it("names a file type Loom can't read under the field, and keeps Check off until it is gone", async () => {
+    renderAdd();
+    await fill();
+    const check = screen.getByRole("button", { name: "Check" });
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    expect(check).toBeEnabled();
+    expect(field).not.toHaveAttribute("aria-invalid");
+
+    fireEvent.change(field, { target: { value: "*.pdf, *.zip" } });
+    const supported = "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.";
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(
+      `Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
+    );
+    expect(check).toBeDisabled();
+    // The list under the form names the refusal once, without the types the field lists.
+    expect(within(screen.getByRole("list", { name: "Before checking" })).getByRole("listitem")).toHaveTextContent(
+      /^Loom can't read \.zip files from Drive\.$/,
+    );
+
+    fireEvent.change(field, { target: { value: "**/*.pdf" } });
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining(
+        `**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. ${supported}`,
+      ),
+    );
+    expect(check).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "" } });
+    expect(field).toHaveAccessibleDescription(expect.stringMatching(/Name at least one file type\.$/));
+    expect(check).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "*.markdown .HTM" } });
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(check).toBeEnabled();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("a type's chip adds its pattern, and Use the default file types puts them back", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    // The types the field names already are off.
+    expect(chips.getByRole("button", { name: "Add *.gdoc" })).toBeDisabled();
+    expect(chips.getByRole("button", { name: "Add *.gsheet" })).toBeEnabled();
+
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(chips.getByRole("button", { name: "Add *.gsheet" }));
+    expect(field).toHaveValue("*.pdf, *.gsheet");
+    expect(chips.getByRole("button", { name: "Add *.gsheet" })).toBeDisabled();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.md" }));
+    expect(field).toHaveValue("*.pdf, *.gsheet, *.md");
+
+    // The check sends the keys the patterns name, in the server's order.
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[0]?.[1] as SourceForm;
+    expect(sourceAddBody("o", "code-x", sent, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ["pdf", "sheets", "md"] },
+    });
+
+    // An empty field shows an example, not the defaults it would seem to hold.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(field).toHaveAttribute("placeholder", "*.pdf, *.gdoc");
+    // The action that puts the defaults back is no chip: it adds no type.
+    expect(chips.queryByRole("button", { name: /default/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use the default file types" }));
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  // Fails when a chip pressed from the keyboard, which turns off with its pattern added,
+  // drops the focus to the page.
+  it("a chip pressed from the keyboard hands the focus to the field it added to", async () => {
+    const user = userEvent.setup();
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const chip = within(screen.getByRole("group", { name: "Add a file type" })).getByRole("button", {
+      name: "Add *.csv",
+    });
+    chip.focus();
+    await user.keyboard("{Enter}");
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx, *.csv");
+    expect(chip).toBeDisabled();
+    expect(document.activeElement).toBe(field);
   });
 
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
@@ -404,7 +530,7 @@ describe("AddSourceDialog", () => {
       ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
     }));
     const onAdded = renderAdd();
-    await fill();
+    await fillPages();
     fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
@@ -431,7 +557,20 @@ describe("AddSourceDialog", () => {
   it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
+    // A Drive source is rolling, which is never mined: its switch is off and fixed.
     await fill();
+    const drive = screen.getByRole("switch", { name: MINING });
+    expect(drive).not.toBeChecked();
+    expect(drive).toBeDisabled();
+    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    cleanup();
+    vi.mocked(addKnowledgeSource).mockClear();
+
+    renderAdd();
+    await fillPages();
     const mining = screen.getByRole("switch", { name: MINING });
     expect(mining).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
@@ -454,7 +593,7 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
     cleanup();
 
-    const shared = { ...EDITED, credential_mode: "shared", access: "namespace", mine_decisions: true };
+    const shared = { ...EDITED, kind: "notion", credential_mode: "shared", access: "namespace", mine_decisions: true };
     vi.mocked(updateKnowledgeSource).mockResolvedValue({
       ...addResult(false),
       items: [],
@@ -653,7 +792,7 @@ describe("AddSourceDialog's kinds", () => {
     const key = screen.getByLabelText(/^Read-only API key/);
     expect(key).toHaveAttribute("type", "password");
     fireEvent.change(key, { target: { value: SECRET } });
-    await checkAndAdd(/The key reads the projects: roadmap lists 12 documents/);
+    await checkAndAdd(/The credential reads the projects: roadmap lists 12 documents/);
     expect(sentBody(0)).toEqual({
       org: "o",
       namespace: "code-x",
@@ -875,7 +1014,7 @@ describe("AddSourceDialog's kinds", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Google Drive" }));
     expect(screen.getByText(/including Meet notes and transcripts saved as documents/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
-    expect(screen.getByRole("checkbox", { name: "Documents" })).toBeChecked();
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
     await fill();
     await checkAndAdd(/The key reads the folders: design-docs lists 12 documents/);
     expect(sentBody(0)).toMatchObject({
@@ -1028,6 +1167,28 @@ describe("CheckSourceDialog", () => {
     expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     await waitFor(() => expect(checkKnowledgeSource).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when a source read by scope reads as if one person's newest month were all it
+  // reads, or loses the people it reads.
+  it("words a recording source read by scope as the people it reads, then one person's month", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "team-calls",
+      reachable: true,
+      documents: 4,
+      more: false,
+      sample: ["Weekly sync", "Planning"],
+      users: 3,
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="team-calls" />);
+    expect(await screen.findByText("Reachable: it reads the meetings of 3 people.")).toBeInTheDocument();
+    expect(screen.getByText("In the newest month of the first of them: 4 documents.")).toBeInTheDocument();
+    const sample = screen.getByRole("list", { name: "Sample documents" });
+    expect(sample).toHaveTextContent("Weekly sync");
+    expect(sample).toHaveTextContent("Planning");
+    expect(screen.queryByText(/it lists 4 documents/)).toBeNull();
   });
 
   it("says why an unreachable source failed", async () => {

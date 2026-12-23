@@ -1,7 +1,8 @@
 """One sync turn of a `linear` source: a project tracker's documents, read over its
 GraphQL API (`server.clients.linear`). The pass, its bounds, the waits and the
 state it records are `server.knowledge.app.source_sync`'s; this module lists,
-fetches and retires the documents of one source.
+fetches and retires the documents of one source of project items. A source of team
+or workspace items has its own turn (`source_sync_linear_teams`).
 
 A project's document list is small, so every turn reads each project's whole list
 (ids, titles, stamps and links, every page), with no incremental listing. A
@@ -35,9 +36,16 @@ from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import source_sync_linear_teams
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
+from server.knowledge.domain import access_list, failures
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    item_ids,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -63,6 +71,16 @@ def _as_file(node: dict[str, Any]) -> dict[str, Any]:
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
+    """The turn of a source of team or workspace items (`source_sync_linear_teams`), else
+    `_project_turn`."""
+    if reads_issues(src):
+        return await source_sync_linear_teams.turn(src, state, run)
+    return await _project_turn(src, state, run)
+
+
+async def _project_turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> sync.TurnResult:
     """List every project's documents, write the changed ones, and retire those a
     complete list no longer has."""
     detail = json_object(state.get("detail", ""))
@@ -121,7 +139,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     if trusted:
         result.waits = {k: v for k, v in result.waits.items() if k in files}
     stored = await _stored_copies(src, files, result, whole=trusted)
-    for f in files.values():
+    for f in sync.newest_first(files.values()):
         fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
         prior = stored.get(f["id"])
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
@@ -157,7 +175,7 @@ async def _fetch_and_write(
         if e.refused:
             return sync.give_up(f, result, e.reason)
         # A 5xx, a timeout, an answer without the document: it may fetch next time.
-        return sync.wait(f, result, e.reason, sync.client_error(e))
+        return sync.wait(f, result, _wait_reason(e), sync.client_error(e))
     await sync.require_current(src)
     content = str(doc.get("content") or "")
     try:
@@ -177,8 +195,19 @@ async def _fetch_and_write(
         return sync.give_up(f, result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one document's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     return sync.counted(result, written)
+
+
+def _wait_reason(e: linear.LinearError) -> str:
+    """The wait reason of a fetch failure that may pass: `http_<status>`, or `unreachable`
+    with none, when the tracker did not answer (`failure_dependency`), which
+    `failures.dependency_of_reason` reads as the upstream's, as `sync.vendor_reason`
+    records a store's; else the failure's own reason (`graphql_<type>` of an answer that
+    is not a refusal, `no_document`), the item's."""
+    if failures.dependency_of(e) == "upstream":
+        return f"http_{e.status}" if e.status else "unreachable"
+    return e.reason
 
 
 async def _stored_copies(

@@ -1,0 +1,283 @@
+// The `live.source.*` client of the Live tab under Library → Sources and of Health →
+// Sources. Each path is a literal, which the op reach census reads. Add, rotate, check and
+// approve run the source's checklist or its golden check on the server, up to 60 s, and an
+// applied remove retires its cards inline, so each takes the long-call bound: the 60 s
+// default would give up while the server goes on. The body goes straight to `post`, which
+// logs nothing; nothing here keeps a credential.
+import { longSignal, post } from "../api";
+import type { Identity, RequestOpts } from "../api";
+import { ApiError } from "../lib/errors";
+import type { KnowledgeSourceRate } from "../lib/knowledgeSources";
+
+type Ns = Pick<Identity, "org" | "namespace">;
+
+export type LiveEngine = "clickhouse" | "mapped" | "promql" | "postgres";
+export type CredentialMode = "service" | "connected" | "obo" | "none";
+
+/** One check a registration ran: the server's fixed sentence, what failed and the statement
+ *  that fixes it, which the tab renders as they are. */
+export interface LiveCheckItem {
+  item: number;
+  code: string;
+  ok: boolean;
+  sentence: string;
+  statement?: string;
+  operation?: string;
+  subject?: string;
+}
+
+export interface LiveParam {
+  name: string;
+  type: string;
+  required?: boolean;
+  min?: number | null;
+  max?: number | null;
+  max_length?: number | null;
+  values?: string[];
+  max_range_s?: number | null;
+}
+
+export interface LiveColumn {
+  name: string;
+  type: string;
+}
+
+/** One approved operation of a live source, as `live.query` calls it. */
+export interface LiveOperationRow {
+  id: string;
+  address: string;
+  kind: "query" | "get" | "status" | "search";
+  title: string;
+  description: string;
+  tags: string[];
+  params: LiveParam[];
+  columns: LiveColumn[];
+  probe_state: "ok" | "failing" | "unknown";
+  probed_at: string | null;
+  probe_reason: string;
+}
+
+/** One operation approving a spec adds, changes or removes: the keys that differ, with
+ *  their values before and after. */
+export interface LiveOpChange {
+  id: string;
+  change: "added" | "changed" | "removed";
+  fields: string[];
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  widens_audience: boolean;
+}
+
+export interface LiveHeaderChange {
+  fields: string[];
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+}
+
+export interface LiveSpecDiff {
+  added: string[];
+  changed: string[];
+  removed: string[];
+  changes: LiveOpChange[];
+  header: LiveHeaderChange | null;
+}
+
+/** The spec a source waits to approve, as a namespace admin's row shows it. */
+export interface LivePendingSpec {
+  digest: string;
+  diff: LiveSpecDiff;
+  /** Hosts approving it lets the org's live calls reach that the allowlist does not list. */
+  hosts_added: string[];
+  set_by: string;
+  set_at: string | null;
+}
+
+export interface LiveSetSpecAnswer {
+  name: string;
+  digest: string;
+  state: "pending" | "unchanged";
+  added: string[];
+  changed: string[];
+  removed: string[];
+  changes: LiveOpChange[];
+  header: LiveHeaderChange | null;
+  hosts_added: string[];
+}
+
+export interface LiveRemoveAnswer {
+  removed: boolean;
+  dry_run: boolean;
+  name: string;
+  operations: number;
+  cards_retired: number;
+  cards_kept: number;
+  /** The server's sentence of what was, or would be, removed. */
+  summary: string;
+}
+
+export interface LiveLimits {
+  estimate_max_rows: number;
+  max_execution_s: number;
+  max_range_s: number;
+  min_step_s: number;
+  max_points_per_series: number;
+  max_series: number;
+  max_in_flight: number;
+  permission_lag_s: number;
+}
+
+/** One label matcher a PromQL source adds to every selector of every query. */
+export interface LiveMatcher {
+  label: string;
+  op: "=" | "!=" | "=~" | "!~";
+  value: string;
+}
+
+/** A PromQL source's options: where its query API is served, how Loom signs in, the
+ *  tenant header it sends and the matchers it enforces. */
+export interface PromqlOptions {
+  path_prefix: string;
+  auth: "bearer" | "basic" | "none";
+  tenant_header: string;
+  tenant_value: string;
+  enforced_matchers: LiveMatcher[];
+}
+
+/** A namespace's live source. The fields after `ad_hoc_sql` are a namespace admin's, null for
+ *  anyone else; a server a release behind leaves the health fields and `pending` out. */
+export interface LiveSourceRow {
+  name: string;
+  source_id: string;
+  engine: string;
+  credential_mode: string;
+  generation: number;
+  check_state: "pending" | "ready" | "refused";
+  serving: "ready" | "pending" | "refused" | "stale";
+  checked_at: string | null;
+  check_ok_at: string | null;
+  check_expires_at: string | null;
+  objects: string[];
+  cluster_reads: boolean;
+  active_spec: string;
+  pending_spec: string;
+  operations: LiveOperationRow[];
+  ad_hoc_sql: boolean;
+  checks?: LiveCheckItem[] | null;
+  host?: string | null;
+  login?: string | null;
+  port?: number | null;
+  secure?: boolean | null;
+  database?: string | null;
+  replica_hosts?: string[] | null;
+  limits?: LiveLimits | null;
+  attested_objects?: string[] | null;
+  value_columns?: string[] | null;
+  required_filters?: Record<string, string> | null;
+  hop_grant_public_key?: string | null;
+  hop_grant_issuer?: string | null;
+  promql?: PromqlOptions | null;
+  ad_hoc_sql_stored?: boolean | null;
+  ad_hoc_sql_off?: "deployment" | "role" | null;
+  pending?: LivePendingSpec | null;
+  breaker?: "closed" | "open" | "half_open" | null;
+  opened_at?: string | null;
+  outcomes_24h?: Record<string, number> | null;
+  org_cap?: number | null;
+  rate?: KnowledgeSourceRate | null;
+  audience?: string;
+}
+
+/** What `live.source.add` takes: a first add, or a re-add that sends only what changed,
+ *  whose unsent fields keep their stored values. A null port or database takes the
+ *  engine's default. */
+export interface LiveSourceAddBody extends Ns {
+  name: string;
+  engine?: LiveEngine;
+  credential_mode?: CredentialMode;
+  host?: string;
+  port?: number | null;
+  secure?: boolean;
+  database?: string | null;
+  login?: string;
+  credential?: string;
+  objects?: string[];
+  replica_hosts?: string[];
+  cluster_reads?: boolean;
+  limits?: Partial<LiveLimits>;
+  attested_objects?: string[];
+  value_columns?: string[];
+  required_filters?: Record<string, string>;
+  ad_hoc_sql?: boolean;
+  promql?: PromqlOptions;
+}
+
+export interface LiveSourceRotateBody extends Ns {
+  name: string;
+  credential: string;
+  login?: string;
+}
+
+/** The most live sources one `live.source.list` call answers. */
+export const LIVE_SOURCES_MAX = 1000;
+
+/** A list row read with `fields` F: those columns, and the name and id every row has. */
+export type LiveSourceColumns<F extends keyof LiveSourceRow> = Pick<LiveSourceRow, F | "name" | "source_id">;
+
+/** A namespace's live sources, the first `LIVE_SOURCES_MAX`; with `fields`, only those
+ *  columns, and the server skips the reads of the columns left out. During a rolling
+ *  upgrade, a replica on a build that does not serve a named column refuses the name with
+ *  a 422: the list is read again with every column, which that build answers without it. */
+export async function listLiveSources<F extends keyof LiveSourceRow = keyof LiveSourceRow>(
+  id: Ns,
+  opts: RequestOpts & { fields?: readonly F[] } = {},
+): Promise<{ sources: LiveSourceColumns<F>[] }> {
+  const body = { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX };
+  if (!opts.fields) return post("/v1/live.source.list", body, opts.signal);
+  try {
+    return await post("/v1/live.source.list", { ...body, fields: opts.fields }, opts.signal);
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 422 && Array.isArray(e.detail.unknown_fields))) throw e;
+    return post("/v1/live.source.list", body, opts.signal);
+  }
+}
+
+export function addLiveSource(body: LiveSourceAddBody, opts: RequestOpts = {}): Promise<LiveSourceRow> {
+  return post("/v1/live.source.add", body, longSignal(opts.signal));
+}
+
+export function rotateLiveSource(body: LiveSourceRotateBody, opts: RequestOpts = {}): Promise<LiveSourceRow> {
+  return post("/v1/live.source.rotate", body, longSignal(opts.signal));
+}
+
+export function checkLiveSource(id: Ns, name: string, opts: RequestOpts = {}): Promise<LiveSourceRow> {
+  return post("/v1/live.source.check", { org: id.org, namespace: id.namespace, name }, longSignal(opts.signal));
+}
+
+export function setLiveSpec(
+  id: Ns,
+  name: string,
+  spec: Record<string, unknown>,
+  opts: RequestOpts = {},
+): Promise<LiveSetSpecAnswer> {
+  return post("/v1/live.source.set_spec", { org: id.org, namespace: id.namespace, name, spec }, opts.signal);
+}
+
+/** Approve the pending spec by the whole digest the person was shown. */
+export function approveLiveSpec(id: Ns, name: string, digest: string, opts: RequestOpts = {}): Promise<LiveSourceRow> {
+  return post(
+    "/v1/live.source.approve",
+    { org: id.org, namespace: id.namespace, name, digest },
+    longSignal(opts.signal),
+  );
+}
+
+/** Without `apply`, what would be removed; with it, the removal. */
+export function removeLiveSource(
+  id: Ns,
+  name: string,
+  apply: boolean,
+  opts: RequestOpts = {},
+): Promise<LiveRemoveAnswer> {
+  const body = { org: id.org, namespace: id.namespace, name, apply };
+  return post("/v1/live.source.remove", body, apply ? longSignal(opts.signal) : opts.signal);
+}

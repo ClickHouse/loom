@@ -40,6 +40,7 @@ _ALLOWED_KEYS = {
     "kind",
     "outcome",
     "stage",
+    "state",
 }
 
 _FORBIDDEN_SUBSTRINGS = (
@@ -79,6 +80,8 @@ def instruments(monkeypatch):
         "_search_assist",
         "_memory_writes",
         "_memory_drops",
+        "_assistant_turn_key_unchecked",
+        "_assistant_duplicate_turns",
     )
     recs = {n: _Recorder() for n in names}
     for n, r in recs.items():
@@ -116,6 +119,8 @@ def test_no_unbounded_attribute_keys(instruments) -> None:
         result=_response(abstain=True, abstain_reason="weak_top_hit"),
     )
     m.record_memory_write(outcome="conflicted")
+    m.record_duplicate_turn("running")
+    m.record_turn_key_unchecked()
     attrs = _all_attrs(instruments)
     assert attrs, "nothing recorded — fixture wiring is wrong"
     for a in attrs:

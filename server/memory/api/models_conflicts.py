@@ -21,18 +21,19 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # What settles a marked conflict; `conflicts.propose_revision` suggests only these.
 SettleDecision = Literal["revise", "contract", "allow"]
 ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
-class ConflictsListInput(ReplyChars, PerItemInput):
+class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # At most this many rows, 1-500, newest version first.
@@ -101,7 +102,7 @@ class ConflictBacklog(BaseModel):
     cosine_only: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
 
 
-class ConflictsListOutput(BaseModel):
+class ConflictsListOutput(AudienceEcho):
     # Conflicted memories, newest version first, without a row whose listed version was
     # gone before its value was read; empty on a `count_only` or `keys_only` call. Such a
     # row's key was written again, or erased, while the page was read, so a page can hold
@@ -235,7 +236,7 @@ class ConflictsBulkAcceptOutput(BaseModel):
     failed: int
 
 
-class ConflictsProposeRevisionInput(ReplyChars, PerItemInput):
+class ConflictsProposeRevisionInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The conflicted memory to advise on (an org-wide id).
@@ -262,7 +263,7 @@ class _ConflictRevisionSuggestion(BaseModel):
     apply_operation: str = "conflicts.resolve"
 
 
-class ConflictsProposeRevisionOutput(BaseModel):
+class ConflictsProposeRevisionOutput(AudienceEcho):
     # False when the memory, or every row it names, is not live in `namespace`.
     found: bool
     # The target first (`local_id` 1), then its live peers, newest first.
@@ -274,7 +275,7 @@ class ConflictsProposeRevisionOutput(BaseModel):
     note: str = "No changes were applied."
 
 
-class ConflictsAllowlistListInput(ReplyChars, PerItemInput):
+class ConflictsAllowlistListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # At most this many pairs, 1-1000, newest first.
@@ -292,7 +293,7 @@ class _AllowlistRow(BaseModel):
     bound: bool = False
 
 
-class ConflictsAllowlistListOutput(BaseModel):
+class ConflictsAllowlistListOutput(AudienceEcho):
     # Live allowed key pairs (`memory_key_a` sorts before `memory_key_b`), newest first.
     # A pair says whether it is bound to the texts it was allowed for; no content hash
     # is served.

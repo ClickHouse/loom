@@ -12,8 +12,9 @@ from server.clients._http import get_model_client, refuse_off_gateway
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError, GatewayRequiredError
 from server.llm import customer
-from server.llm.agent import ToolCall, Turn, Usage, count, model_stream
+from server.llm.agent import ToolCall, Turn, cache_marker, count, model_stream
 from server.llm.agent_http import anthropic_messages
+from server.llm.billing import Usage
 from server.observability.provider_health import recording
 from server.settings import settings
 
@@ -42,9 +43,23 @@ def _usage(raw: dict[str, Any]) -> Usage:
     )
 
 
+def cache_point(marker: dict[str, str] | None) -> dict[str, Any] | None:
+    """The Converse form of the answer loop's prefix marker (`agent.cache_marker`)."""
+    if marker is None:
+        return None
+    return {
+        "cachePoint": {"type": "default", **({"ttl": marker["ttl"]} if "ttl" in marker else {})}
+    }
+
+
 def converse_body(
-    messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    max_tokens: int,
+    point: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The Converse request. With `point`, a cache point ends the system block, which
+    caches the tools with it, and the last message, which the answer's next turn reads."""
     converted = anthropic_messages(messages)
     out = []
     for message in converted:
@@ -72,9 +87,13 @@ def converse_body(
                     }
                 )
         out.append({"role": message["role"], "content": blocks})
+    system: list[dict[str, Any]] = [{"text": messages[0]["content"]}]
+    if point is not None:
+        system.append(point)
+        out[-1]["content"].append(point)
     return {
         "messages": out,
-        "system": [{"text": messages[0]["content"]}],
+        "system": system,
         "inferenceConfig": {"maxTokens": max_tokens},
         "toolConfig": {
             "tools": [
@@ -136,7 +155,7 @@ class BedrockAgentModel:
             )
         payload = {
             "modelId": bedrock.model_id(self.model),
-            **converse_body(messages, tools, max_tokens),
+            **converse_body(messages, tools, max_tokens, cache_point(cache_marker(self.model))),
         }
         url, body, headers = await _signed_request(
             payload, {**customer.headers(who), "Accept": "application/vnd.amazon.eventstream"}
@@ -157,6 +176,7 @@ class BedrockAgentModel:
                 extensions={"loom_identity_retried": True},
             ) as response:
                 response.raise_for_status()
+                turn.streaming()
                 async for chunk in response.aiter_bytes(chunk_size=4096):
                     buffer.add_data(chunk)
                     # Reject the announced frame length before the parser can accumulate it.

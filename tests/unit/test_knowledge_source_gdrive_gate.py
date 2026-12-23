@@ -230,3 +230,24 @@ def test_a_crawl_add_naming_a_new_kind_waits_for_the_fleet(
     fleet["at"] = GDRIVE_FORMATS_MIGRATION
     with pytest.raises(_Approved):
         asyncio.run(crawl_sources.add(body, items=list(_CRAWLED.items), **named))
+
+
+@pytest.mark.parametrize(
+    "options", [{"rolling_days": 14}, {"rolling_rederive": False}], ids=["days", "rederive"]
+)
+def test_a_rolling_option_waits_until_every_process_keeps_the_window(
+    fake: _Store, fleet: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """Fails when a rolling window's option is stored while an older process, which
+    keeps copies past it and drops the option when it rewrites the row, still runs."""
+    from server.knowledge.domain.sources import GDRIVE_ROLLING_MIGRATION
+
+    fleet["at"] = GDRIVE_ROLLING_MIGRATION - 1
+    assert _refused(app.handle_knowledge_source_add(_add(kind_options=options))) == ROLLOUT
+    assert fake.rows == {} and GDRIVE_ROLLING_MIGRATION in fleet["asked"]
+    src = _added(fake)
+    assert _refused(app.handle_knowledge_source_update(_update(kind_options=options))) == ROLLOUT
+    assert fake.rows[(ORG, NS, "design-decks")] == src
+    fleet["at"] = GDRIVE_ROLLING_MIGRATION
+    asyncio.run(app.handle_knowledge_source_update(_update(kind_options=options)))
+    assert fake.rows[(ORG, NS, "design-decks")].kind_options == options

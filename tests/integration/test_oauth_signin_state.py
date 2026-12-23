@@ -704,13 +704,13 @@ async def test_reseal_counts_a_sign_in_in_flight_under_the_previous_root(
     from server.settings import settings
 
     old, new = secrets.token_hex(16), secrets.token_hex(16)
-    monkeypatch.setattr(settings, "jwt_secret", old)
+    monkeypatch.setattr(settings, "sealing_secret", old)
     state = secrets.token_hex(8)
     sealed = seal(oauth.UPSTREAM_PURPOSE, "idp-refresh")
     await store.save_pending(state, {"kind": "connect", "upstream_refresh": sealed}, ttl=60)
     try:
-        monkeypatch.setattr(settings, "jwt_secret", new)
-        monkeypatch.setattr(settings, "jwt_secret_previous", old)
+        monkeypatch.setattr(settings, "sealing_secret", new)
+        monkeypatch.setattr(settings, "sealing_secret_previous", old)
         pending, until = await in_flight(get_client())
         assert pending == 1 and until >= int(time.time()) + 50
     finally:

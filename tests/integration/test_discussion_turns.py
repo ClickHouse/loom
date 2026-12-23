@@ -61,6 +61,7 @@ def _listed(meeting: str) -> dict[str, Any]:
         "id": f"rec-{meeting}",
         "name": f"Meeting {meeting} 2026-11-03",
         "modifiedTime": "2026-11-03T14:00:00Z",
+        "start": "2026-11-03T14:00:00Z",
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }

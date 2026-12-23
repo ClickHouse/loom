@@ -79,6 +79,7 @@ def world(monkeypatch):
             consumer,
             jti,
             reads_as_creator=False,
+            reads_as_bot=False,
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
@@ -260,9 +261,9 @@ def test_only_the_callers_text_turns_reach_the_agent() -> None:
         ]
     )
     assert kept == [
-        {"role": "user", "content": "a"},
-        {"role": "assistant", "content": "b"},
-        {"role": "user", "content": "d"},
+        {"role": "user", "content": "a", "name": "", "speaker": "asker"},
+        {"role": "assistant", "content": "b", "name": "", "speaker": "assistant"},
+        {"role": "user", "content": "d", "name": "", "speaker": "asker"},
     ]
     # What to send instead, in plain words.
     for messages in ([{"role": "assistant", "content": "no question"}], [], [{"role": "user"}]):
@@ -395,6 +396,40 @@ def test_an_answer_over_its_orgs_rate_is_refused_before_its_namespace_is_read(
     assert http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION}).status_code == 429
     org = limiter._org_buckets[(ORG, "assistant.ask")]
     assert org.tokens == pytest.approx(5, abs=0.01)
+
+
+def test_a_bot_at_its_daily_cost_quota_is_refused_before_the_answer_opens(
+    client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route serves `assistant.ask` outside the op dispatcher, so it checks the
+    bot's daily cost as the op's transports do, once the caller is authorized."""
+    from server.assistant.app import routes
+    from server.core import ratelimit
+    from server.core.bot_quota import BotQuota
+    from server.observability import budget
+
+    async def spent(org: str, bot: str) -> float:
+        assert (org, bot) == (ORG, "b1")
+        return 20.0
+
+    http, rows = client
+    ratelimit.get_limiter().set_bot_quota(ORG, "b1", BotQuota(daily_cost_usd=20.0))
+    monkeypatch.setattr(budget, "bot_spend", spent)
+    bot = _caller(subject="sa:b1", is_service_account=True)
+    monkeypatch.setattr(
+        routes, "verify_bearer_header", AsyncMock(side_effect=lambda *_a, **_k: bot)
+    )
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
+    assert r.status_code == 429, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["bot"]) == (
+        "RATE_LIMITED",
+        "bot_daily_cost",
+        "b1",
+    )
+    assert "minted" not in world.delegated and runtime._running == {}
+    (row,) = rows
+    assert row["error_code"] == "RATE_LIMITED"
 
 
 def test_a_refused_on_behalf_of_header_is_a_403(
@@ -629,7 +664,7 @@ def test_an_admission_cancelled_after_the_org_slot_frees_it_and_writes_its_row(
     _, rows = client
     held: list[int] = []
 
-    async def cancelled(*_: Any) -> runtime.Ticket:
+    async def cancelled(*_: Any, **__: Any) -> runtime.Ticket:
         held.append(tenant_slots._HELD.get(ORG, 0))  # the org slot is taken by now
         raise asyncio.CancelledError
 
@@ -678,7 +713,7 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG))
+        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -871,6 +906,12 @@ def auth_off(world: _World, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def code_entry(self, org: str, namespace: str) -> None:
             return None
 
+        async def trunk_of(self, org: str, namespace: str) -> str:
+            return ""  # no branch takes a trunk's readers
+
+        def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+            return {}
+
     async def restricted(org: str, namespace: str) -> bool:
         return namespace in state.restricted
 
@@ -1031,6 +1072,7 @@ def test_with_auth_off_the_asker_line_says_auth_is_off(monkeypatch: pytest.Monke
 @pytest.fixture
 def native_model(monkeypatch):
     from server.llm import agent as models
+    from server.llm.billing import Usage
 
     calls = []
 
@@ -1038,7 +1080,7 @@ def native_model(monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             calls.append("stream")
             turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(1000, 100)
+            turn.usage = Usage(1000, 100)
             turn.stop, turn.text = "stop", "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -1203,6 +1245,24 @@ def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world
     assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
 
 
+def test_the_ticket_names_who_the_answer_reads_as(world):
+    """The digest keys the catalogue a process keeps for the answer's reads: another
+    subject, or the same one acting for someone, reads as another reader."""
+    from server.auth.context import principal_of
+    from server.core import request_work
+
+    async def opened(auth: AuthInfo) -> str:
+        request_work.begin()
+        ticket = await runtime.open_answer(auth, ORG, NS)
+        ticket.release()
+        return ticket.reader_digest
+
+    alice, bob, acting = _caller(), _caller(subject="bob"), _caller(impersonated_by="bot")
+    digests = [asyncio.run(opened(auth)) for auth in (alice, bob, acting)]
+    assert digests == [principal_of(alice), principal_of(bob), principal_of(acting)]
+    assert len(set(digests)) == 3
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_marked_stream_commits_real_ledger_delivery_before_done(
     world, native_model, monkeypatch, failure
@@ -1237,7 +1297,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
         with request_work.http_owner(scope):
             row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
-            held = routes._Held(ticket, row, _org_slot(ORG))
+            held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
                 routes._streamed(runtime.stream(ticket, QUESTION, held.answer), held), held
             )
@@ -1325,7 +1385,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         with request_work.http_owner(scope):
             row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
-            held = routes._Held(ticket, row, _org_slot(ORG))
+            held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
                 routes._streamed(runtime.stream(ticket, QUESTION, held.answer), held), held
             )

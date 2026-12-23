@@ -6,10 +6,10 @@ time: the handler imports this module."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
+from server.core import cut_deadline
 from server.core.errors import VectorInputTooLargeError
 from server.llm import endpoint_posture
 from server.memory.app.search.context import SearchContext
@@ -125,11 +125,10 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                     "_merged_into_parent": True,
                 },
             )
-            # Recursion bounded by the budget's remaining wall time
-            # so an in-flight retry can't blow past the cascade cap.
-            retry_out = await asyncio.wait_for(
-                handle_memory_search(retry_input),
-                timeout=ctx.search_budget.remaining_wall_s(),
+            # Recursion bounded by the budget's remaining wall time so an in-flight retry
+            # can't blow past the cascade cap, the cut declared to its reranker's wait.
+            retry_out = await cut_deadline.wait_for(
+                handle_memory_search(retry_input), ctx.search_budget.remaining_wall_s()
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             if getattr(input, "quality_filter", False):

@@ -392,18 +392,23 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "clickhouse_floor",
         "revocation",
         "keyring",
+        "sealing_root",
+        "label_scope",
         "grant_watermark",
         "tracker_registry",
         "code_registry",
+        "code_audience_config",
         "runtime_overrides",
         "calibration",
         "config_drift",
         "sandbox",
         "model_work_gate",
+        "governance_journal",
     }
-    # Only the two ClickHouse reads gate startup; no Postgres check is registered.
+    # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
+    # check is registered.
     gates = {name for name, entry in readiness._CHECKS.items() if entry.startup}
-    assert gates == {"clickhouse", "migrations"}
+    assert gates == {"clickhouse", "migrations", "sealing_root"}
     monkeypatch.setattr(settings, "ready_requires_mirrors", True)
     boot.register_readiness_checks(object())
     assert "mirrors" in readiness.names()
@@ -631,6 +636,59 @@ class _Adopt:
 
 async def _noop() -> None:
     return None
+
+
+@pytest.mark.asyncio
+async def test_a_failing_rerank_entry_check_leaves_the_first_adopt_in_place(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the startup line about rerank entries with no endpoint, failing, keeps
+    the first adopt from counting or stops the overrides loop."""
+    from server.core import runtime_overrides
+
+    boot._WARM.clear()
+    monkeypatch.setattr(boot, "_OVERRIDES_ADOPTED", False)
+
+    async def _load(*, ch: Any = None) -> dict[str, Any]:
+        return {}
+
+    def _unreadable(_values: Any) -> list[str]:
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(runtime_overrides, "load", _load)
+    monkeypatch.setattr("server.core.ratelimit.get_limiter", lambda: _Adopt())
+    monkeypatch.setattr("server.observability.budgets.get_overrides", lambda: _Adopt())
+    monkeypatch.setattr("server.settings.rerank_unmatched", _unreadable)
+    task = boot.start_runtime_overrides()
+    try:
+        assert await boot.await_warm_up(2.0, ("runtime_overrides",)) == []
+        for _ in range(100):
+            if "rerank endpoint entries not checked" in caplog.text:
+                break
+            await asyncio.sleep(0.01)
+        assert "rerank endpoint entries not checked" in caplog.text
+        assert boot._OVERRIDES_ADOPTED and not task.done()
+    finally:
+        task.cancel()
+        boot.cancel_boot_tasks()
+
+
+def test_a_rerank_default_naming_no_endpoint_is_logged_as_reranking_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the startup line calls a default that names no endpoint an unused entry:
+    it is used, and reranks nothing."""
+    monkeypatch.setattr(settings, "rerank_endpoints_json", "{}")
+    monkeypatch.setattr(settings, "rerank_endpoint_tokens_json", "{}")
+    monkeypatch.setattr(settings, "rerank_endpoint_options_json", "{}")
+    monkeypatch.setattr(settings, "code_search_rerank_default", "")
+    monkeypatch.setattr(settings, "knowledge_search_rerank_default", "ghost")
+    with caplog.at_level("WARNING", logger="server.boot"):
+        boot._log_rerank_unmatched()
+    assert [r.getMessage() for r in caplog.records] == [
+        "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT: 'ghost' names no endpoint of "
+        "LOOM_RERANK_ENDPOINTS_JSON, so it reranks nothing"
+    ]
 
 
 @pytest.mark.asyncio

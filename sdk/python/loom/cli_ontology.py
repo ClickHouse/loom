@@ -58,7 +58,8 @@ accepted.
 
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
-the chain of facts behind it.
+the chain of facts behind it. An alias of the relation walks as its name does, and its
+inverse walks the relation's facts the other way.
 
 `--json` prints the operation's answer: the term as listed for `show`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
@@ -287,6 +288,16 @@ def _name_arguments(p: argparse.ArgumentParser, help: str) -> None:
     p.add_argument("--kind", choices=KINDS, metavar="KIND", help=_KIND_HELP)
 
 
+def split_term(name: str, kind: str | None) -> tuple[str | None, str]:
+    """(kind, name) a term argument names: with no `--kind`, KIND/NAME split at its first
+    `/` when the part before it is a kind, since an entity type's name may hold a `/`;
+    else `kind` and the whole argument."""
+    prefix, slash, rest = name.partition("/")
+    if not kind and slash and prefix in KINDS:
+        return prefix, rest
+    return kind, name
+
+
 def _set_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--description",
@@ -340,7 +351,12 @@ def _nodes_max(text: str) -> int:
 
 
 def _closure_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("relation", metavar="RELATION", help="a relation marked transitive")
+    p.add_argument(
+        "relation",
+        metavar="RELATION",
+        help="a relation marked transitive, an alias of it, or its inverse, which walks the "
+        "other way",
+    )
     p.add_argument(
         "--from", dest="seed", metavar="ENTITY", required=True, help="the entity to start at"
     )
@@ -631,16 +647,16 @@ async def _existing(agent: Any, args: argparse.Namespace) -> tuple[str, Mapping[
     kind, term, _answer = await _resolved(agent, args.name, args.kind)
     if kind is None or term is None:
         raise _Stop(1, f"no term {_line(args.name)} in {_line(agent.namespace)}")
-    _using(args, term)
+    _using(args, args.name, term)
     return kind, term
 
 
-def _using(args: argparse.Namespace, term: Mapping[str, Any]) -> None:
-    """Which term the command reached, when the name given is not the stored one, before
-    anything else it prints: on standard error under --json."""
-    if term.get("name") == args.name:
+def _using(args: argparse.Namespace, name: str, term: Mapping[str, Any]) -> None:
+    """Which term the command reached, when `name`, as given, is not the stored one,
+    before anything else it prints: on standard error under --json."""
+    if term.get("name") == name:
         return
-    said = f"{_line(args.name)}: using {_kind_word(term.get('kind'))} "
+    said = f"{_line(name)}: using {_kind_word(term.get('kind'))} "
     said += f"{_line(term.get('name'))} ({status_word(term)})."
     print(said, file=sys.stderr if args.json else sys.stdout)
 
@@ -662,10 +678,7 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
 
 
 async def _show(args: argparse.Namespace, agent: Any) -> int:
-    name, kind = args.name, args.kind
-    prefix, slash, rest = name.partition("/")
-    if not kind and slash and prefix in KINDS:
-        name, kind = rest, prefix
+    kind, name = split_term(args.name, args.kind)
     _kind, term, answer = await _resolved(agent, name, kind)
     if term is None:
         raise _Stop(1, f"no term {_line(name)} in {_line(agent.namespace)}")
@@ -951,7 +964,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
     kind, term, listing = await _resolved(agent, args.name, args.kind)
     kind = kind or "entity_type"
     if term is not None:
-        _using(args, term)
+        _using(args, args.name, term)
     edits_refs = args.code_ref is not None or args.no_code_refs
     edits_refs = edits_refs or args.add_code_ref or args.remove_code_ref
     hid = term is not None and term.get("code_refs_hidden") and listing.get("degraded")

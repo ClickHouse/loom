@@ -20,7 +20,7 @@ from server.erasure.domain.receipts import (
     BucketReach,
     CopyReached,
 )
-from server.erasure.store import census
+from server.erasure.store import census, steps_pg
 
 AT = datetime(2026, 3, 4, 10, 0, 0)
 OWNERS = {
@@ -227,6 +227,8 @@ def _keys() -> set[str]:
         "pg:loom.memory_current",
         "versions:loom.chunks",
         "events:loom.agent_events",
+        *census.PRINCIPAL_RESIDUE,
+        *steps_pg.PG_PRINCIPAL_CENSUS,
     }
 
 
@@ -248,3 +250,25 @@ def test_a_table_label_is_its_name_in_words() -> None:
     assert receipts.store_label("loom.code_symbol_ids") == "Code symbol IDs"
     assert receipts.store_label("loom.llm_response_cache") == "LLM response cache"
     assert receipts.store_label(NONCURRENT_RESIDUE) == "Earlier versions of document files"
+    # A user's checks, locks, conflict decisions and writes on other writers' memories, by
+    # the table that holds them.
+    assert receipts.store_label("verified_by:loom.memory") == "Memory (verifier attestations)"
+    assert (
+        receipts.store_label("verified_by:pg:loom.memory_journal")
+        == "Memory journal (live memory store), verifier attestations"
+    )
+    assert receipts.store_label("locked_by:loom.memory") == "Memory (lock holders)"
+    assert (
+        receipts.store_label("locked_by:pg:loom.memory_current")
+        == "Memory current (live memory store), lock holders"
+    )
+    assert (
+        receipts.store_label("actor:loom.memory_versions")
+        == "Memory versions (writers of others' memories)"
+    )
+    assert receipts.store_label("source_trace:loom.memory") == "Memory (conflict resolvers)"
+    # A speaker erasure's purged decisions in a Postgres table: the kind follows a comma.
+    assert (
+        receipts.store_label("decisions:pg:memory_current")
+        == "Memory current (live memory store), purged decisions"
+    )

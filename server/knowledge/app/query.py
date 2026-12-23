@@ -34,16 +34,19 @@ from server.knowledge.domain import query as plan_domain
 from server.knowledge.store import dataset_query
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
+from server.operations.reply_shape import ReplyResume
 
 _NARROW = "a filter, fewer datasets, a join on a key that does not repeat"
 
 
 async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[str, int]:
     """Each source's live document version. A copy of an assigned source nobody
-    verified within the bound is not read: its datasets answer as those of a source
-    with no live document."""
+    verified within the bound is not read, nor a document the label condition leaves
+    out: their datasets answer as those of a source with no live document."""
     served = await copy_freshness.served(input.org, input.namespace, uris)
-    return await documents_repo.live_versions(input.org, input.namespace, served)
+    versions = await documents_repo.live_versions(input.org, input.namespace, served)
+    hidden = await documents_repo.label_hidden(input.org, input.namespace, list(versions))
+    return {uri: version for uri, version in versions.items() if uri not in hidden}
 
 
 async def _catalogs(
@@ -137,7 +140,8 @@ async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOu
     with own_write_reads():  # a dataset an ingest or approval just published is read
         versions = await _live_versions(input, uris)
         catalogs = await _catalogs(input, versions)
-    plan = input.model_dump(exclude={"org", "namespace"})
+    # The plan the caller asked for: the reply budget's fields shape the reply, not the plan.
+    plan = input.model_dump(exclude={"org", "namespace", *ReplyResume.model_fields})
     try:
         resolved = plan_domain.resolve(plan, catalogs)
     except ValueError as e:

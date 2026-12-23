@@ -9,15 +9,18 @@ statement that binds a list whole (keys to read, groups to order last) takes it 
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
 needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
-field (`text`).
+field (`text`) and a tuple of such strings (`text_tuple`).
 
-A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
+A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
+measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
+that refuses it, with 422.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
+from urllib.parse import quote
 
 from clickhouse_connect.driver.binding import format_bind_value
 
@@ -26,13 +29,33 @@ from server.core.hashing import valid_unicode
 # Half the server's default field limit: room for the driver's quoting and for a
 # server configured lower.
 FIELD_BYTES = 64 * 1024  # not a setting: follows ClickHouse's default field limit
+# The bytes one statement's parameters may take in its URL, percent-encoded: half of
+# ClickHouse's `http_max_uri_size` (1 MiB), which leaves room for the statement's text, its
+# other parameters and a server configured lower.
+URL_PARAM_BYTES = 512 * 1024  # not a setting: follows ClickHouse's default URI limit
+
+
+def _utf8_len(text: str) -> int:
+    """The bytes of `text` in UTF-8, a lone surrogate counted as the three bytes a code
+    point of its range takes. A parameter holding one is never sent: `ch.driver_params`
+    refuses it with a ValidationError (422), which a UnicodeEncodeError raised while
+    measuring would turn into an internal error."""
+    return len(text.encode("utf-8", "surrogatepass"))
 
 
 def rendered_width(value: object) -> int:
     """The bytes `value` adds to a bound list parameter: its rendering, and the `, `
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
-    return len(format_bind_value(value, top_level=False).encode()) + 2
+    return _utf8_len(format_bind_value(value, top_level=False)) + 2
+
+
+def url_width(value: object) -> int:
+    """The bytes `value` adds to a bound list parameter that rides a URL: its rendering and
+    the `, ` that separates it from its neighbour, every byte but an unreserved one
+    percent-encoded, as no client encodes more."""
+    text = format_bind_value(value, top_level=False) + ", "
+    return len(quote(text.encode("utf-8", "surrogatepass"), safe=""))
 
 
 def chunks_multi[T](
@@ -100,7 +123,7 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
 
 def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     """Whether one parameter of at most `limit` bytes carries all of `values`."""
-    return len(format_bind_value(list(values)).encode()) <= limit
+    return _utf8_len(format_bind_value(list(values))) <= limit
 
 
 def _terms[T](
@@ -147,6 +170,16 @@ def one_of[T](
     return _joined(terms, "OR"), params
 
 
+def one_of_by_statement[T](
+    column: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> Iterator[tuple[str, dict[str, list[T]]]]:
+    """`one_of` over `values` cut into as few statements as carry them in their URL
+    (`URL_PARAM_BYTES`), for a statement whose parameters ride it, such as a mutation: the
+    SQL and the parameters of each, in order. No values yield none."""
+    for part in chunks_multi(values, widths=lambda v: (url_width(v),), limit=URL_PARAM_BYTES):
+        yield one_of(column, part, name, of=of)
+
+
 def has_one_of[T](
     array: str, values: Sequence[T], name: str, *, of: str = "String"
 ) -> tuple[str, dict[str, list[T]]]:
@@ -161,18 +194,30 @@ def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[
     form field, else `concat({name_0:String}, {name_1:String}, ...)` over parts that each
     render within `limit` bytes. A part ends between two characters, and concat joins the
     parts back byte for byte."""
-    if len(format_bind_value(value).encode()) <= limit:
+    if _utf8_len(format_bind_value(value)) <= limit:
         return f"{{{name}:String}}", {name: value}
     parts: list[str] = []
     start = 0
     while start < len(value):
         end = min(len(value), start + limit)
-        while end > start + 1 and len(format_bind_value(value[start:end]).encode()) > limit:
+        while end > start + 1 and _utf8_len(format_bind_value(value[start:end])) > limit:
             end = start + (end - start) // 2
         parts.append(value[start:end])
         start = end
     params = {f"{name}_{i}": part for i, part in enumerate(parts)}
     return f"concat({', '.join(f'{{{n}:String}}' for n in params)})", params
+
+
+def text_tuple(values: Sequence[str], name: str) -> tuple[str, dict[str, str]]:
+    """SQL for the tuple of the strings `values`, and its parameters: each element bound by
+    `text` as `{name}{i}`, so a tuple of strings of any length compares as one."""
+    terms: list[str] = []
+    params: dict[str, str] = {}
+    for i, value in enumerate(values):
+        term, bound = text(value, f"{name}{i}")
+        terms.append(term)
+        params |= bound
+    return f"tuple({', '.join(terms)})", params
 
 
 def encodes(value: object) -> bool:

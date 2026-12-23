@@ -34,6 +34,7 @@ from pydantic import (
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
     NAMESPACE_ACCESS,
+    READS_AS,
     KnowledgeSource,
     WorkerSourceHistory,
     is_assigned,
@@ -41,6 +42,7 @@ from server.knowledge.domain.sources import (
     mirror_uri_suffix,
     stored_items,
     stored_uri,
+    with_option,
 )
 from server.settings import settings
 
@@ -73,6 +75,18 @@ def is_copy_address(source_uri: str) -> bool:
     at any other address is no worker's copy; one a member wrote may be at such an
     address, so the row's actor still decides."""
     return source_uri.startswith(_COPY_ADDRESSES)
+
+
+def _copies_sql(params: dict[str, Any]) -> str:
+    """`is_copy_address` as a term over the column `source_uri`, its one value set in
+    `params` under `wh_prefix`, the name every withheld term binds it to."""
+    params["wh_prefix"] = _COPY_ADDRESSES
+    return "startsWith(source_uri, {wh_prefix:String})"
+
+
+def outside_copies_sql(params: dict[str, Any]) -> str:
+    """`not is_copy_address` as a term over the column `source_uri` (`_copies_sql`)."""
+    return f"NOT {_copies_sql(params)}"
 
 
 # A source id as a copy address holds it: a UUID in its canonical text.
@@ -143,21 +157,30 @@ def held_sql(
     )
 
 
-def counted_columns(held: tuple[str, str] | None) -> tuple[str, str]:
-    """What a ranked statement that counts its withheld copies adds, given the two
-    expressions of `held_sql`: the columns `held` and `stale`, and the factor of its
-    LIMIT, so that the held rows cannot crowd out the ones it serves. Both '' for a
-    statement sent as it is (`held` None)."""
+def counted_columns(held: tuple[str, str, str] | None) -> tuple[str, str]:
+    """What a ranked statement that counts its withheld rows adds, given the three
+    expressions of a counted read (`copy_freshness.Withheld.held_sql`: a row held, a
+    copy past its age bound, a row of a namespace the request's audience cut, '' when
+    the audience cut none): the columns `held`, `stale` and, for an audience,
+    `aud_held`, and the factor of its LIMIT, so that the held rows cannot crowd out the
+    ones it serves. Both '' for a statement sent as it is (`held` None)."""
     if held is None:
         return "", ""
-    return f", {held[0]} AS held, {held[1]} AS stale", " * 2"
+    return f", {held[0]} AS held{_why_held(held[1], held[2])}", " * 2"
 
 
-def stale_column(stale: str) -> tuple[str, str]:
-    """What a ranked statement whose WHERE keeps the withheld copies alone adds, given
-    the second expression of `held_sql`, in `counted_columns`' form: the column `stale`
-    and no LIMIT factor, since every row it reads is held."""
-    return f", {stale} AS stale", ""
+def stale_column(stale: str, audience: str) -> tuple[str, str]:
+    """What a ranked statement whose WHERE keeps the held rows alone adds, given the
+    last two expressions of a counted read, in `counted_columns`' form: the columns
+    `stale` and, for an audience, `aud_held`, and no LIMIT factor, since every row it
+    reads is held."""
+    return _why_held(stale, audience), ""
+
+
+def _why_held(stale: str, audience: str) -> str:
+    """The columns that say why a row is held: `stale`, a copy past its age bound, and
+    `aud_held`, a row of a namespace the audience cut, when `audience` is set."""
+    return f", {stale} AS stale" + (f", {audience} AS aud_held" if audience else "")
 
 
 def _held(
@@ -182,8 +205,7 @@ def _held(
         held.append("namespace IN {wh_unread:Array(String)}")
     if not held:
         return ""
-    params["wh_prefix"] = _COPY_ADDRESSES
-    return f"startsWith(source_uri, {{wh_prefix:String}}) AND ({' OR '.join(held)})"
+    return f"{_copies_sql(params)} AND ({' OR '.join(held)})"
 
 
 def assigned_uri(source_id: str, document_id: str) -> str:
@@ -377,12 +399,14 @@ def encode_assigned_source(
     config: AssignedSourceConfig,
     items: tuple[AssignedItem, ...],
     discover_org_wide: bool = False,
+    reads_as: dict[str, tuple[str, ...]] | None = None,
 ) -> KnowledgeSource:
     """The registry row of an assignment whose copies `access` places, as the raw history
     columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
     decode. The config is stored without its unset fields, so a namespace assignment's
     row holds what a build before `permission_lag_bound_s` wrote, and its options hold
-    `discover_org_wide` only when on (`with_discovery`)."""
+    `discover_org_wide` only when on (`with_discovery`) and `reads_as` only when it maps
+    a label (`with_reads_as`)."""
     try:
         checked = _checked_items(config, items)
         row = KnowledgeSource(
@@ -408,17 +432,28 @@ def encode_assigned_source(
     except (ValueError, TypeError, RecursionError):
         raise AssignedSourceRefused("assigned source unavailable") from None
     decode_assigned_source(row)
-    return with_discovery(row, discover_org_wide)
+    return with_reads_as(with_discovery(row, discover_org_wide), reads_as or {})
 
 
 def with_discovery(row: KnowledgeSource, on: bool) -> KnowledgeSource:
     """The assigned row `row` with `discover_org_wide` set to `on`, in its field and in
-    its stored options, which hold that one key when on and nothing otherwise."""
+    its stored options, which hold the key only when on."""
+    return replace(_with_option(row, DISCOVER_ORG_WIDE, on), discover_org_wide=on)
+
+
+def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> KnowledgeSource:
+    """The assigned row `row` with its `reads_as` mapping set to `mapping`, in its field and
+    in its stored options, which hold the key only when it maps a label. The rest of the
+    history stays as stored: the worker format reads no option."""
+    return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
+
+
+def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:
     history = row.worker_history
     if history is None:
         raise AssignedSourceRefused("assigned source unavailable")
-    options = json.dumps({DISCOVER_ORG_WIDE: True}, separators=(",", ":")) if on else "{}"
-    return replace(row, discover_org_wide=on, worker_history=replace(history, options_json=options))
+    options = with_option(history.options_json, key, value)
+    return replace(row, worker_history=replace(history, options_json=options))
 
 
 __all__ = [
@@ -443,7 +478,9 @@ __all__ = [
     "default_bound_s",
     "encode_assigned_source",
     "is_copy_address",
+    "outside_copies_sql",
     "stated_bound_s",
     "with_discovery",
+    "with_reads_as",
     "withheld_sql",
 ]

@@ -1,8 +1,9 @@
 """A fresh read re-reads one cited copy through its source's own credential, in one live
 leg: it answers the item's current state and whether it changed, never writes the copy,
 and asks the source's sync to run when the item is gone, moved or changed. A mirrored
-item the caller may no longer read answers `no_access` with nothing else, and a copy one
-of the source's exclusion rules removes answers `excluded` with no upstream call."""
+item whose current list leaves the caller out answers `no_access` with nothing else, one
+whose list or access evidence cannot be read `unavailable`, and a copy one of the
+source's exclusion rules removes answers `excluded` with no upstream call."""
 
 from __future__ import annotations
 
@@ -22,8 +23,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.core import background, ch, request_work
-from server.core.errors import AuthInsufficientError
-from server.core.fresh import Fresh, FreshItem, FreshUnavailable
+from server.core.fresh import Fresh, FreshItem, FreshUnavailable, FreshUnavailableReason
 from server.core.hashing import sha256_text
 from server.knowledge.app import (
     connected_accounts,
@@ -48,6 +48,7 @@ from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_governance import StoredItem
 from server.live.app import broker, fresh
+from server.live.domain.model import LegResult
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -228,15 +229,21 @@ def _item(**over: Any) -> FreshItem:
         "stored_revision": "r1",
         "stored_sha256": sha256_text("old text"),
         "mirrored": False,
-        "range": None,
         "source_uri": URI,
     }
     values.update(over)
     return FreshItem(**values)
 
 
-async def _verify(item: FreshItem, **reach_over: Any) -> Fresh | FreshUnavailable:
-    result = await fresh.verify(item, reach(**reach_over), deadline=time.monotonic() + 5)
+async def _verify(
+    item: FreshItem, *, audit_namespace: str = "", **reach_over: Any
+) -> Fresh | FreshUnavailable:
+    result = await fresh.verify(
+        item,
+        reach(**reach_over),
+        deadline=time.monotonic() + 5,
+        audit_namespace=audit_namespace,
+    )
     assert await background.drain_task_sets(timeout_s=5)
     return result
 
@@ -261,7 +268,7 @@ async def test_an_item_closed_upstream_reads_closed_and_changed(
         True,
         "Login fails",
     )
-    assert got.read_at is not None and got.text is None
+    assert got.read_at is not None
     # The copy is never written; the leg's audit row is the one record.
     assert statements.sent == []
     [row] = rows
@@ -302,8 +309,10 @@ async def test_an_unchanged_item_asks_no_sync(
 ) -> None:
     registry["issues"] = _source()
     upstream.script(ItemRead("present", revision="r1", status="open"))
-    got = await _verify(_item(range=(0, 4)))
-    assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
+    got = await _verify(_item())
+    assert isinstance(got, Fresh) and got.changed is False
+    # A copy written with a revision is compared by it: its text is not asked for.
+    assert upstream.opts[0].text is False
     assert asked == []
 
 
@@ -319,19 +328,21 @@ async def test_an_item_its_reader_finds_changed_at_the_same_revision_reads_chang
     assert asked == [("issues", False)]
 
 
-async def test_a_changed_item_serves_the_live_text_over_the_range(
+async def test_a_copy_written_without_a_revision_is_compared_by_its_texts_hash(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
 ) -> None:
-    """With no revision to compare, the text's hash says whether the item changed."""
+    """With no revision to compare, the text is asked for and its hash says whether the
+    item changed; the answer holds no text."""
     registry["issues"] = _source()
     upstream.script(ItemRead("present", text="new text here"))
-    got = await _verify(_item(stored_revision="", range=(0, 8)))
-    assert isinstance(got, Fresh) and (got.changed, got.text) == (True, "new text")
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is True
+    assert "text" not in got.model_dump()
     assert upstream.opts[0].text is True and upstream.opts[0].stored_revision == ""
     upstream.script(ItemRead("present", text="old text"))
     fresh._SYNC_ASKED.clear()
-    got = await _verify(_item(stored_revision="", range=(0, 3)))
-    assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is False
 
 
 async def test_a_long_upstream_value_is_cut_to_its_bound(
@@ -782,6 +793,22 @@ async def test_a_source_that_cannot_reread_reads_no_binding(
     assert upstream.calls == 0
 
 
+async def test_a_paused_source_reads_unavailable_and_its_upstream_is_asked_nothing(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when a fresh read of a copy whose source its admin paused calls the
+    upstream, writes a leg's row or asks a sync."""
+    registry["issues"] = replace(_source(), paused=True)
+    upstream.script(ItemRead("present", revision="r2"))
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert (upstream.calls, asked, rows) == (0, [], [])
+    registry["issues"] = _source()
+    assert isinstance(await _verify(_item()), Fresh) and upstream.calls == 1
+
+
 async def test_a_missing_source_or_reader_reads_no_binding(
     upstream: _Upstream, registry: dict[str, KnowledgeSource]
 ) -> None:
@@ -845,7 +872,7 @@ def connected(
 
     async def own_subject(auth: Any) -> tuple[str, str]:
         if auth is None:
-            raise AuthInsufficientError("a personal signed-in identity is required")
+            raise connected_accounts.no_own_session()
         return auth.org, auth.subject
 
     async def resolve_reader(org: str, subject: str) -> ReaderIdentity | None:
@@ -897,6 +924,85 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
+) -> None:
+    """Fails when the pause is judged before the owner check or the audience check:
+    another person, or the owner reading for an audience, would read `unavailable`, which
+    says how a source they may never read stands."""
+    registry["drive"] = replace(connected, paused=True)
+    assert await _read_connected("bob@example.com") == FreshUnavailable(reason="not_permitted")
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+    assert got == FreshUnavailable(reason="not_permitted")
+    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+
+
+async def test_a_paused_shared_mirrored_source_refuses_as_an_unpaused_one(
+    monkeypatch: pytest.MonkeyPatch,
+    drive: dict[str, Any],
+    registry: dict[str, KnowledgeSource],
+    upstream: _Upstream,
+) -> None:
+    """Fails when the pause is judged before the audience check or the access-list check:
+    a read for an audience, or of a copy whose reader reads no access list, would read
+    `unavailable` for a paused source where it reads `not_permitted` or `no_binding` for
+    an unpaused one, which tells a caller the source never reads for how it stands."""
+    registry["drive"] = replace(registry["drive"], paused=True)
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+    assert got == FreshUnavailable(reason="not_permitted")
+    assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="unavailable")
+    read_item.reader_for("gdrive")
+    monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
+    assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="no_binding")
+    assert upstream.calls == 0
+
+
+async def test_a_connected_source_under_an_audience_reads_not_permitted(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    """Fails when a read cut to an audience reads a person's own account, or answers it
+    `unavailable`, which reads as a failure to retry: the account reads as its owner
+    alone, so even the owner's read for an audience answers `not_permitted`, unread and
+    before the request is marked as the owner's private work."""
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+        assert not request_work.mirror_marked()
+    assert await background.drain_task_sets(timeout_s=5)
+    assert got == FreshUnavailable(reason="not_permitted") and upstream.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
+)
+def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
+    reason: str, expected: FreshUnavailableReason
+) -> None:
+    """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
+    retry changes; a leg skipped for any other reason reads `unavailable`."""
+    skipped = LegResult(
+        id=f"fresh:{KIND}",
+        namespace="team",
+        registration_id=SOURCE_ID,
+        source_name="docs",
+        engine="native",
+        operation_id="",
+        credential_mode="connected",
+        state="skipped",
+        reason=reason,
+        rows=0,
+        bytes=0,
+        locators=(),
+    )
+    assert fresh._unavailable(skipped) == FreshUnavailable(reason=expected)
+
+
 @pytest.mark.parametrize(
     "access",
     [
@@ -912,6 +1018,16 @@ async def test_the_owner_passes_their_own_accounts_list(
     upstream.script(ItemRead("present", access=access))
     got = await _read_connected("alice@example.com")
     assert isinstance(got, Fresh) and got.state == "present"
+
+
+async def test_a_connected_file_its_owners_account_is_refused_reads_no_access(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    """The owner's own account refused the file: the owner, the one caller it is read
+    for, lost it."""
+    upstream.script(ItemRead("no_access"))
+    got = await _read_connected("alice@example.com")
+    assert isinstance(got, Fresh) and got.state == "no_access"
 
 
 async def test_a_connected_copy_is_judged_by_its_rules_in_the_mirror(
@@ -984,6 +1100,8 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
         return identity
 
     async def group_members(org: str, groups: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        if isinstance(world["groups"], Exception):
+            raise world["groups"]
         return world["groups"]
 
     monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
@@ -1035,10 +1153,10 @@ def _mirrored_item(**over: Any) -> FreshItem:
 
 
 async def _read_mirrored(
-    item: FreshItem, reader: str = "alice@example.com"
+    item: FreshItem, reader: str = "alice@example.com", *, audit_namespace: str = ""
 ) -> Fresh | FreshUnavailable:
     with request_work.bind(request_work.begin()):
-        return await _verify(item, reader=reader)
+        return await _verify(item, reader=reader, audit_namespace=audit_namespace)
 
 
 async def test_a_mirrored_copy_is_judged_by_its_rules_in_the_mirror(
@@ -1069,8 +1187,6 @@ async def test_a_mirrored_file_reads_for_a_reader_its_list_admits(
     "world",
     [
         {"permissions": [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]},
-        {"permissions": None},  # the store withholds the list
-        {"identity": ConnectionError("store detail")},  # the identity cannot be read
         {"identity": None},  # no verified identity
     ],
 )
@@ -1078,7 +1194,7 @@ async def test_a_mirrored_file_the_caller_may_no_longer_read_reads_no_access(
     drive: dict[str, Any], world: dict[str, Any], asked: list[tuple[str, bool]]
 ) -> None:
     drive.update(world)
-    got = await _read_mirrored(_mirrored_item(range=(0, 10)))
+    got = await _read_mirrored(_mirrored_item())
     assert isinstance(got, Fresh)
     assert got.model_dump(exclude={"read_at"}) == {
         "changed": False,
@@ -1088,9 +1204,83 @@ async def test_a_mirrored_file_the_caller_may_no_longer_read_reads_no_access(
         "status": None,
         "title": None,
         "permalink": None,
-        "text": None,
     }
     assert asked == []
+
+
+@pytest.mark.parametrize(
+    "world",
+    [
+        {"permissions": None},  # the store withholds the list
+        {"identity": ConnectionError("store detail")},  # the identity cannot be read
+        {
+            "permissions": [{"type": "group", "role": "reader", "emailAddress": "eng@example.com"}],
+            "groups": ConnectionError("store detail"),  # the group evidence cannot be read
+        },
+    ],
+)
+async def test_a_mirrored_file_whose_access_cannot_be_read_reads_unavailable(
+    drive: dict[str, Any],
+    world: dict[str, Any],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+) -> None:
+    """Neither a list the store withholds nor evidence that cannot be read shows that the
+    caller lost access: fails when either reads `no_access`, which a permission recheck
+    takes for a revocation, or shows the item, or when the leg's row filed under an audit
+    namespace records a searched leg, which the recheck gauge counts as answered."""
+    drive.update(world)
+    got = await _read_mirrored(_mirrored_item(), audit_namespace=MIRROR)
+    assert got == FreshUnavailable(reason="unavailable")
+    assert asked == []
+    [row] = rows
+    assert row["namespace"] == MIRROR
+    assert (row["subject"]["state"], row["subject"]["reason"]) == (
+        "unavailable",
+        "reach_unverified",
+    )
+
+
+async def test_a_shared_mirrored_file_refused_to_the_sources_credential_reads_unavailable(
+    monkeypatch: pytest.MonkeyPatch, drive: dict[str, Any], rows: list[dict[str, Any]]
+) -> None:
+    """A 403 on the file under a shared source's own credential says the source lost the
+    file, not that the caller did: fails when it reads `no_access`, which a permission
+    recheck takes for a revocation, or when the leg's row records a searched leg."""
+
+    async def file_meta(token: Any, file_id: str) -> dict[str, Any]:
+        raise gdrive.CredentialRefused("file refused", status=403)
+
+    monkeypatch.setattr(gdrive, "file_meta", file_meta)
+    got = await _read_mirrored(_mirrored_item(), audit_namespace=MIRROR)
+    assert got == FreshUnavailable(reason="unavailable")
+    [row] = rows
+    assert (row["namespace"], row["subject"]["state"], row["subject"]["reason"]) == (
+        MIRROR,
+        "unavailable",
+        "upstream_error",
+    )
+
+
+async def test_a_shared_mirrored_copy_whose_reader_reads_no_list_asks_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    drive: dict[str, Any],
+    upstream: _Upstream,
+    rows: list[dict[str, Any]],
+) -> None:
+    """A shared source's mirrored copy is shown only on its current list: a kind whose
+    reader reads none reads `no_binding` and its upstream is not asked, so no leg row is
+    filed. Fails when the upstream is called for an answer that can admit nobody."""
+    read_item.reader_for("gdrive")
+    monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
+    assert not read_item.READERS["gdrive"].reads_access
+    assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="no_binding")
+    assert upstream.calls == 0 and rows == []
+
+
+def test_only_a_reader_that_reads_the_access_list_says_so() -> None:
+    readers = {kind: read_item.reader_for(kind) for kind in ("slack", "linear", "notion", "gdrive")}
+    assert {kind for kind, entry in readers.items() if entry and entry.reads_access} == {"gdrive"}
 
 
 @pytest.mark.parametrize(

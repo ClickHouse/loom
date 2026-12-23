@@ -2,7 +2,9 @@
 
 `live.query` runs the approved operations of a namespace's live sources and answers their
 current rows. A namespace admin registers a live source and approves its spec
-([register another ClickHouse](../guides/live-clickhouse-registration.md)); a reader of the
+([register another ClickHouse](../guides/live-clickhouse-registration.md),
+[a Postgres database](../guides/live-postgres-registration.md) or a
+[Prometheus-compatible API](../guides/live-promql-registration.md)); a reader of the
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
@@ -46,6 +48,191 @@ Parameters keep their JSON types: the string `"10"` is not an int, and is refuse
 is `now`, `now-1h` or `now+2d` (units `s`, `m`, `h`, `d`, `w`), or an ISO 8601 time with
 `Z` or an offset. Values are sent to the source as bound query parameters, never in the
 statement's text, so a value that looks like SQL matches only itself.
+
+## Find an operation
+
+Each live source has a [catalogue](knowledge.md) card, and each of its approved
+operations has an index line of its own, so `search.query` (`loom_search`) finds an
+operation by what it does. An operation's hit has `type: "operation"`, its address as
+`name`, its `kind`, the first sentence of its description, the source's `state`, and
+`probe_state`, what its last golden-parameter probe found (`ok`, `failing` or `unknown`).
+Its `next` is a `live.query` call with the spec's golden parameters, which can be sent
+unchanged:
+
+```json
+{
+  "op": "live.query",
+  "arguments": {
+    "calls": [
+      { "op": "analytics/events/errors_by_service", "params": { "start": "now-1h", "end": "now" } }
+    ]
+  }
+}
+```
+
+`knowledge.get` of `catalog://<namespace>/registration/<live source>`, the `next` of the
+source's own hit, reads the source's card: its operations with their parameters and last
+probe, an example call of each, the addresses of its tables' schema cards, and whether it
+runs ad hoc SQL. A reader sees only the operations whose audience admits them, in hits
+and on the card. `knowledge.catalog` lists the card beside the document sources' (kind
+`live_clickhouse`), narrowed by `sources` and `kinds` as theirs are. The index lines hold
+no probe state, so a probe that changes state embeds nothing again. During an upgrade to
+the release that adds them, no live source or operation is a hit until every Loom server
+runs it; `knowledge.catalog` lists the cards before then.
+
+## Probes
+
+The `live_registration_check` worker probes each approved operation of a ready live source
+with its spec's golden parameters every `source_probe_interval_seconds` (300 s by default,
+60 to 86,400). A probe is Loom's own call of the operation, under the source's limits and
+its upstream budget, and the operation stores what it found: `probe_state` (`ok` or
+`failing`), `probed_at` and `probe_reason`, which `live.source.list`, the source's catalogue
+card and the operation's search hit show. A source that calls with each caller's own
+identity (`connected` or `obo`) is never probed, since a probe has no caller, and neither
+is one past `live_registration_check_max_age_s` since its last passing check, which serves
+no call until a check passes again.
+
+| `probe_reason`           | What the golden call met                                                                                                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `upstream_error:<class>` | the source refused or failed it: `unknown_identifier` (a table, view or column renamed or dropped), `columns_mismatch` (columns or types other than the spec declares), `access_denied`, `limit`, `timeout` or `other` |
+| `estimate_over_budget`   | its estimate is over the operation's ceiling                                                                                                                                                                           |
+| `param_invalid`          | the golden parameters no longer bind to the operation's parameters                                                                                                                                                     |
+| `deadline`               | it ran past 60 seconds, or the source's `max_execution_s` when lower                                                                                                                                                   |
+
+A rate limit, an open breaker, a source that does not serve or a skipped call changes
+nothing: the next pass probes the operation again. Each operation counts its failing
+probes in a row, and a passing probe resets the count. While one operation of a ready
+source counts 3 or more, the source's catalogue card and its operations' search hits read
+`failed` as their `state`, whether or not the reader is shown that operation. A failing
+operation keeps serving, and so do the source's other operations. When an operation of a
+source turns failing in a pass, a `live.source.notice` audit row with `state`
+`probe_failing` names every operation that pass stored failing, each with its reason. When
+the namespace names a reminder inbox, each pass that stores operations of a source failing
+sends a `live.operation.probe_failing` event there naming them. The inbox keeps the first
+event of each source and UTC day, so the owners hear again each day the operations stay
+failing, and an operation that turns failing later in the day is named in the next day's
+event. Each change of state also writes a `live.probe` audit row. Restore what changed on
+the source, or set and approve a spec that matches it
+([`LoomLiveProbeFailing`](../operations/alerts.md#loomliveprobefailing)).
+
+A pass of the worker, every 60 s, starts at most 200 probes, the longest unprobed first. It
+probes at most four sources at once and one operation of a source at a time, and starts no
+probe after 45 s. With golden calls of about a second spread over four sources or more, a
+pass probes about 180 operations, so at the default interval the worker keeps up with about
+900 approved operations; fewer when the calls are slower or fall on fewer sources. The
+pass's outcome in `/v1/admin/workers.status` counts `probed`, `probe_failing` and
+`probes_left`, the due operations it did not start (at least that many when more than 200
+are due), which the next pass takes first.
+Choose golden parameters that answer well inside 60 seconds. Turning
+`live_registration_check_enabled` off stops the probes with the checks.
+
+## Search operations
+
+A live source's `search` operations also answer `search.query` (`loom_search`) with
+`live: true`. Each live source of the namespaces the search reads joins it as one leg,
+with one of its search operations: the one whose id the query names, else the one whose
+title, description and tags share the most words with the query, else the first by id.
+One operation per live source keeps one `live:<live source>` leg per source in
+`coverage`, listed after the connected sources' legs. An operation joins a search when
+the search's words alone can call it:
+
+- it answers the columns `id`, `title` and `url`, and may answer `content`;
+- it takes the words as a `string` parameter named `query`, whose `max_length` and
+  `pattern`, when set, the words must pass;
+- every other parameter is optional and not part of a time range;
+- its audience admits the caller.
+
+A live source in a namespace the caller does not read, or with no such operation, has no
+leg, and a search under `sources` or `kinds` runs no search operation. The legs run at
+once through the [live broker](../architecture/live-broker.md), the best ranked first, at
+most `knowledge_live_search_max_sources` of them, counted apart from the connected sources'
+legs; the others are not run and read `skipped: source_limit`. One window, the search's
+`live_deadline_ms` or `knowledge_live_search_timeout_s`, covers reading the live sources
+and running their legs. When a source answers a search's words with an error code, such as
+for a needle or a pattern its statement cannot take, the error is that search's own and
+never opens the source's breaker. The rows come back in the `live` section's
+`op_results`, at most `top_k` and `knowledge_live_search_max_hits` across the live
+sources, a budget apart from the connected sources' hits, each source reading at most its
+share. `fields` and `format: "table"` shape the section's `results` and leave these rows
+whole:
+
+```json
+{
+  "op": "analytics/events/search_events",
+  "namespace": "analytics",
+  "source": "events",
+  "id": "4211",
+  "title": "Gateway timeout on checkout",
+  "url": "https://errors.example.com/4211",
+  "content": "upstream timed out after 30 s",
+  "live": true,
+  "source_class": "external"
+}
+```
+
+`content` is the row's `content` column cut to 200 characters; under `bodies: "none"` the
+column is not read. A row is served only when its `url` is an `http` or `https` URL with a
+host, at most 4,096 characters and with no space or control character, and its `id` is
+not empty and at most 1,024 characters; any other row is dropped and counted in
+`coverage.withheld.unplaceable`, so no other link reaches a reader. A longer title is cut
+to 1,024 characters. The rows are upstream text: as `external` items, their title and
+content are fenced wherever a model reads them
+([provenance](./provenance.md#copied-text-reaching-a-model)), and they are returned to
+the caller and never stored; the leg's `live.leg` audit row holds counts only.
+
+## Schema cards
+
+Each table a live source may read has a schema card: a knowledge document at
+`live-card:<live source>:<db>.<table>` in the source's namespace, which `knowledge.get`
+reads and `knowledge.search` finds like any document, so a column's name finds its
+table's card. A card holds:
+
+- the table's description: the approved spec's card text for it, else the first sentence
+  of the table's comment, else "No description.";
+- its sort and partition keys, and how many of its columns carry a comment
+  (`Columns with a comment: 7 of 9.`);
+- for a table an admin attested, the band of its row count, never the count itself;
+- every column with its type and comment, a column's card text replacing its comment;
+- for an attested table, the values of the columns an admin chose: an Enum column's from
+  its type, any other column's from the first rows of the table, so that list is a sample
+  and a value missing from it may still exist. A column with more distinct values than
+  `live_value_index_max_values`, a value longer than 256 characters, or a read that did not
+  finish in 20 s, leaves the column out of the list with the reason.
+
+The cards are written as `worker:live-schema-cards`, with the class `derived`, right after
+an add, a rotate and an approval, and after a re-check that found the tables described
+differently or that passed for a refused source; a row count that moved within its band is
+no change, and a refused source's cards stay as they are until a check passes. No pass
+writes them on a schedule of its own: a source that has none, such as one registered on an
+earlier build, gets them at its next add, rotate, approval or schema change. A re-add that
+sends only the source's `name` keeps every stored field and the credential, and builds
+them now. A card changes only through the table's comments or the source's approved spec:
+any other writer's `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
+`knowledge.ingest`, `knowledge.update_metadata`, `knowledge.delete`,
+`knowledge.bulk_delete`, `knowledge.move`, `knowledge.restore` or
+`knowledge.dedup_resolve` at a card's address answers 422 `LIVE_CARD_LOCKED`. A write that
+leaves the card exactly as it is and sends no `derived_from`, `replaces` or `change_note`
+passes, so `loom rechunk` cuts a card again under new window settings or a new embedder,
+and the card stays the cards writer's. No other document replaces a card: a `replaces`
+entry naming one answers 422 `replaces_unknown`, and a frontmatter `replaces` or
+`supersedes` entry naming one is a `link_warning`.
+
+An applied `live.source.remove` retires every document under the source's card prefix,
+`live-card:<name>:`, whoever wrote it, and `cards_retired` counts them. One a legal hold
+keeps stays, and `cards_kept` counts it, as it counts one kept while the holds could not
+be read, which the `summary` names apart; a dry run counts those it would retire and keep.
+Once the hold is released, an applied `live.source.remove` of the name retires the card,
+though no source holds the name any more. A card in which the deployment's secret policy
+(`knowledge_secret_policy_default`, when set to `refuse`) finds a credential is left out
+and tried again at the next change, as is one whose text a required regression suite holds
+until an admin records passing results for it, and a new card while the org holds all the
+documents its limit allows; the source's other cards are still written. Under the default
+policy, `redact`, a card is written with the credential masked.
+
+A call the source refuses for a name it no longer knows answers a `rewrite` with
+`class: "unknown_identifier"`; when a table held that name at the last check, the rewrite's
+`card` names the table's schema card. The schema excerpt of a refused ad hoc statement
+names each table's card too.
 
 ## Answers
 
@@ -93,6 +280,7 @@ in every answer.
 | `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                         |
 | `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                 |
 | `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. A reduction cut off answers no groups, with the handle it read.                                                                                |
+| `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).          |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
 | `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                            |
 | `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                    |
@@ -149,11 +337,19 @@ statements; an earlier server needs the grant on `system.processes` that the
 [registration guide](../guides/live-clickhouse-registration.md#prepare-the-user-on-the-target)
 names.
 
+A Postgres call runs in a read-only transaction on a connection of the source's own pool.
+At the deadline Loom asks the server to cancel the statement, and the call answers
+`cut_off: deadline` at once, with `stats.cancel_confirmed` null; the connection is rolled
+back and reset before another call takes it, or closed
+([each call](../guides/live-postgres-registration.md#each-call)).
+
 ## Reply budget and handles
 
 The calls of a request share the reply budget, the `reply_chars` the request sends or
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
-were read. The budget left after the reply's other fields is shared in equal parts, and a
+were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
+around its text, and the reply with the line before the text that says what they mean.
+The budget left after the reply's other fields is shared in equal parts, and a
 part a call does not need goes back to the others: a call within its share answers whole
 beside a large one, which answers the rest. A call larger than its share answers the
 whole rows that fit, a preview, never a row cut in two, with:
@@ -165,9 +361,10 @@ whole rows that fit, a preview, never a row cut in two, with:
 - `cut.next`, the call that reads the next page. Call it as given.
 
 A call whose first row alone needs more than the budget leaves answers `refused` with
-`reason: reply_budget_too_small`, and `rewrite` gives `min_reply_chars` and `bound_by`
-(`call`, `connection` or `transport_ceiling`); its share goes to the other calls. A
-request over HTTP with no `reply_chars` has no budget, and every call answers whole.
+`reason: reply_budget_too_small`, and `rewrite` gives `min_reply_chars`, a `reply_chars`
+that holds that row, and `bound_by` (`call`, `connection` or `transport_ceiling`); its
+share goes to the other calls. A request over HTTP with no `reply_chars` has no budget,
+and every call answers whole.
 
 A page read sends `handle`, `offset` and `limit` (1000 rows by default, at most 10,000),
 and may send `format`. It sends no `calls`, and none of `deadline_ms`, `max_age_s` and
@@ -189,6 +386,32 @@ and `expired_at`; for the caller that made it, `next` is the call that makes the
 again. An organization holds at most `live_handle_max_bytes_per_org` bytes of unexpired
 handles: past it, and while the fleet is still upgrading, a cut call answers its preview
 and `cut` with no `next`.
+
+### Handles from a search
+
+A `search.query` or `knowledge.search` reply cut to its budget never parks the live hits
+it leaves out with the rest: it stores them as one handle and names, in `cut.next_live`,
+the page read that returns them,
+`{"org": ..., "handle": ..., "offset": 0, "limit": <every row>}`, with the search's
+`reply_chars` when it sent one and the `audience` the search named by its argument, header
+or token, whose principal set the handle is stored under. It pages objects whatever the
+search's `format`; a later page read may send `"format": "table"`. Each row is one hit:
+`rank` (its place in the answer's live list), `id`, `title`, `url`, `provider`, `content`,
+`source_class`, `source_namespace` and `source_name`. Its `source_class` is `external`, so
+an MCP reply fences each row's title and excerpt as the search reply does
+([copied text](provenance.md#copied-text-reaching-a-model)), in rows of objects or in a
+table. Such a page is fitted to its budget as it is sent, fences and the line before the
+text that says what they mean included, so the call `cut.next_live` names answers within
+the search's `reply_chars`. Rows are filed under the namespace of each hit's source, so a
+page lists one namespace's rows before the next and `rank` gives the answer's order. The
+handle lives `live_handle_ttl_s` seconds, under the caller's identity and principal set,
+and a namespace or user erasure deletes its rows as any handle's. Past
+`live_handle_max_bytes_per_org`, while the fleet is still upgrading, when the handle's
+write fails, or when no hit's source names a namespace the handle can file it under (an
+`@me` source of a caller who is not an end user), the cut keeps its counts with no
+`cut.next_live`, and its `degraded` says so (`<op>: live_handle_unstored`). On an MCP
+connection whose tools reach no `live.query`, the cut keeps its counts with no
+`cut.next_live` and stores no handle.
 
 ## Reduce a result
 
@@ -372,6 +595,12 @@ is. A `DESCRIBE` or `SHOW` form has no plan and runs as written. A call with
 `EXPLAIN ESTIMATE` form has no estimate, so it answers `estimable: false` and sends
 nothing.
 
+On a Postgres source the guard reads the text as Postgres reads it, and the statement
+must start with `SELECT`, `WITH`, `VALUES` or `TABLE` and name nothing that shows or ends
+the sessions of the source's role or runs a query written in a string. It runs as written
+in a read-only transaction, with no plan statement and no estimate
+([Postgres ad hoc SQL](../guides/live-postgres-registration.md#ad-hoc-sql)).
+
 The guard is defence in depth. The database user stays the boundary: its grants decide
 what a statement may read, and its pinned limits what it may cost.
 
@@ -400,6 +629,7 @@ leaves out its second table.
 | --------------------- | ----------------------------------------------------------------------- |
 | `multiple_statements` | holds more than one statement.                                          |
 | `leading_keyword`     | starts with a form the guard does not run.                              |
+| `pg_leading_keyword`  | on a Postgres source, starts with a form other than a query.            |
 | `show_target`         | is a `DESCRIBE` or `SHOW` form that does not end with one table name.   |
 | `settings_clause`     | holds the word `SETTINGS`; quote a column of that name.                 |
 | `format_clause`       | holds a `FORMAT` clause.                                                |
@@ -409,6 +639,7 @@ leaves out its second table.
 | `by_name_lookup`      | calls a function that reaches a table, dictionary or setting by name.   |
 | `connection_detail`   | calls a function that answers the source's login, host or port.         |
 | `subquery`            | holds a subquery the source runs while it plans the statement.          |
+| `pg_refused_name`     | on a Postgres source, shows or ends sessions, or runs SQL in a string.  |
 | `table_not_allowed`   | reads a table that is not one of the source's `objects`.                |
 | `table_not_attested`  | asks `EXPLAIN ESTIMATE` over a table that is not in `attested_objects`. |
 | `required_filter`     | reads a table without its required filter.                              |
@@ -416,6 +647,28 @@ leaves out its second table.
 | `too_complex`         | has a plan too large to check.                                          |
 | `unknown_identifier`  | names a column, table or function the source does not know.             |
 | `access_denied`       | reads what the source's database user may not read.                     |
+
+## PromQL sources
+
+A live source of engine `promql` is a Prometheus-compatible query API
+([guide](../guides/live-promql-registration.md)). Its operations are query templates of
+kind `range` or `instant`; a call sends `start`, `end` and `step` to a range operation:
+
+```bash
+loom live query team/metrics/request_rate service=api start=now-1h end=now step=60s
+```
+
+Before any request Loom adds the source's enforced label matchers to every selector of
+the query and checks the step, the points per series (`estimate.points`) and every range
+against the source's caps: a call past one reads `refused` with the fix in `text`, and
+`estimate_only` answers the points with nothing sent. Each row is one series: a range
+query answers `metric` and `values`, an instant one `metric`, `ts` and `value`. A
+returned series an enforced matcher contradicts is withheld: it is not returned, and
+`rows_total` does not count it. A call cut at `max_series` names in `rows_total` every
+series that passed the matchers, while its handle holds only the series kept, so the
+handle's `rows_total` and a page's `cut.remaining` count those alone. Where ad hoc text
+is on, a call may send `source` and `promql` in place of an operation, with the same
+checks.
 
 ## What the source sees
 
@@ -444,6 +697,8 @@ Every statement Loom sends to a source carries, in the source's `system.query_lo
 | `live_handle_max_bytes_per_org` | 1 GiB   | Unexpired handle bytes of one organization; past it a cut call gets no `next`.   |
 | `live_sql_enabled`              | off     | Whether any live source may run ad hoc SQL.                                      |
 | `live_sql_approval_role`        | `admin` | Who may turn on a live source's ad hoc SQL: `admin` or `org_admin`.              |
+| `live_value_index_max_values`   | 1000    | Distinct values of one chosen column a schema card lists; 0 lists none.          |
+| `source_probe_interval_seconds` | 300     | Seconds between two [probes](#probes) of one operation, 60 to 86,400.            |
 
 The Python and TypeScript SDKs wait 130 s for this op; a deadline above 125 s needs a
 longer client timeout.
@@ -466,14 +721,20 @@ loom live query analytics/events/errors_by_service start=now-1h service=checkout
 loom live query analytics/events/errors_by_service start=now-1d limit:=100 --estimate-only
 ```
 
-It prints the call's estimate when the source gave one, then its rows under their column
-names, one row a line. `--estimate-only` asks for the estimate alone and reads no rows,
-`--max-rows` sends the call's `max_rows`, and `--max-age-s` sends `max_age_s`. A call that
-answers no rows prints its `status`, its `reason` and the `rewrite` (its `text`, else the
-whole rewrite as JSON) on standard error, and the command exits 1. The command sends no
-`reply_chars`, so each call answers whole and stores no handle. A call whose reading
-stopped short, at `max_rows` or `live_result_max_bytes`, prints its rows, then on standard
-error how many it read, the least there are in all and why.
+It sends one request, whose answer carries the call's estimate beside its rows: the command
+prints the estimate when the source estimates or withheld the counts, then the rows under
+their column names, one row a line. `--estimate-only` asks for the estimate alone, prints
+only it and reads no rows, `--max-rows` sends the call's `max_rows`, and `--max-age-s`
+sends `max_age_s`. A call that answers no rows prints its `status`, its `reason` and the
+`rewrite` (its `text`, else the whole rewrite as JSON) on standard error, and the command
+exits 1. Where the rewrite suggests operations, as for an address that names none, each
+one's example call follows as a `try:` line holding the `loom live query` command that
+runs it, with the run's `--org`, `--server` and `--profile`: a parameter is written
+`name=text`, or `name:=json` for any other value and for a text that starts with `@` or
+holds a character a terminal shows escaped, so the command sends what the example holds.
+The command sends no `reply_chars`, so each call answers whole and stores no handle. A
+call whose reading stopped short, at `max_rows` or `live_result_max_bytes`, prints its
+rows, then on standard error how many it read, the least there are in all and why.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
 any call field such as `max_rows` or `format` included, in one request, and prints each
@@ -482,7 +743,36 @@ call's text as it came. A call sets its own `estimate_only` and `max_rows`, so
 `--estimate-only` and `--max-rows` do not go with `--calls-json` and exit 2. It exits 1
 when any call answers no rows. `--json` prints the answer.
 
+## Every surface answers alike
+
+`live.query` answers the same on every surface: MCP `loom_query`, `POST /v1/live.query`,
+`agent.live.query` and `agent.call("live.query", ...)` in the Python SDK, the `live.query`
+calls of the TypeScript, Go, Rust and Ruby SDKs, and `loom live query` and
+`loom call live.query`. Every surface returns the same rows, the same receipt digest and,
+for a refused call, the same `reason` and `rewrite`. A reader
+of another namespace or another org reads no operation on any of them: its call answers
+as one whose address names nothing. Against a server that does not serve the op,
+`agent.live.query` raises the SDK's `NotFound` (status 404), and `loom live query` says the
+server does not support the op and exits 1, with nothing read.
+
+Registering operations never changes the tool listing; agents find operations through
+search. Registering a live source or approving its operations changes neither the MCP
+`initialize` answer nor the `tools/list` of any toolset on any schema profile: an
+operation is a catalogue hit of `loom_search`, whose `next` runs it on `loom_query`,
+never a tool of its own.
+
+A fresh read of a stored document answers alike too. `loom_fetch` with `fresh` on a
+`context` connection, `knowledge.get` with `fresh` over HTTP and
+`agent.knowledge.get(uri, fresh=True)` read the document from its source at the time of
+the call and answer the same `fresh` state, `changed` flag, status, revision and title,
+before and after the document changes at its source. Over MCP, a copied document's
+revision and title are fenced as its other copied text is
+([reading a document from its source now](knowledge.md#reading-a-document-from-its-source-now)).
+
 ## Where to use it
 
 - `live.query` ([reference](../reference/operations/live.md#livequery)): call approved
-  live operations with `loom live query`, or over MCP through `loom_op`.
+  live operations with `loom live query` or `loom call live.query`, with
+  `agent.live.query` in the Python SDK, or over MCP as `loom_query` on a `context`
+  connection (`?toolset=context`, `core+context` or `coding+context`) and through
+  `loom_op` elsewhere.

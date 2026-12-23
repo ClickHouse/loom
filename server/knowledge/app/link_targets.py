@@ -8,9 +8,9 @@ draft's publish marks replaced, and `readable` decides what a read names and whi
 sources a confirm may name. A list longer than its setting (`knowledge_derived_from_max`,
 `knowledge_replaces_max`) is refused before any read. A source that is missing,
 unreadable, named at a revision above its live one, the page itself or named twice is
-refused with one text, and so is a replaced document that is missing, in a namespace the
-writer cannot write, deleted where `usable_target` says no, malformed, the document itself
-or named twice: the answer never says which.
+refused with one text, and so is a replaced document that is missing, a live source's
+schema card, in a namespace the writer cannot write, deleted where `usable_target` says
+no, malformed, the document itself or named twice: the answer never says which.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from server.knowledge.domain.document_links import (
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.store import document_links, document_parses, documents
 from server.knowledge.store.document_links import BOTH_KINDS
+from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.observability.invocation import call_transport
 from server.settings import settings
 
@@ -168,7 +169,7 @@ async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
 
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
     """The targets the current caller may know of: it reads their namespace and the
-    address is not a copy withheld from reads. A refusal that could not be verified counts
+    address is not a document withheld from reads. A refusal that could not be verified counts
     as unreadable, or with `verified` raises a retryable 503 (a confirm, whose 403 would
     be a final answer)."""
     wanted = set(targets)
@@ -250,8 +251,10 @@ def usable_target(
     live replaces edge of the declaring document names it, and only the replacer's drop
     or delete ends a link) or in the declaring document's namespace and held by no one
     user (a rename that deleted it first; a user erasure deletes the links to the user's
-    documents, which are never linked again)."""
-    if head is None:
+    documents, which are never linked again). A live source's schema card never is: its
+    replacer would take its place in what a read serves, and its text changes only through
+    the live source's approved spec (`require_live_card_writer`)."""
+    if head is None or target[1].startswith(LIVE_CARD_ROOT):
         return False
     if not head.deleted or linked:
         return True

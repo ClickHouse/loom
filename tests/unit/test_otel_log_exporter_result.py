@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from opentelemetry.sdk._logs.export import LogRecordExportResult
+from opentelemetry.sdk.logs.export import LogRecordExportResult
 
 from server.observability import otel_exporters
 

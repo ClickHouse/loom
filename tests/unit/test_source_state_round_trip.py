@@ -35,23 +35,30 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "`schedule.ended` and `holds.observed`, which copy the detail",
     ("knowledge/app/source_worker_turns.py", "_record", 0): "a held put's record, through "
     "`holds.hold` and `holds.admit`, which copy the detail",
-    ("knowledge/app/sources.py", "request_full_turn", 0): "a full-sync request, set on the "
-    "detail read under the lease",
-    ("knowledge/app/sources.py", "_update_state", 0): "merges its changes into the detail read",
+    ("knowledge/app/source_worker_turns.py", "_qualify_noted", 0): "a claim's access probe "
+    "or revision turn and try, set on the detail read again under the sources lease",
+    ("knowledge/app/source_worker_turns.py", "_revision_commit", 0): "a revision turn's "
+    "commit, its keys set on a copy of the detail read under the sources lease",
+    ("knowledge/app/assigned_sources.py", "_approve", 0): "an approval of a revision, "
+    "through `conformance.approved`, which copies the detail read again under the lease",
+    ("knowledge/app/sources.py", "_write_detail", 0): "writes back the detail its caller "
+    "read under the lease and changed: a full-sync request, a merge of changes or an edit",
     ("knowledge/app/source_sync.py", "_write_state", 0): "a native turn, recorded on the "
     "detail read under the lease",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 0): "a mirrored native "
     "source's mirror row, recorded on the row read",
     ("knowledge/app/source_sync.py", "_write_mined", 0): "the extraction state, set on the "
     "detail read under the lease",
+    ("knowledge/app/rolling_sweep.py", "_write_state", 0): "a rolling sweep's keys, merged "
+    "into the detail read under the lease",
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
     "mirror row, its update's or confirmation's keys merged into the detail read under the "
     "lease",
 }
 # The calls that start a new detail, and why that is right.
 RESETS: dict[tuple[str, str, int], str] = {
-    ("knowledge/app/sources.py", "_add_shared", 0): "a new registration is a new spec",
-    ("knowledge/app/sources.py", "_add_shared", 1): "a new registration is a new spec; a "
+    ("knowledge/app/sources.py", "_land_add", 0): "a new registration is a new spec",
+    ("knowledge/app/sources.py", "_land_add", 1): "a new registration is a new spec; a "
     "member-access slack source's namespace row starts empty, its channels under the mirror",
     ("knowledge/app/assigned_sources.py", "handle_knowledge_source_worker_assign", 0): "a new "
     "assignment is a new spec",
@@ -61,7 +68,8 @@ RESETS: dict[tuple[str, str, int], str] = {
     ("knowledge/app/sources.py", "retire_owner_inactive", 0): "a retired source keeps only "
     "why it was retired",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 1): "a mirrored native "
-    "source's namespace row keeps only its request, status and time; it holds no report",
+    "source's namespace row keeps only its request, status, times, upstream hold and a "
+    "disabled upstream's record; it holds no report",
 }
 
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core import election_fence, org_registry
+from server.core.ch import decision_reads_var
 
 log = logging.getLogger(__name__)
 
@@ -125,11 +126,14 @@ def begin(worker: str, *, resume_cursor: str = "", sharded: bool = False) -> Pas
     election's term as it stands now: the pass's leader-only Postgres writes carry it to
     the end (`server.core.election_fence`), its threads included, never a later term's.
     With no lease set (a CLI or bench process) it binds nothing: such a process runs no
-    term, and a fenced write there matches nothing."""
+    term, and a fenced write there matches nothing. A statement term that marked the
+    task's statements as decision statements in an earlier pass
+    (`copy_freshness.Withheld.sql`) marks none of this one's."""
     ctx = PassContext(
         worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR], sharded=sharded
     )
     _current.set(ctx)
+    decision_reads_var.set(False)
     org_registry.begin_pass(worker)
     from server.workers import leader
 

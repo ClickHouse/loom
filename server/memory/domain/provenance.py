@@ -254,6 +254,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:budget_warning",
         "process:capture_review",
         "process:code_coverage_notify",
+        # The code-repos refresher's decision of a branch's inheritance.
+        "process:code_inheritance",
         "process:code_rename",
         "process:consolidation",
         "process:copy-rule-runs",

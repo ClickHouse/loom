@@ -35,6 +35,11 @@ module ClickHouse
       CODE = "ANALYSIS_UNAVAILABLE"
     end
 
+    # `ANSWER_ALREADY_STARTED`: HTTP 409. An answer with this request's turn key is running (`detail.reason` `running`) or completed within the turn-key window (`completed`), on any replica; `detail.run_id` names that answer ('' when the…
+    class AnswerAlreadyStarted < Error
+      CODE = "ANSWER_ALREADY_STARTED"
+    end
+
     # `ARCHIVE_KIND_UNSUPPORTED`: Server code
     class ArchiveKindUnsupported < Error
       CODE = "ARCHIVE_KIND_UNSUPPORTED"
@@ -370,7 +375,7 @@ module ClickHouse
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again…
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read cannot be read as one this op issued, such as a `next_cursor` of another op: start again without a cursor.
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end
@@ -535,7 +540,7 @@ module ClickHouse
       CODE = "GLOSSARY_ORDER_RECENT"
     end
 
-    # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again.
+    # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a grant, account, bot or tracker source: another change held it past the wait, changed it after the call read it, or moved the bot to another org; send it again.
     class GrantBusy < Error
       CODE = "GRANT_BUSY"
     end
@@ -673,6 +678,16 @@ module ClickHouse
     # `LEGAL_HOLD`: HTTP 423. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude…
     class LegalHold < Error
       CODE = "LEGAL_HOLD"
+    end
+
+    # `LIVE_CARD_LOCKED`: Server code
+    class LiveCardLocked < Error
+      CODE = "LIVE_CARD_LOCKED"
+    end
+
+    # `LLM_DISABLED`: HTTP 409. 409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    class LlmDisabled < Error
+      CODE = "LLM_DISABLED"
     end
 
     # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), a document mirrored from a repository file (edit that file and commit), or a…
@@ -855,7 +870,7 @@ module ClickHouse
       CODE = "NO_OPERATOR_CREDENTIAL"
     end
 
-    # `NO_ROOT_SECRET`: Server code
+    # `NO_ROOT_SECRET`: HTTP 422. 422 — this deployment has no sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`), so a write that seals a value, such as a credential, stored nothing.
     class NoRootSecret < Error
       CODE = "NO_ROOT_SECRET"
     end
@@ -880,19 +895,9 @@ module ClickHouse
       CODE = "OP_NOT_ON_MCP"
     end
 
-    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match and no `contains`: add one, or read documents by date with `knowledge.list`.
+    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a search ordered by date (`knowledge.search` with `order: "recent"`, or a `search.query` whose query holds no word) names no word, no `contains` and no filter that says which documents to list.
     class OrderRecentNeedsAWord < Error
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
-    end
-
-    # `ORDER_RECENT_NEEDS_LEXICAL`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector leg: set `search_mode` to `"lexical"`.
-    class OrderRecentNeedsLexical < Error
-      CODE = "ORDER_RECENT_NEEDS_LEXICAL"
-    end
-
-    # `ORDER_RECENT_NO_RERANK`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with `narrow_spans`: leave both out, or send `order: "relevance"`.
-    class OrderRecentNoRerank < Error
-      CODE = "ORDER_RECENT_NO_RERANK"
     end
 
     # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
@@ -980,7 +985,7 @@ module ClickHouse
       CODE = "PASSWORD_LOGIN_SSO"
     end
 
-    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
+    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or one sent with an argument only today's state answers (`lines` or `chars` on a passages answer of `knowledge.get`).
     class PastTimeUnsupported < Error
       CODE = "PAST_TIME_UNSUPPORTED"
     end
@@ -1080,7 +1085,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority…
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or cost.summary reads by…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -1220,6 +1225,11 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
+    # `SCOPE_UNKNOWN`: HTTP 422. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` `session` or `branch` and the call names none: a session is the `X-Loom-Lineage` header or the `session_id`, a branch the…
+    class ScopeUnknown < Error
+      CODE = "SCOPE_UNKNOWN"
+    end
+
     # `SECRET_REFUSED`: HTTP 422. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored.
     class SecretRefused < Error
       CODE = "SECRET_REFUSED"
@@ -1340,7 +1350,7 @@ module ClickHouse
       CODE = "SOURCE_NOT_SERVED"
     end
 
-    # `SOURCE_PAUSED`: HTTP 409. 409 — the worker source is paused, so it takes no refresh request.
+    # `SOURCE_PAUSED`: HTTP 409. 409 — the source is paused, so it takes no sync or refresh request.
     class SourcePaused < Error
       CODE = "SOURCE_PAUSED"
     end
@@ -1578,6 +1588,7 @@ module ClickHouse
       "ALREADY_REDIRECTED" => AlreadyRedirected,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
+      "ANSWER_ALREADY_STARTED" => AnswerAlreadyStarted,
       "ARCHIVE_KIND_UNSUPPORTED" => ArchiveKindUnsupported,
       "ARCHIVE_TOO_LARGE" => ArchiveTooLarge,
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,
@@ -1706,6 +1717,8 @@ module ClickHouse
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LEGAL_HOLD" => LegalHold,
+      "LIVE_CARD_LOCKED" => LiveCardLocked,
+      "LLM_DISABLED" => LlmDisabled,
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
@@ -1748,8 +1761,6 @@ module ClickHouse
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
-      "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
-      "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
       "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
@@ -1815,6 +1826,7 @@ module ClickHouse
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
+      "SCOPE_UNKNOWN" => ScopeUnknown,
       "SECRET_REFUSED" => SecretRefused,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,

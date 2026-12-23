@@ -154,7 +154,9 @@ Every table the Postgres migrations create has a class, and a unit test
 | `knowledge_reports`                                                                      | empty by design                | the switch runs with every writer fenced; the first boot under the Postgres authority copies each report's newest ClickHouse version before it serves, and a report row is written here only under that authority                                                                                                                                                                        |
 | `corrections`                                                                            | empty by design                | the switch runs with every writer fenced; the first boot under the Postgres authority copies each correction's newest ClickHouse version before it serves, and a correction row is written here only under that authority                                                                                                                                                                |
 | `signing_keys`                                                                           | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies every key and retirement before it serves, then deletes the copied rows from ClickHouse                                                                                                                                                    |
+| `audit_keys`                                                                             | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies every audit key before it serves, then deletes the copied rows from ClickHouse                                                                                                                                                             |
 | `working_memory`                                                                         | empty by design                | the first boot under the Postgres authority copies the live ClickHouse blocks before it serves                                                                                                                                                                                                                                                                                           |
+| `label_sets`, `label_removals`                                                           | empty by design                | no build writes a label set or a removal entry yet, so ClickHouse holds none to copy                                                                                                                                                                                                                                                                                                     |
 | `document_catalog`                                                                       | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each original's newest ClickHouse catalog row before it serves                                                                                                                                                                             |
 | `document_uploaders`                                                                     | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each user's newest ClickHouse upload record of an original before it serves                                                                                                                                                                |
 | `service_accounts`, `machine_identities`                                                 | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies every token and bot before it serves, revoked and disabled ones too                                                                                                                                                                        |
@@ -173,6 +175,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | `knowledge_source_retirements`                                                           | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each pending entry of the ClickHouse retirement queue before it serves                                                                                                                                                                     |
 | `knowledge_source_exclusions`                                                            | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each source name's newest ClickHouse exclusion list before it serves                                                                                                                                                                       |
 | `record_schemas`                                                                         | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each record schema name's newest ClickHouse row, with its schema's fields, before it serves                                                                                                                                                |
+| `legal_holds`                                                                            | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, records each legal hold's newest ClickHouse row before it serves                                                                                                                                                                                  |
 | `records`, `record_fields`                                                               | empty by design                | the switch runs with every writer fenced; the first boot under the Postgres authority copies the newest active ClickHouse record of each typed record key, and of each writer of a requirement, hypothesis or experiment key, with its field rows, before it serves                                                                                                                      |
 | `idempotency`                                                                            | copied in the window           | rows unexpired at the read                                                                                                                                                                                                                                                                                                                                                               |
 | `idempotency_fences`                                                                     | empty by design                |                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -339,10 +342,16 @@ authority also delete the namespaces they touch from the copy's memory heads and
 floors, document heads and catalog rows, and mark those namespaces to be copied again. So
 does the release of documents a legal hold kept from an erasure, for their namespace
 whatever the erasure's scope, after it deletes them (`server/erasure/app/hold_waits.py`). A
-user's erasure touches the namespaces of the user's rows and of any writer's document heads
-that name the user in a people column, and its census counts both in the copy, leaving out
-the documents a legal hold keeps, as it does in ClickHouse, and the names kept in base64
-(below). Refusals stay, as an erasure under the Postgres authority keeps them. An org's
+user's erasure touches the namespaces of the user's rows, of any writer's document heads
+that name the user in a people column and of any writer's memory heads that name the user
+as the memory's verifier or lock holder, as the principal who settled a conflict over it,
+or as the writer of a memory not their own (matched by the user's own memories, which the
+erasure keeps, so a head copied before ClickHouse's rewrite is found after it), and its
+census counts them all in the copy, leaving out the documents a legal hold keeps, as it does
+in ClickHouse, and the names kept in base64 (below). It runs the step after its external
+backends and its rewrite of the name on documents, by which the copy finds a document head:
+an attempt that stops before the step leaves the copy as it was, and the next attempt
+reaches it. Refusals stay, as an erasure under the Postgres authority keeps them. An org's
 deletion (the `org_delete` worker), once ClickHouse holds none of the org's rows, deletes
 all of them from the copy, its refusals first, then marks all its mover rows, in
 transactions of at most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each
@@ -459,7 +468,10 @@ before anything irreversible.
 
 A document head is `pg_documents.encode_row` over the `loom.documents FINAL` row, with the
 version, revision, deleted flag (`superseded_at` set) and user a commit writes, and
-`committed_at` from the version's time. It records no chunks: `chunks_revision` and
+`committed_at` from the version's time. Its `first_committed_at` is the time of the copy,
+not of the document's first version
+([knowledge documents](storage-authority.md#knowledge-documents)). It records no chunks:
+`chunks_revision` and
 `chunks_version` stay NULL, and serving judges such a head by its revision alone ([knowledge
 search](storage-authority.md#knowledge-search)). That is a lasting state, "a migrated head,
 until its next write that inserts chunks", not one a later build repairs. It differs from
@@ -478,7 +490,7 @@ when any chunk of its source has `doc_superseded_at` set, `blob_erased_at` is se
 `superseded_at` is later than the second of its version (a writer's tombstone takes its time
 before its version), or an erasure ClickHouse still lists covers it: one of its namespace or
 user, unfinished, or finished later than 60 seconds (the ledger's clock margin) before the
-document's last ingest (`ingested_at`). The pass reports the count. A head left out because
+time the document's text was written (`ingested_at`). The pass reports the count. A head left out because
 a ledger request may cover it is served as ClickHouse serves it, a source with no head, and
 its delete is not reasserted by `loom reconcile` after a restore of a ClickHouse backup
 older than the delete. A source tombstone `knowledge.move` wrote before this build took its
@@ -491,8 +503,9 @@ another writer's documents without deleting them; the copy's removal takes their
 and the next pass copies them with the blank name. A copied head keeps a name Postgres
 cannot store in base64, where no spelling matches it: while one of the user's spellings is
 such a name, the removal also takes out every head holding a name in base64, and the census,
-like the Postgres authority's, does not count them. That is safe: the removal runs before
-the census, under the org's lock, and a pass after it copies ClickHouse's blank.
+like the Postgres authority's, does not count them. That is safe: the removal runs after
+the erasure's rewrite of the name and before the census, under the org's lock, and a pass
+after it copies ClickHouse's blank.
 
 A changed scope whose org or namespace holds text Postgres cannot store refuses the pass
 before any copy, naming it, and `--status` lists such scopes: leaving the scope out would

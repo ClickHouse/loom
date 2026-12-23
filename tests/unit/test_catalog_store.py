@@ -190,6 +190,25 @@ async def test_a_shown_read_takes_only_the_item_maps_asked_for(
             assert f" {column}," in sql or f" {column} FROM" in sql, (column, sql)
 
 
+async def test_a_grade_read_takes_the_one_card_of_its_name_and_source_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", [{"authority": "primary"}])
+    ch.install(monkeypatch)
+    assert await store.card_authority("acme", "support", "help-center", "s_1") == "primary"
+    (read,) = ch.statements(TABLE_CARDS)
+    assert read.sql.startswith(f"SELECT authority FROM {TABLE_CARDS} FINAL")
+    assert "(card_key, source_id) IN {keys:Array(Tuple(String, String))}" in read.sql
+    assert read.params == {
+        "org": "acme",
+        "ns": "support",
+        "keys": [("help-center", "s_1")],
+        "limit": 1,
+    }
+    RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", []).install(monkeypatch)
+    assert await store.card_authority("acme", "support", "help-center", "s_2") is None
+
+
 async def test_the_next_version_is_of_the_cards_whole_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

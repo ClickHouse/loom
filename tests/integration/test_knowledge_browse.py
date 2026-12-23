@@ -134,8 +134,9 @@ async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str
     """Lines 2-3 of a five-line text with carriage returns are its second and third
     lines without them, with `line_count` 5 as on the whole read, and a `range` naming
     where they lie in the text; `revision` and `content_sha256` stay the whole text's.
-    Fails when a range keeps a carriage return, counts a trailing line feed as a line,
-    or answers a hash of the range."""
+    At the document's one revision the text is the exact past answer, read by lines as
+    today's. Fails when a range keeps a carriage return, counts a trailing line feed as
+    a line, answers a hash of the range, or refuses a range of a past text."""
     org = unique_org("browse-lines")
     text = "# Runbook\r\nStep one.\r\nStep two.\r\n\r\nDone.\r\n"
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
@@ -156,7 +157,7 @@ async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str
         )
         assert r.status_code == 422, r.text
         assert r.json()["detail"]["reason"] == "bad_lines", r.text
-        r = await _post(
+        past = await _op(
             c,
             "knowledge.get",
             org,
@@ -164,8 +165,8 @@ async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str
             revision=1,
             lines={"start": 1, "end": 2},
         )
-        assert r.status_code == 422, r.text
-        assert r.json()["detail"]["code"] == "PAST_TIME_UNSUPPORTED", r.text
+        assert (past["as_recorded"], past["content"]) == ("exact", "# Runbook\nStep one.")
+        assert past["range"] == {"char_start": 0, "char_end": 22, "line_start": 1, "line_end": 2}
 
 
 async def test_get_lines_past_the_end(control_plane_url: str) -> None:

@@ -15,7 +15,8 @@ import pytest
 import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.hashing import sha256_value
-from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.core.label_scope import LabelScope
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set, conflicts, pg_admission, pipeline, value_updates
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import WorkflowState
@@ -485,6 +486,7 @@ def _peer(mid: str, value: str, dist: float, scope_tags: list[str], **over: Any)
         "memory_key": f"key_{mid}",
         "value": value,
         "pinned": 0,
+        "namespace": "n",
         "agent": "a",
         "user_id": "-",
         "session_id": "s-other",
@@ -539,11 +541,12 @@ class _PeerCH:
         if "loom.memory_embeddings FINAL" in sql:
             near = sorted(self.rows.values(), key=lambda r: r["dist"])[: int(params["k"])]
             return [
-                {k: r[k] for k in ("agent", "user_id", "session_id", "memory_key", "dist")}
+                {k: r[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+                | {"dist": r["dist"]}
                 for r in near
             ]
         if "{ids:Array(Tuple" in sql:
-            keys = {i[3] for i in params["ids"]}
+            keys = {i[4] for i in params["ids"]}
             return [
                 {k: v for k, v in r.items() if k != "dist"}
                 for key, r in self.rows.items()
@@ -996,6 +999,7 @@ async def test_identity_dupes_one_scope(monkeypatch: pytest.MonkeyPatch) -> None
         {"head_sha": sha, "session_id": "s-old", "memory_key": "rule"}
         | {"memory_id": "m2", "memory_type": "semantic", "head_tags": []},
     ]
+    found = [r | {"namespace": _bulk_input().namespace} for r in found]
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
@@ -1012,12 +1016,13 @@ async def test_identity_dupes_one_scope(monkeypatch: pytest.MonkeyPatch) -> None
         tags = {"note_this_session": SESSION, "rule": []}
         return {
             k: {"status": "active", "memory_type": "semantic", "memory_id": f"auth-{k[5]}"}
-            | {"content_sha256": sha, "tags": tags[k[5]]}
+            | {"namespace": k[1], "content_sha256": sha, "tags": tags[k[5]]}
             for k in keys
         }
 
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
-    kept = await bulk_set._keepers_on_the_authority(_bulk_input(), found)
+    label = LabelScope((_bulk_input().namespace,))
+    kept = await bulk_set._keepers_on_the_authority(_bulk_input(), found, label)
     assert [(r["memory_key"], r["head_tags"]) for r in kept] == [
         ("note_this_session", SESSION),
         ("rule", []),
@@ -1029,7 +1034,9 @@ def test_restatement_under_other_scope_revises() -> None:
 
     state = _BulkWriteState()
     state.existing_rows["k"] = _memory("k", [])
-    same = NS(memory_key="k", tags=["code"], sensitivity="", pinned=False, ttl_seconds=None)
+    same = _BulkSetEntry(memory_key="k", value="v", tags=["code"])
     assert _restates_stored_row(state, same)
-    scoped = NS(memory_key="k", tags=SESSION, sensitivity="", pinned=False, ttl_seconds=None)
-    assert not _restates_stored_row(state, scoped)
+    assert not _restates_stored_row(state, same.model_copy(update={"tags": SESSION}))
+    # The same bytes that name no scope keep the one stored.
+    state.existing_rows["k"] = _memory("k", SESSION)
+    assert _restates_stored_row(state, same)

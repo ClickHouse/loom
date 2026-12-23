@@ -18,7 +18,8 @@ for `board:o/7`; a record statement that runs before the rows it selects owners 
 failure that leaves a record `current` over tombstoned links; a record statement that
 retracts an item whose rows landed after the tombstones read; a retry that leaves the end
 rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
-finished.
+finished. A source's pending items are those whose newest record reads pending, and it
+holds items while one reads pending or current.
 Skips without the clickhouse binary."""
 
 from __future__ import annotations
@@ -33,11 +34,13 @@ import pytest
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain import item_links as item_links_domain
 from server.knowledge.domain.addresses import key
-from server.knowledge.domain.item_links import RETRACT_PAGE_ROWS, owns
+from server.knowledge.domain.item_links import FAILED_ALONE, RETRACT_PAGE_ROWS, owns
 from server.knowledge.store.item_links import (
     derivation_records,
+    holds_items,
     live_aliases,
     live_owned,
+    pending_items,
     retract_source_rows,
 )
 from tests.unit import item_link_rows
@@ -517,3 +520,50 @@ async def test_a_record_a_wave_wrote_current_meanwhile_is_left_to_the_next_run(
     aliases = await live_aliases(ORG, "pub", [D], ch=ch)
     assert {a.removed for a in aliases[D].values()} == {1}
     assert (await derivation_records(ORG, "pub", [D], ch=ch))[D].state == "retracted"
+
+
+async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
+    tmp_path: Path,
+) -> None:
+    """The source's pending items are those whose newest record reads pending, in address
+    order up to the bound, in its own org and namespace only, leaving out one whose derive
+    failed alone at a version from the read's `failed_since` on; it holds items while one
+    reads pending or current, and none once its retraction ran."""
+    ch = item_link_rows.kept(tmp_path)
+    await _source_world(ch)
+    k = "kb://docs/k.md"
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            # pending once, current since: no longer pending
+            derivation("kb://docs/c.md", state="pending", version=1, source_name="docs"),
+            derivation("kb://docs/c.md", state="current", version=2, source_name="docs"),
+            derivation("kb://docs/h.md", state="pending", version=1, source_name="docs"),
+            # its derive failed alone at version 5
+            {
+                **derivation(k, state="pending", version=5, source_name="docs"),
+                "counts": {FAILED_ALONE: 1},
+            },
+            derivation(E, ns="team", state="pending", version=1, source_name="docs"),
+            {**derivation(E, state="pending", version=1, source_name="docs"), "org": "globex"},
+        ],
+    )
+
+    async def pending(source: str, limit: int, failed_since: int = 5) -> list[str]:
+        return await pending_items(
+            ORG, "pub", source, limit=limit, failed_since=failed_since, ch=ch
+        )
+
+    assert await pending("docs", 10) == [E, "kb://docs/h.md"]
+    assert await pending("docs", 10, failed_since=6) == [E, "kb://docs/h.md", k]
+    assert await pending("docs", 1) == [E]
+    assert await pending("other", 10) == []
+    records = await derivation_records(ORG, "pub", [E, k], ch=ch)
+    assert (records[E].failed_alone, records[k].failed_alone) == (False, True)
+    assert await holds_items(ORG, "pub", "docs", ch=ch)
+    assert await holds_items(ORG, "pub", "other", ch=ch)  # g's record reads current
+    assert not await holds_items(ORG, "pub", "gone", ch=ch)
+    await _retract(ch)
+    assert not await holds_items(ORG, "pub", "docs", ch=ch)
+    assert await pending("docs", 10, failed_since=6) == []

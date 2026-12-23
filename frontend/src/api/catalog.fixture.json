@@ -1,0 +1,1163 @@
+{
+  "viewer": {
+    "coverage": null,
+    "applied": [],
+    "truncated": false,
+    "cut": null,
+    "ignored_args": null,
+    "namespaces_unread_count": null,
+    "set_changed": null,
+    "sources": [
+      {
+        "type": "source",
+        "name": "runbooks",
+        "namespace": "eng",
+        "kind": "web",
+        "engine": "native",
+        "authority": "authoritative",
+        "owner": "namespace",
+        "state": "current",
+        "description": "Holds the team's runbooks since 2024; dates are edit dates.",
+        "tags": ["team:platform"],
+        "date_kind": "updated",
+        "documents": 120,
+        "facet_prefixes": ["created:", "path:"],
+        "mode": {
+          "computed": {
+            "name": "rolling",
+            "days": 28,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "admin_choice": null,
+          "missing": ["list_changes"]
+        },
+        "quality_tier": "rolling",
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "list_changes": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": ""
+          }
+        },
+        "clocks": {
+          "content": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 900,
+            "state": "current"
+          },
+          "permissions": null,
+          "discoverability": {
+            "at": null,
+            "bound_s": 0,
+            "state": "not_applicable"
+          },
+          "deletion": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 259200,
+            "state": "behind"
+          }
+        },
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": ["list_changes"]
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": ["list_changes"]
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": null,
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
+        },
+        "items": [
+          {
+            "key": "folder:ops",
+            "name": "Operations",
+            "visibility": "full",
+            "follow_state": "",
+            "confirmation": "",
+            "listing_state": "",
+            "description": "Deploy and incident runbooks.",
+            "tags": ["topic:incidents"],
+            "documents": 80,
+            "oldest_at": "2026-12-01T09:30:00Z",
+            "newest_at": "2026-12-01T09:30:00Z",
+            "content_state": "current"
+          }
+        ],
+        "pending_notice": [],
+        "tags_pending": false,
+        "lifecycle": {
+          "status": "current",
+          "archived_on": "2027-01-31",
+          "preferred": ["eng/handbook"]
+        },
+        "card_lint": null,
+        "examples": [
+          {
+            "query": "Which runbook covers a failed deploy?",
+            "tags": ["team:platform"],
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
+          },
+          {
+            "query": "Who owns the paging rota?",
+            "tags": [],
+            "fields": ["label"],
+            "expected_call": {
+              "op": "knowledge.search",
+              "arguments": {
+                "top_k": 3
+              }
+            },
+            "expected_property": {
+              "min_hits": 2,
+              "from_source": true,
+              "contains": "rota"
+            }
+          },
+          {
+            "query": "What changed in the release checklist?",
+            "tags": [],
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
+          }
+        ],
+        "probe": {
+          "ran_at": "2026-12-01T09:30:00Z",
+          "failing": true,
+          "examples": [
+            {
+              "example": 0,
+              "outcome": "ok",
+              "reason": "",
+              "card_rank": 1
+            },
+            {
+              "example": 1,
+              "outcome": "no_hit",
+              "reason": "min_hits",
+              "card_rank": 3
+            },
+            {
+              "example": 2,
+              "outcome": "unknown",
+              "reason": "TimeoutError",
+              "card_rank": null
+            }
+          ],
+          "hit_at_1": 0.5
+        },
+        "missing_fields": ["label"],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "mode_advice": {
+          "computed_at": "2026-12-01T09:30:00Z",
+          "window_days": 30,
+          "moves": [
+            {
+              "data_set": "documents",
+              "current": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "to": {
+                "name": "live",
+                "days": null,
+                "ttl_s": null
+              },
+              "reasons": ["reads_low", "cost_high"],
+              "signals": null,
+              "applicable": false
+            }
+          ]
+        }
+      },
+      {
+        "type": "source",
+        "name": "private-chat",
+        "namespace": "eng",
+        "kind": "slack",
+        "engine": "native",
+        "authority": "unrated",
+        "owner": "namespace",
+        "state": "behind",
+        "description": null,
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 4,
+        "facet_prefixes": ["channel:", "created:"],
+        "mode": {
+          "computed": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "admin_choice": null,
+          "missing": []
+        },
+        "quality_tier": "indexed_mirrored",
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "list_changes": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": ""
+          }
+        },
+        "clocks": {
+          "content": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 900,
+            "state": "behind"
+          },
+          "permissions": null,
+          "discoverability": null,
+          "deletion": null
+        },
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": []
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": []
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": null,
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
+        },
+        "items": [],
+        "pending_notice": [],
+        "tags_pending": null,
+        "lifecycle": {
+          "status": "current",
+          "archived_on": null,
+          "preferred": []
+        },
+        "card_lint": null,
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "mode_advice": null
+      }
+    ],
+    "repository_sets": [
+      {
+        "type": "repository_set",
+        "name": "repo:acme-docs",
+        "namespace": "eng",
+        "kind": "repository",
+        "engine": "native",
+        "authority": "unrated",
+        "owner": "namespace",
+        "state": "unknown",
+        "description": "The design notes of the acme repository.",
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 12,
+        "facet_prefixes": [],
+        "mode": null,
+        "quality_tier": null,
+        "capabilities": {},
+        "clocks": null,
+        "data_sets": [],
+        "contract": null,
+        "items": [],
+        "pending_notice": [],
+        "tags_pending": null,
+        "lifecycle": null,
+        "card_lint": null,
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "mode_advice": null
+      }
+    ],
+    "pushed_sets": [
+      {
+        "namespace": "eng",
+        "tag": "release:2026.12",
+        "documents": 3,
+        "newest_at": "2026-12-01T09:30:00Z"
+      }
+    ],
+    "summary": ["eng/follow: follows 500 channels"],
+    "next": null
+  },
+  "admin": {
+    "coverage": null,
+    "applied": [],
+    "truncated": false,
+    "cut": null,
+    "ignored_args": null,
+    "namespaces_unread_count": null,
+    "set_changed": null,
+    "sources": [
+      {
+        "type": "source",
+        "name": "runbooks",
+        "namespace": "eng",
+        "kind": "web",
+        "engine": "native",
+        "authority": "authoritative",
+        "owner": "namespace",
+        "state": "current",
+        "description": "Holds the team's runbooks since 2024; dates are edit dates.",
+        "tags": ["team:platform"],
+        "date_kind": "updated",
+        "documents": 120,
+        "facet_prefixes": ["created:", "path:"],
+        "mode": {
+          "computed": {
+            "name": "rolling",
+            "days": 28,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "admin_choice": null,
+          "missing": ["list_changes"]
+        },
+        "quality_tier": "rolling",
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "list_changes": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_report"
+          }
+        },
+        "clocks": {
+          "content": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 900,
+            "state": "current"
+          },
+          "permissions": null,
+          "discoverability": {
+            "at": null,
+            "bound_s": 0,
+            "state": "not_applicable"
+          },
+          "deletion": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 259200,
+            "state": "behind"
+          }
+        },
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": ["list_changes"]
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_report"
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": ["list_changes"]
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": {
+            "stage": "live",
+            "api_version": "v2",
+            "ran_at": "2026-12-01T09:30:00Z",
+            "requalify": true
+          },
+          "qualify_requested_at": "2026-12-01T09:30:00Z",
+          "link_pattern": {
+            "pattern": "https://docs.example.com/pages/{id}",
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "revision": {
+            "spec_digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "requested_at": "2026-12-01T09:30:00Z",
+            "words": {
+              "listing": {
+                "declared": true,
+                "proven": true,
+                "proven_at": "2026-12-01T09:30:00Z",
+                "reason": ""
+              },
+              "list_changes": {
+                "declared": true,
+                "proven": false,
+                "proven_at": null,
+                "reason": "no_report"
+              }
+            },
+            "link_pattern": {
+              "pattern": "https://docs.example.com/p/{id}",
+              "proven": false,
+              "proven_at": null,
+              "reason": "link_pattern:no_match (fixture e0/page-2.json)"
+            },
+            "qualification": {
+              "stage": "live",
+              "api_version": "v2",
+              "ran_at": "2026-12-01T09:30:00Z",
+              "requalify": false
+            },
+            "approvable": false,
+            "refusal": "link_pattern_failed"
+          }
+        },
+        "items": [
+          {
+            "key": "folder:ops",
+            "name": "Operations",
+            "visibility": "full",
+            "follow_state": "",
+            "confirmation": "",
+            "listing_state": "",
+            "description": "Deploy and incident runbooks.",
+            "tags": ["topic:incidents"],
+            "documents": 80,
+            "oldest_at": "2026-12-01T09:30:00Z",
+            "newest_at": "2026-12-01T09:30:00Z",
+            "content_state": "current"
+          }
+        ],
+        "pending_notice": [],
+        "tags_pending": false,
+        "lifecycle": {
+          "status": "current",
+          "archived_on": "2027-01-31",
+          "preferred": ["eng/handbook"]
+        },
+        "card_lint": [
+          {
+            "rule": "missing_limits",
+            "action": "advise",
+            "field": "description",
+            "detail": "where it stops"
+          }
+        ],
+        "examples": [
+          {
+            "query": "Which runbook covers a failed deploy?",
+            "tags": ["team:platform"],
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
+          },
+          {
+            "query": "Who owns the paging rota?",
+            "tags": [],
+            "fields": ["label"],
+            "expected_call": {
+              "op": "knowledge.search",
+              "arguments": {
+                "top_k": 3
+              }
+            },
+            "expected_property": {
+              "min_hits": 2,
+              "from_source": true,
+              "contains": "rota"
+            }
+          },
+          {
+            "query": "What changed in the release checklist?",
+            "tags": [],
+            "fields": [],
+            "expected_call": null,
+            "expected_property": null
+          }
+        ],
+        "probe": {
+          "ran_at": "2026-12-01T09:30:00Z",
+          "failing": true,
+          "examples": [
+            {
+              "example": 0,
+              "outcome": "ok",
+              "reason": "",
+              "card_rank": 1
+            },
+            {
+              "example": 1,
+              "outcome": "no_hit",
+              "reason": "min_hits",
+              "card_rank": 3
+            },
+            {
+              "example": 2,
+              "outcome": "unknown",
+              "reason": "TimeoutError",
+              "card_rank": null
+            }
+          ],
+          "hit_at_1": 0.5
+        },
+        "missing_fields": ["label"],
+        "rate": {
+          "state": "throttled",
+          "declared_rps": 2.0,
+          "learned_rps": 0.5,
+          "rate_rps": 0.5,
+          "paused_until": "",
+          "rate_limited_24h": 3
+        },
+        "cost_30d": {
+          "embedding_usd": 0.42,
+          "extraction_usd": 0.1,
+          "includes_mirrors": true,
+          "window_days": 30
+        },
+        "live": null,
+        "mode_advice": {
+          "computed_at": "2026-12-01T09:30:00Z",
+          "window_days": 30,
+          "moves": [
+            {
+              "data_set": "documents",
+              "current": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "to": {
+                "name": "live",
+                "days": null,
+                "ttl_s": null
+              },
+              "reasons": ["reads_low", "cost_high"],
+              "signals": {
+                "reads_per_week": 0.2,
+                "sync_cost_usd": 6.5
+              },
+              "applicable": true
+            }
+          ]
+        }
+      },
+      {
+        "type": "source",
+        "name": "private-chat",
+        "namespace": "eng",
+        "kind": "slack",
+        "engine": "native",
+        "authority": "unrated",
+        "owner": "namespace",
+        "state": "behind",
+        "description": null,
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 4,
+        "facet_prefixes": ["channel:", "created:"],
+        "mode": {
+          "computed": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "admin_choice": null,
+          "missing": []
+        },
+        "quality_tier": "indexed_mirrored",
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "list_changes": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": ""
+          }
+        },
+        "clocks": {
+          "content": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 900,
+            "state": "behind"
+          },
+          "permissions": {
+            "at": null,
+            "bound_s": 3600,
+            "state": "current"
+          },
+          "discoverability": {
+            "at": null,
+            "bound_s": 0,
+            "state": "not_applicable"
+          },
+          "deletion": {
+            "at": null,
+            "bound_s": 259200,
+            "state": "withheld"
+          }
+        },
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": []
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": []
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": null,
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
+        },
+        "items": [
+          {
+            "key": "channel:P001",
+            "name": "p",
+            "visibility": "name_only",
+            "follow_state": "ok",
+            "confirmation": "confirmed",
+            "listing_state": "stale",
+            "description": null,
+            "tags": [],
+            "documents": null,
+            "oldest_at": null,
+            "newest_at": null,
+            "content_state": null
+          }
+        ],
+        "pending_notice": [
+          {
+            "namespace": "eng",
+            "source": "private-chat",
+            "item_key": "channel:W002",
+            "name": "incident-review",
+            "private": true,
+            "pending_since": "2026-12-01T09:30:00Z",
+            "age_s": 10800
+          }
+        ],
+        "tags_pending": null,
+        "lifecycle": {
+          "status": "current",
+          "archived_on": null,
+          "preferred": []
+        },
+        "card_lint": [],
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": {
+          "state": "unknown",
+          "declared_rps": null,
+          "learned_rps": null,
+          "rate_rps": null,
+          "paused_until": "",
+          "rate_limited_24h": 0
+        },
+        "cost_30d": {
+          "embedding_usd": 0.0034,
+          "extraction_usd": 0.0,
+          "includes_mirrors": false,
+          "window_days": 30
+        },
+        "live": null,
+        "mode_advice": null
+      }
+    ],
+    "repository_sets": [
+      {
+        "type": "repository_set",
+        "name": "repo:acme-docs",
+        "namespace": "eng",
+        "kind": "repository",
+        "engine": "native",
+        "authority": "unrated",
+        "owner": "namespace",
+        "state": "unknown",
+        "description": "The design notes of the acme repository.",
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 12,
+        "facet_prefixes": [],
+        "mode": null,
+        "quality_tier": null,
+        "capabilities": {},
+        "clocks": null,
+        "data_sets": [],
+        "contract": null,
+        "items": [],
+        "pending_notice": [],
+        "tags_pending": null,
+        "lifecycle": null,
+        "card_lint": null,
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "mode_advice": null
+      }
+    ],
+    "pushed_sets": [
+      {
+        "namespace": "eng",
+        "tag": "release:2026.12",
+        "documents": 3,
+        "newest_at": "2026-12-01T09:30:00Z"
+      }
+    ],
+    "summary": ["eng/follow: follows 500 channels"],
+    "next": null
+  },
+  "live": {
+    "type": "registration",
+    "name": "events",
+    "namespace": "eng",
+    "kind": "live_clickhouse",
+    "engine": "native",
+    "authority": "unrated",
+    "owner": "namespace",
+    "state": "current",
+    "description": "Error events of the acme services.",
+    "tags": [],
+    "date_kind": "event",
+    "documents": null,
+    "facet_prefixes": [],
+    "mode": {
+      "computed": {
+        "name": "live",
+        "days": null,
+        "ttl_s": null
+      },
+      "capability_ceiling": {
+        "name": "live",
+        "days": null,
+        "ttl_s": null
+      },
+      "terms_ceiling": {
+        "name": "live",
+        "days": null,
+        "ttl_s": null
+      },
+      "admin_choice": null,
+      "missing": []
+    },
+    "quality_tier": "live",
+    "capabilities": {},
+    "clocks": null,
+    "data_sets": [],
+    "contract": null,
+    "items": [],
+    "pending_notice": [],
+    "tags_pending": null,
+    "lifecycle": null,
+    "card_lint": null,
+    "examples": [],
+    "probe": null,
+    "missing_fields": [],
+    "rate": null,
+    "cost_30d": null,
+    "live": {
+      "source_name": "events",
+      "engine": "clickhouse",
+      "active_spec": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "operations": [
+        {
+          "id": "errors_by_service",
+          "address": "eng/events/errors_by_service",
+          "kind": "query",
+          "title": "Errors by service",
+          "description": "Error counts of each service over a window.",
+          "params": [
+            {
+              "name": "start",
+              "type": "datetime",
+              "required": true,
+              "values": [],
+              "max_range_s": 86400.0,
+              "pair": "end",
+              "description": "The window's start, included."
+            },
+            {
+              "name": "level",
+              "type": "enum",
+              "required": false,
+              "values": ["error", "fatal"],
+              "max_range_s": null,
+              "pair": null,
+              "description": ""
+            }
+          ],
+          "columns": [["service", "String"], ["errors", "UInt64"]],
+          "probe_state": "failing",
+          "probed_at": "2026-12-01T09:30:00Z",
+          "probe_reason": "TimeoutError",
+          "example": {
+            "op": "live.query",
+            "arguments": {
+              "calls": [
+                {
+                  "op": "eng/events/errors_by_service",
+                  "params": {
+                    "start": "now-1h"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "schema_cards": ["live-card:events:db.errors"],
+      "ad_hoc_sql": false
+    },
+    "mode_advice": null
+  }
+}

@@ -115,6 +115,7 @@ makes no corrections call, reads no served heads, and writes no row:
 | The capture sends `count_user_corrections: true` (a coding plugin's capture) | not counted                    |
 | The capture is a coding plugin's session capture (a `source:` tag)           | not counted                    |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` (default `true`, a model reads them)  | not counted anywhere           |
+| An LLM runs (`LOOM_LLM_PROVIDER` is not `none`, or Models & keys sets one)   | not counted anywhere           |
 | `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` (default `true`, live)                | not counted anywhere           |
 | The namespace's `user_corrections` is not `false` (`namespace.register`)     | not counted in that namespace  |
 | Every live replica runs the migration that adds the table                    | not counted until rollout ends |
@@ -285,8 +286,8 @@ sessions and a link to the Memories page. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
-The plugin's file-context lookups send the session's run in `X-Loom-Run-Id`, so the
-memories they serve are filed under the session's run ([read
+The plugin's file-context lookups and its recalls send the session's run in
+`X-Loom-Run-Id`, so the memories they serve are filed under the session's run ([read
 receipts](../../architecture/read-receipts.md)) and a declared capture can name them.
 
 ## From the command line

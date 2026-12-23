@@ -1,0 +1,57 @@
+"""One JSON object per line on stderr.
+
+A line carries ids, enums, counts and exception class names only: never message,
+question or answer text, the requester's id or an exception's message. A field outside
+`FIELDS` is refused, so a new one is chosen here, not at a call site.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+FIELDS = frozenset(
+    {
+        "turn_id",
+        "state",
+        "attempts",
+        "reason",
+        "outcome",
+        "run_id",
+        "request_id",
+        "error",
+        "turns",
+        "feedback",
+        "prompts",
+        "verifiers",
+        "latency_ms",
+        # Readiness: whether the replica answers, and the names of its failing checks
+        # and warnings; a day count.
+        "ready",
+        "failures",
+        "warnings",
+        "checks",
+        "days",
+    }
+)
+
+Value = str | int | float | list[str] | None
+
+
+def _write(level: str, event: str, fields: dict[str, Value]) -> None:
+    unknown = fields.keys() - FIELDS
+    if unknown:
+        raise ValueError(f"log fields outside logs.FIELDS: {sorted(unknown)}")
+    sys.stderr.write(json.dumps({"level": level, "event": event, **fields}) + "\n")
+
+
+def info(event: str, **fields: Value) -> None:
+    _write("info", event, fields)
+
+
+def warning(event: str, **fields: Value) -> None:
+    _write("warning", event, fields)
+
+
+def error(event: str, **fields: Value) -> None:
+    _write("error", event, fields)

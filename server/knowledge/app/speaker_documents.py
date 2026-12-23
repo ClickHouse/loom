@@ -14,19 +14,18 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
-from server.auth.context import current_auth_var
 from server.clients import slack
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain.person_hash import key_prefix
 from server.erasure.domain.speaker_match import (
+    Copies,
     DocMatch,
     HashedPerson,
     leaked_windows,
@@ -69,8 +68,8 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
 from server.knowledge.store.speaker_matches import LabelCount, Pending, StoredId, TitleHit
 from server.llm import customer
+from server.memory.app.provenance import acting_as
 from server.memory.domain.lineage import item_time_of, item_type_of
-from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -522,7 +521,8 @@ async def resolve_slack_org(
     whose token cannot read emails, or whose workspace did not answer, is a miss of its
     namespace; one whose workspace did not answer, or that holds no usable token, is
     `unanswered`. A token's calls draw from the budget of the served source with the
-    lowest id that holds it."""
+    lowest id that holds it, one its admin did not pause first. A paused source's token is
+    still asked, since an erasure must not lose a person's member ids to a pause."""
     wanted = sorted(set(emails))
     if not wanted and not names_wanted:
         return SlackResolution({})
@@ -531,7 +531,9 @@ async def resolve_slack_org(
     unanswered = {(s.namespace, s.name) for s in srcs.slack} - read
     if not tokens:
         return SlackResolution({}, unanswered=tuple(sorted(unanswered)))
-    drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
+    drawers = {
+        token: min(held, key=lambda s: (s.paused, s.source_id)) for token, held in tokens.items()
+    }
     answers = await asyncio.gather(
         *(_workspace(token, drawers[token], deadline) for token in tokens)
     )
@@ -649,8 +651,8 @@ async def matching_by_hash(
     limit: int,
     after: str = "",
 ) -> list[str]:
-    """S6: the heads of `ns` whose map names the person by email or Slack id, or
-    (`name_only`) by a name alone, by address after `after`."""
+    """S6: the heads of `ns` whose map names the person by email, Slack id or upstream id,
+    or (`name_only`) by a name alone, by address after `after`."""
     found = await store.matching_by_hash(
         org,
         ns,
@@ -658,12 +660,52 @@ async def matching_by_hash(
         emails=person.emails,
         slack_ids=person.slack_ids,
         names=person.names,
+        uids=person.uids,
         name_only=name_only,
         deleted=deleted,
         limit=limit,
         after=after,
     )
     return [u for u, _ in found]
+
+
+RETAINED_ROWS = 64  # not a setting: rows below a head the saga's rewrite reads an address
+RETAINED_ROW_BYTES = 1_000_000  # not a setting: bytes of one such row it reads
+# not a setting: bytes one read of a page's copies carries, whatever its addresses hold
+RETAINED_READ_BYTES = 8_000_000
+
+
+async def retained_copies(
+    org: str,
+    ns: str,
+    heads: Mapping[str, LoadedDoc | None],
+    runs: Mapping[str, Collection[str]],
+) -> dict[str, Copies]:
+    """What each address of `heads` (address -> its head, live or deleted, None for none)
+    still holds below its head of the runs `runs` names for it (its passages' `runs`), as
+    `Copies`: an address no row holds holds none. A read that stopped short (RETAINED_ROWS
+    rows, a row past RETAINED_ROW_BYTES, the rows past RETAINED_READ_BYTES for the page)
+    is `partial`, which `speaker_match.gone` reads as a copy that may hold the passage."""
+    floors = {u: (d.row.revision, d.row.version) if d else None for u, d in heads.items()}
+    found = await store.retained_text(
+        org, ns, floors, per=RETAINED_ROWS, cap=RETAINED_ROW_BYTES, total=RETAINED_READ_BYTES
+    )
+
+    def judged() -> dict[str, Copies]:
+        return {
+            u: Copies.of(org, texts, runs.get(u, ()), partial=partial)
+            for u, (texts, partial) in found.items()
+        }
+
+    # Off the event loop: a page's copies hash up to RETAINED_READ_BYTES of text.
+    copies = await asyncio.to_thread(judged) if found else {}
+    return {u: copies.get(u, Copies()) for u in heads}
+
+
+async def source_kinds(org: str, namespaces: Sequence[str]) -> list[str]:
+    """The kinds of the active sources of `namespaces`, sorted, in one read: the upstream
+    systems that keep their own originals of what a speaker erasure there removes."""
+    return sorted({s.kind for s in await sources_store.active_sources_in(org, list(namespaces))})
 
 
 async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
@@ -684,21 +726,6 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
         rows = await documents_store.get_many_by_uris(org, ns, wanted[i : i + 20], own_write=True)
         out.update({r.source_uri: r.title for r in rows if r.superseded_at is None})
     return out
-
-
-def _as_writer(actor: str) -> AbstractContextManager[None]:
-    """Writes in the block are the rewrite's own: `actor`, and no end user."""
-
-    @contextmanager
-    def _block() -> Iterator[None]:
-        bound = current_auth_var.set(None)
-        try:
-            with pipeline_actor(actor):
-                yield
-        finally:
-            current_auth_var.reset(bound)
-
-    return _block()
 
 
 def _bodies(d: LoadedDoc, turn_ids: Collection[int]) -> tuple[list[str], list[str]]:
@@ -802,7 +829,7 @@ async def store_revision(
         "source_class": row.source_class or "asserted",
     }
     try:
-        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
+        with acting_as(stamp["actor"]), customer.for_org(org, namespace=ns):
             out = await writes.handle_knowledge_upsert(
                 body,
                 stamp=stamp,
@@ -930,6 +957,28 @@ async def purge_older_versions(
         actor=actor,
     )
     return res
+
+
+# The floor a purge of an address with no head reads: every version, none spared.
+HEADLESS = document_purge.FULL - 1
+
+
+async def purge_headless(
+    org: str, ns: str, uris: Sequence[str], *, pass_id: str, actor: str
+) -> PurgeResult:
+    """Every version of each address of `uris`, read with no head: what is left below
+    where a head would be. A head written since stays (`purge_older_versions` floors a
+    live head at its revision)."""
+    return await purge_older_versions(
+        org, ns, dict.fromkeys(uris, HEADLESS), pass_id=pass_id, actor=actor
+    )
+
+
+async def erased_residue(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
+    """The rows still stored of addresses whose every copy of the person's words a
+    speaker erasure purged: below a live head, and every row of an address with none."""
+    heads = await version_heads(org, ns, uris)
+    return await version_residue(org, ns, {u: heads.get(u, HEADLESS) for u in uris})
 
 
 async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[str, int]:

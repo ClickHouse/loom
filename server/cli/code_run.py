@@ -1,21 +1,23 @@
-"""How a `loom code` subcommand runs: the namespace it addresses, and the
-root span, stderr logging and client disconnect around it."""
+"""How a `loom code` subcommand runs: the namespace it addresses, the refresh lease a
+command that writes the entry holds, and the root span, stderr logging and client disconnect
+around it."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import sys
 import time
 from collections.abc import Coroutine, Iterator
 from typing import Any
 
-from server.cli._ch import connect_declared, disconnect, reads
+from server.cli._ch import ClickHouseUnreachable, connect_declared, disconnect, reads
 from server.cli._client import printed_command, session_words
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
+from server.cli.dispatch import one_line_exit
 from server.code.app.index.repo_modes import repo_umask
-from server.core.retirement import unfinished
 
 log = logging.getLogger("loom.cli.code")
 
@@ -129,6 +131,95 @@ def _local_entry(cfg: Any) -> Any:
     return cfg
 
 
+async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+    """The entry's refresh lease, held on `stack` until it closes, for a command that writes
+    the entry's rows, so no other holder (`refresh_lease_name`) indexes the entry beside it
+    and `loom code ship` reads none of them between a round's build and its insert. The
+    command waits for it as long as an ingest pass may hold it. False, said on stderr, when
+    it stayed held, or in Postgres mode when the store did not answer; under ClickHouse
+    alone the command then goes on without it, as code.refresh does. Once the lease is lost
+    the stack's block is cancelled and LeaseLost raised (`_refresh_lease_lost`)."""
+    from server.code.app.index.entry_lock import entry_lease_ttl_s
+    from server.code.app.ingest import refresh_lease_name
+    from server.core import leases, pg
+    from server.workers.registry import pass_deadline_seconds
+
+    name = refresh_lease_name(org, ns)
+
+    def waiting(holder: str) -> None:
+        print(f"waiting for the refresh lease {name}, held by {holder}")
+
+    lease = leases.cluster_lease(
+        name,
+        ttl_s=entry_lease_ttl_s(),
+        wait_s=pass_deadline_seconds("code_ingest"),
+        on_wait=waiting,
+    )
+    try:
+        await stack.enter_async_context(lease)
+    except leases.LeaseBusy:
+        print(f"the refresh lease {name} stayed held: run the command again", file=sys.stderr)
+        return False
+    except leases.LeaseUnavailable as e:
+        if pg.enabled():
+            print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
+            return False
+        print(
+            f"the refresh lease {name} cannot be taken, going on without it: {e}", file=sys.stderr
+        )
+    return True
+
+
+def _refresh_lease_lost(e: Exception) -> int:
+    """The exit of a command that lost the refresh lease `_held_refresh_lease` took."""
+    print(
+        f"the lease {e} was lost, so another process may index the entry now: the run "
+        "stopped; run it again to resume",
+        file=sys.stderr,
+    )
+    return 1
+
+
+async def _require_remote_read(cfg: Any) -> None:
+    """Before a command clones or fetches `cfg`'s remote: an entry added by path is read
+    only where its rule holds (`local_paths.path_entry_skip`), and the command exits
+    with the reason where it does not. Asked in a thread: it can probe the sandbox. A
+    command that reads the mirror alone does not ask."""
+    from server.code.app.index.local_paths import path_entry_skip
+
+    if reason := await asyncio.to_thread(path_entry_skip, cfg):
+        raise SystemExit(f"{cfg.label}: {reason}")
+
+
+def _require_token(cfg: Any, missed: str) -> None:
+    """Exit 2, saying why, while the entry's stored token waits for the key manager
+    (`repos.token_refusal`): what the command would do (`missed`: fetched, cloned, read)
+    reaches the remote, and without the token it would run unauthenticated."""
+    from server.code.domain.index.repos import token_refusal
+
+    if reason := token_refusal(cfg):
+        print(f"  ✗ {cfg.label} not {missed}: {reason}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+async def _fetch_entry(cfg: Any, git_dir: str) -> None:
+    """Fetch the entry's branch into `git_dir` with its stored token; exits where an
+    entry added by path is not read here (`_require_remote_read`), and exits 2 while that
+    token waits for the key manager (`_require_token`)."""
+    from server.code.app.index import gitrepo
+
+    await _require_remote_read(cfg)
+    _require_token(cfg, "fetched")
+    await gitrepo.fetch(
+        git_dir,
+        cfg.git_remote,
+        cfg.git_branch,
+        token=cfg.github_token,
+        proxy_identity=cfg.git_proxy_identity,
+        by_path=gitrepo.is_path_entry(cfg),
+    )
+
+
 async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:
     """Await one subcommand, then disconnect the shared client it connected."""
     from server import boot
@@ -177,7 +268,12 @@ async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int])
                 raise
 
 
-def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:
+def _run(
+    name: str,
+    coro: asyncio.Future[int] | Coroutine[Any, Any, int],
+    *,
+    unreachable: int | None = None,
+) -> int:
     """Run one `loom code <name>` subcommand inside a root span `cli.code.<name>`.
 
     Scheduled runs (scip-full, scip-delta, backfill, repack) are observed
@@ -187,6 +283,10 @@ def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int
     invocation carrying exit code, duration and whatever counters the
     subcommand `_note()`s. Metrics are NOT started in the CLI: the state
     gauges would be exported a second time with the same values.
+
+    A command that names `unreachable` returns it when a connect finds no ClickHouse
+    (`ClickHouseUnreachable`), with the reason on stderr; any other command exits 1 with
+    that reason.
     """
     _setup_cli_logging()
     started = time.monotonic()
@@ -217,15 +317,26 @@ def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int
             rc = asyncio.run(cancel_on_sigterm(_then_disconnect(coro)))
         return rc
     except BaseException as e:
-        rc = 130 if isinstance(e, KeyboardInterrupt) else 1
+        # An exit says its own why. `loom` prints an error `one_line_exit` names as one line
+        # and exits with its code, so this logs no traceback for it and records that code.
+        one_line = None if isinstance(e, KeyboardInterrupt | SystemExit) else one_line_exit(e)
         if isinstance(e, Terminated):
             rc = TERMINATED_EXIT
+        elif isinstance(e, KeyboardInterrupt):
+            rc = 130
+        elif one_line is not None:
+            rc = one_line[0]
+        else:
+            rc = 1
         _stamp(span, "loom.cli.error", f"{type(e).__name__}: {e}"[:300])
         if isinstance(e, Terminated):
             log.warning("cli.code.%s: terminated", name)
             raise SystemExit(rc) from None
-        # An exit says its own why; `_dispatch` prints a failed shutdown in one line.
-        if not isinstance(e, KeyboardInterrupt | SystemExit) and not unfinished(e):
+        if isinstance(e, ClickHouseUnreachable) and unreachable is not None:
+            print(f"loom code {name}: {str(e.code).strip()}", file=sys.stderr)
+            rc = unreachable
+            return rc
+        if one_line is None and not isinstance(e, KeyboardInterrupt | SystemExit):
             log.exception("cli.code.%s: failed", name)
         raise
     finally:

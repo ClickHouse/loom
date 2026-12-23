@@ -33,12 +33,12 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
+import { hostInLogin, identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -125,7 +125,9 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 // code index: the shunt, prompt pointers, the blast radius, the test gate and
 // their outcome reports. `ledger` is the session's own record, the run and
 // its usage counters. The install's mode picks the planes: `both` runs all
-// three, `memory` and `code` run that plane and the ledger.
+// three, `memory` and `code` run that plane and the ledger. The server's
+// listing follows `mode` in every part but `context`: on a toolset with a
+// `context` part the context tools stay in every mode.
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 
@@ -597,6 +599,14 @@ export function normalizeUrl(url) {
   return withoutTrailingSlashes(String(url || "").trim());
 }
 
+/** The listing this install's MCP entry mounts, as its requests name it
+ *  (`x-loom-toolset`): the owned Claude Code endpoint's toolset, else LOOM_TOOLSET
+ *  read as the server reads a toolset; none when unknown. A ledger label, never a grant. */
+export function toolsetHeaders(env = process.env) {
+  const toolset = claudeEntryInUse(env) ? claudeEndpointOrNull(env)?.toolset : parseToolset(env.LOOM_TOOLSET);
+  return toolset ? { "x-loom-toolset": toolset } : {};
+}
+
 /** Whether this process belongs to Claude Code's configured plugin entry. */
 export function claudeEntryInUse(env = process.env) {
   return (
@@ -706,8 +716,11 @@ export function resolveProject(cwd, { top } = {}) {
 /** {id, slug, canonical} for a git remote URL read as a repository reference:
  *  `host/owner/name`, the first three of its `identityParts`, and the id, 10
  *  hex of sha256 over that text. null when the remote has no repository
- *  identity, names no host/owner/name or is longer than a reference may be. */
+ *  identity, names no host/owner/name, is longer than a reference may be, or
+ *  holds a `/` or a square bracket, written or percent-encoded, in the text
+ *  before its host (`hostInLogin`): git reads its host by them. */
 export function repoIdentity(remoteUrl) {
+  if (hostInLogin(remoteUrl)) return null;
   const parts = identityParts(remoteUrl);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
@@ -884,7 +897,9 @@ export function resolveRemote(cwd, opts = {}) {
  *  remote over `origin`, so a fork and an upstream checkout tag their
  *  memories with one `repo:<id>`; else the first remote, so a checkout that
  *  names its remotes otherwise has an identity whether or not an index match
- *  is cached. `timeoutMs` bounds each git read (`git`'s default when
+ *  is cached. A remote whose text before its host holds a `/` or a square
+ *  bracket names no repository (`repoIdentity`), and no other remote is read
+ *  in its place. `timeoutMs` bounds each git read (`git`'s default when
  *  unset). */
 export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);
@@ -1317,6 +1332,7 @@ export async function requestJson(
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...hookCall().headers,
+        ...toolsetHeaders(),
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,
@@ -1371,9 +1387,19 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
  * exceed the default for a caller that runs rarely (the repository lookup).
  */
 export async function postBounded(opName, body, opts = {}) {
-  const res = await postBoundedResult(opName, body, opts);
-  return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+  return okBody(await postBoundedResult(opName, body, opts));
 }
+
+/** The body of postBoundedResult's answer `res` when it is a 2xx object, else null. */
+export function okBody(res) {
+  return res && res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+}
+
+/** Whether postBoundedResult's answer `res` refuses the request's token for good: unknown,
+ *  expired or revoked (401), or without the op's role (403). A 403 whose grant or
+ *  namespace check could not read its store says `retryable`: the same request can pass
+ *  once the store answers. */
+export const refusedToken = (res) => res.status === 401 || (res.status === 403 && res.body?.detail?.retryable !== true);
 
 /** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
  *  timeout or a network error. `headers` are added to this one request (repoHeader). */

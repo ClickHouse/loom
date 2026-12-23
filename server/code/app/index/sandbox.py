@@ -22,19 +22,21 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
+from urllib.parse import unquote
 
 from server.code.app.index import git_proxy, output_mask
-from server.code.domain.index.remote import remote_host
+from server.code.domain.index.remote import CredentialInUrl, parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
     EGRESS_REMOTE_REFUSAL,
     GIT_PROXY_SANDBOX_REFUSAL,
     SANDBOX_REQUIRED_REFUSAL,
     UNCHECKED_NETWORK_REFUSAL,
+    UNREAD_REMOTE_REFUSAL,
 )
 from server.core import hosts, readiness
 from server.core.errors import EgressRefused
@@ -270,6 +272,13 @@ def sandbox_available() -> bool:
                 "probe failed); build-based tiers execute repository code on this host"
             )
     return _available
+
+
+def data_limited() -> bool:
+    """Whether each process of a repository job runs under RLIMIT_DATA
+    (code_sandbox_memory_mb): inside the sandbox on Linux. Seatbelt sets no memory
+    limit, and a plain child process keeps the server's limits."""
+    return not _SEATBELT and sandbox_available()
 
 
 def job_owed() -> bool:
@@ -645,10 +654,26 @@ def _on_disk(path: Path) -> Path:
     return Path(os.fsdecode(spelled.split(b"\0", 1)[0])).joinpath(*reversed(tail))
 
 
+def mount_refusal(path: Path, home: Collection[Path] | None = None) -> str:
+    """Why no job mounts `path` read-only, '' when a job does: `home` for the server's
+    HOME or a directory above it, `system` for a path inside one every job already sees
+    of the host's system, `missing` for one that is not there. `home` is HOME's
+    spellings, for a caller that asks of several paths."""
+    p = path.absolute()
+    if home is None:
+        home = _spellings(Path.home())
+    if any(h.is_relative_to(q) for h in home for q in _spellings(p)):
+        return "home"
+    if any(p.is_relative_to(d) for d in _system_paths()):
+        return "system"
+    return "" if p.exists() else "missing"
+
+
 def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Path]:
     """The caller's read-only paths, the server's python (harness converters and
     the relay run it) and the toolchains on the job's PATH (absolute entries
-    only, through `tool_mounts`). Never the server's HOME or a directory above it."""
+    only, through `tool_mounts`). Never the server's HOME or a directory above it
+    (`mount_refusal`)."""
     home = _spellings(Path.home())
     found = [Path(p) for p in env.get("PATH", "").split(":") if p.startswith("/")]
     from_path = [mount for p in found for mount in tool_mounts(p)]
@@ -657,10 +682,7 @@ def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Pa
     out: list[Path] = []
     for p in paths:
         p = p.absolute()
-        forms = _spellings(p)
-        holds_home = any(h.is_relative_to(q) for h in home for q in forms)
-        system = any(p.is_relative_to(d) for d in _system_paths())
-        if not (holds_home or system or p in out) and p.exists():
+        if p not in out and not mount_refusal(p, home):
             out.append(p)
     return out
 
@@ -680,18 +702,28 @@ def _own_mounts() -> list[Path]:
     return [*_python_mounts(), *map(Path, _system_paths())]
 
 
+def _data_spellings() -> list[Path]:
+    """Every spelling (`_spellings`) of each of Loom's data paths."""
+    return [q for d in _data_paths() for q in _spellings(d)]
+
+
+def in_data(path: Path, data: Sequence[Path] | None = None) -> bool:
+    """Whether `path`, in any spelling, is one of Loom's data paths or sits inside one.
+    `data` is `_data_spellings()`, for a caller that asks of several paths."""
+    if data is None:
+        data = _data_spellings()
+    return any(p.is_relative_to(q) for p in _spellings(path) for q in data)
+
+
 def _refuse_in_data(paths: Sequence[Path]) -> None:
     """A mount Loom adds on its own (the server's python, the system paths) that
-    is or sits inside a data path would show that data, and no empty mount over
-    it can help: such a host layout runs no sandboxed job. The job's own checkout
-    and mirror sit there by design and are not passed here."""
-    data = [q for d in _data_paths() for q in _spellings(d)]
+    is or sits inside a data path (`in_data`) would show that data, and no empty
+    mount over it can help: such a host layout runs no sandboxed job. The job's own
+    checkout and mirror sit there by design and are not passed here."""
+    data = _data_spellings()
     for path in paths:
-        for p in _spellings(path):
-            if any(p.is_relative_to(q) for q in data):
-                raise PermissionError(
-                    f"sandbox: {path} is inside Loom's data; refusing to mount it"
-                )
+        if in_data(path, data):
+            raise PermissionError(f"sandbox: {path} is inside Loom's data; refusing to mount it")
 
 
 def layout_refusal() -> str:
@@ -779,6 +811,32 @@ def _inside(protected: Path, source: Path) -> str | None:
             if p != s and p.is_relative_to(s):
                 return str(source.absolute() / p.relative_to(s))
     return None
+
+
+def hidden_places(mount: Path) -> list[str]:
+    """What a job that mounts `mount` read-only hides under it, each as written: the
+    paths of `_protected_paths` (Loom's data, the `var` of `mount`, of the working
+    directory and of the install root) that lie strictly under `mount` as text. Nothing
+    is resolved or looked at: what stands under `mount` is not Loom's, and where a link
+    there leads must not decide an answer. The job resolves each when it hides it
+    (`_hidden`), so the two agree only where none is or passes through a link, which
+    the caller checks (`gitrepo.mount_fault`). Not named: the `var` of each of the
+    job's other read-only mounts that sits under `mount`, a toolchain directory on the
+    server's PATH and the Python prefix among them. Which directories those are takes
+    the resolution of every PATH entry (`tool_mounts`), on each answer."""
+    top = os.path.abspath(mount)
+    places = dict.fromkeys(os.path.abspath(p) for p in _protected_paths([Path(top)]))
+    return [at for at in places if at.startswith(top.rstrip("/") + "/")]
+
+
+def hidden_by(mount: Path, path: Path, places: Sequence[str] | None = None) -> str:
+    """The directory that keeps a job which mounts `mount` read-only from reading
+    `path` under it, '' when the job reads it: the first of `hidden_places` that is
+    `path` or above it, compared as text. `places` is that list, for a caller that
+    holds it."""
+    if places is None:
+        places = hidden_places(mount)
+    return next((at for at in places if path.is_relative_to(at)), "")
 
 
 def _network_env(env: dict[str, str], relay_url: str, relay: str, sock: str, home: str) -> None:
@@ -1145,12 +1203,72 @@ class SandboxRequiredError(RuntimeError):
     cannot run the sandbox."""
 
 
+# What the user info of an `https://` remote may not hold, written or percent-encoded:
+# the characters a reader of a URL ends its authority or starts its host by, and a space.
+_USER_INFO_MARKS = "/?#@[]\\ "
+
+
+def _refused_for_user_info_alone(remote: str) -> bool:
+    """Whether `parse_remote` refuses the `https://` URL `remote` for its user info and
+    nothing else, the form an operator's entry holds a user name or a token in. The URL
+    without the user info is one the parser takes, and the user info, percent-decoded
+    once, is printable and holds none of `_USER_INFO_MARKS`: the host and the port that
+    follow it are then read alike with it and without."""
+    if not remote.startswith("https://"):
+        return False
+    rest = remote.removeprefix("https://")
+    authority = rest
+    for end in "/?#":
+        authority = authority.partition(end)[0]
+    user_info, at, _host = authority.rpartition("@")
+    decoded = unquote(user_info)
+    if not at or not decoded.isprintable() or any(mark in decoded for mark in _USER_INFO_MARKS):
+        return False
+    try:
+        parse_remote("https://" + rest[len(user_info) + 1 :])
+    except ValueError:
+        return False
+    return True
+
+
+def unread_remote_refusal(job: Mapping[str, object]) -> str:
+    """Why a git job's remote is not one a job is started for, '' when it is, and for a
+    job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
+    for a caller that asks before it writes anything about the job. A network remote is
+    one `parse_remote` takes, the rule `code.repo.add` asks of a network remote it
+    stores, or an `https://` URL that rule refuses for its user info alone
+    (`_refused_for_user_info_alone`): the host and the port a job is checked by are read
+    from a remote that rule takes. A job that reads a path on this host names no network
+    remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
+    not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
+    path. A remote that holds a character that does not print is refused before the
+    parse. A fixed sentence that holds no part of the remote."""
+    named: str = getattr(job.get("network_git"), "remote", "")
+    if not named:
+        return ""
+    # git is handed the text as the entry holds it, and the parse reads another: it
+    # strips the ends of a value and its URL split drops a tab.
+    if not named.isprintable():
+        return UNREAD_REMOTE_REFUSAL
+    try:
+        parse_remote(named)
+    except CredentialInUrl:
+        return "" if _refused_for_user_info_alone(named) else UNREAD_REMOTE_REFUSAL
+    except ValueError:
+        return UNREAD_REMOTE_REFUSAL
+    return ""
+
+
 async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     """A repository job: inside the sandbox when the host has one, else a plain
     child process with the same environment, timeout and process-group kill,
     unless LOOM_CODE_SANDBOX_REQUIRED says to refuse instead. Without the
     sandbox a process that left the job's session (setsid) is not killed, and
     while it holds the job's output the job ends as a timeout.
+
+    A job that names a network remote (`network_git`) starts only for a remote
+    `unread_remote_refusal` passes: EgressRefused with `state.UNREAD_REMOTE_REFUSAL`
+    for any other, before the sandbox, the outbound host check or the git proxy is asked.
 
     Network git (`network_git`) under LOOM_CODE_GIT_PROXY_URL runs here, as a plain
     process, with the proxy and its credentials in a copy of the environment
@@ -1165,6 +1283,8 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     or puts it in an error; when one of them is too short to mask, the job's output
     is withheld whole (`_withheld`). stdout as printed stays in the result for the
     tiers' failure classification alone (`JobResult.printed`)."""
+    if refused := unread_remote_refusal(job):
+        raise EgressRefused(refused)
     if sandbox_available():
         done = await run_sandboxed(argv, **job)
     else:
@@ -1264,7 +1384,11 @@ __all__ = [
     "JobOptions",
     "JobResult",
     "SandboxRequiredError",
+    "hidden_by",
+    "hidden_places",
+    "in_data",
     "layout_refusal",
+    "mount_refusal",
     "oom_argv",
     "run_job",
     "run_sandboxed",
@@ -1272,4 +1396,5 @@ __all__ = [
     "sandbox_state",
     "seccomp_filter",
     "tool_mounts",
+    "unread_remote_refusal",
 ]

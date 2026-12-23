@@ -1,0 +1,63 @@
+# promtool tests for rules/search.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: three skips in ten calls across two web pods, over a share of 0.2
+    interval: 1m
+    input_series:
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker"}
+        values: 0+5x30
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-2:12",endpoint="ranker"}
+        values: 0+5x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker",reason="timeout"}
+        values: 0+2x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-2:12",endpoint="ranker",reason="error"}
+        values: 0+1x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-2:12",endpoint="ranker",reason="too_few"}
+        values: 0+5x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0.2x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-2:12"}
+        values: 0.2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRerankSkipping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              endpoint: ranker
+            exp_annotations:
+              summary: Rerank endpoint ranker skipped 30% of its calls in 15 minutes
+              description: "Searches served the fused order instead. Check the endpoint's latency against its timeout_s, or raise knowledge_search_rerank_skip_incident_share."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrerankskipping
+  - name: one skip in ten calls fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker"}
+        values: 0+10x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker",reason="timeout"}
+        values: 0+1x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0.2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRerankSkipping
+        exp_alerts: []
+  - name: fifteen calls in 15 minutes, every one skipped, fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker"}
+        values: 0+1x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker",reason="error"}
+        values: 0+1x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0.2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRerankSkipping
+        exp_alerts: []

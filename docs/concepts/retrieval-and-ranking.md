@@ -95,7 +95,7 @@ and stored claims are phrased; `hyde=false` forces the raw query.
 
 | Mode          | Ordering                                                                               |
 | ------------- | -------------------------------------------------------------------------------------- |
-| `semantic`    | Cosine similarity plus the rank terms below.                                           |
+| `semantic`    | Cosine similarity and the demotions below: no preference, prior or reinforcement term. |
 | `rrf`         | Reciprocal rank fusion of the lexical and semantic orders, `1/(k + rank)` with k = 60. |
 | `hybrid`      | `alpha × lexical + (1 − alpha) × cosine`, plus the rank terms.                         |
 | `bm25_hybrid` | IDF-weighted BM25 fused with cosine.                                                   |
@@ -125,16 +125,26 @@ reorder near-ties but are bounded so they cannot outrank relevance
 | Entity boost              | Up to 0.5 × the share of `entity_filter` entities the row carries; entity-vector matches from the query.                                                                                             | `entity_filter`                                                                                           |
 | Recency, chronology, date | A lift on a recency-intent ("latest", "current") or ordering question, and for rows anchored near the asked date.                                                                                    | the query's own cues; the pool-level variant `LOOM_MEMORY_SEARCH_RECENCY_POOL_WEIGHT` defaults to 0 (off) |
 | Prior group               | Stored `confidence` × `confidence_weight`, soft tag and category boosts, the preference boost; capped together.                                                                                      | `confidence_weight`, `tags_soft`, `prior_cap` (`LOOM_MEMORY_PRIOR_CAP`)                                   |
-| Reinforcement             | Recalls and positive outcomes, decaying with a half-life; a `harm` event takes earned boost back.                                                                                                    | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (0.15), `…_HALF_LIFE_DAYS` (90)                                 |
+| Reinforcement             | Reported use, citations and positive outcomes, decaying with a half-life; a `harm` event takes earned boost back.                                                                                    | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (0.15), `…_HALF_LIFE_DAYS` (90)                                 |
 | Trust                     | `+0.5` asserted or observed, `−0.25` imported, `−1` external, `+1` when attested; times the weight.                                                                                                  | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT` (default 0 = off)                                                       |
 | Demotions                 | `demote_tags` sinks a row to the bottom without dropping it; rows labelled `sensitivity:medium` or `:high` are lowered, except when the query asks for a contact detail or a bank account (an IBAN). | `demote_tags`, `LOOM_MEMORY_SEARCH_SENSITIVITY_DEMOTE` (0.1)                                              |
 
+**Being shown is not a rank term.** A row that ranks because it was shown is shown again,
+so a recall adds nothing to reinforcement, whatever its count. The same count orders
+`memory.list` with `sort_by: "score"`, the most used rows of `memory.stack` and the rules of
+`memory.instructions_plan` ([usage
+counters](../features/observability/cost-and-usage.md#memory-usage-counters)).
+
 **Pinned is not a rank term.** A pin protects a row from being overwritten
 ([how a write is judged](memory.md#how-a-write-is-judged)); it does not make it rank
-higher. A fact is returned because it answers the question.
+higher. A pinned row takes no reinforcement, and its use moves no other row. A row under a
+lock, or attested at its current text, keeps its reinforcement at any age. A fact is
+returned because it answers the question.
 
 `personalization="none"` drops every user-derived term (preference, the prior group,
-reinforcement) and keeps relevance, so the two rankings can be compared on one server.
+reinforcement) and keeps relevance, so the two rankings can be compared on one server: its
+order is the same for every history of use, the rows `include_top_n_unmatched` adds
+included. So is the order of `semantic` mode.
 `LOOM_MEMORY_SEARCH_SOURCE_CLASS_BOOST_ELIGIBLE` limits which provenance classes may
 earn those terms at all: leaving out `extracted` keeps an inference from outranking a
 statement on its priors.
@@ -151,21 +161,24 @@ server's CPU: it needs no key and sends no candidate text anywhere, so it is all
 behind a required inference gateway. Its aliases are `jina-v1-tiny`, the default
 (jina-reranker-v1-tiny-en), and `jina-v1-turbo` (jina-reranker-v1-turbo-en), both
 Apache-2.0; each reads at most 512 tokens of the query and a candidate's excerpt
-together. It scores the first 30 candidates of the pool, orders them by score (ties in
-fused order) and keeps the rest after them. A deployment serves the aliases
-`LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the
-`local-embedder` extra is installed (the image and Loom Lite have it). A name the server
-cannot run (an alias it does not serve, or any alias without fastembed) is refused
-(422), as is a code or knowledge search default naming one at start. Its files are
-pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose files are
-missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
+together. It scores the first 30 candidates of the pool, or fewer when its time is short
+([a short head](../operations/deployment.md#providers)), orders the scored ones by score
+(ties in fused order) and keeps the rest after them in fused order. A deployment serves
+the aliases `LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it
+off), where the `local-embedder` extra is installed (the image and Loom Lite have it). A
+name the server cannot run (an alias it does not serve, or any alias without fastembed)
+is refused (422), as is a code or knowledge search default naming one at start. Its
+files are pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose
+files are missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
 everywhere, is fetched from `huggingface.co` the first time a search names it, where its
 model directory is writable and the host is reachable; under the Helm chart's read-only
-root filesystem that takes a derived image or a writable directory ([local
-reranker](../operations/deployment.md#providers)). Searches keep their fused order until
-it lands. While a model loads, or while one search's inference runs and another waits
-for it, a search keeps its fused order at once and says so in `degraded`. The query an
-inference reads is cut to its first 2,000 characters.
+root filesystem that takes a derived image or a writable directory
+([local reranker](../operations/deployment.md#providers)). Searches keep their fused
+order until it lands. While a model loads, or when the process's one inference and its
+one wait leave a search no turn in time, it keeps its fused order and says so in
+`degraded`
+([local reranker turns](../architecture/llm-architecture.md#local-reranker-turns)).
+The query an inference reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

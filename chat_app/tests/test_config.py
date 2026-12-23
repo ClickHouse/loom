@@ -1,0 +1,403 @@
+"""The config file is refused at load on each static error, with the key and never a value."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from loom_chat_app import cli
+from loom_chat_app.config import ConfigError, load
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> dict[str, str]:
+    paths = {"token": tmp_path / "token", "key": tmp_path / "key.pem"}
+    for path in paths.values():
+        path.write_text("secret")
+    return {name: str(path) for name, path in paths.items()}
+
+
+def valid(files: dict[str, str]) -> dict[str, Any]:
+    return {
+        "loom": {
+            "url": "https://loom.example.com",
+            "org": "acme",
+            "namespace": "handbook",
+            "token_file": files["token"],
+        },
+        "platform": {"adapter": "testing"},
+        "identity": {"email_domains": ["example.com"]},
+    }
+
+
+def write(tmp_path: Path, data: Any) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(data if isinstance(data, str) else yaml.safe_dump(data))
+    return path
+
+
+def refused(tmp_path: Path, data: Any) -> ConfigError:
+    with pytest.raises(ConfigError) as caught:
+        load(write(tmp_path, data))
+    return caught.value
+
+
+def test_a_valid_file_loads_with_the_defaults(tmp_path: Path, files: dict[str, str]) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    assert str(cfg.store.embedded_file) == "/var/lib/chat-app/turns.db"
+    assert cfg.store.dsn_file is None
+    assert (cfg.store.lease_ttl_s, cfg.limits.inflight_per_replica) == (30, 8)
+
+
+def test_a_repeated_key_is_refused_by_its_path(tmp_path: Path, files: dict[str, str]) -> None:
+    text = yaml.safe_dump(valid(files)) + "store:\n  retention_days: 7\n  retention_days: 8\n"
+    error = refused(tmp_path, text)
+    assert (error.code, error.path) == ("duplicate_key", "store.retention_days")
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "path"),
+    [
+        ({"store": {"lease_ttl_s": 2}}, "out_of_bounds", "store.lease_ttl_s"),
+        ({"ui": {"theme": "dark"}}, "unknown_key", "ui.theme"),
+        ({"ui": {"help_pointer": "#help."}}, "help_pointer_form", "ui.help_pointer"),
+        ({"ui": {"help_pointer": "#help\nor ask"}}, "help_pointer_form", "ui.help_pointer"),
+        ({"ui": {"help_pointer": "x" * 201}}, "out_of_bounds", "ui.help_pointer"),
+        ({"platform": {"adapter": "slack"}}, "missing_key", "platform.credential_files.bot_token"),
+        ({"platform": {"adapter": "nope"}}, "unknown_adapter", "platform.adapter"),
+        ({"loom": {"consumer": "Not A Label"}}, "invalid_value", "loom.consumer"),
+        ({"loom": {"url": "https://bot:pw@loom.example.com"}}, "invalid_value", "loom.url"),
+        ({"loom": {"url": "https://loom.example.com/a@b"}}, "invalid_value", "loom.url"),
+        ({"loom": {"org": "a" * 129}}, "out_of_bounds", "loom.org"),
+        # Sent as a header: printable ASCII with no space at either end, as the SDK sends.
+        ({"loom": {"namespace": "handbook "}}, "invalid_value", "loom.namespace"),
+        ({"loom": {"namespaces": ["eng", "h\u00e9"]}}, "invalid_value", "loom.namespaces.1"),
+    ],
+)
+def test_a_wrong_value_is_refused_by_its_code_and_path(
+    tmp_path: Path, files: dict[str, str], change: dict[str, Any], code: str, path: str
+) -> None:
+    data = valid(files)
+    for section, values in change.items():
+        data[section] = {**data.get(section, {}), **values}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    ("identity", "code", "path"),
+    [
+        (None, "missing_key", "identity"),
+        ({}, "email_domains_empty", "identity.email_domains"),
+        ({"email_domains": []}, "email_domains_empty", "identity.email_domains"),
+        ({"email_domains": ["Example.COM"]}, "invalid_value", "identity.email_domains.0"),
+        ({"email_domains": ["example.com"] * 101}, "out_of_bounds", "identity.email_domains"),
+        (
+            {"email_domains": ["example.com"], "unmapped": "anyone"},
+            "invalid_value",
+            "identity.unmapped",
+        ),
+        (
+            {"email_domains": ["example.com"], "automations": ["bot id"]},
+            "invalid_value",
+            "identity.automations.0",
+        ),
+        # The canary must be no one the app answers.
+        (
+            {"email_domains": ["example.com"], "canary_subject": "canary@example.com"},
+            "canary_is_person",
+            "identity.canary_subject",
+        ),
+        (
+            {"email_domains": [".example.com"], "canary_subject": "canary@ops.example.com"},
+            "canary_is_person",
+            "identity.canary_subject",
+        ),
+    ],
+)
+def test_the_identity_section_is_refused_by_its_code_and_path(
+    tmp_path: Path,
+    files: dict[str, str],
+    identity: dict[str, Any] | None,
+    code: str,
+    path: str,
+) -> None:
+    data = valid(files)
+    del data["identity"]
+    if identity is not None:
+        data["identity"] = identity
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+    assert "example" not in str(error).lower()
+
+
+def test_identity_and_limits_load_with_their_defaults(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    assert (cfg.identity.required_grant, cfg.identity.unmapped) == (True, "refuse")
+    assert cfg.identity.email_domains == ["example.com"] and cfg.identity.automations == []
+    per_person = cfg.limits.per_person
+    assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
+    assert cfg.ui.marks.limited == "hourglass"
+    # Asking for the unmapped as the app needs no domain list.
+    data = {**valid(files), "identity": {"unmapped": "service"}}
+    assert load(write(tmp_path, data)).identity.email_domains == []
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "path"),
+    [
+        (
+            {"limits": {"per_person": {"questions": 0}}},
+            "out_of_bounds",
+            "limits.per_person.questions",
+        ),
+        (
+            {"limits": {"per_person": {"window_s": 5}}},
+            "out_of_bounds",
+            "limits.per_person.window_s",
+        ),
+        ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
+        ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+    ],
+)
+def test_a_limit_out_of_its_bounds_is_refused(
+    tmp_path: Path, files: dict[str, str], change: dict[str, Any], code: str, path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), **change})
+    assert (error.code, error.path) == (code, path)
+
+
+def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str]) -> None:
+    data = {
+        **valid(files),
+        "identity": {"email_domains": [".example.com"], "canary_subject": "canary@example.org"},
+    }
+    assert load(write(tmp_path, data)).identity.canary_subject == "canary@example.org"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "ftp://collector.example.com",
+        "http://",
+        "collector.example.com:4318",
+        # A host that changes under NFKC normalisation, which the URL parser refuses.
+        "http://collector\u2100.example.com:4318",
+    ],
+)
+def test_an_otlp_endpoint_that_is_no_http_url_is_refused(
+    tmp_path: Path, files: dict[str, str], endpoint: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "telemetry": {"otlp_endpoint": endpoint}})
+    assert (error.code, error.path) == ("invalid_value", "telemetry.otlp_endpoint")
+    assert "collector" not in str(error)
+
+
+def test_an_otlp_endpoint_loads_without_its_trailing_slash(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = {**valid(files), "telemetry": {"otlp_endpoint": "https://collector.example.com:4318/"}}
+    endpoint = load(write(tmp_path, data)).telemetry.otlp_endpoint
+    assert endpoint == "https://collector.example.com:4318"
+
+
+@pytest.mark.parametrize(
+    "pointer", ["", "#help", "#ask-the-search-team", "https://example.com/help"]
+)
+def test_a_help_pointer_on_one_line_with_no_end_mark_loads(
+    tmp_path: Path, files: dict[str, str], pointer: str
+) -> None:
+    data = {**valid(files), "ui": {"help_pointer": pointer}}
+    assert load(write(tmp_path, data)).ui.help_pointer == pointer
+
+
+def test_the_platform_adapter_loads_with_both_credential_files(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = valid(files)
+    data["platform"] = {
+        "adapter": "slack",
+        "credential_files": {"bot_token": files["token"], "app_token": files["key"]},
+    }
+    assert load(write(tmp_path, data)).platform.adapter == "slack"
+    del data["platform"]["credential_files"]["app_token"]
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("missing_key", "platform.credential_files.app_token")
+
+
+def test_a_missing_key_and_a_list_are_refused(tmp_path: Path, files: dict[str, str]) -> None:
+    data = valid(files)
+    del data["loom"]["url"]
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("missing_key", "loom.url")
+    assert refused(tmp_path, [valid(files)]).code == "not_a_mapping"
+    assert refused(tmp_path, "loom: [unclosed").code == "unreadable"
+
+
+@pytest.mark.parametrize(
+    ("credential", "code", "path"),
+    [
+        ({}, "missing_key", "loom.client_id"),
+        ({"client_id": "bot-1", "token_file": "token"}, "invalid_value", "loom.token_file"),
+        ({"client_id": "bot-1"}, "invalid_value", "loom.key_file"),
+        ({"key_file": "key"}, "invalid_value", "loom.client_id"),
+    ],
+)
+def test_the_credential_is_one_of_two_forms(
+    tmp_path: Path, files: dict[str, str], credential: dict[str, str], code: str, path: str
+) -> None:
+    data = valid(files)
+    del data["loom"]["token_file"]
+    data["loom"].update({k: files.get(v, v) for k, v in credential.items()})
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+def test_a_bot_key_loads(tmp_path: Path, files: dict[str, str]) -> None:
+    data = valid(files)
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    assert load(write(tmp_path, data)).loom.client_id == "bot-1"
+
+
+def test_a_bot_key_takes_the_least_time_left_its_renewal_keeps(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    # A bot's hour-long token is renewed halfway at the latest, 60 s before the least
+    # time left: 1740 s is the most a key keeps. A token file's renewer is another process.
+    data = {**valid(files), "readiness": {"token_min_left_s": 3900}}
+    assert load(write(tmp_path, data)).readiness.token_min_left_s == 3900
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    data["readiness"] = {"token_min_left_s": 1740}
+    assert load(write(tmp_path, data)).readiness.token_min_left_s == 1740
+    data["readiness"] = {"token_min_left_s": 1741}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("out_of_bounds", "readiness.token_min_left_s")
+    assert "at most 1740 with a bot key" in str(error)
+
+
+def keyed(files: dict[str, str], **delegation: Any) -> dict[str, Any]:
+    """A valid config on a bot key with `delegation`."""
+    data = valid(files)
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    return {**data, "delegation": delegation}
+
+
+def test_delegation_loads_off_with_its_defaults(tmp_path: Path, files: dict[str, str]) -> None:
+    delegation = load(write(tmp_path, valid(files))).delegation
+    assert (delegation.enabled, delegation.return_url, delegation.state_key_file) == (
+        False,
+        None,
+        None,
+    )
+    assert delegation.prompt_interval_days == 7
+    assert (delegation.callback.port, delegation.callback.path) == (8080, "/delegation/callback")
+    url = "https://chat.example.com:443/delegation/callback"
+    on = keyed(files, enabled=True, return_url=url, state_key_file=files["token"])
+    # The redirect URI is kept as written: Loom compares it with the registered one.
+    assert load(write(tmp_path, on)).delegation.return_url == url
+
+
+@pytest.mark.parametrize(
+    ("data", "code", "path"),
+    [
+        (
+            lambda f: {**valid(f), "delegation": {"enabled": True}},
+            "delegation_needs_key",
+            "delegation.enabled",
+        ),
+        (
+            lambda f: keyed(f, enabled=True, state_key_file=f["token"]),
+            "delegation_return_url_required",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, enabled=True, return_url="https://chat.example.com/cb"),
+            "delegation_state_key_required",
+            "delegation.state_key_file",
+        ),
+        (
+            lambda f: keyed(f, return_url="http://chat.example.com/cb"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://chat.example.com/cb#done"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://bot@chat.example.com/cb"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://chat\u2100.example.com/delegation/callback"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://chat.example.com/" + "c" * 490),
+            "out_of_bounds",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(
+                f, enabled=True, return_url="https://chat.example.com/cb", state_key_file=f["token"]
+            ),
+            "invalid_value",
+            "delegation.callback.path",
+        ),
+        (
+            lambda f: keyed(f, prompt_interval_days=0),
+            "out_of_bounds",
+            "delegation.prompt_interval_days",
+        ),
+        (
+            lambda f: keyed(f, prompt_interval_days=91),
+            "out_of_bounds",
+            "delegation.prompt_interval_days",
+        ),
+        (lambda f: keyed(f, callback={"port": 80}), "out_of_bounds", "delegation.callback.port"),
+        (lambda f: keyed(f, callback={"path": "cb"}), "invalid_value", "delegation.callback.path"),
+    ],
+)
+def test_delegation_is_refused_by_its_code_and_path(
+    tmp_path: Path, files: dict[str, str], data: Any, code: str, path: str
+) -> None:
+    error = refused(tmp_path, data(files))
+    assert (error.code, error.path) == (code, path)
+    assert "example.com" not in str(error)
+
+
+@pytest.mark.parametrize("days", [1, 90])
+def test_the_prompt_interval_loads_at_its_bounds(
+    tmp_path: Path, files: dict[str, str], days: int
+) -> None:
+    # Read with delegation off too: a renewal line needs it.
+    data = {**valid(files), "delegation": {"prompt_interval_days": days}}
+    assert load(write(tmp_path, data)).delegation.prompt_interval_days == days
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_the_command_exits_2_and_never_prints_the_value(
+    tmp_path: Path, files: dict[str, str], capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    data = valid(files)
+    data["store"] = {"lease_ttl_s": "/run/secrets/do-not-print"}
+    path = write(tmp_path, data)
+    argv = ["--config", str(path), *(["--json"] if as_json else []), "replay", "--list"]
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "do-not-print" not in err
+    if as_json:
+        assert json.loads(err) == {"refused": "invalid_value", "key": "store.lease_ttl_s"}
+    else:
+        assert err.startswith("config refused: invalid_value at store.lease_ttl_s: ")

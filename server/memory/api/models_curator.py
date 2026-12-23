@@ -18,12 +18,13 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
 from server.operations.arguments import PerItemInput
 
 
-class CuratorStatusInput(PerItemInput):
+class CuratorStatusInput(PerItemInput, AudienceInput):
     """Report what in a namespace needs a person and what its sessions start with.
     The proposal queue, the facts that need a second look, the startup budget and the
     facts to pin or unpin, whether the curator's scheduled pass runs there and what it
@@ -601,11 +602,11 @@ class CuratorQuestionCount(BaseModel):
     # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
-    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
-    # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
-    # `report_closed` for a report that was no longer open when its draft was to be
-    # stored.
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict`, `write_refused` or
+    # `rolling_source`, which hold until the passages change; `model_error`, `timeout`,
+    # `over_cap`, `time_bound`, `store_busy` or `draft_cap`, after which the next pass
+    # takes it up again; `report_closed` for a report that was no longer open when its
+    # draft was to be stored.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -675,7 +676,7 @@ class CuratorLastPass(BaseModel):
     corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
 
 
-class CuratorStatusOutput(BaseModel):
+class CuratorStatusOutput(AudienceEcho):
     """The state of the scheduled pass and each section asked for.
 
     The state comes with the namespace's newest pass and what the curator needs there;

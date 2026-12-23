@@ -22,6 +22,7 @@ from functools import partial
 from typing import Any
 
 from server.core import pg
+from server.core.ch import decision_reads
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -272,6 +273,31 @@ async def fetch_shared(
         + (_SEQUENTIAL if strong else ""),
         params={"org": org, "ns": namespace, "memory_key": memory_key},
     )
+
+
+async def promotion_heads(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The `promoted_from` entries and `tombstoned_at` of each of `keys`' shared rows in
+    `namespace`, a tombstone included, by key; a key with no row is left out. One keyed
+    statement a slice of the keys, reading every acknowledged write with the condition
+    cache off (it decides whether a row is demoted before a purge); under the Postgres
+    authority the keys' heads."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        heads = await pg_shared.head_rows(org, [(namespace, k) for k in keys])
+        return {key: row for (_, key), row in heads.items()}
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT memory_key, promoted_from, tombstoned_at FROM loom.shared FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key IN {keys:Array(String)} " + _SEQUENTIAL,
+            {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+            "keys",
+        )
+    return {str(r["memory_key"]): r for r in rows}
 
 
 async def tombstone_shared_embedding(

@@ -58,6 +58,9 @@ _SECTION_RE = re.compile(
     r"^\[section: (?P<name>[^\]]*)\]\n\n(?P<body>.*?)(?=\n\n\[section: |\Z)", re.M | re.S
 )
 _CAMEL_RE = re.compile(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b")
+# A transcript or chat line's speaker ("Ana Ruiz: ..."), and a capitalised word.
+_SPEAKER_RE = re.compile(r"^([A-Z][a-z]+(?: [A-Z][a-z]+)?): ")
+_CAPITALISED_RE = re.compile(r"\b[A-Z][a-z]+\b")
 # server.memory.app.consolidate's merge prompt, and one entry line of its user text.
 _MERGE_ANCHOR = "You merge several memories about the same subject"
 _MERGE_ENTRY_RE = re.compile(r"^\s*\[\d+\] key=(?P<key>.+?), value=(?P<value>.+)$", re.M)
@@ -82,9 +85,20 @@ def _merged(user: str) -> dict[str, str]:
     return {"canonical_key": "merged_" + keys[0], "canonical_value": " ".join(values)}
 
 
+def _named(line: str) -> list[str]:
+    """The fake's entities of one line: its speaker, then each capitalised word after the
+    first word of what was said. "Ben: We ship the export on Friday." names Ben and Friday;
+    a line of prose with no name after its first word names none."""
+    speaker = _SPEAKER_RE.match(line)
+    said = line[speaker.end() :] if speaker else line
+    _first, _, rest = said.partition(" ")
+    return ([speaker[1]] if speaker else []) + _CAPITALISED_RE.findall(rest)
+
+
 def _decisions_from_sections(user: str) -> dict[str, object]:
     """One decision per section of two sentences or lines or more: the first sentence or
-    line as the outcome and its quote, the next as the reason and its quote."""
+    line as the outcome and its quote, the next as the reason and its quote, and the names
+    of both lines as its entities."""
     out: list[dict[str, object]] = []
     for m in _SECTION_RE.finditer(user):
         body = m["body"].strip()
@@ -103,6 +117,7 @@ def _decisions_from_sections(user: str) -> dict[str, object]:
                 "is_constraint": False,
                 "stage": "decided",
                 "mentions": _CAMEL_RE.findall(f"{first} {second}"),
+                "entities": _named(first) + _named(second),
             }
         )
     return {"decisions": out}

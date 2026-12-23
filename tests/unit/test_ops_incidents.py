@@ -17,7 +17,7 @@ from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
 from server.code.app.index import repo_registry
-from server.core import org_quota, pg, readiness, ttl_cache
+from server.core import limiter_errors, org_quota, pg, readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
@@ -68,6 +68,7 @@ NOTICE_READ = "follow_pending_oldest"
 def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(readiness, "_CHECKS", {})
     monkeypatch.setattr(readiness, "_draining", False)
+    monkeypatch.setattr(limiter_errors, "_gates", {})  # no limiter error met in this process
     incidents._cache.clear()
     incidents._locks.clear()
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")
@@ -230,6 +231,48 @@ async def test_the_worker_read_names_the_enabled_workers_and_this_deployments_la
     assert (isolated["deployment"], isolated["label"]) == (False, "iso:wt:7864")
     assert deployment["min_failures"] == ALERT_THRESHOLD
     assert deployment["hours"] == incidents._WORKER_WINDOW_HOURS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "incident"), [("openai", True), ("none", False)])
+async def test_a_worker_held_for_an_llm_is_no_worker_incident(
+    monkeypatch, provider: str, incident: bool
+) -> None:
+    """Under LOOM_LLM_PROVIDER=none the supervisor runs no pass of a `needs_llm` worker,
+    so the streak its last passes left stays its freshest row for the whole window while
+    `workers.status` reads it off. It is no current incident; a worker with no LLM work
+    still is."""
+    monkeypatch.setattr(settings, "structured_profile_enabled", True)
+    monkeypatch.setattr(settings, "llm_provider", provider)
+    monkeypatch.setattr(settings, "llm_model", "gpt-6-luna" if provider == "openai" else "")
+    finished = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=4)
+    stored = {
+        name: {
+            "worker": name,
+            "consecutive_failures": 4,
+            "error_class": "RateLimitError",
+            "last_finished": finished,
+        }
+        for name in ("structured_profile", "embedding_worker")
+    }
+
+    def streaks(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # The statement keeps the workers it is given (`worker IN {workers}`).
+        return [row for name, row in stored.items() if name in params["workers"]]
+
+    (
+        RecordingCH()
+        .on("loom.worker_status", streaks)
+        .on("sli_minute", [])
+        .on("loom.code_index_state", [])
+        .on(PING, UP)
+        .install(monkeypatch)
+    )
+
+    out = await _incidents()
+
+    workers = sorted(i.subject for i in out.incidents if i.kind == "worker")
+    assert workers == ["embedding_worker", *(["structured_profile"] if incident else [])]
 
 
 @pytest.mark.asyncio

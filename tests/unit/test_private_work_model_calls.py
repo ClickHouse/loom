@@ -75,12 +75,12 @@ def rerankers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str]
     Cohere or to an operator's endpoint with its headers."""
     done: list[tuple[str, dict[str, str]]] = []
 
-    async def post(url: str, body: Any, headers: dict[str, str]) -> Any:
+    async def post(url: str, body: Any, headers: dict[str, str], read_s: Any = None) -> Any:
         done.append((url, headers))
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"results": []})
 
     class _Scorer:
-        async def scores(self, query: str, passages: list[str], budget: float, **kw: Any) -> Any:
+        async def scores(self, query: str, passages: list[str], **kw: Any) -> Any:
             done.append(("local inference", {}))
             return [0.0] * len(passages)
 
@@ -100,7 +100,9 @@ async def test_a_switched_off_orgs_rerank_is_refused_under_private_work_too(
     switch_off(OFF)
     _admitted(OFF)
     with _scope(private), pytest.raises(customer.ModelCallsDisabled):
-        await R.rerank(endpoint=endpoint, prompt_template="", query="q", candidates=_candidates())
+        await R.rerank(
+            endpoint=endpoint, prompt_template="", query="q", candidates=_candidates(), org=OFF
+        )
     assert rerankers == []
 
 
@@ -177,7 +179,11 @@ async def test_a_metered_call_under_private_work_names_its_customer(
     _admitted(ORG)
     with _scope(private):
         await R.rerank(
-            endpoint="builtin:cohere", prompt_template="", query="q", candidates=_candidates()
+            endpoint="builtin:cohere",
+            prompt_template="",
+            query="q",
+            candidates=_candidates(),
+            org=ORG,
         )
         assert customer.attribution() == customer.Attribution(ORG, "team", "", "ada")
     [(_, headers)] = rerankers
@@ -265,6 +271,46 @@ async def test_a_metered_knowledge_search_beside_a_mirrored_source_names_its_cus
     assert (headers["X-Customer"], headers["X-Feature"]) == (ORG, "knowledge.search")
 
 
+@pytest.mark.parametrize("marked", [False, True])
+async def test_the_rewrite_of_a_search_joined_to_a_repository_runs_under_its_plan(
+    monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """A knowledge search joined to a repository's documents asks the model once for the
+    rewrite both searches fuse, under private work when its plan is marked, as a search
+    that joins none does (`run_checked_search`). Fails when that model call runs outside
+    the plan's scope, so its span and its failure's log name the org."""
+    import asyncio
+
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.app import knowledge_search as app
+    from server.knowledge.app import repo_docs, rewrite_leg, source_access
+
+    private: list[bool] = []
+
+    async def answer(_query: str, **_kwargs: Any) -> None:
+        private.append(codes_only())
+
+    async def run(request: Any, plan: Any) -> app.CheckedSearch:
+        out = KnowledgeSearchOutput(results=[], embedding_model="fake")
+        return app.CheckedSearch(out, None, SimpleNamespace(marked=plan.marked), [], 0)
+
+    monkeypatch.setattr(settings, "search_rewrite_enabled", True)
+    monkeypatch.setattr(rewrite_leg, "hypothetical_answer", answer)
+    monkeypatch.setattr(app, "run_checked_search", run)
+    asked = KnowledgeSearchInput(org=ORG, namespace="team", query="q", rewrite="on")
+    request = repo_docs.RepoSearchRequest(
+        app.SearchRequest(asked, ("team",), ()),
+        app.SearchRequest(repo_docs.repo_input(asked, "repo"), ("repo",), ()),
+        "repo",
+        asyncio.get_running_loop().time() + 60,
+    )
+    searched = await repo_docs.run_repo_search(request, source_access.ReadPlan(ORG, marked=marked))
+    assert private == [marked]
+    base, extra = searched.request.base.rewrite, searched.request.extra
+    assert base is not None and base.applied is not None and base.applied.reason == "no_answer"
+    assert extra is not None and extra.rewrite is base
+
+
 @pytest.mark.parametrize("private", [False, True])
 async def test_identity_headers_reach_the_gateway_under_private_work(
     directory: Any,
@@ -288,7 +334,9 @@ async def test_identity_headers_reach_the_gateway_under_private_work(
     monkeypatch.setattr(client, "_transport", httpx.MockTransport(answer))
     request_as("sso-alice", service=False, namespace="ns", user_id="end-user-1")
     with _scope(private):
-        await R.rerank(endpoint="gw", prompt_template="", query="q", candidates=_candidates())
+        await R.rerank(
+            endpoint="gw", prompt_template="", query="q", candidates=_candidates(), org=ORG
+        )
     [request] = seen
     named = {k: request.headers.get(k) for k in ("X-Actor", "X-Org", "X-Namespace", "X-User")}
     assert named == {
@@ -364,7 +412,8 @@ async def test_a_rerank_carrying_a_mirrors_text_is_held_from_an_insecure_endpoin
     _admitted(ORG)
     mirrored = [knowledge_hit("team"), knowledge_hit("team", stored_in=MIRROR)]
     with _scope(private):
-        assert await _rerank("lab", "q", mirrored, 2) == (mirrored, 0)
+        hits, reranked, leg, _ = await _rerank("lab", "q", mirrored, 2, org=ORG)
+    assert (hits, reranked, leg.state, leg.reason) == (mirrored, [], "skipped", "unavailable")
     assert plain_http_wire == []
 
 
@@ -777,7 +826,14 @@ def mirrored_answer(
             org=org, namespace="open", operation=runtime.ASSISTANT_OP, capture_level="off"
         )
         ticket = runtime.Ticket(
-            org, "open", "t", 0, "viewer", mirrored=True, reads_mirrors=reads_mirrors
+            org,
+            "open",
+            "t",
+            0,
+            "viewer",
+            mirrored=True,
+            reads_mirrors=reads_mirrors,
+            reader_digest="reader",
         )
         asked = [{"role": "user", "content": question}]
         async for _ in runtime.stream(ticket, asked, runtime.Answer()):
@@ -846,12 +902,14 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
         with not_public(kind):
             assert genai.admitted_org() == ORG
             assert genai.cache_org() == ("" if kind == "private_work" else ORG)
-            await _rerank("lab", "q", [knowledge_hit("team", stored_in=MIRROR)], 1)  # held
+            await _rerank(
+                "lab", "q", 2 * [knowledge_hit("team", stored_in=MIRROR)], 2, org=ORG
+            )  # held
         traced_before = [s.name for s in spans.get_finished_spans()]
         assert lines == []
         # The same hold under an ordinary request is logged naming the org: the first used
         # up no minute of its log line.
-        await _rerank("lab", "q", [knowledge_hit("team", stored_in=MIRROR)], 1)
+        await _rerank("lab", "q", 2 * [knowledge_hit("team", stored_in=MIRROR)], 2, org=ORG)
     assert f"a call for {ORG}/team carrying text of {ORG}/{MIRROR} " in caplog.text
     assert plain_http_wire == []
     if kind == "private_work":  # private work opens no span
@@ -953,7 +1011,7 @@ async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not
     from server.observability import provider_health
 
     class _Unloaded:
-        async def scores(self, query: str, passages: list[str], budget: float) -> Any:
+        async def scores(self, query: str, passages: list[str], **kw: Any) -> Any:
             raise local_rerank.Unready("jina-v1-tiny", OSError("no route to the model host"))
 
     failures: list[str] = []
@@ -967,11 +1025,19 @@ async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not
     with caplog.at_level(logging.WARNING, logger=R.log.name):
         with not_public(kind):
             await R.rerank(
-                endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
+                endpoint="builtin:local",
+                prompt_template="",
+                query="q",
+                candidates=_candidates(),
+                org=ORG,
             )
         assert lines == []
         await R.rerank(
-            endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
+            endpoint="builtin:local",
+            prompt_template="",
+            query="q",
+            candidates=_candidates(),
+            org=ORG,
         )
     assert [r.getMessage() for r in caplog.records] == [
         "builtin:local:jina-v1-tiny failed to load (OSError('no route to the model host')); "

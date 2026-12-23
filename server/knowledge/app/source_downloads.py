@@ -29,7 +29,7 @@ from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import blobs
 from server.observability import cost_accumulator
-from server.observability.ledger import emit_agent_event, required_call_exit
+from server.observability.ledger import acting_party, emit_agent_event, required_call_exit
 
 
 @contextmanager
@@ -56,7 +56,7 @@ def download_request(org: str, namespace: str) -> Iterator[None]:
             "session_id": scope.session_id or "-",
         },
         "request_id": str(uuid4()),
-        "impersonated_by": auth.impersonated_by if auth is not None else "",
+        "impersonated_by": acting_party(auth),
         "transport": "http",
     }
     began = request_work.request_began()

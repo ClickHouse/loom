@@ -291,11 +291,19 @@ A toolset decides which tools `tools/list` shows, not what is callable. Every op
 hidden from MCP stays callable by name or through `loom_op`. Under `all`, an experimental
 op that neither the core nor the atomic roster lists is left out of the listing; code
 tools are listed only with `LOOM_MCP_CODE_TOOLS=true`. Fewer listed tools means less
-context spent on every turn.
+context spent on every turn. The byte size of each listing is in the
+[tool-schema footprint](../../reference/mcp.md#tool-schema-footprint).
 
 The server default is `LOOM_MCP_TOOLSET` (`core`). Coding agents use `?toolset=coding`.
 Curated rosters combine with `,` or `+` (`?toolset=coding,tracker`). The rosters are
 tabled in the [MCP reference](../../reference/mcp.md#toolsets).
+
+A new token's setup takes its toolset from the **Toolset** choice under **Connect** on
+**Settings → Tokens**: Client default, Read only (`context`), Memory and read
+(`core+context`) or Coding and read (`coding+context`), for a chat client as for a coding
+agent. `loom token create --toolset <name>` prints setups on that toolset. The choice
+shapes only the URL, so picking another needs no new token
+([toolset](../../guides/tokens-and-grants.md#toolset)).
 
 Two more URL parameters shape a connection:
 

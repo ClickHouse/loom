@@ -1,0 +1,19 @@
+{
+  "person": {
+    "key_pattern": "[a-z0-9][a-z0-9._-]{0,127}",
+    "names": ["display_name"],
+    "match_keys": [
+      { "name": "email", "contact": true },
+      { "name": "code_login", "contact": false }
+    ],
+    "person": true
+  },
+  "instance": {
+    "key_pattern": "[a-z0-9][a-z0-9.-]{0,127}",
+    "names": ["name"],
+    "match_keys": [{ "name": "hostname", "contact": false }],
+    "context": ["partition"],
+    "identity_attributes": ["region"],
+    "tie_rule": { "context": "partition", "window_s": 0 }
+  }
+}

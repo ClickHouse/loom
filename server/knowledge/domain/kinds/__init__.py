@@ -20,7 +20,7 @@ from typing import Any
 from server.core.errors import BadConfigError
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import TurnMap, normalize_name
-from server.knowledge.domain.kinds import gdrive, linear, notion, recording, slack
+from server.knowledge.domain.kinds import gdrive, github, linear, notion, recording, slack
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     CAPABILITY_WORDS,
@@ -40,7 +40,10 @@ AUTHOR_TAG_PREFIX = "author:"
 AUTHOR_TAG_MAX_CHARS = 128  # not a setting: wire contract, an author tag's length
 
 SPECS: Mapping[str, KindSpec] = MappingProxyType(
-    {s.kind: s for s in (gdrive.SPEC, linear.SPEC, notion.SPEC, recording.SPEC, slack.SPEC)}
+    {
+        s.kind: s
+        for s in (gdrive.SPEC, github.SPEC, linear.SPEC, notion.SPEC, recording.SPEC, slack.SPEC)
+    }
 )
 # The kind options only a person sends: refused over MCP (`Operation.person_fields`).
 PERSON_ONLY: frozenset[str] = frozenset(
@@ -50,6 +53,12 @@ PERSON_ONLY: frozenset[str] = frozenset(
 
 def spec(kind: str) -> KindSpec | None:
     return SPECS.get(kind)
+
+
+def created_date_kinds() -> tuple[str, ...]:
+    """The kinds whose documents a search dates by their creation when the request names
+    no date (`KindSpec.default_date`)."""
+    return tuple(sorted(k for k, s in SPECS.items() if s.default_date == "created"))
 
 
 def takes_options(kind: str, credential_mode: str, *, worker: bool = False) -> bool:
@@ -75,7 +84,7 @@ def parse_kind_options(
     `prior` holds that this build does not know kept as stored; a key sent null keeps
     what is stored. BAD_CONFIG (reason `kind_options`) naming the first key sent with a
     value that the kind does not take or whose value its option refuses
-    (`OptionSpec.expects`)."""
+    (`OptionSpec.expects`), or what the kind's `check` refuses of the result."""
     out = dict(prior)
     for key, value in raw.items():
         if value is None:
@@ -91,6 +100,10 @@ def parse_kind_options(
             raise BadConfigError(
                 f"kind_options.{key}: {found.expects}", reason="kind_options"
             ) from None
+    found_spec = SPECS.get(kind)
+    refused = found_spec.check(out) if found_spec and found_spec.check else None
+    if refused is not None:
+        raise BadConfigError(f"kind_options.{refused}", reason="kind_options")
     return out
 
 
@@ -203,6 +216,7 @@ __all__ = [
     "author_tags",
     "author_tags_on",
     "author_types",
+    "created_date_kinds",
     "entry_options",
     "option",
     "option_spec",

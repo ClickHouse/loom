@@ -397,6 +397,37 @@ profile, or nothing from a server of the release before, which names the field i
 sends no report. How the server reads a stored report is in
 [qualification](source-contract.md#qualification).
 
+Every claim lists `qualify_canary` among its `features`, so a qualification turn of a
+mirrored source whose spec sends reports names a `canary`: a document id, a member's
+email and a group. The worker puts that document after the harness and before the
+listing, its access list naming the member and the group, keeps its id out of the
+absence check, and its last commit says whether the put was stored (`canary_put`). The
+server reads it as three readers and retires it
+([the leak probe](source-contract.md#the-leak-probe)). A qualification turn names
+`request` once a namespace admin asked for one, and `nightly` a day after the last run
+of a live report; either is an ordinary turn.
+
+A profile may also declare a `link_pattern`, a key beside `reader` that its reader's
+configuration never sees and its digest covers. The harness checks it on the fixtures,
+and a server that lists `link_patterns` is sent the pattern on every done commit and, with
+a report, the check as `link_pattern_check`
+([the link pattern](source-contract.md#the-link-pattern)).
+
+**A revision.** A new profile for an assigned source takes effect only once it qualified
+and a namespace admin approved its digest. The operator mounts it in `profiles_dir`
+beside the assigned profile, so the worker holds both digests, and every claim lists
+`qualify_revision` among its `features`. Once a namespace admin asks for the revision's
+qualification, a claim may answer a turn bound to it: its `profile_digest` is the
+revision's and its `qualify` names `revision`. The worker binds that profile, runs the
+harness and the access probe as on any qualification turn, lists nothing and puts
+nothing else (the server refuses any other put of that turn, `revision_turn`), and its
+last commit carries the report, the profile's declared contract as `revision_contract`
+and its link pattern. Neither the reader's options and counts nor
+the field profile's digest are sent: the revision's reader is not the source's. The
+source's turns go on under the assigned profile until `worker_assign` approves the new
+digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after
+that.
+
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
 for ends at once, and a turn that is reading its upstream goes on until its next op,
@@ -1358,8 +1389,8 @@ every key and lookup uses, and the identity tuple's `user_id` is `-`. An approva
 collection's and names no subject; the approving administrator is its `actor`. Erasure
 follows that ownership:
 
-- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. The
-  step before it, `worker_credentials.revoke`, has each account's worker delete the
+- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. An
+  earlier step, `worker_credentials.revoke`, has each account's worker delete the
   account's token first.
 - An owner's deletion, the canonical-owner lifecycle SCIM deprovisioning runs
   (`connected_accounts.stop_subjects` with `erase_owner`), removes the accounts,

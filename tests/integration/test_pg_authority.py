@@ -38,7 +38,7 @@ from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration._stored_memory import stored_row, stored_rows
+from tests.integration._stored_memory import seal_as_boot, stored_row, stored_rows
 
 if TYPE_CHECKING:
     from server.memory.store.pg_memory import Admission, Committed
@@ -689,7 +689,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
     from server.core import pg
     from server.erasure.store.exports import export_memory_heads
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS, typed_over
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -711,6 +711,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             ns,
             row,
         )
+        await seal_as_boot(pg_conn)
 
     # The row as a build storing every field would: the defaults filled back in.
     full: dict[str, dict[str, Any]] = {}
@@ -742,13 +743,14 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org,
             ns,
         )
-        assert {c: v for c, v in revision.items() if c != "seq"} == pg_memory.decode_head(
-            {**dict(typed), "row": full["memory_journal"]}
+        assert {c: v for c, v in revision.items() if c != "seq"} == pg_memory.decode_row(
+            typed_over(full["memory_journal"], typed)
         )
         (across,) = await pg_memory.key_heads_across_sessions(
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
+        assert across["head_valid_to"] is None
         # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
         await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
         key = (org, ns, "a", "-", "-", "k")
@@ -760,6 +762,30 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
         assert (exported["source_trace"], exported["sensitivity"]) == ("", "")
     finally:
         await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_the_cross_session_heads_read_the_stored_end(call: Any, org: str) -> None:
+    """The heads memory.import decides from carry the end the authority's row stores, in
+    UTC to the second, and none for a row stored without one."""
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    ended = _set(ns, "ended", "the old office was in Leeds", valid_to="2024-06-01T12:00:00.5+02:00")
+    for body in (ended, _set(ns, "open", "the deploy window is tuesday")):
+        assert (await call("memory.set", body)).status_code == 200
+    try:
+        heads = await pg_memory.key_heads_across_sessions(
+            org, ns, "a", "-", ["ended", "open"], scope=WHOLE_NAMESPACE
+        )
+    finally:
+        await pg.close_pool()
+    assert {h["memory_key"]: h["head_valid_to"] for h in heads} == {
+        "ended": datetime(2024, 6, 1, 10, 0),
+        "open": None,
+    }
 
 
 @pytest.mark.usefixtures("pg_authority")
@@ -3622,7 +3648,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             namespace=ns,
             exact=True,
         )
-    heads = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
+    heads = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     expected = {mid: heads[mid].content_sha256 for mid in ids}
     changed_value = "Revised"
     changed_hash = sha256_value(changed_value)
@@ -3664,7 +3690,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     else:
         assert await settle() == []
 
-    after = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
+    after = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
         assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
@@ -3739,7 +3765,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
         expected_sha256=str(new_row.content_sha256),
         peer_sha256={old["memory_id"]: str(old_row.content_sha256)},
     )
-    original_heads = lifecycle.heads_by_ids
+    original_heads = lifecycle.heads_by_ids_for_write
     relabelled = False
     target = new["memory_id"] if relabel_winner else old["memory_id"]
 
@@ -3758,7 +3784,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             )
         return await original_heads(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", relabel_before_guard)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", relabel_before_guard)
     protected: set[str] = set()
     result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(
@@ -6321,6 +6347,130 @@ async def test_a_redaction_fences_the_claim_still_sending_the_old_text(
         assert values and not any("hunter2" in str(v) for (v,) in values), table
 
 
+async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attestation(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery claimed before a user erasure rewrites the user as a verifier
+    (`pg_memory_principals.scrub`) is fenced by the page that rewrites its commit: the step waits
+    out the holder's lease as it read it, the holder can no longer renew it, so it sends
+    nothing past that lease, and the next claim publishes the row with `<erased>` as its
+    verifier. In pages of one head and one commit, a run that stops at its first page's
+    wait (the process died) leaves the other checks to the next run, which finds that
+    page's rows rewritten, reads the fenced lease before its own first page and waits it
+    out with that page's leases."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.store import steps_pg
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    facts = {"k1": "Runners use ubuntu.", "k2": "Disks are wiped.", "k3": "Caches expire."}
+    for key, value in facts.items():
+        assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+        head = (await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})).json()
+        checked = await call(
+            "memory.verify",
+            {
+                "namespace": ns,
+                "memory_id": head["memory_id"],
+                "if_match_sha256": head["content_sha256"],
+            },
+        )
+        # The suite's token is a service account's: its check is a process check.
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["verified_by"] == "process:test-suite", checked.text
+    await _published(pg_conn, org)
+    # The first of the checked revisions, which the first page rewrites with k1's head.
+    seq = await pg_conn.fetchval(
+        "SELECT min(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2 "
+        "AND payload->'row'->>'verified_by' = 'process:test-suite'",
+        org,
+        ns,
+    )
+    # A lane's claim of it, read before the rewrite, its lease running past the test's
+    # checks, so no other lane takes it meanwhile: its holder (a slow publish) would renew it
+    # under the same token and send the row naming the account.
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, committed_at, targets, "
+        f"lease_token, lease_until) VALUES ($1, $2, $3, {_POINTED}, $4, 2, now() + interval "
+        f"'60 seconds'){_OVER_SETTLED}",
+        org,
+        ns,
+        seq,
+        pg_memory.MEMORY_ROW,
+    )
+    claim = pg_memory.Claimed(
+        org=org,
+        namespace=ns,
+        seq=seq,
+        targets=pg_memory.MEMORY_ROW,
+        lease_token=2,
+        attempts=0,
+        row={},
+        audit={},
+        deadline=0.0,
+    )
+    waited: list[list[float]] = []
+
+    async def stopped(leases: list[float]) -> None:
+        waited.append(leases)
+        raise asyncio.CancelledError  # the process shutting down in the first page's wait
+
+    async def wait_out(leases: list[float]) -> None:
+        waited.append(leases)  # recorded, not slept: the checks below run inside the lease
+
+    attested = (
+        "SELECT payload->'row'->>'verified_by' AS by FROM loom.memory_journal "
+        "WHERE org = $1 AND namespace = $2 AND payload->'row'->>'verified_by' <> '' "
+        "UNION ALL SELECT row->>'verified_by' FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2"
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    monkeypatch.setattr(pg, "wait_out", stopped)
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await steps_pg.scrub_pg_principals(org, ["test-suite"])
+        # The holder's lease as the first page read it, which its wait covers.
+        assert len(waited) == 1 and max(waited[0]) > 30, waited
+        fenced = await pg_conn.fetchval(
+            "SELECT lease_token FROM loom.memory_deliveries "
+            "WHERE org = $1 AND namespace = $2 AND seq = $3",
+            org,
+            ns,
+            seq,
+        )
+        assert fenced > 2  # past the holder's, and past any lane's claim since
+        assert await pg_memory.renew([claim]) == []
+        # One head and one commit rewritten; the other two checks still name the account.
+        left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
+        assert left.count("process:<erased>") >= 2 and left.count("process:test-suite") >= 4
+
+        waited.clear()
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        assert await steps_pg.scrub_pg_principals(org, ["test-suite"]) >= 4
+        # The fenced lease, read before the first page of this run, which finds that page's
+        # rows rewritten; then a wait per page.
+        assert len(waited) > 2 and max(waited[0], default=0) > 30, waited
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
+    assert left and set(left) == {"process:<erased>"}, left
+    # The lanes publish the delivery under a new claim, which reads the rewritten row: no
+    # ClickHouse step ran here, so only that send writes `<erased>`.
+    await _published(pg_conn, org, ns)
+    rows = ch_client.query(
+        "SELECT verified_by FROM loom.memory WHERE org = {o:String} AND namespace = {n:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns},
+    ).result_rows
+    assert "process:<erased>" in {v for (v,) in rows}, rows
+
+
 @pytest.mark.parametrize("lease", ["live", "parked"])
 async def test_a_redaction_reads_a_live_claims_lease_and_leaves_a_parked_one_parked(
     own_pg: Any, org: str, lease: str
@@ -8791,14 +8941,15 @@ async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     )
     await holding.tx.commit()
     await asyncio.wait_for(redacting, timeout=10)
-    scrubbed = await pg_conn.fetchval(
-        "SELECT payload->'row'->>'value' FROM loom.memory_journal WHERE org = $1 "
-        "AND namespace = $2 AND version = $3",
+    scrubbed = await stored_row(
+        pg_conn,
+        "memory_journal",
+        "org = $1 AND namespace = $2 AND version = $3",
         org,
         ns,
         first["version"],
     )
-    assert "hunter2" not in scrubbed
+    assert "hunter2" not in str(scrubbed["value"])
 
 
 async def test_erasing_a_namespace_leaves_its_restored_copy_writable(
@@ -9547,8 +9698,8 @@ async def test_an_org_blacklist_sweep_reaches_a_head_clickhouse_keeps_refusing(
     secret = f"tok-{uuid.uuid4().hex[:10]}"
     assert (await call("memory.set", _set(ns, "k", "nothing to refuse"))).status_code == 200
     await _published(pg_conn, org)
-    # The authority's head carries the secret, stored plain, and its delivery is parked:
-    # ClickHouse holds only the older text.
+    # The authority's head carries the secret, sealed as the boot seals it, and its
+    # delivery is parked: ClickHouse holds only the older text.
     head = await stored_row(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     await pg_conn.execute(
         "UPDATE loom.memory_current SET row = $3 WHERE org = $1 AND namespace = $2",
@@ -9556,6 +9707,7 @@ async def test_an_org_blacklist_sweep_reaches_a_head_clickhouse_keeps_refusing(
         ns,
         {**head, "value": json.dumps(f"the key is {secret}")},
     )
+    await seal_as_boot(pg_conn)
     seq = await pg_conn.fetchval(
         "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
     )
@@ -10058,12 +10210,13 @@ async def test_an_episodic_batch_preserves_occurrences_and_replays_once(
     assert replay.status_code == 200, replay.text
     assert replay.json()["written"] == first.json()["written"]
     assert [r["memory_key"] for r in first.json()["written"]] == ["first", "second"]
+    from server.memory.domain.head_row import typed_over
     from server.memory.store import pg_memory
 
     stored = await stored_rows(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     assert len(stored) == 2
     for key, entry in zip(("first", "second"), stored, strict=True):
-        row = pg_memory.decode_head(dict(entry))
+        row = pg_memory.decode_row(typed_over(entry["row"], entry))
         assert tuple(row[c] for c in ("org", "namespace", "agent", "user_id", "session_id")) == (
             org,
             ns,

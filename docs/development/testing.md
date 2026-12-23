@@ -138,12 +138,18 @@ The integration suite runs against a live server, the way CI's `integration` job
 
 ```bash
 uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
-bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
+bash dev/ci_start_clickhouse.sh                      # a ClickHouse of its own
+export LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
 LOOM_BASE_URL=http://localhost:7777 make test-integration
 ```
 
+- The exported providers are CI's, which win over the stock `.env`'s local embedder: some
+  tests are calibrated to the fake embedder's vectors (`test_conflicts_stage.py` sets its
+  conflict threshold from them). The vector width is fixed when the tables are created, so
+  the suite runs on a ClickHouse of its own, not on the dev stack's, whose tables have the
+  `.env`'s width.
 - `tests/conftest.py` loads the repository's `.env` into the test process (filling only
   missing variables), so the tests and the server pick the same providers: rows written
   under one embedder are invisible to reads under another.
@@ -167,15 +173,30 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   repository (`code.repos`), each case and `make write-shapes` fail with one message and
   write no file: `memory.search` reads a hit's code links only where a repository is
   configured. CI's servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and
-  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three.
+  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three,
+  and with `LOOM_CH_READER_USER=loom_reader`, as CI does: a caller-shaped read such as
+  `memory.record.query`'s runs as that user, whose profile sets the `readonly=2` its line
+  holds, and without it that case fails with one message and writes no file.
   Under the Postgres authority, start it with `LOOM_CH_LOG_COMMENT_SEQ_SITE=true` too:
   the test then checks each KeeperMap statement, FINAL read and sequential read against
   the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
   deletes its entry
   ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
-- `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
+- `tests/integration/test_document_object_store_live.py` and
+  `tests/integration/test_governance_journal_bucket.py` also need an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
-  skips without it.
+  skip without it; the journal's cases need it to support object lock and create-if-absent
+  writes. `tests/integration/test_governance_journal_outage.py` needs that store and
+  `LOOM_PG_DSN`, and runs in the `integration-postgres` job.
+- `tests/integration/test_governance_journal_load.py` (`slow`) loads each journal store for
+  `LOOM_GOVERNANCE_JOURNAL_LOAD_S` seconds and skips without it. It needs the two-replica
+  stack (`dev/docker-compose.ch-replicas-2.yml`), `LOOM_PG_DSN`, that S3-compatible store
+  and `faketime` on the path; the nightly workflow (`.github/workflows/cell-nightly.yml`)
+  runs it for 600 seconds a store.
+- `tests/integration/test_read_op_parity.py` registers a live source on the test's
+  ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
+  it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's
+  job lists `127.0.0.1`, or the registration is refused and those cases fail.
 - The publishing tests in `tests/integration/test_knowledge_ingest_live.py` run their own
   job, which sends originals to a document extractor: they need one routed for SQL and TOML
   (`LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`, with its token; see
@@ -231,13 +252,17 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
   (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
-- `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
-  only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
-  statement that the server answers with its offline provider, which calls no model.
-  Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true` and
-  `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch the test skips; with it, a server
-  that answers with another model fails the test. CI's isolation gates part runs it
-  against its auth-on server, which runs the assistant on its offline provider.
+- `tests/integration/test_assistant_history.py`,
+  `tests/integration/test_assistant_options.py` and
+  `tests/integration/test_assistant_turn_keys.py` ask the assistant a question, so those
+  cases run only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the
+  caller's statement that the server answers with its offline provider, which calls no
+  model. Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true`
+  and `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch those cases skip; with it, a
+  server that answers with another model fails them. CI's isolation gates part runs them
+  against its auth-on server, which runs the assistant on its offline provider, and the
+  `integration-postgres` isolation profile runs the turn key file against its own, where
+  a completed answer's marker is a Postgres row.
 - `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
   exercise with a well-formed body. Among them are `namespace.inventory`,
   `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a
@@ -253,6 +278,16 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `destructive` stops merges, runs `OPTIMIZE` or deletes whole scopes, `provider` needs a
   real embedder or LLM and skips on the fakes, `recovery` drives a failure and the path
   back from it.
+- **Replicated ClickHouse.** A case marked `replicated_ch` runs against two or three
+  ClickHouse replicas with three Keeper nodes, which CI does not start, so it skips there.
+  Start a stack with `docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait`
+  (or `dev/docker-compose.ch-replicas-3.yml`); the `two_replica_shape` and
+  `three_replica_shape` fixtures in `tests/integration/_replica_shapes.py` create the
+  replicated databases and start a server on the first replica, whose boot migrates them,
+  and a case may stop, kill and start a replica. `two_replica_shape_pg` starts its server
+  under the Postgres authority, in databases of its own and a Postgres database it creates
+  on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
+  `docker compose -f <file> down -v` removes the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch
@@ -541,7 +576,8 @@ repository access (`permissions: contents: read`).
 | `unit`                 | `pytest tests/unit` in six parts (`LOOM_TEST_SHARD`), each on its own runner, in random order on every core with coverage                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `local-model`          | the `local_model` cases with every local model's pinned tokenizer files fetched: each fixture's windows fit the model's own count, and a model built from its directory makes no cache directory, where a skip fails (`LOOM_TEST_REQUIRE_LOCAL_MODEL=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `local-model`          | the `local_model` cases with every local model's pinned tokenizer files fetched: each fixture's windows fit the model's own count, a model built from its directory makes no cache directory, and the reranker library runs one batch at a time, where a skip fails (`LOOM_TEST_REQUIRE_LOCAL_MODEL=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `no-network`           | a server from source with the local embedder, and `scripts/gates/no_network_smoke.py`, in a group the runner's firewall holds to loopback (`scripts/gates/no_network_fence.sh`): a lookup and two connects made in the group fail; memories and documents are found by questions that share no content word with them; a checkout added by its path is indexed and searched; the server says its outbound host check is enforced; Health and the rows that check records count nothing before one refused webhook, and one host and one row after it; and the fence rejected no packet of the group ([what CI checks](../operations/run-with-no-network.md#what-ci-checks))                                                                                                          |
 | `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `format`               | Biome, Prettier, Taplo and shfmt checks at pinned versions, and Biome's accessibility lint on `frontend/src`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

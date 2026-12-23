@@ -77,7 +77,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from server.core import instances, org_registry
+from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -217,6 +217,20 @@ class BuildHooks:
 
 
 @dataclass(frozen=True)
+class AfterPass:
+    """What a pass read and left for the plane's other builds (`Plane.after_pass`)."""
+
+    states: Sequence[IndexState]
+    # When the pass began (`time.monotonic()`): the other builds share its budget.
+    started: float
+    # The orgs that take no work (`org_registry.work_refused`).
+    refused: list[str] | None
+    # The builds in flight of every index, with those the pass's turns began; None when
+    # the pass read none, having no namespace whose method is `hnsw`.
+    flights: budget.Flights | None
+
+
+@dataclass(frozen=True)
 class Plane:
     """One plane's index, as the build takes it."""
 
@@ -236,6 +250,10 @@ class Plane:
     # Every index of the deployment: their graphs share ClickHouse's index cache, so
     # the memory budget counts them all, and their builds share the build slots.
     indexes: tuple[IndexSpec, ...]
+    # The plane's other builds over the same state read, run after the `hnsw` turns in
+    # what is left of the pass's budget. Their outcomes join the pass's, each named
+    # `<method>.<outcome>`.
+    after_pass: Callable[[AfterPass], Awaitable[dict[str, int]]] | None = None
 
 
 @dataclass
@@ -398,19 +416,21 @@ def failed_builds() -> dict[tuple[str, str], int]:
         return dict(_FAILED)
 
 
-def _seed_reasons(spec: IndexSpec) -> None:
-    """Export a 0 for each reason before the first failure, so a rule that reads the
-    increase sees that failure too."""
+def seed_reasons(table: str, reasons: Sequence[str]) -> None:
+    """Export a 0 for each of `reasons` of the index table `table` before its first
+    failure, so a rule that reads the increase sees that failure too."""
     with _FAILED_LOCK:
-        for reason in _FAIL_REASONS:
-            _FAILED.setdefault((spec.index_name, reason), 0)
+        for reason in reasons:
+            _FAILED.setdefault((table, reason), 0)
 
 
 async def _drop(plane: Plane, org: str, namespace: str) -> None:
     """Drop the namespace's partitions, unless the pass was stopped: another process
     may be filling them by now."""
     plane.hooks.check_stop()
-    await plane.hooks.drop(org, namespace)
+    # Every drop of the build is housekeeping: no search reads the index by then.
+    with governance_journal.not_journalled("vector_index.build"):
+        await plane.hooks.drop(org, namespace)
 
 
 class _Turn:
@@ -783,9 +803,16 @@ async def _fail(turn: _Turn, reason: str) -> str:
     """Write the build as failed for `reason`, and count it (`failed_builds`)."""
     turn.detail["reason"] = reason
     written = await turn.write(vi.FAILED)
-    with _FAILED_LOCK:
-        _FAILED[(turn.plane.spec.index_name, reason)] += 1
+    record_failed(turn.plane.spec.index_name, reason)
     return written
+
+
+def record_failed(table: str, reason: str) -> None:
+    """Count one build of the index table `table` written as failed for `reason`
+    (`failed_builds`): the graph's table for an `hnsw` build, the clustered copy's for
+    an `ivf` one."""
+    with _FAILED_LOCK:
+        _FAILED[(table, reason)] += 1
 
 
 async def _sample(turn: _Turn) -> tuple[list[Key], int, int]:
@@ -964,7 +991,9 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     for state in states:
         if state.build and not state.method:
             plane.hooks.check_stop()
-            await plane.hooks.delete_build_row(state.org, state.namespace)
+            # The build's own row, written behind an erasure of the namespace's state.
+            with governance_journal.not_journalled("vector_index.build"):
+                await plane.hooks.delete_build_row(state.org, state.namespace)
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)
@@ -998,10 +1027,17 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
     return (4, 0)
 
 
+def _waiting(outcome: Counter[str], state: str) -> int:
+    """The builds of every method a pass left as `state`: the `hnsw` turns' outcome, and
+    the other builds' `<method>.<state>`."""
+    return sum(n for name, n in outcome.items() if name.rpartition(".")[2] == state)
+
+
 def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: bool) -> None:
-    """What the pass read of the memory budget and the waiting builds, for the gauges. A
-    pass with no namespace to build (`env` None) read neither the budget nor the graphs,
-    unless every index is off: the budget is then 0, and so is what the graphs take."""
+    """What the pass read of the memory budget and the waiting builds of every method,
+    for the gauges. A pass with no namespace to build (`env` None) read neither the
+    budget nor the graphs, unless every index is off: the budget is then 0, and so is
+    what the graphs take."""
     graphs = env.ready_graphs if env is not None else {}
     limit: int | None = None
     used: int | None = None
@@ -1015,8 +1051,8 @@ def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: b
             limit=limit,
             used=used,
             loaded=sum(v for k, v in graphs.items() if k[0] == plane.spec.index_table),
-            queued=outcome[vi.QUEUED],
-            held=outcome[vi.HELD],
+            queued=_waiting(outcome, vi.QUEUED),
+            held=_waiting(outcome, vi.HELD),
         ),
     )
 
@@ -1026,8 +1062,10 @@ async def run_once(plane: Plane) -> dict[str, int]:
     method is `hnsw`, and none turned off since its last build, it is the state read
     alone, and hourly the read of the index table's partitions. With every index turned
     off for the deployment no index is built or verified, and every namespace whose
-    method is `hnsw` is turned off as one set to `brute_force` is."""
-    _seed_reasons(plane.spec)
+    method is `hnsw` is turned off as one set to `brute_force` is. The plane's other
+    builds then take their turns over the same read (`Plane.after_pass`)."""
+    seed_reasons(plane.spec.index_name, _FAIL_REASONS)
+    started = time.monotonic()
     with own_write_reads():
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
@@ -1063,5 +1101,10 @@ async def run_once(plane: Plane) -> dict[str, int]:
     if _sweep_due(plane):
         outcome["swept"] += await sweep(plane, states, disabled=disabled)
         plane.hooks.set_cursor(str(int(time.time())))
-    _record_levels(plane, env, outcome, disabled)
+    try:
+        if plane.after_pass is not None:
+            flights = env.flights if env is not None else None
+            outcome.update(await plane.after_pass(AfterPass(states, started, refused, flights)))
+    finally:
+        _record_levels(plane, env, outcome, disabled)
     return dict(outcome)

@@ -3,40 +3,53 @@ server/memory/api/models_loom_search.py; the legs and assembly in memory/app/loo
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import reach
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
-from server.core.past_time import Instants, Kind
+from server.core.past_time import merged_coverage
 from server.core.read_envelope import (
     UNREAD_REASONS,
     Coverage,
+    CoverageView,
+    NextCall,
+    coverage_add_leg,
     finish_coverage,
 )
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.app import links_expand
+from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
-from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import past_time
+from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS, SearchInput, SearchOutput
 from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
+    ANSWER_MATCHES,
     SERVED_APPLIED,
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
+    SERVED_PAST,
+    clears_floor,
     memory_section,
     search_sections,
 )
-from server.memory.app.loom_search.plan import build_plan
+from server.memory.app.loom_search.plan import (
+    build_plan,
+    continued_order,
+    instants_asked,
+    served_order,
+)
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
 from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION
-from server.observability import degradations, metrics
-
-# The kinds the search returns with no time field and not with one.
-_LEFT_OUT_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
+from server.memory.domain.search_types import RecentNote
+from server.observability import metrics
+from server.operations import read_projection
 
 
 def _page_expired(input: SearchInput) -> SearchOutput:
@@ -55,118 +68,242 @@ def _page_expired(input: SearchInput) -> SearchOutput:
     )
 
 
-async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
-    """The search at another time: the memory section alone, over the addressed
-    namespace and every agent, as `memory.search` answers there with the same time
-    fields, the namespace's shared copies at that time among its hits. No other section
-    is run; each comes back empty, and `coverage` names the kinds left out."""
-    from server.memory.app.search.past_time import search_at
-
-    with degradations.unit():
-        found = await search_at(
-            MemorySearchInput(
-                org=input.org,
-                namespace=input.namespace,
-                agent="*",
-                query=input.query,
-                top_k=input.top_k,
-                tags=list(input.tags),
-                tags_every=input.tags_every,
-                exclude_tags=list(input.exclude_tags),
-                bodies=input.bodies,
-            ),
-            instants,
-            searched=_LEFT_OUT_AT_A_PAST_TIME,
-        )
-    assert found.coverage is not None  # a search at another time always answers one
-    memory = memory_section(found.model_dump(mode="json"), input.query, input.namespace)
-    memory.pop("coverage", None)
-    empty: dict[str, Any] = {"results": []}
-    out = SearchOutput(
-        coverage=found.coverage,
-        memory=memory,  # type: ignore[arg-type]
-        knowledge=dict(empty),  # type: ignore[arg-type]
-        profile=dict(empty),
-        conversations=dict(empty),
-    )
-    out._memory_hits = list(found.results)
-    return out
-
-
 async def handle_search(input: SearchInput) -> SearchOutput:
     """The sections for `input.query`, addressed to the namespace the transport
     authorized (`build_plan`), run under one deadline taken from the op's latency budget
-    (`BudgetDeadline`), with the coverage of every section's leg."""
-    if input.reviewed_only and input.bodies == "unit":
-        # Refused before any read: a unit body is document text, which no review covers.
-        raise ValidationError("reviewed_only cannot be combined with bodies")
-    # Refused before any leg runs, so no section answers it as its own error.
-    date_window.window(input)  # refuses `until` earlier than `since`
-    if input.match == "all":
-        check_every_token(knowledge_bm25.tokenize(input.query))
-    # A time field reads the version history of the addressed namespace by its own
-    # short path: nothing below serves a request that carries one.
-    instants = past_time.instants_of(
-        "search.query",
-        known_as_of=input.known_as_of,
-        as_of=input.as_of,
-        todays={
-            "namespace_scope": input.namespace_scope == "all_mine",
-            "live": input.live,
-            "page": input.page.strip(),
-            "bodies": input.bodies == "unit",
-            "reviewed_only": input.reviewed_only,
-            "since": input.since is not None,
-            "until": input.until is not None,
-            # The memory section that answers there applies no literal filter.
-            "contains": input.contains is not None,
-            "match": input.match == "all",
-            "uri_prefix": bool(input.uri_prefix),
-            # The memory section alone answers at another time.
-            "sections": input.sections is not None and "memory" not in input.sections,
-        },
-    )
-    if instants is not None:
-        return await _search_at(input, instants)
+    (`BudgetDeadline`), with the coverage of every section's leg; with `expand`, each
+    knowledge hit served carries its linked items (`links_expand`). At another time the
+    sections that read then answer, and the coverage adds their merged past-time block
+    (`_at_a_time`)."""
+    _refuse_unsearchable(input)
+    # A page continues the call that parked it in the order that call was served in, and
+    # does not run the order rule: the build that served it may have taken a query with
+    # no word and no filter, which any other call is refused for. A memory page continues
+    # a search by relevance, the one order that searches memory, whatever words its query
+    # holds; a listing's page continues one by date (`parked.search_query_recent_page`).
+    # A first call is checked for its limits here, before it is planned; a page once its
+    # version is read.
+    if input.page.strip():
+        served = continued_order(input, "relevance")
+    else:
+        check_search_limits(
+            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+        )
+        served = served_order(input)
     memory_page = None
     if input.page.strip():
+        # A page reads what is held now: `page` is one of the arguments a time field is
+        # refused beside, so this refuses one before the page is read, and returns None
+        # otherwise.
+        instants_asked(input, served.order)
         # A page of the memory leg's ranked tail continues the fan-out; one of the hits a
         # reply budget cut is served from its parked refs alone.
         found = await parked.read_page("search.query", input.org, input.namespace, input.page)
         version = found[2].get("v") if found is not None else None
-        if found is None or version not in (PAGE_VERSION, parked.PAGE_VERSION_REFS):
+        if found is None or version not in _PAGE_VERSIONS:
             return _page_expired(input)
         if version == parked.PAGE_VERSION_REFS:
             page = await parked.search_query_page(input, found)
             return page if page is not None else _page_expired(input)
+        if version == parked.PAGE_VERSION_RECENT:
+            page = await parked.search_query_recent_page(input, found)
+            return page if page is not None else _page_expired(input)
+        if found[2].get("op"):
+            # Another op's cut parked it: its hits are that op's items, which only it serves.
+            return _page_expired(input)
+        # The pages above run on their first call's stored arguments, which a setting
+        # lowered since must not refuse; a memory page searches with this call's own.
+        check_search_limits(
+            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+        )
         memory_page = found
-    plan = await build_plan(input, parked=memory_page)
+    listed_at = datetime.now(UTC)
+    plan = await build_plan(input, parked=memory_page, served=served)
+    expanding = await _expanding(input, plan)
     payload, cov = await search_sections(plan, BudgetDeadline())
+    recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
-        served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
+        memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
-        empty = not any(leg.hits for leg in cov.legs)
-        coverage = finish_coverage(cov, empty=empty, view=plan.view)
+        pasts = payload.pop(SERVED_PAST, [])
+        # Last of all, so no linked item moves, adds or drops a hit.
+        hits = (payload.get("knowledge") or {}).get("results") or []
+        expanded = await links_expand.decorate(
+            input.org, input.namespace, expanding, hits, op="search.query"
+        )
+        if expanded is not None:
+            coverage_add_leg(cov, expanded)
+        coverage = _answer_coverage(plan, cov, pasts)
         metrics.record_coverage("search.query", coverage)
-        applied = [plan.live_applied] if plan.live_applied is not None else []
+        applied = [
+            a
+            for a in (plan.order_applied, plan.live_applied, plan.recheck_applied)
+            if a is not None
+        ]
         applied += payload.pop(SERVED_APPLIED, [])
-        out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
-        out._memory_hits = served
+        applied += expanding.applied if expanding is not None else ()
+        out = SearchOutput.model_validate(
+            {
+                **payload,
+                "coverage": coverage,
+                "applied": applied,
+                "namespaces_unread_count": plan.unread_count,
+            }
+        )
+        out._memory_hits = memory_hits
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
+        out._named = plan.named
+        out._recent = recent
         return out
+
+
+def _refuse_unsearchable(input: SearchInput) -> None:
+    """Refuses, before any leg runs, a request no section may answer: a review filter
+    beside unit bodies, an unknown hit field, a date window that ends before it starts, or
+    a `match: "all"` query of more words than it takes."""
+    if input.reviewed_only and input.bodies == "unit":
+        # Refused before any read: a unit body is document text, which no review covers.
+        raise ValidationError("reviewed_only cannot be combined with bodies")
+    # The transport projects the hits once their receipts are committed.
+    read_projection.resolve_names(SEARCH_HIT_FIELDS, input.fields)
+    # Refused before any leg runs, so no section answers it as its own error.
+    date_window.window(input)  # refuses `until` earlier than `since`
+    if input.match == "all":
+        check_every_token(knowledge_bm25.tokenize(input.query))
+
+
+def _answer_coverage(plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage]) -> Coverage:
+    """The answer's coverage block: its legs' coverage, finished, merged with `pasts`, the
+    past-time blocks of the sections that read at another time when the plan asked for one
+    (`_at_a_time`), and incomplete for a named set the caller reads none of."""
+    empty = not any(leg.hits for leg in cov.legs)
+    narrowed = reach.narrowed()
+    if plan.instants is not None:
+        past = merged_coverage(plan.instants, pasts, namespace=plan.namespace)
+        coverage = _at_a_time(cov, past, empty=empty, view=plan.view, narrowed=narrowed)
+    else:
+        coverage = finish_coverage(cov, empty=empty, view=plan.view, narrowed=narrowed)
+    if plan.named == ():
+        # A named set the caller reads none of: nothing it asked for was searched.
+        coverage = coverage.model_copy(update={"complete": False})
+    return coverage
+
+
+def _at_a_time(
+    cov: Coverage, past: Coverage, *, empty: bool, view: CoverageView, narrowed: bool = False
+) -> Coverage:
+    """The coverage of an answer at another time: its legs' block, finished as today's
+    is, with the past-time fields of `past`, the merged block of its sections that read
+    then; complete when both are, and `past`'s sentence first."""
+    legs = finish_coverage(
+        cov, empty=empty, view=view, past_complete=past.complete, narrowed=narrowed
+    )
+    return legs.model_copy(
+        update={
+            "clock": past.clock,
+            "known_as_of": past.known_as_of,
+            "record_defaulted": past.record_defaulted,
+            "as_of": past.as_of,
+            "namespace": past.namespace,
+            "kinds": past.kinds,
+            "gaps": [*past.gaps, *legs.gaps],
+            "todays": past.todays,
+            "precision": past.precision,
+            "retention_days": past.retention_days,
+            "valid_basis": past.valid_basis,
+            "summary": f"{past.summary} {legs.summary}",
+        }
+    )
+
+
+# The parked pages a `search.query` page reads: the memory leg's own, a cut reply's refs,
+# and a listing ordered by date.
+_PAGE_VERSIONS = frozenset({PAGE_VERSION, parked.PAGE_VERSION_REFS, parked.PAGE_VERSION_RECENT})
+
+
+async def _listing(
+    input: SearchInput, plan: SearchPlan, payload: dict[str, Any], listed_at: datetime
+) -> RecentNote:
+    """Where the listing of `input`, ordered by date and read at `listed_at`, continues:
+    its knowledge section's `knowledge.search` cursor, taken off the section, which
+    instead names the page of the next documents (`cut`) when any follow. With the
+    knowledge section not searched the note holds no cursor and no scope, and a cut of
+    the answer still parks a version 4 list, so only a build that reads a search by date
+    serves its page: an older build answers it as expired. The page of a query with no
+    word sends that empty `query`, which an older build refuses at validation instead."""
+    from server.knowledge.app import parked_reads
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+
+    knowledge = payload.get("knowledge")
+    prepared = plan.knowledge[0] if plan.knowledge is not None else None
+    args = parked.continued(input, plan.named)
+    if not isinstance(knowledge, dict) or not isinstance(prepared, RepoSearchRequest):
+        return RecentNote(None, "", listed_at, args, plan.repo_namespace)
+    cursor = knowledge.pop("next_cursor", None)
+    note = RecentNote(
+        cursor, parked_reads.scope_digest(prepared.base), listed_at, args, plan.repo_namespace
+    )
+    if cursor is not None:
+        await parked.continue_listing(input, knowledge, note)
+    return note
+
+
+async def _expanding(input: SearchInput, plan: SearchPlan) -> links_expand.Expanding | None:
+    """`expand` as the knowledge section serves it (`links_expand.prepare`), checked once
+    the plan refused what it refuses, as knowledge.search checks it, over the namespaces
+    that section reads, the repository's among them. None when the section reads
+    nothing: no other section's hit carries linked items."""
+    if input.expand is None or plan.knowledge is None:
+        return None
+    request, _access = plan.knowledge
+    if isinstance(request, Exception):
+        return None
+
+    async def reads() -> Sequence[str]:
+        return request.namespaces
+
+    return await links_expand.prepare(
+        input.org, input.namespace, input.expand, op="search.query", reads=reads
+    )
+
+
+def shed_hit_links(
+    args: Mapping[str, Any],
+    hit: Any,
+    render: Callable[[NextCall], dict[str, Any] | None],
+) -> Any | None:
+    """search.query's reply budget (`ReplyShape.shed`): a knowledge hit gives up its
+    linked items as `knowledge.search` does (`links_expand.shed_linked`); no other
+    section's hit carries any."""
+    return links_expand.shed_linked(args, hit, render)
 
 
 # The held-back reasons that mean an answer led and the rest was set aside.
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
+def _knowledge_answers(knowledge: dict[str, Any], min_similarity: float) -> bool:
+    """Whether a hit of the served knowledge section answers its query. It counts the kinds
+    of answer `knowledge.search` counts (`knowledge_search.answered`), a literal match, an
+    exact-key match or a close hit, but holds a close hit to the request's `min_similarity`
+    by its own similarity, not by a copy folded into it, and not to `knowledge.search`'s
+    close-hit threshold. So a match by words alone that `literal: "auto"` keeps under the
+    floor answers nothing; a hit with no similarity answers, as the floor keeps it, and so
+    does any hit under a floor of 0."""
+    return any(
+        clears_floor(h.get("similarity"), h.get("matched_by") or (), min_similarity, ANSWER_MATCHES)
+        for h in knowledge.get("results") or ()
+    )
+
+
 def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -> None:
     """A knowledge-gap miss of `plan`'s request: the memory section missed as
     `memory.search` does or had every hit fall below the precision floor, every other
     section came back empty, and nothing failed, led, narrowed the search or left archived
-    hits out (`cov`, the answer's legs and trims)."""
+    hits out (`cov`, the answer's legs and trims). The knowledge section is empty when
+    none of its hits answers (`_knowledge_answers`)."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings
@@ -176,10 +313,16 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     input, repo_namespace = plan.input, plan.repo_namespace
     if input.reviewed_only or date_window.asked(input) or plan.filters:
         return  # a filtered search that finds nothing is no gap in the namespace
+    if plan.instants is not None or plan.named is not None:
+        return  # another time, or a named set, asks about other than today's namespace
+    if plan.selection is not None or plan.order == "recent":
+        return  # a source filter, or a listing by date, asks for part of the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution
     if input.page.strip() or input.tags or input.exclude_tags:
         return  # a later page was judged with the first; tags narrow the search
+    if input.exclude:
+        return  # the refs the caller has already seen may have answered it
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest
     if payload.get("tracker") or any(leg.reason in UNREAD_REASONS for leg in cov.legs):
@@ -188,9 +331,9 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
         return  # a section failed or ran out of time
     if cov.trimmed.get("archived"):
         return  # `lifecycle: exclude_archived` left hits out, as `knowledge.search` judges it
-    memory = payload.get("memory") or {}
-    others = [payload.get(k) or {} for k in ("knowledge", "profile", "conversations")]
-    if any(s.get("results") for s in others):
+    memory, knowledge = payload.get("memory") or {}, payload.get("knowledge") or {}
+    others = [payload.get(k) or {} for k in ("profile", "conversations")]
+    if _knowledge_answers(knowledge, plan.min_similarity) or any(s.get("results") for s in others):
         return
     hits = memory.get("results") or []
     if memory.get("term_leg") not in ("complete", "empty") or any(h.get("governed") for h in hits):
@@ -208,7 +351,7 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
             pending_extraction=int(s.get("pending_extraction") or 0),
             stale_dropped=int(s.get("stale_dropped") or 0),
         )
-        for s in (memory, *others)
+        for s in (memory, knowledge, *others)
     ):
         return
     if not reads_whole_namespace():

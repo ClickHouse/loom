@@ -30,7 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.secrets_at_rest import open_sealed, seal_handle, unseal
 from server.knowledge.api.models_held import (
     HELD_CURSOR_CHARS,
     HELD_LIST_MAX,
@@ -183,9 +183,10 @@ async def _listable(
 ) -> list[tuple[tuple[str, str], HeldItemOut]]:
     """The rows of `rows` at their document's live revision that the admin may read, each
     with its position; one head read per page, and one admission check on a mirror. A
-    copy a read withholds (`copy_freshness`) is left out as a document that holds none."""
+    copy a read withholds (`copy_freshness`) is left out as a document that holds none,
+    and so is a head the label condition leaves out."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
-    heads = await documents_repo.head_labels(src.org, home, uris) if uris else {}
+    heads = await documents_repo.admitted_heads(src.org, home, uris)
     readable = await _readable(src, plan, home, sorted(heads))
     out: list[tuple[tuple[str, str], HeldItemOut]] = []
     for r in rows:
@@ -213,7 +214,7 @@ def _digest(src: KnowledgeSource) -> str:
 
 def _cursor(position: tuple[str, str], digest: str) -> str:
     """The cursor that reads on after `position`, an (address, key) pair, sealed."""
-    return pack({"at": seal(_POSITION, json.dumps(position, ensure_ascii=False))}, digest)
+    return pack({"at": seal_handle(_POSITION, json.dumps(position, ensure_ascii=False))}, digest)
 
 
 def _after(cursor: str, digest: str) -> tuple[str, str]:
@@ -288,7 +289,7 @@ async def _confirm_required(
     """The refusal of an unconfirmed release or purge: what the call would act on, never
     the value."""
     uri = str(row["source_uri"])
-    head = (await documents_repo.head_labels(src.org, _home(src), [uri])).get(uri) or {}
+    head = (await documents_repo.admitted_heads(src.org, _home(src), [uri])).get(uri) or {}
     after = " Earlier versions of this document are deleted for good." if action == "purge" else ""
     return ValidationError(
         f"Confirm the {action} of this held value: send confirm={row['item_id']}.{after}",
@@ -396,15 +397,14 @@ def _stored(row: dict[str, Any]) -> dict[str, Any]:
 def _sealing_unavailable() -> BackendUnavailableError:
     """A configuration fault, not a busy store: resending cannot pass, so the refusal
     carries no retry hint."""
-    err = BackendUnavailableError(
+    return BackendUnavailableError(
         "Held values cannot be opened: the secret they were sealed under is not set on "
         "this server. An operator fixes this in the deployment's settings; nothing was "
         "written.",
         reason="sealing_unavailable",
         retryable=False,
+        retry_after_s=None,
     )
-    err.extra.pop("retry_after_s", None)
-    return err
 
 
 async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:

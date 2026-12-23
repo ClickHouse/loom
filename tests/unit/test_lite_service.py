@@ -97,11 +97,12 @@ def _args(action: str, data: Path, port: int = 7777) -> argparse.Namespace:
         ready_file=None,
         stop_on_stdin_close=False,
         apply=False,
+        local_llm=None,
         follow=True,
     )
 
 
-@pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom"])
+@pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom", "__main__.py"])
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_definition_keeps_arguments_and_no_secrets(
     home: Path, monkeypatch: pytest.MonkeyPatch, platform: str, entry: str
@@ -111,14 +112,14 @@ def test_definition_keeps_arguments_and_no_secrets(
     monkeypatch.setenv("LOOM_JWT_SECRET", "never-in-the-unit")
     monkeypatch.setattr(sys, "platform", platform)
     target = service._Config(home / '文\u2028A\u2029B\u0085C & "quotes" \\ $HOME %h %% s', 9123)
-    argv = [
-        str(binary),
-        *([] if entry == "clickhouse-loom-lite" else ["lite"]),
-        "--path",
-        str(target.data),
-        "--port",
-        "9123",
-    ]
+    # `python -m server.cli` names its `__main__.py`: the unit starts that interpreter,
+    # with the directory the service manager starts it in off its module path.
+    start = {
+        "clickhouse-loom-lite": [str(binary)],
+        "loom": [str(binary), "lite"],
+        "__main__.py": [sys.executable, "-P", "-m", "server.cli", "lite"],
+    }[entry]
+    argv = [*start, "--path", str(target.data), "--port", "9123"]
     manager = service._manager()
     definition = manager.definition(target)
     assert "never-in-the-unit" not in definition and "Environment" not in definition
@@ -140,6 +141,9 @@ def test_definition_keeps_arguments_and_no_secrets(
             "KillMode=mixed",
         } <= set(lines)
     assert manager.arguments(definition) == argv
+    manager.path.parent.mkdir(parents=True)
+    manager.path.write_text(definition, encoding="utf-8")
+    assert service._installed(manager) == target
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
@@ -255,6 +259,18 @@ def test_logs_follow_the_installed_service(
         assert follow[0] == "tail" and follow[-1] == str(target.log)
     else:
         assert follow[0] == "journalctl" and "--user" in follow and "loom-lite.service" in follow
+
+
+@pytest.mark.parametrize(
+    "flags", [["--open"], ["--restore-cleanup"], ["--local-llm", "ollama"], ["--local-llm", "off"]]
+)
+def test_the_service_refuses_the_flags_of_a_foreground_start(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    """A service runs no foreground start's step: it opens no browser, cleans no restore
+    and writes no loom.env (`loom lite --local-llm ollama` does, beside a running one)."""
+    assert _entrypoint.main(["lite", *flags, "service", "status"]) == 2
+    assert "Run service without" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("reason", ["port", "lock", "root", "unsupported", "no-systemd", "no-bus"])

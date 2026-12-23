@@ -32,13 +32,16 @@ from server.core import (
     write_deadline,
 )
 from server.core.background import create_deferred_task
+from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
+    GovernanceOutboxUnavailable,
     HoldsUnreadableError,
     OverloadedError,
     caller_text,
 )
+from server.core.governance_fields import FiledOn
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.erasure.api.erasure import (
@@ -51,7 +54,9 @@ from server.erasure.app import backends as erasure_backends
 from server.erasure.app import speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
+    DOCUMENT_PEOPLE_STEP,
     DOCUMENT_STEPS,
+    HOLD_WAITS_STEP,
     JOB_DELETE_STEPS,
     KEY_DELETING_STEPS,
     MEDIA_JOBS_CUT,
@@ -310,6 +315,13 @@ async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
         await erasure_pg_ledger.reopen(row["org"], str(row["id"]))
 
 
+def _filed(input: ErasureRequestInput) -> tuple[str, FiledOn]:
+    """Where an erasure's governance records are filed: on the scope's namespace when its
+    audit rows carry one (`audit_namespace`), else on the org."""
+    namespace = audit_namespace(input.scope_type, input.scope_value)
+    return ("", "org") if namespace == "-" else (namespace, "namespace")
+
+
 def _erasure_change(
     input: ErasureRequestInput, erasure_id: str, actor: str
 ) -> governance_journal.Change:
@@ -321,20 +333,66 @@ def _erasure_change(
         "scope_type": input.scope_type,
         **governance_journal.text_field("scope_value", input.scope_value),
     }
-    namespace = audit_namespace(input.scope_type, input.scope_value)
+    namespace, filed_on = _filed(input)
     return governance_journal.removal_change(
         "erasure.request",
         org=input.org,
-        namespace="" if namespace == "-" else namespace,
+        namespace=namespace,
         body=body,
         actor=actor,
-        filed_on="org" if namespace == "-" else "namespace",
+        filed_on=filed_on,
         record_id=governance_journal.stable_record_id("erasure", erasure_id),
     )
 
 
+async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
+    """Write the record of erasure `erasure_id` for a run outside its saga (`loom
+    reconcile` running or requeuing it), before that run's first write: the record
+    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
+    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    await governance_journal.record(_erasure_change(input, erasure_id, actor))
+
+
+def _receipt_change(
+    run: _Run,
+    completed_at: datetime,
+    census: dict[str, int] | None,
+    reach: Sequence[receipts.CopyReached] | None,
+) -> governance_journal.Change:
+    """The erasure's completion record, filed where its request's record is: what a replay
+    after a restore that lost the ledger row needs beside that record, ids, times and
+    counts only. `residue` and `copies_reached` are None when `census` is, the census
+    having left a store uncounted; each store reached is `[store, rows, residue]`, which
+    keeps a namespace scope's every census table within the body bound. Its id is the
+    erasure's, so the journal keeps the body of the first run that wrote it: a run that
+    stops before its completed row leaves a receipt whose times, steps and counts are its
+    own, not those of the run that completes the ledger row."""
+    input, row = run.input, run.row
+    namespace, filed_on = _filed(input)
+    reached = None if reach is None else [[r.store, r.rows, r.residue] for r in reach]
+    return governance_journal.evidence_change(
+        "erasure.receipt",
+        run.erasure_id,
+        org=input.org,
+        namespace=namespace,
+        filed_on=filed_on,
+        body={
+            "erasure_id": run.erasure_id,
+            "scope_type": input.scope_type,
+            "urgency": input.urgency,
+            "requested_at": iso_utc_ms(run.requested_at),
+            "completed_at": iso_utc_ms(completed_at),
+            "steps_completed": sorted(run.completed),
+            "residue": None if census is None else sum(census.values()),
+            "mirror_marked": bool(row.get("mirror_marked")),
+            "copies_reached": reached,
+        },
+        actor=audit_actor(row),
+    )
+
+
 async def begin_erasure(
-    input: ErasureRequestInput, *, erasure_id: str | None = None
+    input: ErasureRequestInput, *, erasure_id: str | None = None, detail: str = ""
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:
     """Register a saga: normalise a `namespace_list` scope, write the
     `in_progress` checkpoint and the `erasure.started` audit row. Returns what
@@ -343,7 +401,8 @@ async def begin_erasure(
     already passed the transport's ADMIN gate on the namespace it retires, and
     `code.repo.remove_all` checks ADMIN on each branch's namespace. `erasure_id`:
     an id the caller generated to name the saga before it exists (a removal request
-    taken for it), else a new one."""
+    taken for it), else a new one. `detail`: the ledger row's first `detail` (a speaker
+    saga's, `speaker_saga.registered_detail`)."""
     # A CLI process configured for another deployment's Postgres is refused here,
     # before the ledger row a recovery worker would later run.
     await pg.verify_deployment()
@@ -370,15 +429,15 @@ async def begin_erasure(
         requested_at=now,
         attempts=1,
         reference=input.reference,
-        detail="",
+        detail=detail,
     )
 
     # Before the saga's first write, so a restore past this point erases the scope again.
     await governance_journal.record(_erasure_change(input, erasure_id, row["actor"]))
-    if pg.enabled():
-        # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
-        await erasure_pg_ledger.record(row)
     try:
+        if pg.enabled():
+            # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
+            await erasure_pg_ledger.record(row)
         await checkpoint(
             row=row,
             status="in_progress",
@@ -389,8 +448,11 @@ async def begin_erasure(
         if pg.enabled():
             # The request fails: its open ledger row goes, or a reconcile after a
             # ClickHouse restore would find it and run an erasure its caller was told had
-            # failed. Not marked ended: the insert may have landed, and a saga the
-            # recovery worker then resumes records the row again (`run_saga`).
+            # failed. Not marked ended: the checkpoint's insert may have landed, and a saga
+            # the recovery worker then resumes records the row again (`run_saga`). The
+            # delete follows whichever write raised: the ledger write is one statement
+            # sent alone, which reports a commit whose answer was lost as not committed
+            # (`pg.execute`).
             await _forget_ledger_row(input.org, erasure_id)
         raise
 
@@ -424,7 +486,9 @@ def _detached_done(task: asyncio.Task[Any]) -> None:
         log.warning("erasure: detached saga ended with %s: %s", type(exc).__name__, exc)
 
 
-async def run_erasure_detached(input: ErasureRequestInput, *, erasure_id: str | None = None) -> str:
+async def run_erasure_detached(
+    input: ErasureRequestInput, *, erasure_id: str | None = None, detail: str = ""
+) -> str:
     """Register the saga and run it in the background; the
     caller gets the erasure id at once. Every step checkpoints, so a process
     that dies mid-saga leaves an `in_progress` row the erasure_recovery worker
@@ -437,9 +501,11 @@ async def run_erasure_detached(input: ErasureRequestInput, *, erasure_id: str | 
     erasure_recovery, which resumes it once the row is stale. Nor is the
     registration refused past the call's write deadline (`write_deadline`): a
     retry would find no repository to purge. The saga is held to it
-    (`run_saga`). `erasure_id` as `begin_erasure` takes it."""
+    (`run_saga`). `erasure_id` and `detail` as `begin_erasure` takes them."""
     with pg.background_waits(), write_deadline.lifted():
-        input, row, erasure_id, now = await begin_erasure(input, erasure_id=erasure_id)
+        input, row, erasure_id, now = await begin_erasure(
+            input, erasure_id=erasure_id, detail=detail
+        )
 
     run = run_on_saga_session(
         lambda: run_saga(
@@ -466,12 +532,17 @@ async def _reopen_checkpointed_steps(
 ) -> set[str]:
     """The checkpointed steps a run of the saga skips. The census always runs again: a
     run that stopped between it and the terminal row left no census on the ledger, so a
-    resume that skipped it would complete without one. A step that owns a table the last
-    census found rows in runs again, and under Postgres its mark in the ledger row is
-    dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
+    resume that skipped it would complete without one. A user saga's rewrite of the
+    user's name on other writers' documents always runs again too: the census counts a
+    name under `documents.tombstone`, which rewrites none. So does the record of held
+    documents: a hold placed since the last run makes a step that runs again skip a
+    document no row waits for. A step that owns a table the last census found rows in
+    runs again, and under Postgres its mark in the ledger row is dropped
+    (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
     `pg_memory.delete` does, and `content_keys.rewrite` whenever a step that deletes keys
     does, its mark dropped too."""
-    completed = set(previously_completed) - {"verify.residue"}
+    always = {"verify.residue", DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
+    completed = set(previously_completed) - always
     reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
     if reopened:
         log.warning(
@@ -793,9 +864,10 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
-    """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt; then a speaker saga's removal
-    requests."""
+    """The terminal rows of a run whose steps all ran: the webhook event, the governance
+    receipt, the completed row, the Postgres ledger row and the audit receipt; then a
+    speaker saga's removal requests. A refused governance receipt leaves the saga open
+    (`_receipt_refused`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -806,6 +878,12 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
     reach = await _reach(run, census, completed_at)
+    # Before the completed row, so every completed erasure has its record; a run that
+    # stops in between writes the same record id again, and the first body is kept.
+    try:
+        await governance_journal.record(_receipt_change(run, completed_at, census, reach))
+    except GovernanceOutboxUnavailable as e:
+        return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     await checkpoint(
         row=row,
@@ -836,6 +914,24 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         copies_reached=_reach_out(reach),
         steps_completed=sorted(run.completed),
     )
+
+
+async def _receipt_refused(run: _Run, e: GovernanceOutboxUnavailable) -> ErasureRequestOutput:
+    """Every step ran and the census found nothing, but the outbox refused the receipt:
+    the saga answers `in_progress`, and the recovery worker completes it from the
+    checkpoint written here once the row is stale. The attempt is given back, since an
+    outage never abandons a deletion."""
+    log.warning(
+        "erasure %s: receipt refused, left to recovery: %s", run.erasure_id, error_summary(e)
+    )
+    run.row["attempts"] = max(0, int(run.row["attempts"]) - 1)
+    await checkpoint(
+        row=run.row,
+        status="in_progress",
+        steps_completed=sorted(run.completed),
+        current_step=len(run.completed),
+    )
+    return _in_progress(run)
 
 
 async def _reach(
@@ -921,8 +1017,9 @@ async def _audit_completed(
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:
-    """The open Postgres ledger row of a request that failed before its first checkpoint,
-    deleted; never raises, since the request's own error is what it reports."""
+    """The open Postgres ledger row of a request whose registration failed, at its ledger
+    write or its first checkpoint, deleted; never raises, since the request's own error is
+    what it reports."""
     try:
         await erasure_pg_ledger.forget(org, erasure_id)
     except Exception as e:  # noqa: BLE001 — the request already fails with its own error
@@ -1138,7 +1235,11 @@ async def _saga_user_id(
 
     await _marks.bump(org, _marks.ORG_WIDE, "erasure")
 
-    for name, fn in authority_steps(USER_STEPS):
+    steps = dict(authority_steps(USER_STEPS))
+    people = steps.pop(DOCUMENT_PEOPLE_STEP)  # held back: run after the backends
+    # Held back behind the rewrite; a ClickHouse-authority saga's step alone.
+    copy = steps.pop("authority_copy.forget", None)
+    for name, fn in steps.items():
         if name in DOCUMENT_STEPS and name != "chunk_vectors.drop":
             await _step(name, _beside_holds_by_user, fn, org, user_id)
         else:
@@ -1156,17 +1257,26 @@ async def _saga_user_id(
             user_id,
             stub=isinstance(backend, StubBackend),
         )
+    # The user's name on other writers' documents, after the deletes and the external
+    # backends and before the record of held documents and the census: the step fails
+    # while a name is still stored, and no delete of a store that serves waits behind it.
+    await _step(DOCUMENT_PEOPLE_STEP, _beside_holds_by_user, people, org, user_id)
+    # The user's namespaces out of a pre-copy, after the rewrite: a pass that copies
+    # between the two then copies the rewritten name. A run that stops before this
+    # leaves the copy, which serves no read, as it was, and the next run reaches it.
+    if copy is not None:
+        await _step("authority_copy.forget", copy, org, user_id)
     # The held documents the steps skipped, kept until their holds are released.
     await _step(
-        "erasure_hold_waits.record",
+        HOLD_WAITS_STEP,
         _record_waits,
         org,
         "user_id",
         user_id,
         row,
     )
-    # Verified forgetting: the census is the last step and the
-    # only one that can fail the saga on its own evidence.
+    # Verified forgetting: the census is the last step, after the name rewrite, which
+    # fails on a name still stored, and the record of held documents.
     await _step("verify.residue", _step_verify_residue, org, "user_id", user_id, verify)
     return results
 
@@ -1180,10 +1290,8 @@ async def _beside_holds_by_user(
 async def _record_waits(
     org: str, scope_type: str, scope: str | Sequence[str], row: RequestRow
 ) -> int:
-    erasure_id = str(row.get("id") or "")
     stored = str(row.get("scope_type") or scope_type)
-    user_id = str(scope) if scope_type == "user_id" else ""
-    return await record_held_waits(org, stored, scope, erasure_id=erasure_id, user_id=user_id)
+    return await record_held_waits(org, stored, scope, erasure_id=str(row.get("id") or ""))
 
 
 async def _saga_namespace(
@@ -1248,7 +1356,7 @@ async def _saga_namespace(
         )
     # The held documents the steps skipped, kept until their holds are released.
     await _step(
-        "erasure_hold_waits.record",
+        HOLD_WAITS_STEP,
         _marked,
         lambda o, ns: _record_waits(o, "namespace", ns, row),
     )

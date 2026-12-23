@@ -12,8 +12,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.code.domain.index.remote import READ_REFERENCE
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingEvidence
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
@@ -41,7 +43,7 @@ def _memories() -> list[TuneSource]:
     return ["memories"]
 
 
-class NamespaceTuneInput(ReplyChars, PerItemInput):
+class NamespaceTuneInput(ReplyChars, PerItemInput, AudienceInput):
     """Draft changes to a namespace's rules, categories, guide, ontology and document
     settings. The rules, categories and guide come from what its rows and the audit show,
     the ontology from its entity graph, and the chunking and extractor settings from its
@@ -74,11 +76,14 @@ class NamespaceTuneInput(ReplyChars, PerItemInput):
     # documents; the default) and "code" (entity types from the domain types in the
     # namespace's indexed repositories, with code refs; no model call).
     sources: list[TuneSource] = Field(default_factory=_memories, min_length=1, max_length=2)
-    # Entity types drafted from code, most used first, 0 to 50 (default 20).
+    # Entity types drafted from code, 0 to 50 (default 20), highest first by
+    # max(weight * log2(2 + uses)) of their code refs: 3 for a schema type, 2 for a struct
+    # or record, 1 for a class, enum, type or interface used from 5+ places outside tests.
     max_code_proposals: int = Field(default=20, ge=0, le=50)
-    # The repositories to draft from code, at most 8, in any form `--repo` takes; empty:
-    # the namespace's repositories.
-    code_repos: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+    # The repositories to draft from code, at most 8, each repo:<id>, owner/name,
+    # host/owner/name, a git remote URL or a code namespace; empty: the namespace's
+    # repositories.
+    code_repos: list[Annotated[str, Field(min_length=1, max_length=500), READ_REFERENCE]] = Field(
         default_factory=list, max_length=8
     )
 
@@ -274,12 +279,12 @@ class TuneCodeSkip(BaseModel):
     # `not_indexed` (a repository has no index yet), `all_taken` (every name the code
     # suggests is registered) or `none_qualify` (no domain type qualifies).
     reason: TuneCodeSkipReason
-    # The repository the cause names, as owner/name or as `code_repos` wrote it; "" when
+    # The repository the cause names, as owner/name or as `code_repos` read it; "" when
     # it names none.
     repo: str = ""
 
 
-class NamespaceTuneOutput(BaseModel):
+class NamespaceTuneOutput(AudienceEcho):
     org: str
     namespace: str
     # When the drafts were read (UTC).

@@ -25,6 +25,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable
 
+from server.auth.context import current_auth
 from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
 from server.core.hashing import query_text
@@ -39,12 +40,11 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import source_publication
+from server.knowledge.app import hit_copies, permission_recheck, source_publication
 from server.knowledge.app.knowledge_search import resolve_search, run_checked_search
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import prepare
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.search_order import check_glossary
 from server.memory.app.search.term_leg import NamedDefinitions, named_definitions
 from server.memory.domain.definition_check import SharedDefinition
@@ -223,13 +223,14 @@ def _answered(
     glossary = GlossaryResult(status=status, definitions=receipts or [])
     if results is None:
         return output.model_copy(update={"glossary": glossary})
-    # The note speaks of the hits served: an added passage may name code, a dropped one
-    # may have been the only one that did.
+    # The note and the copies' count speak of the hits served: an added passage may name
+    # code or hold copies, a dropped one may have been the only one that did.
     answer = output.model_copy(
         update={
             "results": results,
             "glossary": glossary,
             "code_note": mark_notes.once_per_reply(results),
+            "dedupe_collapsed": hit_copies.folds(results),
         }
     )
     if notes is not None:
@@ -258,9 +259,17 @@ async def _added(
     input: KnowledgeSearchInput, output: KnowledgeSearchOutput, names: list[str], room: int
 ) -> tuple[list[_SearchHit], CoverageNotes | None]:
     """The passages of one lexical pass over `names` that hold a whole name and that no
-    hit of `output` holds, at most `room`, each marked with its name, and the pass's
+    hit of `output` serves: not its passage, nor a copy it lists, nor with `dedupe` one
+    of its text or its link or of a seen hit's the search left out
+    (`KnowledgeSearchOutput._seen_copies`), nor under `collapse_documents` another
+    passage of its document. At most `room`, each marked with its name, with the pass's
     coverage notes, None when it adds none. The pass ranks by the names' words and takes
-    the ordinary search's query vector for its distances, so it calls no embedder."""
+    the ordinary search's query vector for its distances, so it calls no embedder. Under
+    `snippet_chars` it cuts each passage around the literal, else the names' words, the
+    words that found it; the checks read each passage whole. It rechecks no access: a hit
+    of an item the ordinary search's recheck found revoked is not added, nor kept among
+    the copies folded into an added hit, and one added in the first rechecked places is
+    named as unrechecked unless a recheck of the request admitted its item."""
     served = output.results
     extra = input.model_copy(
         update={
@@ -272,7 +281,10 @@ async def _added(
             "glossary": False,
             "live_sources": [],
             # The ordinary hits may come back too: read past them.
-            "top_k": min(MAX_SEARCH_TOP_K, input.top_k + room),
+            "top_k": min(settings.search_top_k_max, input.top_k + room),
+            # Most of the pass's hits are never served: asking their sources would spend
+            # past the `2n` items a recheck is bounded to.
+            "recheck_permissions": 0,
         }
     )
     request = dataclasses.replace(
@@ -281,29 +293,64 @@ async def _added(
     plan = await prepare(input.org, list(request.namespaces), counts_left_out=True)
     checked = await run_checked_search(request, plan)
     prepared = [(n, Name.of(n)) for n in names]
-    seen = {_passage(h, input.collapse_sections) for h in served}
+    seen = {_passage(h, input) for h in served}
+    # The pass folds its own head: its hit kept can be a copy a served hit lists, or one
+    # of a served hit's text or link that the two searches' heads ranked apart.
+    copies = {ref for h in served for ref in _refs(h)}
+    shared = (
+        {key for h in served for key in hit_copies.copy_keys(h)} | output._seen_copies
+        if input.dedupe
+        else set()
+    )
+    auth = current_auth()
+    revoked = permission_recheck.revoked(auth)
     added: list[_SearchHit] = []
     for hit in checked.output.results:
         if len(added) == room:
             break
-        key = _passage(hit, input.collapse_sections)
-        if key in seen or (name := held_name(hit.content, prepared)) is None:
+        key = _passage(hit, input)
+        listed = not copies.isdisjoint(_refs(hit))
+        copy = listed or not shared.isdisjoint(hit_copies.copy_keys(hit))
+        # The whole passage: a snippet's window, placed by the names' words or the
+        # literal, may leave the name out.
+        if (
+            key in seen
+            or copy
+            or hit._stored_at in revoked
+            or (name := held_name(hit.passage_text, prepared)) is None
+        ):
             continue
         hit.glossary_name = name
         added.append(hit)
         seen.add(key)
+    # The pass folds its own copies, a revoked item's included: its address and title
+    # would be served, and the copy counted, under a hit the pass adds.
+    permission_recheck.without_copies(added, revoked)
     # The pass's documents are evidence of the answer only when one of its hits is served.
     if added:
         source_publication.retain(checked.proofs)
-        return added, checked.output._coverage_notes
+        notes = checked.output._coverage_notes
+        if input.recheck_permissions:
+            notes.add(permission_recheck.item_notes(added, auth))
+        return added, notes
     checked.discard()  # nothing of the pass is served: neither its proofs nor its notes
     return added, None
 
 
-def _passage(hit: _SearchHit, collapse: bool) -> tuple[str, str, str]:
-    """What one served hit stands for: its section when the search folds sections into
-    one hit, else its chunk."""
-    part = hit.section if collapse and hit.section else f"#{hit.chunk_idx}"
+def _refs(hit: _SearchHit) -> list[str]:
+    """The refs of `hit` and of the copies folded into it."""
+    return [hit.ref, *(alt.ref for alt in hit.alternates)]
+
+
+def _passage(hit: _SearchHit, input: KnowledgeSearchInput) -> tuple[str, str, str]:
+    """What one served hit stands for: its document when the search serves one hit per
+    document, its section when it folds sections into one hit, else its chunk."""
+    if input.collapse_documents:
+        part = ""
+    elif input.collapse_sections and hit.section:
+        part = hit.section
+    else:
+        part = f"#{hit.chunk_idx}"
     return (hit.namespace, hit.source_uri, part)
 
 

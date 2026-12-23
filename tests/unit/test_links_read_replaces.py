@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.knowledge.app import link_targets, links_read
+from server.knowledge.app import copy_freshness, link_targets, links_read
 from server.knowledge.app.links_read import PageLinks
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.mark_notes import ServedReplacer
@@ -224,6 +224,81 @@ async def test_a_failed_replacers_read_serves_none_and_says_so(
     monkeypatch.setattr(document_links, "naming", naming)
     assert await links_read.replacers(ORG, [OLD]) == {}
     assert degradations.current() == ["knowledge: links_unread (OSError)"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors
+async def test_the_replacers_among_a_searchs_hits_are_read_once_with_both_ends_among_them(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replacer outside the hits folds a hit, a document names itself, the
+    replacer of two is not the first by address, the edges are read more than once or
+    for no document, or a document counts as replaced by itself or by a replacer that
+    is not live, or not by a live one the reader cannot read."""
+    new, newer, outside = (NS, "kb/new.md"), (NS, "kb/a-newer.md"), ("other", "kb/x.md")
+    other, gone = (NS, "kb/other.md"), (NS, "kb/gone.md")
+    world["live"] = {new, newer, outside}
+    calls: list[Any] = []
+
+    async def naming(org: str, docs: Any, *, kind: str, limit: int, **_: Any) -> list[LinkRow]:
+        calls.append((sorted(docs), kind))
+        return [
+            _link(new, OLD, version=1, edge_id="e1"),
+            _link(newer, OLD, version=1, edge_id="e2"),
+            _link(outside, other, version=1, edge_id="e3"),
+            _link(new, new, version=1, edge_id="e4"),
+            _link(gone, new, version=1, edge_id="e5"),
+        ]
+
+    monkeypatch.setattr(document_links, "naming", naming)
+    hits = [OLD, new, newer, other]
+    edges = await links_read.replaces_naming(ORG, hits)
+    assert calls == [(sorted(hits), "replaces")]
+    assert links_read.replaced_among(hits, edges) == {OLD: newer}
+    assert await links_read.superseded(ORG, edges) == {OLD, other}
+    assert await links_read.replaces_naming(ORG, []) == []
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors
+async def test_a_replacer_withheld_from_reads_supersedes_as_its_mark_says(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live copy withheld from reads replaces a document: its mark names a replacer the
+    reader cannot read. Fails when `current` still ranks that document as current, so one
+    answer boosts a hit it serves as `replaced_by`."""
+    withheld = ("mirror", "drive:new")
+    world["live"] = {withheld}
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        return [] if namespace == withheld[0] else list(uris)
+
+    monkeypatch.setattr(copy_freshness, "served", served)
+    edges = [_link(withheld, OLD, version=1)]
+    marked = await links_read.serve(ORG, PageLinks({}, edges))
+    assert marked.replaced_by == {OLD: ServedReplacer(False)}
+    assert await links_read.superseded(ORG, edges) == set(marked.replaced_by)
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors
+async def test_a_failed_read_of_the_replacers_among_hits_folds_none_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def naming(*_a: Any, **_k: Any) -> list[LinkRow]:
+        raise OSError("reverse table unread")
+
+    async def page_documents(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise OSError("documents unread")
+
+    monkeypatch.setattr(document_links, "naming", naming)
+    assert await links_read.replaces_naming(ORG, [OLD, (NS, "kb/new.md")]) == []
+    assert degradations.current() == ["knowledge: links_unread (OSError)"]
+    degradations.begin()
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    assert await links_read.superseded(ORG, [_link((NS, "kb/new.md"), OLD, version=1)]) == set()
+    assert degradations.current() == ["knowledge: replacers_unread (OSError)"]
 
 
 @pytest.mark.asyncio

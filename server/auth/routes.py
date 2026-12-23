@@ -6,20 +6,26 @@ token verifies as."""
 from __future__ import annotations
 
 import base64
+import contextlib
+import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import bot_flags
+from server.auth import authz, bot_flags, namespace_labels, reach, sharing
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
+from server.auth.ceiling_access import ceiling_access as read_ceiling_access
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
-from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.core.datetimes import iso_utc_ms
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
 
+log = logging.getLogger(__name__)
 auth_router = APIRouter()
 
 
@@ -88,7 +94,7 @@ async def v1_jwks() -> dict[str, object]:
 
 
 @auth_router.get("/v1/whoami")
-async def whoami(request: Request) -> dict[str, object]:
+async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, object]:
     """Service-account self-introspection.
 
     When the request carries a valid bearer token, returns the verified
@@ -107,16 +113,48 @@ async def whoami(request: Request) -> dict[str, object]:
     `effective_subject` and `impersonated_by`: the subject a call sent with this
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
-    for an end user's token the service that signed it. The acted-for subject is not
-    checked, so any subject may be named, and the answer echoes only the name sent,
-    never its roles, groups or grants.
+    for an end user's token the service that signed it. Resolving the header refuses no
+    subject for its state, so any subject may be named (`acted_for_active` says whether a
+    call for it would be refused), and the answer names none of its roles, groups or
+    grants; only `holds_own_grant`, for a trusted caller, says whether it holds a grant of
+    its own.
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
-    never the token's claim of that name. `flags`: for a bot's token (an `sa:`
+    never the token's claim of that name. `write_labels`: whether a write is labelled with
+    the namespaces its caller read (`pending` or `enforced`). `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
-    `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
-    only what that subject may read, within the caller's roles) or `attribution`.
+    `act` and `acting_for_mode`: who acts in the request and how, as the op endpoint
+    resolves the token and the header (`reach.resolve`): `""` and `own` for a caller
+    reading as itself; the bot (`sa:<bot>`) and `delegated` for a delegation token, which
+    reads as the person in `subject`; `impersonated_by` and `strict` (it reads only what
+    the subject may read, within the caller's roles) or `attribution` for a request that
+    acts for a subject.
     `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
     those roles, which bound every call (`[{"namespace", "role"}]`).
+    `delegation_id`: on a delegation token, the consent it reads under;
+    `consent_expires_at`, when that consent ends (null for a token minted before the
+    claim existed), and within `auth_delegation_renew_notice_days` of it `renewal_link`,
+    a link for the person alone that extends it, signed from the token's claims with no
+    read.
+    `sender_constrained`: the token is bound to a proof key, so it is served only with
+    `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
+    `audience`: who a content read of this request would be answered for, as a content op
+    echoes it: the token's `aud_principal`, else the `X-Loom-Audience` header (a malformed
+    one answers 422 `audience_unresolved`), else null. It is never resolved here.
+    `holds_own_grant`: for a trusted caller acting for a subject, whether that subject
+    holds a grant of its own (not through a group, everyone or public) of at least viewer
+    on a namespace of the caller's token, or on a collection above one; null when a read
+    it needs fails. The answer names none of the subject's groups or grants.
+    `acted_for_active`: for a trusted caller acting for a subject, whether a call for it
+    passes the acted-for check (false for a subject revoked outright, deprovisioned or an
+    ended bot); a check that cannot be read answers 503.
+    `ceiling_access`: for a trusted caller that sends `?ceiling_access=true`, each
+    namespace of its own namespace roles with `open` (`everyone` holds a grant there or on
+    a collection above, or the public principal holds one there) and `granted` (a person
+    or a group holds a live grant there or on a collection above;
+    `server.auth.ceiling_access`). A restricted namespace the restricted gate does not
+    admit the caller to read is left out, and one it does is never `open`. One grant read
+    on each such call, and a read that fails answers 503. It describes the bearer's own
+    ceiling, never the subject it acts for.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -147,6 +185,8 @@ async def whoami(request: Request) -> dict[str, object]:
         acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
+    # Who the request reads as, from the token and the header alone: no audience read.
+    read_as = reach.for_token(acting, info.org)
 
     try:
         header = pyjwt.get_unverified_header(token)
@@ -177,12 +217,33 @@ async def whoami(request: Request) -> dict[str, object]:
         "iat": unverified_claims.get("iat"),
         "effective_subject": acting.subject,
         "impersonated_by": acting.impersonated_by,
+        # The principal behind the mode, a delegation's bot else the trusted caller: the
+        # reach's `bot` is a bot's name alone.
+        "act": acting.act or acting.impersonated_by,
+        "acting_for_mode": read_as.mode,
         "bot_flags": await bot_flags.state(),
+        "sender_constrained": bool(info.bound_key),
+        "write_labels": await namespace_labels.capability(),
+        "audience": (
+            reach.parse_audience(
+                acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
+            )
+        ).echo(),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
-    if acting.impersonated_by:
-        body["acting_for_mode"] = info.bot_flags.acting_for
+    if acting is not info:  # the header applied: a trusted caller acts for `acting`
+        try:
+            held = await sharing.holds_own_grant(acting.org, acting.subject, info.namespaces)
+        except Exception:  # noqa: BLE001 — unknown is answered as unknown, never as true
+            held = None
+        body["holds_own_grant"] = held
+        body["acted_for_active"] = await _acted_for_active(acting)
+    if ceiling_access and info.subject in settings.trusted_callers_set:
+        body["ceiling_access"] = await _ceiling_access(info)
+    if read_as.mode == "delegated":  # the person's consent the bot reads under
+        body["delegation_id"] = info.delegation_id
+        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
@@ -194,6 +255,51 @@ async def whoami(request: Request) -> dict[str, object]:
     if pinned or info.read_scope in ("own_user", "own_session"):
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
+    return body
+
+
+async def _acted_for_active(acting: AuthInfo) -> bool:
+    """Whether a call for the subject `acting` acts for passes the acted-for check, as an
+    op's gate runs it. A check that cannot be read is no answer: 503, never true."""
+    try:
+        await authz.check_acted_for(acting, acting.org)
+    except PermissionError:  # the subject is refused: revoked, deprovisioned or ended
+        return False
+    except Exception as e:  # an unread check must not read as active
+        log.warning("whoami: the acted-for check was not read (%s)", type(e).__name__)
+        raise auth_unavailable(AuthUnavailable("the acted-for check cannot be read")) from e
+    return True
+
+
+async def _ceiling_access(info: AuthInfo) -> list[dict[str, object]]:
+    """The bearer's own ceiling as `ceiling_access` answers it; 503 when a read fails."""
+    try:
+        found = await read_ceiling_access(info)
+    except Exception as e:  # an unread grant must not read as open or held
+        log.warning("whoami: the ceiling's grants were not read (%s)", type(e).__name__)
+        raise auth_unavailable(AuthUnavailable("the ceiling's grants cannot be read")) from e
+    return [{"namespace": a.namespace, "open": a.open, "granted": a.granted} for a in found]
+
+
+def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:
+    """A delegation token's `consent_expires_at` from its `consent_exp` claim, and within
+    the renewal notice its `renewal_link`: signing only, no read."""
+    from server.auth import consent
+
+    if isinstance(claim, bool) or not isinstance(claim, int):
+        return {"consent_expires_at": None}
+    expires_at = datetime.fromtimestamp(claim, UTC)
+    body: dict[str, object] = {"consent_expires_at": iso_utc_ms(expires_at)}
+    now = datetime.now(UTC)
+    # A group consent is renewed by its org admin, never through the person's link.
+    if consent.renewal_due(expires_at, now) and not info.delegation_group:
+        bot = info.act.removeprefix("sa:")
+        # A link too long for a sign-in to carry is left out, as the exchange leaves it.
+        with contextlib.suppress(consent.LinkTooLong):
+            if url := consent.renewal_link(
+                info.org, bot, info.subject, info.delegation_id, now=now
+            ):
+                body["renewal_link"] = url
     return body
 
 

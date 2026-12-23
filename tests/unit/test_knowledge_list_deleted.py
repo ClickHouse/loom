@@ -33,12 +33,18 @@ AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
 
 
 def doc(
-    uri: str, *, at: datetime = AT, tags: tuple[str, ...] = (), doc_id: str = ""
+    uri: str,
+    *,
+    at: datetime = AT,
+    tags: tuple[str, ...] = (),
+    doc_id: str = "",
+    source_class: str = "",
 ) -> dict[str, Any]:
     return {
         "namespace": "eng",
         "source_uri": uri,
         "title": uri.removesuffix(".md"),
+        "source_class": source_class,
         "description": "",
         "tags": list(tags),
         "ingested_at": at - timedelta(days=1),
@@ -50,6 +56,10 @@ def doc(
         "original_filename": "",
         "source_link": "",
         "source_modified_at": "",
+        "source_item_type": "",
+        "ingested_format": "",
+        "source_kind": "",
+        "source_created_at": "",
     }
 
 
@@ -160,6 +170,17 @@ async def test_a_persons_delete_names_them_to_a_writer_only(world: _World) -> No
     assert row["deleted_by"] == ""
 
 
+async def test_a_copied_deleted_document_names_its_class(world: _World) -> None:
+    """Fails when a deleted document copied from outside Loom is listed with no class, so
+    the MCP fence cannot reach its title and preview."""
+    world.rows = [doc("q4.md", source_class="imported"), doc("notes.md")]
+    rows = (await world.page()).rows
+    assert {r["source_uri"]: r["source_class"] for r in rows} == {
+        "q4.md": "imported",
+        "notes.md": "",
+    }
+
+
 async def test_a_moved_document_offers_no_decisions_to_restore(world: _World) -> None:
     """Fails when a moved document's retired decisions are offered to a restore, which the
     server refuses for a moved document: its decisions come back with a move back."""
@@ -268,21 +289,14 @@ async def test_the_page_reads_inside_the_restore_window(world: _World) -> None:
     )
 
 
-async def test_a_copy_past_its_sources_retention_says_so(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _thirty_days(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The active recording source `calls`, with a 30-day retention."""
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import source_controls as controls_store
 
     sid = "11111111-2222-4333-8444-555555555555"
     world.sources = [
         KnowledgeSource(org="acme", namespace="eng", name="calls", kind="recording", source_id=sid)
-    ]
-    old = (NOW - timedelta(days=40)).isoformat()
-    young = (NOW - timedelta(days=3)).isoformat()
-    world.rows = [
-        doc("old.md", tags=("source:calls",)) | {"source_modified_at": old},
-        doc("young.md", tags=("source:calls",)) | {"source_modified_at": young},
     ]
     row = {
         "source_id": sid,
@@ -293,6 +307,7 @@ async def test_a_copy_past_its_sources_retention_says_so(
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
         "version": 1,
     }
 
@@ -300,9 +315,42 @@ async def test_a_copy_past_its_sources_retention_says_so(
         return {"calls": row}
 
     monkeypatch.setattr(controls_store, "read_controls", read_controls)
+
+
+async def test_a_copy_past_its_sources_retention_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _thirty_days(world, monkeypatch)
+    old = (NOW - timedelta(days=40)).isoformat()
+    young = (NOW - timedelta(days=3)).isoformat()
+    world.rows = [
+        doc("old.md", tags=("source:calls",)) | {"source_modified_at": old},
+        doc("young.md", tags=("source:calls",)) | {"source_modified_at": young},
+    ]
     rows = {r["source_uri"]: r for r in (await world.page()).rows}
     assert (rows["old.md"]["past_retention"], rows["old.md"]["retention_days"]) == (True, 30)
     assert not rows["young.md"]["past_retention"]
+
+
+async def test_a_meetings_copy_is_past_retention_by_the_meetings_start(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the warning dates a meeting's copy by its transcript's completion while
+    governance dates it by the meeting's start: a meeting that started before the cut-off
+    and finished its transcript after it would be restored and deleted again unwarned. A
+    copy that names no kind dates by its last change."""
+    _thirty_days(world, monkeypatch)
+    started = (NOW - timedelta(days=31)).isoformat()
+    finished = (NOW - timedelta(days=29)).isoformat()
+    straddles = {"source_created_at": started, "source_modified_at": finished}
+    world.rows = [
+        doc("meeting.md", tags=("source:calls",)) | straddles | {"source_kind": "recording"},
+        doc("unnamed.md", tags=("source:calls",)) | straddles,
+    ]
+    rows = {r["source_uri"]: r for r in (await world.page()).rows}
+    meeting = rows["meeting.md"]
+    assert (meeting["past_retention"], meeting["retention_days"]) == (True, 30)
+    assert not rows["unnamed.md"]["past_retention"]
 
 
 async def test_an_unread_retention_answers_without_the_warning_and_says_so(

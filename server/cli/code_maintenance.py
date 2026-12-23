@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import pathlib
@@ -15,7 +16,18 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.cli.code_run import (
+    _fetch_entry,
+    _held_refresh_lease,
+    _identity,
+    _local_entry,
+    _note,
+    _refresh_lease_lost,
+    _repo_cfg,
+    _require_remote_read,
+    _require_token,
+    code_command,
+)
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -48,6 +60,7 @@ async def _register_after_init(cfg: Any) -> None:
 
 
 async def _init(args: argparse.Namespace) -> int:
+    from server.code.app.index.gitrepo import shown_remote
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -58,8 +71,10 @@ async def _init(args: argparse.Namespace) -> int:
         from server.code.domain.index.state import CLONE_TIMED_OUT
         from server.settings import settings
 
+        await _require_remote_read(cfg)
+        _require_token(cfg, "cloned")
         print(
-            f"cloning {cfg.git_remote} -> {git_dir} (bare; waits for a clone already running, "
+            f"cloning {cfg.label} -> {git_dir} (bare; waits for a clone already running, "
             f"then at most {settings.code_bootstrap_clone_timeout_s:.0f}s, "
             "code_bootstrap_clone_timeout_s)…"
         )
@@ -75,7 +90,7 @@ async def _init(args: argparse.Namespace) -> int:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
-    await repo.set_state(org, ns, "repo_remote", cfg.git_remote)
+    await repo.set_state(org, ns, "repo_remote", shown_remote(cfg))
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
@@ -106,27 +121,49 @@ async def _export_pairs(args: argparse.Namespace) -> int:
 
 
 async def _reconcile(args: argparse.Namespace) -> int:
-    from server.code.app.index import gitrepo
-    from server.code.app.index.dependents import read_owed
-    from server.code.app.index.reconcile import find_stale_paths
     from server.code.store.index import CodeRepo
+    from server.core import leases
     from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
 
     cfg = _local_entry(_repo_cfg(args))
-    # Without --heal it only reads; with it, it writes the entry `_repo_cfg` resolved.
-    if args.heal:
-        await connect_declared(get_client(), orgs=(cfg.org,))
-    else:
+    if not args.heal:
         await connect_declared(get_client(), org_free=reads("reads"))
-    repo = CodeRepo()
-    if not args.no_fetch:
-        await gitrepo.fetch(
-            cfg.git_dir,
-            cfg.git_remote,
-            cfg.git_branch,
-            token=cfg.github_token,
-            proxy_identity=cfg.git_proxy_identity,
+        await _stale_at_head(CodeRepo(), cfg, args)
+        return 0
+    # Before the connect and the lease: a heal refused for its embedder, or for an entry
+    # added by path that is not read here, records no org and waits for no refresh.
+    embedder = get_embedder()
+    if "fake" in embedder.model_name:
+        print(
+            f"refusing to heal with the fake embedder {embedder.model_name!r}: set "
+            "LOOM_EMBEDDING_MODEL to a real embedder (local, or a hosted model with its key)",
+            file=sys.stderr,
         )
+        return 2
+    if not args.no_fetch:
+        await _require_remote_read(cfg)
+    await connect_declared(get_client(), orgs=(cfg.org,))
+    repo = CodeRepo()
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            # Before the head is resolved, as in a backfill: the heal writes at the head it
+            # finds once it holds the entry, not at one the holder it waited for moved past.
+            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+                return 1
+            return await _heal_stale(repo, cfg, args, embedder)
+    except leases.LeaseLost as e:
+        return _refresh_lease_lost(e)
+
+
+async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple[str, list[str]]:
+    """The entry's head, fetched first unless `--no-fetch`, and its indexed paths whose
+    chunks predate their content there, printed."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.reconcile import find_stale_paths
+
+    if not args.no_fetch:
+        await _fetch_entry(cfg, cfg.git_dir)
     head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     found = await find_stale_paths(
         repo,
@@ -147,20 +184,21 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print(f"  {path}")
     if found.stale_count > args.show:
         print(f"  … {found.stale_count - args.show} more")
-    if not args.heal:
-        return 0
+    return head, found.stale
+
+
+async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace, embedder: Any) -> int:
+    """`reconcile --heal`, under the entry's refresh lease: the stale paths at the head and
+    the dependents an earlier heal owes."""
+    from server.code.app.index.dependents import read_owed
+
+    head, stale = await _stale_at_head(repo, cfg, args)
+    todo = stale[: args.limit] if args.limit else stale
     # A record a killed or failed heal left is run even when nothing is stale: once
     # healed, its files no longer are.
     owed = await read_owed(repo, cfg.org, cfg.namespace)
-    if not found.stale and not owed:
+    if not todo and not owed:
         return 0
-    from server.embedding.embedder import get_embedder
-
-    embedder = get_embedder()
-    if "fake" in embedder.model_name:
-        print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
-        return 2
-    todo = found.stale[: args.limit] if args.limit else found.stale
     return await _heal_owing(repo, cfg, head, todo, owed, embedder)
 
 
@@ -218,13 +256,15 @@ async def _reembed(args: argparse.Namespace) -> int:
     from server.code.app.index.reembed_model import reembed_namespace
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
-    from server.embedding.embedder import get_embedder, get_secondary_embedder
+    from server.embedding.embedder import get_secondary_embedder, served_model_label
+    from server.settings import settings
 
     # Before declaring the org: an unknown --embedding-model records nothing.
     embedder = get_secondary_embedder(args.embedding_model)
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    source = args.source_model or get_embedder().model_name
+    # The source rows' label, not an embedder: reading them embeds nothing.
+    source = args.source_model or served_model_label(settings.embedding_model)
     print(
         f"re-embedding {org}/{ns} {source!r} -> {embedder.model_name!r} ({embedder.dim}-d)"
         + (f" under {args.prefix!r}" if args.prefix else "")
@@ -262,11 +302,13 @@ async def _vector_twin(args: argparse.Namespace) -> int:
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
     from server.core.ch import get_client
-    from server.embedding.embedder import get_embedder
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     label = args.embedding_model
     if not label:
-        twins = prefix_twins_for(get_embedder().model_name)
+        # The served model's label, not its embedder: the fill copies rows and embeds none.
+        twins = prefix_twins_for(served_model_label(settings.embedding_model))
         if not twins:
             print("no prefix twin of the served model in LOOM_CODE_VECTOR_TABLES")
             return 2
@@ -393,6 +435,13 @@ async def _warm(args: argparse.Namespace) -> int:
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client, get_llm_client_for_model
     from server.settings import settings
+
+    if settings.llm_disabled():
+        print(
+            "refusing to warm answers: LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+            file=sys.stderr,
+        )
+        return 2
 
     def _load() -> list[str]:
         out: list[str] = []
@@ -589,6 +638,7 @@ async def _describe(args: argparse.Namespace) -> int:
     Parallel across chunks (semaphore-bounded); resumable — described
     chunks are skipped by context_source."""
     from server.code.app.index.describe import _card_for, _describe_chunk
+    from server.code.app.index.embed_text import clip_for_embedding
     from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.context_text import build_context_text, with_description
     from server.code.domain.extract.lang_reference import unembedded_by_design
@@ -597,7 +647,14 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client, llm_is_fake
     from server.observability import cost_accumulator
+    from server.settings import settings
 
+    if settings.llm_disabled():
+        print(
+            "refusing to describe: LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+            file=sys.stderr,
+        )
+        return 2
     if llm_is_fake():
         print(
             "refusing to describe with the fake llm (LOOM_LLM_PROVIDER=fake, or its "
@@ -674,7 +731,9 @@ async def _describe(args: argparse.Namespace) -> int:
             )
         )
         try:
-            vec = await embedder.embed(ctx)
+            # As ingest embeds a chunk's context text: a document, cut as code is.
+            (clipped,) = await clip_for_embedding([ctx], embedder)
+            (vec,) = await embedder.embed_many([clipped])
         except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
             print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
             return False

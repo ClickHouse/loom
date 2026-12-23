@@ -34,12 +34,15 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
+from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
+from server.insights.api.models_audit import AuditListInput
 from server.insights.api.models_usage import UsageMonthInput
 from server.insights.app import admin_routes, usage
+from server.insights.app import audit as audit_app
 from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
@@ -453,8 +456,9 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
-            assert authz.UNWIELDED_NOTE not in unknown["error"]
+            code = "abstain_code" if op.read_only else "code"
+            assert unknown[code].upper() == "UNKNOWN_NAMESPACE", unknown
+            assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
@@ -690,6 +694,11 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "usage month": lambda a: _auth_on(
         lambda: usage.handle_usage_month(UsageMonthInput(month="2026-03"))
     ),
+    "mirror purges in the audit log": lambda a: _auth_on(
+        lambda: audit_app._check_mirror_purges(
+            AuditListInput(org=HOME, namespace="team", mirror_purges=True)
+        )
+    ),
     "memory copy, the source": lambda a: _copy("team", "personal"),
     "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
         MemoryCopyRuleSetInput(
@@ -839,6 +848,22 @@ async def test_a_refusal_above_a_read_says_why_only_where_the_caller_reads(
         assert authz.UNWIELDED_NOTE not in await _refusal(writer, refuse)
 
 
+async def _cut_by_the_audience(auth: AuthInfo) -> None:
+    """The gate's audience step on "team", which the caller reads and the request's
+    audience does not."""
+    from server.auth import reach as request_reach
+
+    async def reads_nothing(org: str, audience: request_reach.Audience) -> frozenset[str]:
+        return frozenset()
+
+    group = request_reach.Audience("group", name="g", sent="group:g")
+    with (
+        patch.object(request_reach, "_namespaces", reads_nothing),
+        request_reach.bound(request_reach.Reach(org=HOME, audience=group)),
+    ):
+        await authz._audience_step(auth, Role.VIEWER, HOME, "team")
+
+
 # Every refusal that can say why a held platform_admin does not count, each made where the
 # token is refused: those above a read on "shared", which a handler's check reads.
 NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
@@ -851,8 +876,20 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "gate, a namespace": lambda a: authz.check_authorized(a, Role.WRITER, HOME, "team"),
     "gate, a repository": lambda a: authz.check_authorized(a, Role.VIEWER, HOME, CLOSED),
     "restricted gate": lambda a: authz._check_restricted(a, Role.ADMIN, HOME, "personal"),
+    "trunk readers of a restricted branch": lambda a: repo_admin._require_inheritance_widening(
+        HOME, "personal"
+    ),
+    "gate, a namespace the audience does not read": _cut_by_the_audience,
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
+    ),
+    "namespace restriction": lambda a: _auth_on(
+        lambda: namespace_app.admit_restrict(
+            NamespaceRegisterInput(
+                org=HOME, namespace="personal", owner_email=a.subject, classification="restricted"
+            ),
+            {"kind": "memory"},
+        )
     ),
     "index refusal over MCP, a read": lambda a: mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["code.search"], PermissionError("refused"), a, HOME, CLOSED
@@ -893,26 +930,32 @@ async def test_every_refusal_asks_the_one_rule(
 # Each function that decides whether a refusal says why a held platform_admin does not
 # count, or calls a helper that does, and the NOTE_SITES entries that reach it.
 NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
-    "server/auth/authz.py:_check_authorized_claims": ("gate, a role no namespace binds",),
+    "server/auth/authz.py:_check_branch_claims": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_check_provisioning": ("gate, another org",),
     "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
+    "server/auth/authz.py:_missing_words": ("gate, a namespace the audience does not read",),
     "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),
     "server/auth/authz.py:_refused": ("gate, a namespace", "gate, a repository"),
     "server/auth/authz.py:require_platform_admin": (
         "instance transfer",
         "org administration",
         "usage month",
+        "mirror purges in the audit log",
     ),
     "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
     "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
     "server/auth/sharing.py:check": ("collection gate",),
+    "server/auth/sharing.py:missing": ("collection gate",),
     "server/auth/tenancy.py:refused_because": ("watch of another org",),
     "server/code/app/coverage_watch.py:_authorize": (
         "coverage watch",
         "coverage watch, the owner",
     ),
     "server/code/app/groups.py:authorize": ("repository group read",),
+    "server/code/app/repo_admin.py:_inheritance_widening_refusal": (
+        "trunk readers of a restricted branch",
+    ),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),
@@ -932,6 +975,8 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/insights/app/usage.py:handle_usage_month": ("usage month",),
+    "server/insights/app/audit.py:_check_mirror_purges": ("mirror purges in the audit log",),
+    "server/identity/app/namespace.py:admit_restrict": ("namespace restriction",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
         "restricted namespace update",

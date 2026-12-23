@@ -43,6 +43,7 @@ import {
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
+  setToolset,
   type ClientId,
 } from "../lib/clients";
 import {
@@ -138,10 +139,11 @@ function offersPersonal(whoami: WhoAmI | null): boolean {
   return !isAuthDisabled() && whoami != null && !whoami.is_service_account && !whoami.delegated;
 }
 
-const NEEDS_SIGN_IN = "Sign in with your password or SSO to connect your own agent.";
+const NEEDS_SIGN_IN =
+  "Sign in with single sign-on, or run `loom login`, to connect your own agent; a password sign-in to the dashboard or a token opened from a link cannot make one.";
 
 /** Whether the stored token is no sign-in session of the dashboard or `loom login` (no `sid`
- *  and `fps` claims), such as one opened from a `/me#token=` link, which
+ *  and `fps` claims), such as a password sign-in's or one opened from a `/me#token=` link, which
  *  `me/personal_tokens.create` also refuses. Behind a proxy no token is stored, and blocked
  *  storage reads none: the server decides. */
 function notSignedIn(): boolean {
@@ -192,6 +194,26 @@ const CONNECT_KEY = "loom_last_mcp_client_v1";
 function isConnectTarget(v: string | null): v is ConnectTarget {
   return v === "script" || isClientId(v);
 }
+
+/** The MCP listing the setups mount: the client's own default ("", the coding toolset for
+ *  a coding agent, the server's for any other client), or a listing with the read tools. */
+type ToolsetChoice = "" | "context" | "core+context" | "coding+context";
+const TOOLSET_OPTIONS: readonly { value: ToolsetChoice; label: string }[] = [
+  { value: "", label: "Client default" },
+  { value: "context", label: "Read only (context)" },
+  { value: "core+context", label: "Memory and read (core+context)" },
+  { value: "coding+context", label: "Coding and read (coding+context)" },
+];
+const TOOLSET_KEY = "loom_last_mcp_toolset_v1";
+
+function isToolsetChoice(v: string | null): v is ToolsetChoice {
+  return TOOLSET_OPTIONS.some((o) => o.value === v);
+}
+
+/** The plugin exists for its coding tools, so its step takes Client default (coding) or
+ *  Coding and read; any other pick maps to Client default there. */
+const PLUGIN_TOOLSETS: ReadonlySet<ToolsetChoice> = new Set(["", "coding+context"]);
+const pluginToolset = (t: ToolsetChoice): ToolsetChoice => (PLUGIN_TOOLSETS.has(t) ? t : "");
 
 /** The Python quick-start for a token, with the token inline. */
 function scriptSnippet(m: { org: string; namespace: string; baseUrl: string; token: string }): string {
@@ -663,8 +685,8 @@ function TokenForm({
   );
 
   // Three groups: namespaces, collections and repositories. A collection is offered only
-  // where you hold a grant on it yourself, the one the mint accepts (not one you read
-  // through a parent, a group or everyone).
+  // where you hold a grant on it yourself (your `namespace.list_mine` rows), not one you
+  // read through a parent, a group or everyone.
   const eligibleNs = useMemo(
     () =>
       (mine ?? []).filter(
@@ -1330,6 +1352,24 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
       /* quota */
     }
   };
+  // The last toolset picked, kept beside the client; it shapes only the setups' URL, so
+  // another pick never needs a new token.
+  const [toolset, setToolsetChoice] = useState<ToolsetChoice>(() => {
+    try {
+      const v = localStorage.getItem(TOOLSET_KEY);
+      return isToolsetChoice(v) ? v : "";
+    } catch {
+      return "";
+    }
+  });
+  const pickToolset = (t: ToolsetChoice) => {
+    setToolsetChoice(t);
+    try {
+      localStorage.setItem(TOOLSET_KEY, t);
+    } catch {
+      /* quota */
+    }
+  };
   return (
     <Modal
       open={created !== null}
@@ -1382,7 +1422,26 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
               baseUrl={created.mcp_url.replace(/\/mcp$/, "")}
             />
           ) : (
-            <ClientConnect client={target} token={created.token} mcpUrl={created.mcp_url} />
+            <>
+              <div className="space-y-1">
+                <ChoiceGroup<ToolsetChoice>
+                  label="Toolset"
+                  value={toolset}
+                  onChange={pickToolset}
+                  options={TOOLSET_OPTIONS}
+                />
+                <p className="m-0 text-xs text-text-muted">
+                  Which tools the client lists. Read only lists the read tools and serves only reads over MCP; the
+                  token's grants stay the same.
+                </p>
+              </div>
+              <ClientConnect
+                client={target}
+                token={created.token}
+                mcpUrl={setToolset(created.mcp_url, toolset)}
+                toolset={toolset}
+              />
+            </>
           )}
           {standardForAgent && (
             <div className="text-xs text-text-muted leading-relaxed" data-testid="standard-token-writes-as-itself">
@@ -1398,8 +1457,19 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
   );
 }
 
-function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: string; mcpUrl: string }) {
+function ClientConnect({
+  client,
+  token,
+  mcpUrl,
+  toolset,
+}: {
+  client: ClientId;
+  token: string;
+  mcpUrl: string;
+  toolset: ToolsetChoice;
+}) {
   const cfg = formatMcpConfig({ client, token, mcpUrl });
+  const pluginTools = pluginToolset(toolset);
   const text = configPreviewText(cfg);
   const commandLines = cfg.command ? (cfg.envLines ? `${cfg.command}\n${cfg.envLines}` : cfg.command) : "";
   return (
@@ -1420,8 +1490,14 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             2. Install the plugin; it mounts the Loom tools itself and reads that file. Leave the token prompt empty.
           </div>
           <pre className="text-xs font-mono bg-surface-2 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
-            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(mcpUrl)}"`}
+            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(setToolset(mcpUrl, pluginTools))}"`}
           </pre>
+          {pluginTools !== toolset && (
+            <div className="text-xs text-text-muted leading-relaxed" data-testid="plugin-keeps-coding-tools">
+              The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the
+              command below.
+            </div>
+          )}
           <div className="text-xs text-text-muted leading-relaxed pt-1 border-t border-border">
             <span className="font-medium text-text">Tools only, no hooks:</span> register the server below instead. Pick
             one — a user-scope <code>loom</code> entry outranks the plugin's own server.

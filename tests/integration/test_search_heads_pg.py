@@ -22,6 +22,7 @@ from server.core import pg
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.integration._stored_memory import seal_as_boot
 from tests.unit.test_chunk_leg_pg_heads import _CHUNKS, _PARENTS, _SERVED, _user
 from tests.unit.test_memory_search_service import _q
 
@@ -71,7 +72,7 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, An
 
 
 async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
-    """Each row as its `loom.memory` row and as its key's Postgres head."""
+    """Each row as its `loom.memory` row and as its key's Postgres head, sealed."""
     full = [
         {
             "org": org,
@@ -104,6 +105,7 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
             version,
             stored | {"version": 1},
         )
+    await seal_as_boot(conn)
 
 
 _DELETED = datetime(2026, 1, 1)
@@ -124,6 +126,8 @@ _COPIES = [
 async def test_usage_rows_answer_as_the_clickhouse_statement(
     stores: tuple[Any, Any], ch_client: Any, scope: dict[str, str], copies: int
 ) -> None:
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from server.memory.app.search.payload import _usage_rows_sql
 
     conn, ch = stores
@@ -142,9 +146,9 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
             for r in rows
         }
 
-    on_clickhouse = await ch.query_all(
-        _usage_rows_sql(scope), {"org": org, "nss": nss, "keys": keys, **scope}
-    )
+    params = {"org": org, "keys": keys, **scope}
+    names = label_scope.namespaces_sql(LabelScope(targets=tuple(nss)), params)
+    on_clickhouse = await ch.query_all(_usage_rows_sql(scope, names), params)
     on_postgres = await pg_memory.usage_rows(
         org, nss, keys, user_id=scope.get("uid"), session_id=scope.get("sid")
     )

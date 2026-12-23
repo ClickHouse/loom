@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -30,11 +31,13 @@ from server.core.event_source import event_source
 from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
 from server.core.sql_literal import sql_string
 
-# Bumped whenever the allowlist, the profile or the policy shape changes. The
-# profile carries it, and a build writes the entities only when its version is
-# at least the stored one, so during a rolling upgrade build N-1 never puts
-# back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 11
+# Bumped whenever the allowlist, the profile, the policy shape or an event view's
+# text changes, a change that reaches the views through `naming.not_reserved_sql`
+# or `event_source` included. The profile carries it, and a build writes the
+# entities only when its version is at least the stored one, so during a rolling
+# upgrade build N-1 never puts back its narrower grants or its event views over
+# N's (`needs_rewrite`).
+ENTITY_VERSION = 12
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -295,7 +298,7 @@ TABLES: tuple[Table, ...] = (
             _c("title", "String", "the document's title"),
             _c("version", "UInt64", "the version; higher is newer"),
             _c("revision", "UInt64", "the source's revision number"),
-            _c("ingested_at", "DateTime", "when this version was ingested"),
+            _c("ingested_at", "DateTime", "when this version's text was written"),
             # What a count of documents groups by. The text stays out: `metadata`,
             # `content_preview` and the chunks are not granted.
             _c("tags", "Array(LowCardinality(String))", "the tags; ARRAY JOIN to count per tag"),
@@ -664,7 +667,9 @@ class Stored:
 
 def needs_rewrite(stored: Stored | None, digest: str) -> bool:
     """Whether this build writes the entities at boot: never over a newer
-    build's, so during a rolling upgrade N-1 never narrows N's grants."""
+    build's, so during a rolling upgrade N-1 never narrows N's grants or puts
+    back its event views. At the same version a differing digest rewrites them,
+    so a view's text that changes with no new version flips between builds."""
     if stored is None or stored.version < ENTITY_VERSION:
         return True
     return stored.version == ENTITY_VERSION and stored.digest != digest
@@ -680,10 +685,12 @@ def entity_digest(names: SettingNames, sql: list[str]) -> str:
 
 
 def structure_digest(event_columns: str) -> str:
-    """The grants and policies a version names, caps aside, spelled with the
-    `SQL_` prefix: a server's prefix is not part of a version. A unit test
-    pins it to ENTITY_VERSION, so a change to either cannot ship without a
-    new version."""
+    """The grants, policies and event views a version names, caps aside, spelled
+    with the `SQL_` prefix: a server's prefix is not part of a version. The views'
+    text holds what `naming.not_reserved_sql` and `event_source` return, so a
+    change to either helper changes it too. A unit test pins it with
+    ENTITY_VERSION, so a change fails the pin until its digest and version are
+    both updated."""
     # Every other user's policy goes on each table the analyst has one on.
     parts = [f"others:{t}" for t in others_policy_tables()]
     parts += [f"refused:{name}" for name in REFUSED_TABLES]
@@ -707,12 +714,14 @@ def _digest(db: str, profile: list[str], event_columns: str) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
 
 
-def wrap_statement(sql: str, limit: int) -> str:
+def wrap_statement(sql: str, limit: int, *, ctes: Sequence[str] = ()) -> str:
     """The caller's statement, less one trailing `;`, as a subquery, so only a
     SELECT or WITH parses; the newline ends a trailing `--` comment before
-    the closing parenthesis."""
+    the closing parenthesis. `ctes` go in a `WITH` before it, which the
+    subquery reads."""
     body = sql.strip().removesuffix(";").rstrip()
-    return f"SELECT * FROM (\n{body}\n) LIMIT {int(limit) + 1}"
+    head = f"WITH {', '.join(ctes)}\n" if ctes else ""
+    return f"{head}SELECT * FROM (\n{body}\n) LIMIT {int(limit) + 1}"
 
 
 _PASSWORD_FIX = (

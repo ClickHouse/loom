@@ -39,7 +39,9 @@ from typing import Any, cast
 
 from server.auth import authz
 from server.auth import context as auth_context
+from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
@@ -65,12 +67,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
-from server.erasure.app.speaker_authz import (
-    OrgWideView,
-    across_namespaces,
-    admits_org_wide,
-    org_wide_view,
-)
+from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import (
@@ -159,7 +156,11 @@ async def _authorized_namespaces(
     does not cover, or a collection it may not read, with the text of a missing grant;
     under `["*"]` such namespaces are left out, and are not counted: S0 reads the caller's
     org-wide view, one row past `erasure_preview_org_max_namespaces`, and more rows refuse
-    the preview 422 `preview_org_too_large`, naming and counting none of them."""
+    the preview 422 `preview_org_too_large`, naming and counting none of them. A view a
+    failed read cut (`org_wide_view_read`) refuses as a view that cannot be told does, a
+    named namespace it leaves out and `["*"]` alike, and so does an org scope a failed read
+    cut under `["*"]` (`every_namespace_scope`); each refusal is marked the server's: what
+    a cut read leaves out may be a namespace the caller reads."""
     org, named = input.org, sorted(set(input.namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -174,14 +175,24 @@ async def _authorized_namespaces(
             if not authz.org_wide_admin(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
-    view = await org_wide_view(caller, org) if caller is not None and view_needed else None
+    view, cut = (
+        await org_wide_view_read(caller, org)
+        if caller is not None and view_needed
+        else (None, False)
+    )
     if view_needed and not star:
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
+                if cut:
+                    note_answered_unverified()
                 raise _needs_admin(ns)
     if not star:
         return _Reach(named)
-    scope = await auth_context.every_namespace_scope(org)
+    if cut:
+        raise _cut_view(org)
+    scope, cut = await noting_failures(auth_context.every_namespace_scope(org))
+    if cut:
+        raise _cut_view(org)
     if (view_needed and view is None) or not scope.accessible:
         raise AuthInsufficientError(
             f"cannot preview {quoted_name(org)}: namespace classification unavailable"
@@ -193,6 +204,15 @@ async def _authorized_namespaces(
     if len(found) > cap:
         raise ValidationError(_ORG_TOO_LARGE, reason="preview_org_too_large")
     return _Reach(_in_view(found, view), scope, view, tuple(found))
+
+
+def _cut_view(org: str) -> AuthInsufficientError:
+    """The refusal of `["*"]` when a read the caller's view or org scope needs failed,
+    marked the server's: it would search fewer namespaces than the caller reads."""
+    note_answered_unverified()
+    return AuthInsufficientError(
+        f"cannot preview {quoted_name(org)}: your view of its namespaces cannot be read yet"
+    )
 
 
 def _in_view(found: Iterable[str], view: OrgWideView | None) -> list[str]:
@@ -590,7 +610,7 @@ async def speaker_preview(
                 raise HoldsUnreadableError(_HOLDS_UNREAD) from e
             except docs.OwedHeadsTooMany:
                 return None
-        await record.add([*rows, record.marker(ns)])
+        await record.add([*rows, *_ids_rows(ns, block), record.marker(ns)])
         return block
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
@@ -910,21 +930,28 @@ def _take(
     for ident, labels in sm.labels_by_id(d.turn_map, m_all.turn_ids).items():
         block.labels_by_id.setdefault(ident, set()).update(labels)
     bodies = {t.turn_id: sm.turn_body(d.text, t) for t in d.turn_map.turns}
-    said = [bodies[i] for i in m.turn_ids]
+    chosen_ids = set(m.turn_ids)
+    said = [t for t in d.turn_map.turns if t.turn_id in chosen_ids]
+    hashes = {t.turn_id: sm.turn_sha256(t.speaker, bodies[t.turn_id]) for t in said}
     org = ctx.input.org
     value = {
         "rev": d.row.revision,
         "deleted": deleted,
         "held": bool(holds),
         "matched": label_hashes(org, m_all.labels),
-        "turns": [{"hash": h} for h in m.turn_hashes],
+        # Each selected turn's hash and identity (`passage_identity`): a confirmation tells
+        # a passage the source removed from one whose words changed.
+        "turns": [
+            {"hash": hashes[t.turn_id], "id": sm.passage_identity(d.turn_map, t)} for t in said
+        ],
     }
     facts.rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, dumps(value)))
-    runs = facts.runs[d.source_uri] = sm.quote_runs(said)
+    runs = facts.runs[d.source_uri] = sm.quote_runs([bodies[t.turn_id] for t in said])
     if runs:
-        # A row of its own: no confirmation reads them, and they outweigh the rest.
-        runs_value = dumps({"runs": sorted(sm.quote_run_hashes(org, runs))})
-        facts.rows.append((speaker_items.PREVIEW_RUNS, ns, d.source_uri, runs_value))
+        # A row of its own: a confirmation reads it only for a passage gone from its item,
+        # and it outweighs the rest.
+        record = sm.runs_record(org, {hashes[t.turn_id]: bodies[t.turn_id] for t in said})
+        facts.rows.append((speaker_items.PREVIEW_RUNS, ns, d.source_uri, dumps(record)))
     facts.labels[d.source_uri] = frozenset(person.selection_key(n) for n in names)
     facts.turn_ids[d.source_uri] = (d.row.revision, frozenset(m.turn_ids))
     matched = frozenset(m_all.turn_ids)
@@ -1258,6 +1285,15 @@ def _elsewhere_line(repository: str, host: str) -> SpeakerUnchecked:
         hint=f"{repository} change history: its rows name their authors by {by}, not GitHub "
         "logins, so the person's rows there were not searched.",
     )
+
+
+def _ids_rows(ns: str, block: SpeakerPreviewNamespace) -> list[Item]:
+    """The record's row of the upstream ids a block matched, each as its hash with its kind
+    and step: what the erasure's receipt lists, never an id in clear."""
+    if not block.matched_ids:
+        return []
+    ids = [{"kind": m.kind, "id_sha256": m.id_sha256, "step": m.step} for m in block.matched_ids]
+    return [(speaker_items.PREVIEW_IDS, ns, "", dumps({"ids": ids}))]
 
 
 def _matched_ids(

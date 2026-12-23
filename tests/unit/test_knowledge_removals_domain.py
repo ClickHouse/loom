@@ -96,6 +96,14 @@ def test_a_revoked_credential_is_a_privacy_cause() -> None:
     assert "credential_revoked" not in removals.RESTORABLE_CAUSES
 
 
+def test_the_end_of_a_rolling_window_is_a_privacy_cause_of_retention() -> None:
+    """Fails when a copy removed at the end of its source's rolling window can be
+    restored, or is recorded under another mechanism than a retention bound's."""
+    assert "rolling_expired" in removals.PRIVACY_CAUSES
+    assert "rolling_expired" not in removals.RESTORABLE_CAUSES
+    assert removals.MECHANISM_OF_CAUSE["rolling_expired"] == "retention"
+
+
 RECEIPT_KEYS = {
     "source",
     "source_id",

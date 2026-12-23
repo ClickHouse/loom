@@ -64,12 +64,11 @@ async def test_four_legs_start_together(engine: ScriptedEngine) -> None:
     legs = [leg(registration(f"r{n}"), engine) for n in range(4)]
     for one in legs:
         engine.script(one.id, Answer(delay_s=0.4))
-    began = time.monotonic()
-    results = await broker.run(legs, began + 5, reach())
+    results = await broker.run(legs, time.monotonic() + 5, reach())
     assert {r.state for r in results} == {"searched"}
-    assert time.monotonic() - began < 0.9
-    starts = engine.started_at.values()
-    assert max(starts) - min(starts) < 0.05
+    # Every call had started before any ended. The order of the calls is the broker's;
+    # how far apart two starts fall on the clock is the machine's.
+    assert max(engine.started_at.values()) < min(engine.ended_at.values())
 
 
 def test_no_sequential_loop_over_sources_is_left() -> None:
@@ -310,8 +309,9 @@ async def test_a_headless_caller_skips_a_connected_leg_by_identity(
 ) -> None:
     counted: list[dict[str, Any]] = []
     monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
-    connected = leg(registration(credential_mode="connected"), engine)
-    [result] = await broker.run([connected], time.monotonic() + 2, reach(headless=True))
+    connected = leg(registration(credential_mode="connected", owner="alice"), engine)
+    bot = reach(subject="sa:bot", person="", acting_bot="bot")
+    [result] = await broker.run([connected], time.monotonic() + 2, bot)
     assert (result.state, result.reason) == ("skipped", "identity")
     assert engine.calls["live:docs"] == 0
     assert [(c["state"], c["reason"]) for c in counted] == [("skipped", "identity")]
@@ -370,13 +370,13 @@ async def test_a_request_keeps_its_fan_out_when_processes_outnumber_the_cap(
     legs = [leg(registration(f"r{n}"), engine) for n in range(5)]
     for one in legs:
         engine.script(one.id, Answer(delay_s=0.3))
-    began = time.monotonic()
-    results = await broker.run(legs, began + 5, reach())
+    results = await broker.run(legs, time.monotonic() + 5, reach())
     assert _states(results) == [("searched", None)] * 5
-    assert time.monotonic() - began < 0.9
-    first = [engine.started_at[f"live:r{n}"] for n in range(4)]
-    assert max(first) - min(first) < 0.05
-    assert engine.started_at["live:r4"] >= min(engine.ended_at[f"live:r{n}"] for n in range(4))
+    # By the order of the calls: the first four had all started before any of them ended,
+    # and the fifth started only once one had.
+    started = [engine.started_at[f"live:r{n}"] for n in range(5)]
+    freed = min(engine.ended_at[f"live:r{n}"] for n in range(4))
+    assert max(started[:4]) < freed <= started[4]
     # A cap under the floor stays the cap.
     monkeypatch.setattr(settings, "live_legs_in_flight_per_org", 2)
     assert broker.org_cap() == 2
@@ -451,13 +451,12 @@ async def test_every_classification_reads_before_any_leg_starts(
             read_done.append(time.monotonic())
             return True
 
-    slow = SlowReach(org="acme", subject="alice@example.com", principal="p", headless=False)
+    slow = SlowReach(org="acme", subject="alice@example.com", principal="p")
     legs = [leg(registration(f"r{n}", namespace=f"ns{n}"), engine) for n in range(3)]
     legs.append(leg(registration("k", namespace="known"), engine))
     await broker.run(legs, time.monotonic() + 3, slow)
     starts = engine.started_at.values()
     assert min(starts) >= max(read_done)
-    assert max(starts) - min(starts) < 0.05
 
 
 async def test_unplaceable_items_are_withheld_and_counted(engine: ScriptedEngine) -> None:
@@ -527,14 +526,15 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     """Fails when a leg run under private work writes its state, reason, counts or time,
     or its breaker's transitions, to the audit log, where every reader of the source's
     namespace lists them: they say what a person's own account answered."""
-    answers = registration("answers", credential_mode="connected")
-    fails = registration("fails", credential_mode="connected")
+    answers = registration("answers", credential_mode="connected", owner="alice@example.com")
+    fails = registration("fails", credential_mode="connected", owner="alice@example.com")
     engine.script("live:answers", Answer(items=2))
     engine.script("live:fails", Fail())
     with private_work():
         for _ in range(3):
             legs = [leg(answers, engine), leg(fails, engine)]
-            results = await broker.run(legs, time.monotonic() + 2, reach())
+            owner = reach(reader="alice@example.com")
+            results = await broker.run(legs, time.monotonic() + 2, owner)
     await _drain()
     assert [(r.state, r.rows) for r in results] == [("searched", 2), ("unavailable", 0)]
     assert broker._breaker(fails).state == "OPEN"
@@ -554,9 +554,41 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     assert {r["namespace"] for r in rows} == {"team"}
 
 
-async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(
+async def test_a_leg_with_an_audit_namespace_files_its_row_there_with_its_outcome(
     engine: ScriptedEngine, rows: list[dict[str, Any]]
 ) -> None:
+    """Fails when a leg that names an audit namespace (a permission recheck's, under the
+    copy's mirror) is filed under its registration's namespace, where a reader of the
+    collection lists it, names its item, or loses its outcome codes under private work,
+    which the recheck gauge reads; and when a leg without one leaves its registration's
+    namespace."""
+    mirror = "acl-" + "0" * 24
+    rechecked = replace(
+        leg(registration("rechecked"), engine),
+        kind="verify",
+        locator="doc://item",
+        audit_namespace=mirror,
+    )
+    plain = leg(registration("plain"), engine)
+    engine.script(rechecked.id, Fail())
+    with private_work():
+        await broker.run([rechecked, plain], time.monotonic() + 2, reach())
+    await _drain()
+    filed = {r["subject"]["source_name"]: r for r in rows if r["event"] == "live.leg"}
+    assert filed["rechecked"]["namespace"] == mirror
+    assert filed["plain"]["namespace"] == "team"
+    subject = filed["rechecked"]["subject"]
+    assert (subject["state"], subject["reason"]) == ("unavailable", "upstream_error")
+    assert "locators" not in subject and "doc://item" not in json.dumps(subject)
+    assert "state" not in filed["plain"]["subject"]
+
+
+async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(
+    engine: ScriptedEngine, rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kept out of the leg metrics too, whose shares the leg alerts read for callers."""
+    counted: list[dict[str, Any]] = []
+    monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
     work = request_work.RequestWork()
     with request_work.bind(work):
         await broker.run_service_legs([leg(registration(), engine)], time.monotonic() + 2)
@@ -565,6 +597,9 @@ async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_requ
     [row] = rows
     assert (row["event"], row["actor"]) == ("live.service_run", "system:live")
     assert engine.contexts["live:docs"].principal == "service"
+    assert counted == []
+    await broker.run([leg(registration(), engine)], time.monotonic() + 2, reach())
+    assert [c["state"] for c in counted] == ["searched"]
 
 
 async def test_the_request_record_gains_each_run_in_order(engine: ScriptedEngine) -> None:
@@ -598,12 +633,15 @@ async def test_a_clickhouse_leg_keeps_a_cancel_window(engine: ScriptedEngine) ->
     assert ch.deadline == pytest.approx(cut - CANCEL_WAIT_S, abs=0.01)
     plain = engine.contexts["live:n"]
     assert plain.deadline == plain.request_deadline == pytest.approx(cut, abs=0.01)
-    # With one second left the window is half of it.
-    deadline = time.monotonic() + 1
-    await broker.run([leg(registration("c", engine="clickhouse"), engine)], deadline, reach())
+    # With one second left the window is half of it. The broker reads the clock after
+    # `began` and before the engine records its start, so half of what was left at each
+    # bounds the window, however long the machine took between them.
+    began = time.monotonic()
+    cut = began + 1 - broker._RESERVE_S
+    await broker.run([leg(registration("c", engine="clickhouse"), engine)], began + 1, reach())
     ch = engine.contexts["live:c"]
-    left = deadline - broker._RESERVE_S - engine.started_at["live:c"]
-    assert ch.request_deadline - ch.deadline == pytest.approx(left / 2, abs=0.02)
+    window = ch.request_deadline - ch.deadline
+    assert (cut - engine.started_at["live:c"]) / 2 <= window <= (cut - began) / 2
 
 
 async def test_a_registration_limit_shortens_the_leg_deadline(engine: ScriptedEngine) -> None:

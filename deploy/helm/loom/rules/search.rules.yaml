@@ -1,0 +1,23 @@
+# The second-stage rerankers of the document searches, by endpoint: a configured endpoint's
+# name or a builtin's kind, never a URL. Each web process counts its own calls and skips;
+# the sums are the deployment's.
+groups:
+  - name: loom-search
+    rules:
+      # A skip here is a call that timed out or failed, so its search served the fused
+      # order. The share it is compared with is LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE
+      # in force. Fewer than 20 calls in the window is noise, not an incident.
+      - alert: LoomRerankSkipping
+        expr: |
+          (
+            sum by (endpoint) (increase(loom_rerank_skips_total{job="__JOB__", reason=~"timeout|error"}[15m]))
+            / sum by (endpoint) (increase(loom_rerank_calls_total{job="__JOB__"}[15m]))
+          ) > on() group_left() max(loom_rerank_skip_incident_share_ratio{job="__JOB__"})
+          and on(endpoint) sum by (endpoint) (increase(loom_rerank_calls_total{job="__JOB__"}[15m])) >= 20
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Rerank endpoint {{ $labels.endpoint }} skipped {{ $value | humanizePercentage }} of its calls in 15 minutes"
+          description: "Searches served the fused order instead. Check the endpoint's latency against its timeout_s, or raise knowledge_search_rerank_skip_incident_share."
+          runbook_url: __RUNBOOK_URL__#loomrerankskipping

@@ -12,10 +12,10 @@ import {
 } from "../../api";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
+import { commaEntries } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { preferredEntries } from "../../lib/sourceArchive";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
 /** How a row is set: a date or a list of names edited in place and sent by the tab's
@@ -183,7 +183,7 @@ export function storedText(field: SettingField, info: NamespaceInfo | null): str
 /** What a text row's control sends for `text`: an emptied date clears it, and a list is
  *  its names as typed, each once. */
 export function sentValue(field: SettingField, text: string): SettingValues {
-  return { [field.name]: field.control === "date" ? text || null : preferredEntries(text) } as SettingValues;
+  return { [field.name]: field.control === "date" ? text || null : commaEntries(text) } as SettingValues;
 }
 
 /** Whether a row's control holds a value a tab's Save sends: a date or a list of names.

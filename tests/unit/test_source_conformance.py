@@ -84,7 +84,7 @@ _LIVE = {
 
 def _stored(report: KnowledgeSourceWorkerQualification, digest: str = DIGEST) -> dict[str, Any]:
     detail, status = conformance.recorded(
-        {"status": "ok"}, report, profile_digest=digest, done=True, now=NOW
+        {"status": "ok"}, report, profile_digest=digest, done=True, now=NOW, claimed_at=NOW
     )
     assert status == "stored"
     return detail
@@ -92,12 +92,17 @@ def _stored(report: KnowledgeSourceWorkerQualification, digest: str = DIGEST) ->
 
 def test_a_last_commit_stores_the_report_of_the_assigned_digest() -> None:
     before = {"status": "ok", "kept": 1}
+    claimed = NOW - timedelta(minutes=5)
     after, status = conformance.recorded(
-        before, _report(**_LIVE), profile_digest=DIGEST, done=True, now=NOW
+        before, _report(**_LIVE), profile_digest=DIGEST, done=True, now=NOW, claimed_at=claimed
     )
     assert status == "stored"
     assert after["kept"] == 1
-    assert after[conformance.TRIED_KEY] == {"digest": DIGEST, "at": NOW.isoformat()}
+    assert after[conformance.TRIED_KEY] == {
+        "digest": DIGEST,
+        "at": NOW.isoformat(),
+        "claimed_at": claimed.isoformat(),
+    }
     stored = after[conformance.REPORT_KEY]
     assert (stored["spec_digest"], stored["stage"], stored["stored_at"]) == (
         DIGEST,
@@ -113,7 +118,12 @@ def test_a_last_commit_stores_the_report_of_the_assigned_digest() -> None:
 
 def test_another_digests_report_is_not_stored_but_counts_as_the_try() -> None:
     after, status = conformance.recorded(
-        {"status": "ok"}, _report(OTHER, **_LIVE), profile_digest=DIGEST, done=True, now=NOW
+        {"status": "ok"},
+        _report(OTHER, **_LIVE),
+        profile_digest=DIGEST,
+        done=True,
+        now=NOW,
+        claimed_at=NOW,
     )
     assert status == "other_digest"
     assert conformance.REPORT_KEY not in after
@@ -123,7 +133,7 @@ def test_another_digests_report_is_not_stored_but_counts_as_the_try() -> None:
 def test_a_report_on_a_commit_that_does_not_end_the_turn_changes_nothing() -> None:
     before = {"status": "ok"}
     after, status = conformance.recorded(
-        before, _report(**_LIVE), profile_digest=DIGEST, done=False, now=NOW
+        before, _report(**_LIVE), profile_digest=DIGEST, done=False, now=NOW, claimed_at=NOW
     )
     assert (after, status) == (before, "not_last_commit")
 
@@ -151,7 +161,8 @@ def test_a_report_at_every_bound_fits_the_stored_bound() -> None:
 
 
 def _words(src: KnowledgeSource, detail: dict[str, Any], *, admin: bool = True) -> dict[str, Any]:
-    caps = conformance.capabilities_for(src, detail, admin=admin)
+    caps, _ = conformance.qualified(src, detail)
+    caps = caps if admin else conformance.shown(caps)
     return {
         word: (state.declared, state.proven, state.proven_at, state.reason)
         for word, state in caps.words.items()
@@ -168,7 +179,8 @@ def test_a_native_kind_reads_the_words_its_release_proves() -> None:
             assert words[word] == (True, False, None, "no_release_proof")
         else:
             assert words[word] == (False, False, None, "")
-    caps = conformance.capabilities_for(_native("linear"), {}, admin=True)
+    caps, report = conformance.qualified(_native("linear"), {})
+    assert report is None
     assert caps.spec_digest == native_digest("linear") == conformance.spec_digest(_native("linear"))
     # A report in a native source's state proves nothing more.
     assert _words(_native("notion"), _stored(_report(**_LIVE))) == _words(_native("notion"), {})
@@ -244,11 +256,17 @@ def test_a_turn_qualifies_first_while_no_report_holds_for_the_digest(
     assert conformance.qualify_due(detail, DIGEST, now=NOW) == due
 
 
-def test_a_stored_report_asks_again_only_for_another_digest() -> None:
+def test_a_stored_live_report_asks_again_nightly_and_another_digest_from_the_start() -> None:
+    """Fails when a stored live report is run again within a day, or not after one, or
+    when another digest is not qualified from the start."""
     detail = _stored(_report(**_LIVE))
+    assert conformance.qualify_due(detail, DIGEST, now=NOW + timedelta(hours=23)) is None
     later = NOW + timedelta(days=3)
-    assert conformance.qualify_due(detail, DIGEST, now=later) is None
+    assert conformance.qualify_due(detail, DIGEST, now=later) == "nightly"
     assert conformance.qualify_due(detail, OTHER, now=later) == "first"
+    # An offline report waits for its live run, never for the night.
+    offline = _stored(_report(stage="offline", **_LIVE))
+    assert conformance.qualify_due(offline, DIGEST, now=later) is None
 
 
 @pytest.mark.parametrize(
@@ -261,11 +279,12 @@ def test_a_stored_report_asks_again_only_for_another_digest() -> None:
         ("deadline", "retry"),
         ("fixtures_missing", "retry"),
         ("harness_error", "retry"),
-        # A criterion's verdict on the recording stands until the spec changes.
-        ("duplicate_id", None),
-        ("transient_gone:timeout", None),
-        ("no_criterion", None),
-        ("deadline:lookup", None),
+        # A criterion's verdict on the recording is not retried: only the nightly run
+        # reads it again.
+        ("duplicate_id", "nightly"),
+        ("transient_gone:timeout", "nightly"),
+        ("no_criterion", "nightly"),
+        ("deadline:lookup", "nightly"),
     ],
 )
 def test_a_stored_report_that_failed_on_what_a_later_run_may_not_meet_asks_again(
@@ -285,7 +304,9 @@ def test_a_stored_report_that_failed_on_what_a_later_run_may_not_meet_asks_again
 def _tried(
     detail: dict[str, Any], report: KnowledgeSourceWorkerQualification, at: datetime
 ) -> dict[str, Any]:
-    after, status = conformance.recorded(detail, report, profile_digest=DIGEST, done=True, now=at)
+    after, status = conformance.recorded(
+        detail, report, profile_digest=DIGEST, done=True, now=at, claimed_at=at
+    )
     assert status == "stored"
     return after
 
@@ -293,12 +314,13 @@ def _tried(
 @pytest.mark.parametrize(
     "reason", ["deadline", "reader:timeout", "live:deadline", "live:reader:timeout"]
 )
-def test_a_digest_whose_runs_ran_out_of_time_twice_in_a_row_is_not_asked_again(
+def test_a_digest_that_proves_nothing_and_ran_out_of_time_twice_is_not_asked_again(
     reason: str,
 ) -> None:
     """Fails when a spec whose reader waits longer between requests than a run's bound
-    allows is qualified again every day, each run spending that bound of a turn."""
-    timed_out = _report(listing=("proven", ""), removal_evidence=("failed", reason))
+    allows, and that holds no proven word, is qualified again every day, each run
+    spending that bound of a turn."""
+    timed_out = _report(removal_evidence=("failed", reason))
     day = timedelta(seconds=conformance.RETRY_AFTER_S)
     detail = _tried({"status": "ok"}, timed_out, NOW)
     assert conformance.qualify_due(detail, DIGEST, now=NOW + day) == "retry"

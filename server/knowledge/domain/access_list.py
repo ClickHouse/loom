@@ -186,13 +186,17 @@ def entry_count(access: AccessList) -> int:
     return len(access.emails) + len(access.groups) + len(access.domains)
 
 
+def checked_time(access: AccessList) -> datetime | None:
+    """When a worker read `access` upstream; None for an unread list and one with no
+    `checked_at`."""
+    return None if access.unread else _checked_time(access.checked_at)
+
+
 def fresh(access: AccessList, *, bound_s: int, now: datetime) -> bool:
     """Whether a worker's list was read upstream within `bound_s` of `now`: False for an
     unread list, one with no `checked_at`, and one past the bound or from a future
     clock."""
-    if access.unread or not access.checked_at:
-        return False
-    return document_access.fresh(_checked_time(access.checked_at), now, bound_s)
+    return document_access.fresh(checked_time(access), now, bound_s)
 
 
 def allows(

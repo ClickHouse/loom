@@ -82,6 +82,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "entity.suggestions",
             "governance.declassify",
             "governance.labelled_list",
+            "grants.resolve",
             "identity.members_in",
             "knowledge.access.explain",
             "knowledge.catalog",
@@ -195,7 +196,12 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
 # A new op whose answer holds no stored row, so no row out of the caller's reach can show in
 # it: the op → what it writes and what it answers. Every other new op has an out-of-reach
 # case under tests/integration/, and so does one an org-wide id alone addresses.
-WRITE_ONLY: dict[str, str] = {}
+WRITE_ONLY: dict[str, str] = {
+    "delegation.consent_link": (
+        "writes its audit row and answers a signed link for the calling bot itself, built "
+        "from the bot's own row and the request; it reads no row of a person"
+    ),
+}
 
 # A hidden op that no command finishes, only a page in the person's browser: its refusal
 # names the place alone. The op → why no command finishes it.
@@ -388,13 +394,15 @@ def test_the_role_is_the_registrys_and_the_sdks(row: dict[str, Any]) -> None:
 def test_the_scope_matches_the_ops_flags(row: dict[str, Any]) -> None:
     """`deployment` is an op the gate checks no namespace of, for any caller the deployment
     admits; `org` is one whose handler authorizes the caller in its own org (it skips the
-    namespace check, and may also be deployment-scoped, as `namespace.register` is);
-    `namespace` is gated on the namespace it names."""
+    namespace check, and may also be deployment-scoped, as `namespace.register` is); `bot`
+    is one whose handler answers only a bot's own token, whose namespace roles the gate
+    admits it on (deployment-scoped too); `namespace` is gated on the namespace it names."""
     op, scope = _op(row), row["scope"]
     assert scope != "deployment" or op.deployment_scoped, f"{op.name} is not deployment-scoped"
-    assert not op.deployment_scoped or scope in ("deployment", "org"), (
-        f"{op.name} is deployment-scoped: its scope is deployment, or org"
+    assert not op.deployment_scoped or scope in ("deployment", "org", "bot"), (
+        f"{op.name} is deployment-scoped: its scope is deployment, org or bot"
     )
+    assert scope != "bot" or op.deployment_scoped, f"{op.name} refuses a bot's own token"
     assert scope != "namespace" or not op.skip_namespace_authz, f"{op.name} skips the check"
     assert scope != "org" or op.skip_namespace_authz, f"{op.name} is gated on a namespace"
 

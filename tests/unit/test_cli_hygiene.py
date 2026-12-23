@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -186,8 +187,9 @@ def test_an_offline_native_mint_refuses_without_enrollment(
 
 
 def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host and
-    capped-source reads, made with the server's client, report nothing."""
+    """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host,
+    capped-source, setting-notice, governance-journal and sealed-value reads, made with the
+    server's client, report nothing."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
@@ -195,6 +197,12 @@ def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
     capped = ("sources_capped", doctor.PASS, "no mirrored source's bound is above the cap")
     monkeypatch.setattr(doctor, "_doctor_sources_capped_check", lambda: capped)
+    noticed = ("settings_notices", doctor.PASS, "no notice holds for a value in force")
+    monkeypatch.setattr(doctor, "_doctor_settings_notices_check", lambda: noticed)
+    journal = ("governance_journal", doctor.PASS, "journal on Postgres")
+    monkeypatch.setattr(doctor, "_doctor_governance_journal_check", lambda: journal)
+    sealed = ("sealing_root", doctor.PASS, "sealed under the sealing root; 0 value(s)")
+    monkeypatch.setattr(doctor, "_doctor_sealing_check", lambda: sealed)
 
 
 def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
@@ -319,6 +327,152 @@ def test_a_command_refused_for_another_deployment_prints_one_line_and_exits_2(
     assert capsys.readouterr().err.strip().splitlines() == [
         "✗ this deployment's memory authority is postgres"
     ]
+
+
+def test_an_embedding_command_without_the_embedders_key_prints_one_line_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom reembed`, `loom code backfill --embed` and the rest refuse as the server does:
+    the key and the keyless choices, not a traceback."""
+    from server.cli.dispatch import _dispatch
+    from server.embedding import embedder
+
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
+    embedder.reset()
+
+    def _func(_: argparse.Namespace) -> int:
+        embedder.get_embedder()
+        return 0
+
+    assert _dispatch(argparse.Namespace(cmd="reembed", func=_func)) == 2
+    (line,) = capsys.readouterr().err.strip().splitlines()
+    assert line.startswith(
+        "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
+    )
+    assert "LOOM_EMBEDDING_MODEL=local" in line
+
+
+def _stub_embedding_command(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]) -> None:
+    """Let the real `loom reembed` and `loom knowledge sync`, from `server.cli.app.main`
+    (past the entry point's `.env` load), reach their embedder with ClickHouse and the
+    admission check stubbed, so no store and no network are reached. `load` stands for
+    the saved model configuration's load; a row read or a sync pass fails the test, as
+    neither runs without an embedder."""
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+
+    from server.cli import _ch
+    from server.embedding import embedder
+    from server.insights.app import provider_command
+    from server.knowledge.app import source_sync
+    from server.memory.app import reembed
+
+    @asynccontextmanager
+    async def loaded() -> AsyncIterator[None]:
+        load()
+        yield
+
+    async def nothing(*_: object, **__: object) -> None:
+        return None
+
+    async def read(*_: object, **__: object) -> int:
+        raise AssertionError("no row is read without an embedder")
+
+    async def sync(*_: object, **__: object) -> object:
+        raise AssertionError("no source is synced without an embedder")
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr(_ch, "connect_verified", nothing)
+    monkeypatch.setattr(_ch, "check_acceptance", nothing)
+    monkeypatch.setattr(_ch, "disconnect", nothing)
+    monkeypatch.setattr(provider_command, "model_command", loaded)
+    monkeypatch.setattr(reembed, "reembed_all", read)
+    monkeypatch.setattr(source_sync, "run_sync", sync)
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
+    embedder.reset()
+
+
+def test_loom_reembed_without_the_embedders_key_prints_one_line_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The real `loom reembed` builds its embedder once connected and the saved model
+    configuration loaded: without the key it exits 2 with the refusal, before any row is
+    read."""
+    from server.cli import app as cli_app
+
+    _stub_embedding_command(monkeypatch, lambda: None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    assert cli_app.main(["reembed", "--org", "acme"]) == 2
+    captured = capsys.readouterr()
+    (line,) = captured.err.strip().splitlines()
+    assert line.startswith(
+        "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
+    )
+    assert "target embedder" not in captured.out
+
+
+def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A sync pass catches each write's failure and holds on an embedder without its key
+    as on one that does not answer: the command refuses before the pass, with the
+    refusal and exit 2, where it would print an embedder hold and exit 1. Fails with the
+    check in `_cmd_sync` removed."""
+    from server.cli import app as cli_app
+
+    _stub_embedding_command(monkeypatch, lambda: None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]
+    assert cli_app.main(argv) == 2
+    captured = capsys.readouterr()
+    (line,) = captured.err.strip().splitlines()
+    assert line.startswith(
+        "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
+    )
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])
+def test_loom_reembed_names_a_saved_configuration_that_saves_its_key_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply_saved_configuration: Callable[..., None],
+    llm: bool,
+) -> None:
+    """Where the loaded configuration saved in Settings → Models & keys, with an LLM or
+    without one, saves the embedder's key empty, the environment's key does not replace
+    it: `loom reembed` exits 2 naming that configuration, with the fix `loom doctor`
+    prints, never "set it in the server's environment". Fails with the refusal worded as
+    if the environment had set the served embedder."""
+    from server.cli import app as cli_app
+
+    def load() -> None:
+        apply_saved_configuration(
+            {"provider": "openai", "model": "text-embedding-3-large", "dimensions": 3072},
+            {"openai": ""},
+            llm=llm,
+        )
+
+    _stub_embedding_command(monkeypatch, load)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-not-real")
+
+    assert cli_app.main(["reembed", "--org", "acme"]) == 2
+    captured = capsys.readouterr()
+    (line,) = captured.err.strip().splitlines()
+    assert line.startswith(
+        "✗ The configuration saved in Settings → Models & keys serves text-embedding-3-large, "
+        "which needs OPENAI_API_KEY, and that configuration saves an empty OPENAI_API_KEY"
+    )
+    assert "keyless inference gateway" in line
+    assert "LOOM_EMBEDDING_MODEL=" not in line and "which is not set" not in line
+    assert "target embedder" not in captured.out
 
 
 def _unfinished(*_: object, **_declared: object) -> int:

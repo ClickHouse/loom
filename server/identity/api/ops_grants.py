@@ -19,6 +19,8 @@ from server.identity.api.models_grants import (
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
+    GrantsResolveInput,
+    GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
     GrantsShareAgentInput,
@@ -35,7 +37,9 @@ from server.identity.app.grants import (
     handle_grants_create,
     handle_grants_list,
     handle_grants_pending_for_me,
+    handle_grants_resolve,
     handle_grants_revoke,
+    resolve_audit_subject,
 )
 from server.identity.app.invites import (
     accept_audit_subject,
@@ -69,6 +73,24 @@ grants_list = Operation(
     # and get 403.
     required_role=Role.VIEWER,
     audit=False,
+)
+
+# A reconciler's question, an admin's as the grants it then writes are: which people a live
+# grant on the namespace already covers. It writes nothing, but it tells an admin which
+# member each of up to 500 addresses is the verified email or alias of, so each answer is
+# audited, with the count of the spellings and their keyed hashes and nothing of the
+# answer. No replay, since a stored answer would outlive the grants it describes.
+grants_resolve = Operation(
+    name="grants.resolve",
+    maturity="experimental",
+    input_model=GrantsResolveInput,
+    output_model=GrantsResolveOutput,
+    handler=handle_grants_resolve,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=resolve_audit_subject,
+    replays=False,
 )
 
 grants_pending_for_me = Operation(
@@ -180,20 +202,25 @@ grants_accept_invite = Operation(
     input_model=GrantsAcceptInviteInput,
     output_model=GrantsAcceptInviteOutput,
     handler=handle_grants_accept_invite,
-    # A second call by its accepter is answered the role they hold, writing nothing,
+    # A second call by its accepter is answered the role they hold, writing no grant,
     # while it is at least the link's, else 404; anyone else's finds the link used and
-    # answers 404, so no reply is replayed.
+    # answers 404.
     idempotent=False,
     required_role=Role.VIEWER,
     audit=True,
     audit_subject=accept_audit_subject,
     skip_namespace_authz=True,
+    # The answer is the role the caller holds now, and what admitted the call (the link's
+    # secret and its maker's standing) is no check a stored answer records: the
+    # idempotency cache keeps none, so a repeat is answered by the handler.
+    replays=False,
 )
 
 
 OPERATIONS: list[Operation] = [
     grants_create,
     grants_list,
+    grants_resolve,
     grants_pending_for_me,
     grants_revoke,
     grants_approve,

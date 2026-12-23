@@ -261,7 +261,13 @@ async def test_an_owner_grant(postgres: Log, monkeypatch: pytest.MonkeyPatch) ->
     await _refused(postgres, self_signup.insert_owner_grant(ORG, "team", NUL, ch=NO_CH))
     _head(monkeypatch, postgres, pg_grants, "write")
     await self_signup.insert_owner_grant(ORG, "team", "ann", ch=NO_CH)
-    assert postgres == [("journal", "loom.namespace_grants"), ("head", "write")]
+    # The row omits `status`, which commits as its DEFAULT 'active': a live admin grant
+    # where none was stored, whose widening record follows the write.
+    assert postgres == [
+        ("journal", "loom.namespace_grants"),
+        ("head", "write"),
+        ("record", "widening"),
+    ]
 
 
 async def test_clickhouse_only_writes_the_owner_grant(clickhouse: RecordingCH) -> None:

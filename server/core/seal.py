@@ -2,9 +2,11 @@
 (storage-authority.md, "Content keys").
 
 A sealed row keeps its metadata plain and holds the fields it seals as one ciphertext in
-`enc`; a row with no `enc` is plain. The key is a row of `loom.content_keys`
-(`server/core/content_keys.py`), or for a replay answer the row of `loom.answer_keys` of its
-org and of the day of its claim (`server/core/idempotency.py`). Pure: no I/O.
+`enc`. Every row a writer stores is sealed, and the boot seals the rows an earlier build or
+the authority copy stored plain (`server/core/content_keys.py`), so a reader opens one
+form. The key is a row of `loom.content_keys`, or for a replay answer the row of
+`loom.answer_keys` of its org and of the day of its claim (`server/core/idempotency.py`).
+Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -50,23 +52,31 @@ def seal_fields(row: Mapping[str, Any], fields: tuple[str, ...], key: bytes) -> 
     return out
 
 
+def ciphertext(stored: Any, field: str = SEALED) -> str:
+    """The ciphertext a stored sealed value holds in `field`. A value stored plain fails,
+    whatever its JSON type, or a projection of one that selected a missing `field` as null:
+    the boot seals every one before anything serves."""
+    sealed = stored.get(field) if isinstance(stored, Mapping) else None
+    if not isinstance(sealed, str):
+        raise RuntimeError("a row stored plain was read; the boot seal did not run")
+    return sealed
+
+
 def open_fields(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
-    """`row` with what `seal_fields` sealed back in place; a plain row as it is. A sealed
-    row read without its key fails."""
-    out = dict(row)
-    sealed = out.pop(SEALED, None)
-    if sealed is None:
-        return out
+    """`row` with what `seal_fields` sealed back in place. A row stored plain, or read
+    without its key, fails."""
+    sealed = ciphertext(row)
     if key is None:
         raise RuntimeError("a sealed row was read without its content key")
+    out = {c: v for c, v in row.items() if c != SEALED}
     out.update(unseal_content(sealed, key))
     return out
 
 
 @dataclass(frozen=True, kw_only=True)
 class SealedTable:
-    """A table whose writer stores `column` sealed: the boot seals the rows it finds stored
-    plain (`content_keys.seal_plain`)."""
+    """A table whose writer stores `column` sealed, a JSON object holding `enc`: the boot
+    seals the rows it finds stored plain (`content_keys.seal_plain`)."""
 
     # The table, in schema `loom`.
     table: str
@@ -74,12 +84,10 @@ class SealedTable:
     key: tuple[tuple[str, str], ...]
     # What a writer seals: a column, or a JSON field of one (`write` stores it back).
     column: str
-    # Whether a row's `column` is sealed, in SQL.
-    sealed_sql: str
     # A row's content key, from its key and `extra` columns: a `KeyRef` unless `keys_for`
     # names keys another way.
     key_ref: Callable[[Any], Any]
-    # A stored value sealed under its key.
+    # A value stored plain, sealed under its key.
     seal: Callable[[Any, bytes], Any]
     # The columns `key_ref` reads beside the key.
     extra: tuple[str, ...] = ()
@@ -88,8 +96,3 @@ class SealedTable:
     # The key of each of the refs given, made where missing, in the caller's transaction
     # (None: `loom.content_keys`, through `content_keys.keys_for`).
     keys_for: Callable[[Any, list[Any]], Awaitable[Mapping[Any, bytes]]] | None = None
-
-
-def row_sealed_sql(column: str) -> str:
-    """Whether the stored row `column` is sealed (`seal_fields`), in SQL."""
-    return f"{column} ? '{SEALED}'"

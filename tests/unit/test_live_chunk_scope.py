@@ -180,6 +180,7 @@ async def _drive(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     plan: Any = SimpleNamespace(
         discovery_sources={("mirror", "s1"): "a"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

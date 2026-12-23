@@ -340,6 +340,46 @@ describe("EditSourceItemsDialog", () => {
     expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
   });
 
+  it("edits a shared Drive source's rolling window within its bound, and only there", async () => {
+    const shared = {
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      mine_decisions: false,
+      kind_options: { author_tags: null, include_comments: false, rolling_days: 28, rolling_rederive: true },
+    };
+    open(shared);
+    const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
+    expect(days).toHaveAttribute("max", "30");
+    expect(screen.getByText(/^2 to 30 days\./)).toBeInTheDocument();
+    // A rolling source is not mined: its switch stays off.
+    const mining = screen.getByRole("switch", { name: /decisions/i });
+    expect(mining).toBeDisabled();
+    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    fireEvent.input(days, { target: { value: "31" } });
+    expect(screen.getByText(/Rolling window: 2 to 30 days\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.input(days, { target: { value: "14" } });
+    await userEvent.click(screen.getByRole("switch", { name: "Re-derive copies within the window" }));
+    await review();
+    expect(await screen.findByText(/rolling window set to 14 days/)).toBeInTheDocument();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { rolling_days: 14, rolling_rederive: false },
+    });
+    cleanup();
+
+    // A connected or crawl source keeps the defaults: neither control.
+    for (const mode of ["connected", "crawl"] as const) {
+      open({ ...SOURCE, credential_mode: mode, kind_options: null });
+      expect(screen.queryByRole("spinbutton", { name: "Rolling window (days)" })).toBeNull();
+      expect(screen.queryByRole("switch", { name: "Re-derive copies within the window" })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("keeps the dialog open while an incremental save is pending", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(updateKnowledgeSource).mockImplementationOnce(

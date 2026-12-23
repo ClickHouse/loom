@@ -1,8 +1,9 @@
 """The display and evidence fields of a verified citation, copied from the item of the read
 it matched: title, link and dates, the source that wrote it and how far it is graded,
 its lifecycle, where the passage sits, its tags and the start of its text, and for a
-statement its digest. A field the item lacks is '' or empty, never a guess. Pure: the
-read that completes them is in the app layer (`server.assistant.app.citation_rows`)."""
+statement its digest and the document sets it read. A field the item lacks is '' or
+empty, never a guess. Pure: the read that completes them is in the app layer
+(`server.assistant.app.citation_rows`)."""
 
 from __future__ import annotations
 
@@ -35,8 +36,17 @@ def _mapping(value: object) -> Mapping[str, Any]:
 
 def _tags(value: object) -> list[str]:
     """The first CITATION_TAGS_MAX text items of a list; [] for anything else."""
-    tags = [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-    return tags[:CITATION_TAGS_MAX]
+    return _texts(value)[:CITATION_TAGS_MAX]
+
+
+def _texts(value: object) -> list[str]:
+    """The text items of a list; [] for anything else."""
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _count(value: object) -> int:
+    """A count of zero or more; 0 for anything else."""
+    return value if type(value) is int and value >= 0 else 0
 
 
 def display_fields(
@@ -44,7 +54,8 @@ def display_fields(
 ) -> dict[str, Any]:
     """The citation fields `node`, the item of `op`'s `result` a citation matched, carries:
     '' or empty for one it lacks. `arguments` are the call's own, naming the namespace a
-    node names none of. Never raises on an odd shape."""
+    node names none of, and for a statement its document sets as the op applied them.
+    Never raises on an odd shape."""
     synced = _mapping(node.get("synced_from"))
     lifecycle = _mapping(_mapping(node.get("use_guidance")).get("lifecycle"))
     locator = node.get("locator")
@@ -67,7 +78,49 @@ def display_fields(
     }
     if op == "insights.query":
         fields["sql_digest"] = _text(result.get("sql_digest"))
+        fields["doc_sets"] = _doc_sets(arguments.get("doc_sets"), result.get("doc_sets"))
     return fields
+
+
+def _doc_sets(applied: object, reported: object) -> list[dict[str, Any]]:
+    """Each document set a statement read, in the answer's order (by name): every filter
+    of `applied`, the call's sets as the op applied them, beside what the answer reported
+    the set held, paired by name. A set the answer did not report is left out."""
+    specs = _mapping(applied)
+    out: list[dict[str, Any]] = []
+    for report in map(_mapping, reported if isinstance(reported, list) else ()):
+        name = _text(report.get("name"))
+        if name not in specs:
+            continue
+        spec = _mapping(specs[name])
+        since, until = _time(spec.get("since")), _time(spec.get("until"))
+        out.append(
+            {
+                "name": name,
+                "predicate": _text(spec.get("contains")),
+                "contains_whole": spec.get("contains_whole") is True,
+                "query": _text(spec.get("query")),
+                "match": "all" if spec.get("match") == "all" else "any",
+                "tags": _texts(spec.get("tags")),
+                "tags_every": spec.get("tags_every") is True,
+                "prefix": _texts(spec.get("uri_prefix")),
+                "sources": _texts(spec.get("sources")),
+                "kinds": _texts(spec.get("kinds")),
+                "window": (
+                    {
+                        "since": since,
+                        "until": until,
+                        "date": "created" if spec.get("date") == "created" else "modified",
+                    }
+                    if since or until
+                    else None
+                ),
+                "documents": _count(report.get("documents")),
+                "truncated": report.get("truncated") is True,
+                "cut": _text(_mapping(report.get("cut")).get("reason")),
+            }
+        )
+    return out
 
 
 def row_fields(row: Mapping[str, Any]) -> dict[str, Any]:

@@ -4,7 +4,7 @@ for the index's slots and the postings' slots, but for an erasure's delete of a
 namespace's rows (`server/erasure/store/steps_pg.py`). The memory index's state stays in
 ClickHouse in both modes.
 
-A slot of a namespace is one row, updated in place. Each write is one autocommit
+A slot of a namespace is one row, updated in place. Each write is one
 `INSERT ... ON CONFLICT DO UPDATE`: Postgres locks the held row and decides the version,
 a reset's condition, the times a layered write keeps and a purge window's close on the
 row's latest committed version, so no concurrent writer's fact is lost. ClickHouse's
@@ -13,7 +13,9 @@ millisecond of Postgres's clock, and at least one millisecond after the held row
 slot's versions strictly increase whatever the clock did: a build row names its reset by
 that millisecond, and a terms row its terms_reset. A reset of several namespaces locks
 their rows in the byte order of the key, as a reset of every index does, so two resets
-that share rows queue instead of deadlocking.
+that share rows queue instead of deadlocking. The method's write commits in a transaction
+of its own, so a commit whose answer was lost is reported `outcome_unknown`; a reset, a
+purge and a build's or a sweep's progress are sent alone, and their writers send them again.
 
 A detail keeps each value exactly. A string Postgres cannot store (a NUL character, a
 lone surrogate) is written as `pg.keep_text` writes it and read back: a build's cursor
@@ -31,6 +33,7 @@ Last, the module holds the Postgres side of the boot's copy of the ClickHouse ta
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Sequence
 from datetime import datetime
@@ -55,6 +58,7 @@ from server.core.vectors.index.domain import (
     build_rows,
     fill_wait_ms,
     index_state,
+    writable_slot,
 )
 
 _INSERT = (
@@ -372,7 +376,7 @@ async def write_method(org: str, namespace: str, value: str, *, actor: str) -> N
     """The namespace's `method` row."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
-    await pg.execute(WRITE_METHOD, org, namespace, value, _actor(actor))
+    await pg.execute_in_transaction(WRITE_METHOD, org, namespace, value, _actor(actor))
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:
@@ -447,6 +451,32 @@ async def write_build(
     `keep`, with Postgres's clock under each key of `stamp`."""
     await _write_layered(
         WRITE_BUILD, org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+    )
+
+
+@functools.cache
+def _write_slot_sql(slot: str) -> str:
+    return _layered(writable_slot(slot))
+
+
+async def write_slot(
+    org: str,
+    namespace: str,
+    slot: str,
+    value: str,
+    *,
+    detail: str,
+    keep: Sequence[str] = (),
+    stamp: Sequence[str] = (),
+    actor: str,
+) -> None:
+    """The namespace's `slot` row, in the layers of `write_build`; a slot of the index's
+    own (`vi.SLOTS`) has its own writer."""
+    statement = _write_slot_sql(slot)
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(
+        statement, org, namespace, value, encoded(detail), list(keep), list(stamp), _actor(actor)
     )
 
 

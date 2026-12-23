@@ -25,15 +25,17 @@ LOOM_CH_HOST=...                 # the one ClickHouse service
 LOOM_CH_PORT=8443
 LOOM_CH_USER=...
 LOOM_CH_PASSWORD=...
-LOOM_JWT_SECRET=...              # the same root secret on every replica
+LOOM_JWT_SECRET=...              # the same signing root on every replica
+LOOM_SEALING_SECRET=...          # the same sealing root on every replica
 LOOM_EMBEDDING_MODEL=...         # the same model and width on every replica
 LOOM_EMBEDDING_DIM=...
 OPENAI_API_KEY=...               # each replica makes its own provider calls
 LOOM_TRUSTED_PROXIES=...         # the load balancer, so per-client limits see the client
 ```
 
-`LOOM_JWT_SECRET` signs as kid `default` and seals every other signing key and
-every stored credential, so with one value every token works on every replica.
+`LOOM_JWT_SECRET` signs as kid `default`, so with one value every token works on every
+replica, and `LOOM_SEALING_SECRET` seals every other signing key and every stored
+credential, so with one value every replica opens them.
 Signing keys, revocations, grants and service accounts are rows in the shared
 service; a rotation or a revoke reaches every replica within
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`.
@@ -103,6 +105,17 @@ per-tenant in-flight cap bounds how many of those calls run at once, not how man
 rewrite of the one table that holds every org's skills and answers before the rewrite
 runs, so every copy keeping the configured burst would pile up rewrites until ClickHouse
 delays, then refuses, every org's next one.
+
+A bot's daily request bucket divides its capacity too, never under one token: its
+capacity is the whole day's requests, so copies that each kept it would admit that many
+requests a copy. A client pinned to one replica is refused after that copy's share
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+The `identity.members_in` bucket, one per caller in an org, divides its capacity too,
+never under one token. It makes probing for groups cost something, so the setting bounds
+the burst across the copies rather than at each: a caller whose calls all reach one copy,
+over a kept-alive connection, is refused once that copy's share is spent, and a setting
+below the number of copies still gives each copy one token.
 
 ## Code repositories
 

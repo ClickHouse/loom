@@ -5,6 +5,7 @@ worker's build with its erasure fence."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -555,6 +556,8 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
         # Tags and a date window narrow the search; a later page was judged with the first.
         ({"tags": ["x"]}, _EMPTY, "", False),
         ({"exclude_tags": ["x"]}, _EMPTY, "", False),
+        # The refs the caller has seen may have answered it.
+        ({"exclude": ["prefs/editor"]}, _EMPTY, "", False),
         # The every-tag switch with no tag narrows nothing.
         ({"tags_every": True}, _EMPTY, "", True),
         ({"since": datetime(2026, 11, 2, tzinfo=UTC)}, _EMPTY, "", False),
@@ -686,6 +689,108 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 
+@pytest.mark.parametrize(
+    ("hit", "recorded"),
+    [
+        ({"similarity": 0.1, "matched_by": ["words"]}, True),
+        ({"similarity": 0.1, "matched_by": ["key"]}, False),
+        ({"similarity": 0.1, "matched_by": ["words", "literal"]}, False),
+        ({"similarity": 0.5, "matched_by": ["meaning"]}, False),
+        ({"matched_by": ["words"]}, False),
+    ],
+)
+def test_loom_search_counts_the_answers_knowledge_search_counts(
+    misses: list[dict[str, Any]], hit: dict[str, Any], recorded: bool
+) -> None:
+    """Fails when a match by words alone that the default `literal: "auto"` serves under
+    the similarity floor keeps `search.query` from recording a miss, or when a close hit
+    (its own similarity at the floor or above), a hit with no similarity, a literal match
+    or an exact-key match does not."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr")
+    handler._record_gap_miss(plan_of(q), {**_EMPTY, "knowledge": {"results": [hit]}}, _SEARCHED)
+    assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
+@pytest.mark.parametrize("similarity", [0.1, -0.1])
+def test_loom_search_counts_any_knowledge_hit_as_an_answer_under_a_floor_of_zero(
+    misses: list[dict[str, Any]], similarity: float
+) -> None:
+    """Fails when `min_similarity: 0`, which turns the floor off, still holds a far match
+    by words, a cosine similarity below 0 among them, to a floor and records a miss."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr", min_similarity=0)
+    # `build_plan` takes the request's floor; `plan_of` sets the default one.
+    plan = dataclasses.replace(plan_of(q), min_similarity=0.0)
+    hit = {"similarity": similarity, "matched_by": ["words"]}
+    handler._record_gap_miss(plan, {**_EMPTY, "knowledge": {"results": [hit]}}, _SEARCHED)
+    assert misses == []
+
+
+# A far hit's own rank and that of a close copy folded into it (`dedupe`).
+_CLOSE_COPY = ((0.1, ("meaning",)), (0.6, ("meaning",)))
+
+
+@pytest.mark.parametrize(
+    ("sent", "matched_by", "copies", "served", "recorded"),
+    [
+        ({}, "key", (), True, False),
+        ({}, "words", (), True, True),
+        ({"literal": "off"}, "key", (), False, True),
+        ({}, "meaning", _CLOSE_COPY, True, True),
+    ],
+)
+async def test_loom_search_judges_the_knowledge_section_it_served(
+    misses: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: dict[str, Any],
+    matched_by: str,
+    copies: tuple[tuple[float, tuple[str, ...]], ...],
+    served: bool,
+    recorded: bool,
+) -> None:
+    """A far key, word or meaning match through the floor `search.query` serves its
+    knowledge section under: fails when `literal: "off"` serves a key match under the
+    floor or records no miss once the floor left it out, when the default leaves a key
+    match out or counts a match by words as an answer, or when a far hit kept only
+    because a close copy folded into it clears the floor is left out or counts as an
+    answer."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import fanout, handler
+
+    async def every_hit(hits: list[Any], *_args: Any) -> list[Any]:
+        return hits
+
+    async def unwidened(_k: int) -> KnowledgeSearchOutput:
+        raise AssertionError("the knowledge section widened")
+
+    monkeypatch.setattr(fanout, "served_hits", every_hit)
+    far = _SearchHit(
+        source_uri="doc:far",
+        chunk_idx=0,
+        content="text",
+        tags=[],
+        distance=0.9,
+        similarity=0.1,
+        namespace="ns",
+        matched_by=[matched_by],
+        score=0.1,
+        ref="ref:far",
+    )
+    far._copy_ranks = copies
+    plan = plan_of(SearchInput(org="o", namespace="ns", query="what is arr", **sent))
+    first = KnowledgeSearchOutput(results=[far], embedding_model="fake")
+    knowledge = (await fanout._filtered_knowledge(first, unwidened, plan, 5)).section
+    assert bool(knowledge["results"]) is served
+    handler._record_gap_miss(plan, {**_EMPTY, "knowledge": knowledge}, _SEARCHED)
+    assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
 def test_loom_search_records_no_miss_when_exclude_archived_left_the_hits_out(
     misses: list[dict[str, Any]],
 ) -> None:
@@ -766,6 +871,9 @@ def test_knowledge_search_misses_only_with_no_close_keyed_or_lexical_hit(
     # A fan-out that stopped short, or hits the authority dropped, is no gap.
     assert not knowledge_search._missed(q, far, skipped=True, dropped=False)
     assert not knowledge_search._missed(q, far, skipped=False, dropped=True)
+    # Nor is a search that left out hits the caller has seen: they may have answered it.
+    seen = KnowledgeSearchInput(org="o", namespace="ns", query="what is arr", exclude=["k"])
+    assert not knowledge_search._missed(seen, far, skipped=False, dropped=False)
 
 
 def test_memory_search_records_a_miss_only_of_a_namespace_wide_read(
@@ -1085,6 +1193,9 @@ async def test_the_residue_census_counts_misses_under_every_spelling(
             if "search_misses" in sql:
                 self.params.append(params)
             return {"n": 0}
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            return []
 
     async def no_copies(*a: Any, **kw: Any) -> dict[str, int]:
         return {}

@@ -64,6 +64,10 @@ CLOSED = {
     "route",
     # The erasure saga gauges' scope type: one of the five erasure scopes.
     "scope_type",
+    # The rerank metrics' endpoint: a configured endpoint's name or a builtin's kind.
+    "endpoint",
+    # A backup's table group: governance, memory or content.
+    "table_group",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -149,6 +153,10 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             agent_trusts_probe=dict,
             index_cache_probe=dict,
             slack_follow_probe=dict,
+            requalify_probe=dict,
+            recording_stall_probe=dict,
+            permission_recheck_probe=dict,
+            backup_probe=dict,
         )
         yield meter.made
     finally:

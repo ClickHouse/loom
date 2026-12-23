@@ -184,7 +184,7 @@ def db(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Postgres]:
 
     db = _Postgres()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "execute", db.execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", db.execute)
     monkeypatch.setattr(pg, "fetch", db.fetch)
     monkeypatch.setattr(grant_claims, "org_retention_change", held)
     monkeypatch.setattr(grant_claims, "retention_clauses_change", held)
@@ -197,9 +197,9 @@ def db(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Postgres]:
 # -- the writes and the keyed reads ----------------------------------------------------------
 
 
-async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
-    db: _Postgres, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _serve_set(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`org.set_retention` as an admin's call with no older build live. Returns the orgs
+    whose lengthening was checked against the hold lists."""
     admitted: list[str] = []
 
     async def no_older_build(ch: Any) -> bool:
@@ -217,6 +217,13 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
     monkeypatch.setattr(org_retention, "one_org", lambda org: None)
     monkeypatch.setattr(org_retention, "caller", lambda: ("admin", None))
     monkeypatch.setattr(org_retention, "get_client", lambda: NO_CH)
+    return admitted
+
+
+async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admitted = _serve_set(monkeypatch)
 
     async def set_days(days: int) -> dict[str, Any]:
         db.log.clear()
@@ -246,6 +253,62 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
     assert lengthened["retention_lengthened_at"] == lengthened["retention_changed_at"]
     assert lengthened["retention_lowered_at"] == lowered["retention_lowered_at"]
     assert admitted == ["acme"]  # checked against the hold lists
+
+
+async def test_a_set_answers_whether_it_changed_the_stored_default(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`changed` compares the days sent with the row read under the org's claim, which the
+    upsert is made under: a repeat reads the row, writes nothing and answers false."""
+    from server.auth import grant_claims
+
+    _serve_set(monkeypatch)
+    claimed: list[str] = []  # the orgs whose claim is held now
+    under: list[tuple[str, list[str]]] = []  # each read and write, with the claims held
+    org_row, insert_org_row = repo.org_row, repo.insert_org_row
+
+    @asynccontextmanager
+    async def claim(org: str) -> AsyncIterator[None]:
+        claimed.append(org)
+        try:
+            yield
+        finally:
+            claimed.remove(org)
+
+    async def read(org: str, **kw: Any) -> Any:
+        under.append(("read", list(claimed)))
+        return await org_row(org, **kw)
+
+    async def write(row: dict[str, Any], **kw: Any) -> None:
+        under.append(("write", list(claimed)))
+        await insert_org_row(row, **kw)
+
+    monkeypatch.setattr(grant_claims, "org_retention_change", claim)
+    monkeypatch.setattr(repo, "org_row", read)
+    monkeypatch.setattr(repo, "insert_org_row", write)
+
+    async def set_days(days: int) -> tuple[bool | None, list[Any]]:
+        db.log.clear()
+        out = await org_retention.handle_org_set_retention(
+            OrgSetRetentionInput(org="acme", retention_days=days)
+        )
+        assert out.retention_days == days
+        return out.changed, list(db.log)
+
+    read_only, wrote = [("row", "acme")], [("row", "acme"), ("upsert", "acme")]
+    assert await set_days(0) == (False, read_only)  # an org with no row stores 0
+    assert await set_days(90) == (True, wrote)
+    stored = dict(db.orgs["acme"])
+    assert await set_days(90) == (False, read_only) and db.orgs["acme"] == stored
+    assert await set_days(30) == (True, wrote)
+    assert await set_days(0) == (True, wrote)  # back to no default
+    assert await set_days(0) == (False, read_only)
+    # The read each answer compares with, and the write, were under the org's claim.
+    assert {held == ["acme"] for _, held in under} == {True}
+    assert [step for step, _ in under].count("write") == 3 and claimed == []
+    # A read of the default changes nothing and says nothing of a change.
+    shown = await org_retention.handle_org_retention(OrgRetentionInput(org="acme"))
+    assert shown.changed is None and under[-1] == ("read", [])
 
 
 @pytest.fixture
@@ -521,11 +584,13 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
 
 @pytest.fixture
 def clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def refused(*args: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def refused(*args: Any) -> Any:
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in ("fetch", "fetchval", "fetchrow", "execute", "transaction", "fetch_rows"):
+    names = ("fetch", "fetchval", "fetchrow", "fetch_rows", "execute", "execute_in_transaction")
+    for name in (*names, "transaction"):
         monkeypatch.setattr(pg, name, refused)
 
 

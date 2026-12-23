@@ -718,7 +718,7 @@ def busy_long(monkeypatch: pytest.MonkeyPatch, sessions) -> list[str]:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     recorded: list[str] = []
 
-    async def begin(input: Any, *, erasure_id: str | None = None) -> Any:
+    async def begin(input: Any, *, erasure_id: str | None = None, detail: str = "") -> Any:
         recorded.append("begin")
         return input, {"attempts": 1}, erasure_id or "e1", None
 

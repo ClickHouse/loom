@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -135,6 +136,9 @@ _BY_NAME: dict[str, Any] = {
     "memory_sha256": "0" * 64,
     "peer_sha256": "0" * 64,
     "cursor": "",
+    # A page handle serves a parked page and runs no search: the search's statements
+    # render with none.
+    "page": "",
     # `audit.list` refuses a call that sends a document check's fields beside each other,
     # and the check needs a namespace admin: its statements render in `_document_check`.
     "document": None,
@@ -832,6 +836,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
+    # What a named document set holds of the documents a page of its order read.
+    await D.set_members(ORG, [(NS, "doc://a"), ("acl-0", "doc://b")], ch=ch)
     await D.current_document_counts(ORG, [NS, "n2"], ch=ch)
     await D.list_with_chunk_counts(
         ORG,
@@ -897,6 +903,31 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.live_chunks(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
+
+
+async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every copy row of `loom.chunk_ivf` written inside ClickHouse: those of a moved
+    revision's chunks, of a re-flagged revision's, and of a tag rewrite's."""
+    from server.knowledge.store import vector_copy as C
+    from server.knowledge.store.chunks import ChunkFlags, RevisionMove
+
+    stamp = (30, 365, 7)
+    flags = ChunkFlags(idx=(0, 1), reason=("", "hidden"), passage=("", "p"), hidden=(0, 1))
+    for f in (None, flags):
+        await C.copy_revision_rows(
+            ORG,
+            NS,
+            "doc://a",
+            revision=2,
+            upto_version=5,
+            to_namespace="n2" if f is None else NS,
+            to_version=7,
+            stamp=stamp,
+            flags=f,
+            ch=ch,
+        )
+    move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
+    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -1263,6 +1294,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
+    from server.memory.store.sql import with_label
 
     ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
@@ -1345,17 +1377,17 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "dim": len(SMALL_VEC),
         **fact_scope.peer_params(ew),
     }
+    label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
-        await conflict_candidates.peer_candidates(ch, _peer, "", 50, method=method)
-    await ch.query_all(
-        conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
-    )
+        await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    peer_rows = with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # Its candidates all inside the reach with places left: its pinned rows past them.
-    await CF._pinned_past(ch, dict(_peer), one_user, set())
+    await CF._pinned_past(ch, dict(_peer), one_user, set(), label)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
     await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
@@ -2045,7 +2077,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
     )
-    await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
     await grants_repo.pending_to_decide(
@@ -2677,7 +2709,7 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
     from server.memory.store import code_plane_reads
 
-    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
+    await code_plane_reads.undecided_pr_decisions(ORG, [NS, "code-x"], ch=ch)
 
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2820,9 +2852,10 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
     page by page (S6), the live heads whose older versions an attribution opt-out purges
     (S6v), the map keys of the heads ClickHouse is still owed (S7), the chat member ids
-    stored beside the person's emails, a bound a namespace (S8), and the labels of the
-    documents an earlier answer listed, deleted ones included. S0 runs bare and over an
-    org admin's view, as an org-wide preview reads it."""
+    stored beside the person's emails, a bound a namespace (S8), the text an address still
+    holds below its head, with and without a head (S9), and the labels of the documents an
+    earlier answer listed, deleted ones included. S0 runs bare and over an org admin's
+    view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
@@ -2845,6 +2878,7 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
             deleted=False,
             limit=1000,
             after=after,
+            uids=hashed,
             ch=ch,
         )
     await store.versions_naming(
@@ -2863,6 +2897,15 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await store.stored_ids(ORG, [NS, "n2"], ["ana@acme.com"], limit_by=101, ch=ch)
+    await store.retained_text(
+        ORG,
+        NS,
+        {"doc://a": (3, 7), "doc://b": None},
+        per=64,
+        cap=1_000_000,
+        total=8_000_000,
+        ch=ch,
+    )
     await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
 
 
@@ -3006,17 +3049,22 @@ async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
-    (and those of several namespaces), their count and the namespaces holding one, a page
-    of holds (named namespaces, then every namespace the org-wide view reads), one hold
-    and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
-    let-go set of a release, a hold's documents (all, those waiting, those a removal lets
-    go), the held documents per source tag and the namespace's own retention; what a
-    release lets run (its groups, their addresses, those another hold keeps) and the
-    erasures it lets finish (per erasure, and the addresses another hold keeps), the
-    waiting deletions per hold and per document, the erasures waiting per hold and the one
-    each document waits on, a source's held documents, and the release leg's reads of
-    hold versions and its delete of a scrubbed hold's older versions."""
+    """The reads of `server.knowledge.store.legal_holds` and the release leg's delete: a
+    namespace's active holds (and those of several namespaces), their count and the
+    namespaces holding one, a page of holds (named namespaces, then every namespace the
+    org-wide view reads), one hold and the highest number, the holds an erasure marks; the
+    head reads coverage makes (in memory and for a stored page), the let-go set of a
+    release, a hold's documents (all, those waiting, those a removal lets go), the held
+    documents per source tag and the namespace's own retention; what a release lets run
+    (its groups, their addresses, those another hold keeps) and the erasures it lets
+    finish (per erasure, and the addresses another hold keeps), the waiting deletions per
+    hold and per document and those at a draft's document targets, the erasures waiting
+    per hold and the one each document waits on, a source's held documents, the release
+    leg's reads of hold versions and its delete of a scrubbed hold's older versions, and
+    the two reads the record of the holds is kept level by: the recorded holds ClickHouse
+    lacks or holds at an older version, and a page of the walk that records them; and a
+    document purge's read of the originals the stored versions of held documents name, cut
+    to the purge's hashes."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3059,11 +3107,16 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
+    at = [(NS, "kb://a.md"), (other, "kb://b.md")]
+    await store.deferred_at(ORG, at, cause="credential_revoked", ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)
     await store.held_count_of_source(ORG, NS, "weekly", ch=ch)
     await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)
     await store.scrubbed_with_older(100, ch=ch)
     await store.delete_older_versions(ORG, NS, {7: 1_900_000_000 * 10**9}, ch=ch)
+    await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
+    await store.copy_page(None, ch=ch)
+    await store.held_originals(ORG, NS, ["0" * 64], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3346,7 +3399,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         shared_only=c["shared_only"],
         **filters,
     )
-    where, common = _common_where(query)
+    where, common = await _common_where(query)
     params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
     scope: dict[str, Any] = {
         "tokens": len(tokens),
@@ -4036,9 +4089,13 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
-    # A scrubbed hold with one older version, so the release leg's delete renders.
+    # A scrubbed hold with one older version, so the release leg's delete renders, and a
+    # namespace with one active hold, so the purge's read of held originals does.
     older = rows_by_substring(
-        {"AND hold_no IN {nos:Array(UInt32)}": [{"hold_no": 7, "version": 1}]}
+        {
+            "AND hold_no IN {nos:Array(UInt32)}": [{"hold_no": 7, "version": 1}],
+            "SELECT count() AS n FROM loom.legal_holds FINAL": [{"n": 1}],
+        }
     )
     out.append(
         Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}, rows=older)
@@ -4207,6 +4264,7 @@ def cases() -> list[Case]:
             ),
         ),
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
+        Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
         Case(
             "vector_index_build",
             "server.knowledge.store.vector_index",

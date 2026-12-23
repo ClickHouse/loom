@@ -150,7 +150,8 @@ def _explain_score(
     intent, history_section, fuzzy_hit = st.intent, st.history_section, st.fuzzy_hit
     fan_in_explain, fusion_signals = st.fan_in_explain, st.fusion_signals
     kind_explain = st.kind_explain
-    # a reranker's order stands for the units it read, whatever the tie-break swapped
+    # a reranker's order stands for the units it ordered (`ordered_count`), whatever the
+    # tie-break swapped
     tiebreak = ("before_rerank" if st.reranked else "applied") if st.tiebreak_applied else ""
     saturation_explain = st.saturation_explain
     if use_history:

@@ -56,23 +56,25 @@ import {
   CHANNEL_SHORT,
   channelLabel,
   channelName,
+  CLEARED_CREDENTIAL,
   copiesWords,
-  credentialLabel,
   emptyAssignmentDraft,
   emptySourceForm,
   formFollowStore,
   isRequesterInvalid,
   KIND_FORM,
   KIND_OPTIONS,
+  linearTeams,
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
   notRemovedForGoodMessage,
-  probeCount,
+  probeReach,
   REMOVAL_WORDS,
   removedForGoodMessage,
   retiredMessage,
   retireRetentionLines,
+  rotateCredentialLabel,
   sharedOnlyKind,
   slackFollowOnly,
   slackFormChange,
@@ -118,18 +120,20 @@ interface DialogProps {
   namespace: string;
 }
 
-/** What a probe found: the count and up to five titles, then what the caller adds to
+/** What a probe found: the count, or the people a source read by scope reads and the
+ *  newest month of the first of them, and up to five titles, then what the caller adds to
  *  the same announcement. */
 function ProbeResult({
   probe,
-  lead,
+  subject,
   connected = false,
   slack = false,
   before,
   children,
 }: {
   probe: KnowledgeSourceProbe;
-  lead: string;
+  /** Who reaches the documents, without the verb ("Reachable: it"); a slack probe's lead. */
+  subject: string;
   connected?: boolean;
   /** A slack source's probe: its channels, never documents. */
   slack?: boolean;
@@ -141,21 +145,23 @@ function ProbeResult({
     return (
       <div className="text-sm space-y-1" role="status">
         {before}
-        <SlackChannels probe={probe} lead={lead} />
+        <SlackChannels probe={probe} lead={subject} />
         {children}
       </div>
     );
   return (
     <div className="text-sm space-y-1" role="status">
       {before}
-      <p>
-        {!connected
-          ? `${lead} ${probeCount(probe)}.`
-          : probe.checked
+      {!connected ? (
+        probeReach(probe, subject).map((line) => <p key={line}>{line}</p>)
+      ) : (
+        <p>
+          {probe.checked
             ? `Access checked for ${probe.checked}${probe.sampled ? " sampled" : ""} ${probe.checked === 1 ? "item" : "items"}. This check does not import documents.`
             : // Another person's source: the server checks the connection, never its owner's items.
               "The owner's connection was accepted. Only the owner's own check reads their items."}
-      </p>
+        </p>
+      )}
       {!connected && probe.sample.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-text-muted" aria-label="Sample documents">
           {probe.sample.map((t, i) => (
@@ -394,7 +400,7 @@ function SourceRegistration({
       slackFormChange(f, {
         ...f,
         [key]: value,
-        ...(switched ? { credential: "" } : {}),
+        ...(switched ? CLEARED_CREDENTIAL : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" } : {}),
       }),
     );
@@ -415,7 +421,7 @@ function SourceRegistration({
       ...f,
       kind: sharedOnlyKind(f.kind) ? emptySourceForm().kind : f.kind,
       credentialMode: "connected",
-      credential: "",
+      ...CLEARED_CREDENTIAL,
       membersNotified: false,
     }));
     setError(saveSaid);
@@ -465,12 +471,18 @@ function SourceRegistration({
   const followOnly = slackFollowOnly(form);
   // Private channels: offered on a fixed place the deployment allows them on, once
   // `namespace.get` answers it restricted; namespace access also needs the audience statement.
+  // A tracker source of teams reads customer requests on a restricted place alone.
   const classification = useClassification(
     org,
     namespace,
-    slackPrivateChannels && !destination && slack && form.credentialMode === "shared",
+    !destination && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
   );
-  const privateOffered = classification === "restricted";
+  const privateOffered = slack && classification === "restricted";
+  const restricted = classification === "restricted";
+  useEffect(() => {
+    if (!restricted && form.linearInclude.includes("customer_requests"))
+      setForm((f) => ({ ...f, linearInclude: f.linearInclude.filter((d) => d !== "customer_requests") }));
+  }, [restricted, form.linearInclude]);
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
@@ -669,7 +681,9 @@ function SourceRegistration({
               type="primary"
               htmlType="button"
               loading={busy === "add"}
-              disabled={busy !== null || !passed || !attested}
+              // run() refuses while the form has a problem; the check's fingerprint reads the
+              // body sent, which can stay the same while a field shows one.
+              disabled={busy !== null || problems.length > 0 || !passed || !attested}
               onClick={() => void run(false)}
             >
               Add source
@@ -688,6 +702,7 @@ function SourceRegistration({
         allowShared={allowShared}
         destination={destination}
         repos={repos}
+        restricted={restricted}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
@@ -749,7 +764,11 @@ function SourceRegistration({
           connected={connected}
           slack={slack}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
-          lead={slack ? KIND_FORM.slack.reads : `${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
+          subject={
+            slack
+              ? KIND_FORM.slack.reads
+              : `${linearTeams(form) ? "The credential reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
+          }
           before={
             destination && (
               <>
@@ -860,7 +879,7 @@ export function CheckSourceDialog({
         (kind === "slack" ? (
           <SlackCheck result={result} />
         ) : (
-          <ProbeResult connected={connected} probe={result} lead="Reachable: it lists" />
+          <ProbeResult connected={connected} probe={result} subject="Reachable: it" />
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {error && <ErrorNote>{error}</ErrorNote>}
@@ -1066,7 +1085,7 @@ export function RotateSourceDialog({
       }
     >
       <PasswordField
-        label={credentialLabel(kind)}
+        label={rotateCredentialLabel(kind)}
         value={credential}
         autoComplete="new-password"
         onChange={setCredential}

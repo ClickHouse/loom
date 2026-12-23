@@ -59,6 +59,12 @@ class _Recorded:
     def qualification_plan(self, binding: SyncBinding) -> None:
         return None
 
+    def declared_contract(self, binding: SyncBinding) -> None:
+        return None
+
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
+
 
 class _Held(Loom):
     """The scripted server, holding a searchable copy of each of `held` at its revision."""

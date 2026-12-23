@@ -19,7 +19,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import discussion_hits, document_reads, source_access
+from server.knowledge.app import (
+    discussion_hits,
+    document_reads,
+    fetch_items,
+    fresh_reads,
+    item_links_read,
+    source_access,
+)
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
@@ -95,9 +102,14 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _discussion(row: DocumentRow, *, include_turns: bool = True, cursor: str | None = None) -> Any:
     start = discussion_hits.turns_start(row, cursor)
-    return asyncio.run(
-        discussion_hits.document_discussion("acme", row, include_turns=include_turns, start=start)
-    )
+
+    async def read() -> Any:
+        tm = await discussion_hits.turn_map_of("acme", row, with_turns=include_turns)
+        return await discussion_hits.document_discussion(
+            "acme", row, tm, include_turns=include_turns, start=start
+        )
+
+    return asyncio.run(read())
 
 
 def test_turns_come_200_a_page_until_the_last(stored: dict[str, Any]) -> None:
@@ -207,7 +219,13 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shapes = (discussion_hits.DISCUSSION_SHAPE, discussion_hits.TURNS_SHAPE)
-    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == set(shapes)
+    priced = {
+        *shapes,
+        fetch_items.ITEMS_SHAPE,
+        fresh_reads.FRESH_SHAPE,
+        item_links_read.LINKS_SHAPE,
+    }
+    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
     plain = _row(metadata="{}")

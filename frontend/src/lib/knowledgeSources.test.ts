@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BLANK_SYNC,
+  statusBadge,
+  TIP_LINE_STATUSES,
   absentHeldLine,
   absentHeldSourcesWords,
   acceptAbsentDescription,
@@ -9,12 +12,16 @@ import {
   burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
+  CONTAINER_STATE_WORDS,
+  containerStateWords,
   copiesWords,
   copiesWithheld,
   outsideBound,
   withheldSourcesWords,
   copiesExpired,
   commentsChoice,
+  addFileType,
+  DEFAULT_FILE_TYPES,
   DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
@@ -29,7 +36,20 @@ import {
   folderIds,
   formFollowStore,
   hasExclusionList,
-  INCLUDE_OPTIONS,
+  hasMiningSwitch,
+  isRolling,
+  rollingChoice,
+  rollingDaysValid,
+  rollingAgeLine,
+  rollingLine,
+  ROLLING_DAYS_MAX,
+  ROLLING_DEFAULT_LINE,
+  FILE_TYPES,
+  FILE_TYPES_SUPPORTED,
+  fileTypePatterns,
+  fileTypesProblem,
+  NO_FILE_TYPE,
+  parseFileTypes,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -39,12 +59,16 @@ import {
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
+  probeReach,
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  revocationLine,
+  revokedSourceLines,
   rpsOf,
   rpsWords,
   sourceAddBody,
+  sourceItemText,
   sourceFormFingerprint,
   sourceFormProblems,
   sourceNameProblem,
@@ -54,7 +78,6 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
-  toggleInclude,
   unconvertedDetail,
   workerModeWords,
   type KnowledgeSourceSync,
@@ -73,7 +96,9 @@ import {
   retentionSummary,
   retireRetentionLines,
   waitingLine,
+  DEPENDENCY_WORDS,
 } from "./knowledgeSources";
+import { listTimeTitle } from "./format";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   return {
@@ -205,6 +230,68 @@ describe("syncBadge", () => {
       text: "Waiting to sync",
       tone: "warn",
       tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+    });
+  });
+
+  // Fails when a held turn reads as failed, or the badge names the code instead of the
+  // dependency and the next try.
+  it("reads a turn a dependency outage held as waiting for that dependency, with its next try", () => {
+    const until = "2026-01-01T00:05:00Z";
+    const held = sync({
+      status: "dependency_hold",
+      dependency_hold: { dependency: "embedder", since: "2026-01-01T00:00:00Z", until, backoff_s: 300 },
+    });
+    expect(syncBadge(held)).toEqual({
+      text: "Waiting for the embedding model",
+      tone: "warn",
+      tip: `Nothing is charged to the items; the next try is at ${listTimeTitle(until)}.`,
+    });
+    expect(syncBadge(sync({ status: "dependency_hold" }))).toEqual({
+      text: "Waiting for a dependency",
+      tone: "warn",
+      tip: "Nothing is charged to the items; the next try is at the next pass.",
+    });
+    expect(Object.keys(DEPENDENCY_WORDS)).toEqual(["embedder", "extractor", "store", "upstream"]);
+  });
+
+  // Fails when a turned-off upstream reads as a raw code or a plain failure, or loses the
+  // admin action the server sent.
+  it("reads an upstream whose API is turned off with what an admin does", () => {
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    const off = sync({
+      status: "upstream_disabled",
+      error: "the upstream API is turned off (accessnotconfigured)",
+      disabled: { reason: "accessnotconfigured", action, at: "2026-01-01T00:00:00Z" },
+    });
+    expect(syncBadge(off)).toEqual({ text: "Upstream API turned off", tone: "danger", tip: action });
+    expect(syncBadge(sync({ status: "upstream_disabled" }))).toEqual({
+      text: "Upstream API turned off",
+      tone: "danger",
+      tip: "An admin of the upstream account must turn the API back on.",
+    });
+    expect(TIP_LINE_STATUSES.has("upstream_disabled")).toBe(true);
+  });
+
+  // Fails when a source a passing check released reads as never synced.
+  it("reads a blank status as a requested sync once the source has synced", () => {
+    expect(syncBadge(sync({ last_synced_at: "2026-01-01T00:00:00Z" }))).toMatchObject({
+      text: "Sync requested",
+      tone: "muted",
+    });
+    expect(syncBadge(sync())).toMatchObject({ text: "Never synced", tone: "muted" });
+  });
+
+  it("words a bare status the way a whole sync block with it reads", () => {
+    expect(statusBadge("failed")).toEqual(syncBadge(sync({ status: "failed" })));
+    expect(statusBadge("failed")).toEqual(syncBadge({ ...BLANK_SYNC, status: "failed" }));
+  });
+
+  it("reads a turn that could not open the credential while the key manager is down as waiting, never the code", () => {
+    const waiting = sync({ status: "credential_unavailable", error: "the sealing root is not available" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
     });
   });
 
@@ -345,6 +432,42 @@ describe("syncBadge", () => {
     expect(refused(7)).toEqual([
       "7 documents not imported: the model gateway refused their embedding call for this namespace.",
     ]);
+  });
+
+  it("words a revocation purge while it runs, once it ended, and the holds that defer copies", () => {
+    const times = { learned_at: "2026-04-01T09:00:00+00:00", due_by: "2026-04-01T10:00:00+00:00" };
+    expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
+      "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    );
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
+    expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
+    );
+    // A caller who is not an admin is not told which holds.
+    expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
+    );
+    // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
+    expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
+    expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
+    expect(revocationLine({ revocation: null })).toBe("");
+    expect(revocationLine({})).toBe("");
+  });
+
+  it("names each source no longer listed whose copies a revocation purges", () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    expect(revokedSourceLines([{ name: "drive-notes", revocation }])).toEqual([
+      "drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    ]);
+    // An entry with nothing to say, none, and an older server's answer: no line.
+    expect(revokedSourceLines([{ name: "old", revocation: { ...revocation, state: "not_rolling" } }])).toEqual([]);
+    expect(revokedSourceLines([])).toEqual([]);
+    expect(revokedSourceLines(undefined)).toEqual([]);
   });
 
   it("says an assigned source's copies were removed until a turn ends after it", () => {
@@ -582,7 +705,13 @@ describe("the add form", () => {
     const ok = { ...emptySourceForm(), name: " Design-Docs ", folders: FOLDER, credential: "{}" };
     expect(sourceFormProblems(ok)).toEqual([]);
     expect(sourceFormProblems({ ...ok, folders: "short" })).toEqual(["Not a folder id: short."]);
-    expect(sourceFormProblems({ ...ok, include: [] })).toEqual(["Pick at least one file kind."]);
+    expect(sourceFormProblems({ ...ok, fileTypes: " , " })).toEqual(["Name at least one file type."]);
+    expect(sourceFormProblems({ ...ok, fileTypes: "*.pdf, *.zip" })).toEqual([
+      "Loom can't read .zip files from Drive.",
+    ]);
+    expect(sourceFormProblems({ ...ok, inputMode: "links", links: "https://example.com/f", fileTypes: "*" })).toEqual([
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    ]);
   });
 
   // Fails when a dialog that names a source takes a name the server refuses, or refuses one
@@ -614,6 +743,21 @@ describe("the add form", () => {
   it("counts a probe, a lower bound when there are more", () => {
     expect(probeCount({ documents: 1, more: false, sample: [] })).toBe("1 document");
     expect(probeCount({ documents: 1000, more: true, sample: [] })).toBe("1000+ documents");
+  });
+
+  // Fails when a source read by scope is worded as what one person's month lists, or an
+  // id list loses its count.
+  it("words what a probe reaches: a count, or the people read and one person's month", () => {
+    const probe = { documents: 4, more: false, sample: [] };
+    expect(probeReach(probe, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: null }, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: 3 }, "Reachable: it")).toEqual([
+      "Reachable: it reads the meetings of 3 people.",
+      "In the newest month of the first of them: 4 documents.",
+    ]);
+    expect(probeReach({ ...probe, users: 1 }, "Reachable: it")[0]).toBe(
+      "Reachable: it reads the meetings of 1 person.",
+    );
   });
 });
 
@@ -778,35 +922,134 @@ describe("the add form's other kinds", () => {
   });
 });
 
-describe("toggleInclude", () => {
-  it("keeps the options' order, so unticking and ticking again gives the same list", () => {
-    const defaults = emptySourceForm().include;
-    expect(defaults).not.toContain("docx");
-    const without = toggleInclude(defaults, "docs");
-    expect(without).toEqual(["slides", "pdf", "pptx"]);
-    expect(toggleInclude(without, "docs")).toEqual(defaults);
-    expect(toggleInclude(["pptx"], "pdf")).toEqual(["pdf", "pptx"]);
-    expect(toggleInclude(["docx"], "pdf")).toEqual(["pdf", "docx"]);
-    expect(toggleInclude(["html", "docs"], "sheets")).toEqual(["docs", "sheets", "html"]);
+describe("the file types field", () => {
+  it("reads each pattern as *.ext, .ext or ext, in any case, separated by commas, semicolons or spaces", () => {
+    expect(parseFileTypes("*.gdoc, .GSLIDES pdf\n*.Pptx,,*.pdf")).toEqual({
+      include: ["docs", "slides", "pdf", "pptx"],
+      unknown: [],
+      notTypes: [],
+    });
+    // A file dialog's form.
+    expect(parseFileTypes("*.pdf;*.docx; *.md")).toEqual({ include: ["pdf", "docx", "md"], unknown: [], notTypes: [] });
+    // The include keys the API, the CLI and the docs name Google's types by.
+    expect(parseFileTypes("docs, SLIDES sheets")).toEqual({
+      include: ["docs", "slides", "sheets"],
+      unknown: [],
+      notTypes: [],
+    });
+    expect(parseFileTypes("*.docs").unknown).toEqual([".docs"]);
+    // The other extensions a type takes, and the order the server keeps whatever was typed.
+    expect(parseFileTypes("*.htm *.markdown *.gsheet *.docx").include).toEqual(["docx", "sheets", "md", "html"]);
+    expect(parseFileTypes("*.html *.md *.txt *.csv *.xlsx").include).toEqual(["xlsx", "md", "txt", "csv", "html"]);
+    expect(parseFileTypes("").include).toEqual([]);
   });
 
-  // A kind the form cannot offer is one a folder can never be set to read; one the
+  it("names an extension Loom does not read, and a file name, a wildcard or a path, apart from the types", () => {
+    expect(parseFileTypes("*.pdf *.zip .EXE *.zip")).toEqual({
+      include: ["pdf"],
+      unknown: [".zip", ".exe"],
+      notTypes: [],
+    });
+    // A dot before the extension is a file's name: its type is not ".report.pdf".
+    expect(parseFileTypes("report.pdf *.tar.gz Notes.MD.")).toEqual({
+      include: [],
+      unknown: [],
+      notTypes: ["report.pdf", "*.tar.gz", "Notes.MD."],
+    });
+    expect(parseFileTypes("* **/*.pdf *.* docs/x.pdf *. *pdf *.p?f").notTypes).toEqual([
+      "*",
+      "**/*.pdf",
+      "*.*",
+      "docs/x.pdf",
+      "*.",
+      "*pdf",
+      "*.p?f",
+    ]);
+  });
+
+  it("refuses an unknown type, a file name, a wildcard and an empty field, and takes every type the server reads", () => {
+    expect(fileTypesProblem("*.gdoc, *.zip")).toBe("Loom can't read .zip files from Drive.");
+    expect(fileTypesProblem("*.zip *.exe")).toBe("Loom can't read .zip and .exe files from Drive.");
+    expect(fileTypesProblem("*")).toBe(
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf")).toBe(
+      "report.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf *")).toBe(
+      "report.pdf and * are not file types: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("**/*.pdf *.zip")).toBe(
+      "**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. Loom can't read .zip files from Drive.",
+    );
+    expect(fileTypesProblem("")).toBe(NO_FILE_TYPE);
+    expect(fileTypesProblem(" ,, ")).toBe("Name at least one file type.");
+    expect(fileTypesProblem(FILE_TYPES.map((t) => t.pattern).join(" "))).toBe("");
+    expect(FILE_TYPES_SUPPORTED).toBe(
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.",
+    );
+  });
+
+  // Fails when a stored source's types, written back as patterns, read as other types,
+  // or come back in another order than the server keeps them.
+  it("writes include keys as patterns in the server's order, which read back as the same keys", () => {
+    expect(fileTypePatterns(["pdf", "docs"])).toBe("*.gdoc, *.pdf");
+    expect(fileTypePatterns(["html", "sheets", "md"])).toBe("*.gsheet, *.md, *.html");
+    // A key a later server adds is shown as it came, so nothing stored is hidden.
+    expect(fileTypePatterns(["pdf", "epub"])).toBe("*.pdf, epub");
+    const all = FILE_TYPES.map((t) => t.value);
+    for (const value of all) expect(parseFileTypes(fileTypePatterns([value])).include).toEqual([value]);
+    expect(parseFileTypes(fileTypePatterns([...all].reverse())).include).toEqual(all);
+    expect(fileTypePatterns(parseFileTypes(" PDF .gdoc *.htm ").include)).toBe("*.gdoc, *.pdf, *.html");
+  });
+
+  it("adds a type's pattern at the end once, and starts a new source at the server's defaults", () => {
+    expect(addFileType("*.pdf", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf, ", "md")).toBe("*.pdf, *.md");
+    expect(addFileType("*.pdf;", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf; ", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf *.pptx", "csv")).toBe("*.pdf *.pptx, *.csv");
+    expect(addFileType("", "sheets")).toBe("*.gsheet");
+    expect(addFileType(".PDF", "pdf")).toBe(".PDF");
+    expect(addFileType("*.pdf", "epub")).toBe("*.pdf");
+    expect(DEFAULT_FILE_TYPES).toBe("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(emptySourceForm().fileTypes).toBe(DEFAULT_FILE_TYPES);
+    expect(parseFileTypes(DEFAULT_FILE_TYPES).include).toEqual([...DEFAULT_INCLUDE]);
+  });
+
+  // A type the form cannot name is one a folder can never be set to read; one the
   // defaults gain would start pulling files an older form's sources leave out.
-  it("offers every file kind the server reads, and the defaults stay the server's", () => {
-    expect(INCLUDE_OPTIONS.map((o) => [o.value, o.label])).toEqual([
-      ["docs", "Documents"],
-      ["slides", "Presentations"],
-      ["pdf", "PDF files"],
-      ["pptx", ".pptx decks"],
-      ["docx", ".docx documents"],
-      ["sheets", "Spreadsheets"],
-      ["xlsx", ".xlsx workbooks"],
-      ["md", "Markdown files"],
-      ["txt", "Text files"],
-      ["csv", "CSV files"],
-      ["html", "HTML files"],
+  it("offers every file type the server reads, and the defaults stay the server's", () => {
+    expect(FILE_TYPES.map((t) => [t.value, t.pattern])).toEqual([
+      ["docs", "*.gdoc"],
+      ["slides", "*.gslides"],
+      ["pdf", "*.pdf"],
+      ["pptx", "*.pptx"],
+      ["docx", "*.docx"],
+      ["sheets", "*.gsheet"],
+      ["xlsx", "*.xlsx"],
+      ["md", "*.md"],
+      ["txt", "*.txt"],
+      ["csv", "*.csv"],
+      ["html", "*.html"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+
+  it("words a Drive filter's kinds as the field's patterns", () => {
+    expect(sourceItemText({ type: "filter", name_contains: "Roadmap", kinds: ["pdf", "docs"] })).toBe(
+      "Files matching name contains: Roadmap file types: *.gdoc, *.pdf",
+    );
+    expect(sourceItemText({ type: "folder", id: "abc", recursive: true })).toBe("Folder abc (with subfolders)");
+  });
+
+  it("sends the keys the field names, so the order typed changes nothing the check read", () => {
+    const f = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}", fileTypes: "*.pdf *.gdoc" };
+    expect(sourceAddBody("o", "code-x", f, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ["docs", "pdf"] },
+    });
+    expect(sourceFormFingerprint(f)).toBe(sourceFormFingerprint({ ...f, fileTypes: ".GDOC, pdf" }));
+    expect(sourceFormFingerprint(f)).not.toBe(sourceFormFingerprint({ ...f, fileTypes: "*.gdoc" }));
   });
 });
 
@@ -835,6 +1078,81 @@ describe("the comments choice", () => {
     expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
     expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
     expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+
+  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+    expect(isRolling({ kind: "gdrive" })).toBe(true);
+    expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(isRolling({ kind: "notion" })).toBe(false);
+    expect(hasMiningSwitch(shared)).toBe(false);
+    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
+  });
+
+  it("answers its window only where the server states it", () => {
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } })).toEqual({
+      days: 14,
+      rederive: false,
+    });
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 28, rolling_rederive: null } })).toEqual({
+      days: 28,
+      rederive: true,
+    });
+    // A connected or crawl source takes no options, and an older server answers none.
+    expect(rollingChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(rollingChoice({ kind: "gdrive", kind_options: { include_comments: true } })).toBeNull();
+    expect(rollingChoice({ kind: "slack", kind_options: { rolling_days: 14 } })).toBeNull();
+  });
+
+  it("keeps a window of 2 to 30 days", () => {
+    expect(ROLLING_DAYS_MAX).toBe(30);
+    expect(["2", " 30 ", "28"].map(rollingDaysValid)).toEqual([true, true, true]);
+    expect(["1", "31", "", "ten", "2.5", "-3"].map(rollingDaysValid)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("says in its details whether copies are derived again, and a connected source's defaults", () => {
+    const options = { rolling_days: 14, rolling_rederive: true };
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
+      "Copies re-derived before they are 14 days old; 3 re-derived",
+    );
+    expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
+      "14-day window; copies are not re-derived",
+    );
+    for (const mode of ["connected", "crawl"] as const)
+      expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);
+    expect(rollingLine({ kind: "notion", credential_mode: "connected", kind_options: null })).toBe("");
+  });
+
+  it("says how old a rolling source's oldest copy is and how many went unrederived", () => {
+    const drive = { kind: "gdrive", kind_options: null };
+    const age = (max_derived_age_s: number) => rollingAgeLine({ ...drive, sync: { max_derived_age_s } });
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 25 * 86_400 + 3_600, purged_unrederived: 3 } })).toBe(
+      "Oldest copy derived 25 days ago; 3 removed before they were re-derived",
+    );
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 0, purged_unrederived: 1_200 } })).toBe(
+      "1,200 removed before they were re-derived",
+    );
+    // Under a day the age is in hours.
+    expect(age(86_400)).toBe("Oldest copy derived 1 day ago");
+    expect(age(5 * 3_600 + 60)).toBe("Oldest copy derived 5 hours ago");
+    expect(age(3_600)).toBe("Oldest copy derived 1 hour ago");
+    expect(age(59 * 60)).toBe("Oldest copy derived under an hour ago");
+    // A strict source derives none again: its copies reached their window's end.
+    const strict = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } };
+    expect(rollingAgeLine({ ...strict, sync: { purged_unrederived: 2 } })).toBe("2 removed at their window's end");
+    // Before the governance pass read the copies, and from an older server: no line.
+    expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
+    expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
   });
 });
 
@@ -871,7 +1189,9 @@ describe("kind words", () => {
     expect(kindLabel("linear")).toBe("Linear");
     expect(kindLabel("notion")).toBe("Notion");
     expect(kindLabel("recording")).toBe("meeting transcripts");
+    expect(kindLabel("github")).toBe("GitHub issues");
     expect(kindLabel("other")).toBe("other");
+    expect(credentialLabel("github")).toMatch(/^GitHub App credential \(JSON: app_id, /);
     expect(credentialLabel("linear")).toMatch(/^Read-only API key/);
     expect(credentialLabel("notion")).toMatch(/^Integration token/);
     expect(credentialLabel("recording")).toMatch(/^Read-only credential/);
@@ -1005,6 +1325,7 @@ describe("accessRuleWords", () => {
         limits: [],
         token: "",
         bound: "",
+        recheck: "",
         copy: "",
         later: "",
       });
@@ -1029,6 +1350,19 @@ describe("accessRuleWords", () => {
     // No bound: a source that is not a mirrored assignment, or a server that does not say.
     expect(words(null)).toBe("");
     expect(words(undefined, true)).toBe("");
+  });
+
+  it("words a source's recheck age in its largest whole unit, and nothing without one", () => {
+    const words = (recheck_after_s?: number) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", recheck_after_s }, "namespace").recheck;
+    expect(words(900)).toBe(
+      "A copy whose access list is older than 15 minutes is checked with the source before it is shown, and held back when the source does not answer.",
+    );
+    expect(words(3600)).toContain("older than 1 hour is");
+    // Not rounded to a unit that would read as no age at all.
+    expect(words(90)).toContain("older than 90 seconds is");
+    expect(words(0)).toBe("");
+    expect(words(undefined)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1061,6 +1395,7 @@ describe("accessRuleWords", () => {
         // A worker source has no permission listing for a token to read through.
         token: "",
         bound: "",
+        recheck: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });
@@ -1878,5 +2213,29 @@ describe("the largest burst a declared rate takes", () => {
     expect(burstMax([2, 0.5])).toBe(50);
     // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
     expect(burstMax([0.29])).toBe(29);
+  });
+});
+
+describe("a private channel's listing state and members read", () => {
+  it("has words for every code the server answers", () => {
+    for (const code of ["fresh", "stale", "unknown", "ok", "unread", "members_over_limit"]) {
+      expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
+      expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
+    }
+  });
+
+  it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
+    expect(containerStateWords("unknown")).toMatch(/could not be read/);
+    expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
+  it("says when a channel's members read leaves its copies admitting nobody", () => {
+    expect(containerStateWords("ok")).toBe("Members read");
+    expect(containerStateWords("unread")).toMatch(/could not be read: nobody is admitted/);
+    expect(containerStateWords("members_over_limit")).toMatch(/limit: nobody is admitted/);
+  });
+
+  it("shows a code this build does not know as it is", () => {
+    expect(containerStateWords("withheld")).toBe("withheld");
   });
 });

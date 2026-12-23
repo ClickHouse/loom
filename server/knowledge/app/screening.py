@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import secrets
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -22,12 +21,13 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at
-from server.core import governance_journal, leases
+from server.core import governance_journal, sealed_keys
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import get_client, statement_timeout
+from server.core.ch import get_client
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
-from server.core.secrets_at_rest import seal, unseal
+from server.core.sealed_keys import SealedKey
+from server.core.secrets_at_rest import seal
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain.discussion import TurnMap
@@ -35,7 +35,6 @@ from server.knowledge.domain.extract.artifact import Artifact, Block, Table
 from server.knowledge.domain.hidden_text import HiddenMarks, HiddenSpan
 from server.knowledge.domain.source_controls import SCREEN_MIGRATION, Controls, ControlsUnreadable
 from server.knowledge.store import held_items
-from server.knowledge.store import hold_key as hold_key_store
 from server.knowledge.store import sources as sources_store
 from server.memory.domain.lineage import source_name_of
 from server.observability import metrics
@@ -44,9 +43,7 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 HELD_SPAN_PURPOSE: Final = "knowledge.held_span"
-HOLD_KEY_PURPOSE: Final = "knowledge.hold_key"
-HOLD_KEY_LEASE: Final = "knowledge.hold_key"
-_HOLD_KEY_BYTES = 32
+HOLD_KEY: Final = SealedKey("knowledge.hold_key", "loom.knowledge_hold_key")
 # not a setting: an allow pattern's RE2 program, run on every write of its source
 ALLOW_PATTERN_MAX_MEM = 1 << 20
 
@@ -217,28 +214,14 @@ async def hold_key() -> bytes:
         return _hold_key
     async with _hold_key_lock:
         if _hold_key is None:
-            _hold_key = await _load_or_draw()
+            try:
+                _hold_key = await sealed_keys.load_or_draw(HOLD_KEY, wait_s=30)
+            except sealed_keys.KeyUnopened:
+                raise OverloadedError(
+                    "the documents' hold key cannot be opened; check the sealing secret",
+                    retry_after_s=60,
+                ) from None
     return _hold_key
-
-
-async def _load_or_draw() -> bytes:
-    sealed = await hold_key_store.sealed_key()
-    if sealed is None:
-        async with leases.cluster_lease(HOLD_KEY_LEASE, ttl_s=60, wait_s=30):
-            with statement_timeout(leases.statement_bound(60)):
-                sealed = await hold_key_store.sealed_key()
-                if sealed is None:
-                    await hold_key_store.insert_key(
-                        seal(HOLD_KEY_PURPOSE, secrets.token_hex(_HOLD_KEY_BYTES))
-                    )
-                    sealed = await hold_key_store.sealed_key()
-    opened = unseal(HOLD_KEY_PURPOSE, sealed or "")
-    if len(opened) != 2 * _HOLD_KEY_BYTES:
-        raise OverloadedError(
-            "the documents' hold key cannot be opened; check the sealing secret",
-            retry_after_s=60,
-        )
-    return bytes.fromhex(opened)
 
 
 async def screen_text(
@@ -724,7 +707,7 @@ def _masked_table(t: Table, allow: Sequence[Any]) -> Table:
 
 __all__ = [
     "HELD_SPAN_PURPOSE",
-    "HOLD_KEY_PURPOSE",
+    "HOLD_KEY",
     "NO_HELD",
     "ArtifactScreen",
     "Counts",

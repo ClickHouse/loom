@@ -278,7 +278,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         *,
         codes: Any,
         sample_limit: int,
-        hides: Any,
+        named: Any,
         mark_namespaces: Any,
         full: bool,
     ) -> Any:
@@ -288,7 +288,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert mark_namespaces.org == ORG
         # A withheld copy is left out as for every reader, read once for the pass.
         before = len(w.withheld_reads)
-        assert await hides(WITHHELD_COPY) and not await hides("docs/a.md")
+        assert await named([WITHHELD_COPY, "docs/a.md"]) == ["docs/a.md"]
+        assert await named([WITHHELD_COPY]) == []
         assert w.withheld_reads[before:] == [[namespace]]
         return answer
 

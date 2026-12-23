@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain.source_contract import WORDS
 from tests.integration._resources import seed_namespaces, unique_org
 
 WORKER = "sa:fleet:scout"
@@ -89,6 +90,44 @@ def _assign_notes(
         },
     )
     assert made.status_code == 200, made.text[:300]
+
+
+def qualify_revision(
+    base: str, admin: str, worker: str, org: str, *, held: str, digest: str, **sent: Any
+) -> None:
+    """Qualify the revision `digest` of `notes`'s spec, mounted beside the assigned `held`:
+    a namespace admin asks for it, and a worker holding both digests runs the turn bound
+    to it, whose report, with what `sent` adds to its last commit, is recorded for an
+    approval to carry."""
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    asked = _post(
+        base, admin, "knowledge.source.sync_now", {**at, "qualify": True, "profile_digest": digest}
+    )
+    assert asked.status_code == 200, asked.text[:300]
+    poll = {
+        "org": org,
+        "readers": ["pages"],
+        "profile_digests": [held, digest],
+        "features": ["qualify_revision"],
+    }
+    claimed = _post(base, worker, "knowledge.source.worker.claim", poll)
+    assert claimed.status_code == 200 and claimed.json()["status"] == "claimed", claimed.text[:300]
+    turn = claimed.json()
+    assert turn["source"]["profile_digest"] == digest
+    assert turn["source"]["qualify"]["revision"] is True
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "results": [
+            {"word": word, "outcome": "proven" if word == "listing" else "not_claimed"}
+            for word in WORDS
+        ],
+        "ran_at": "2026-03-10T11:58:00+00:00",
+    }
+    body = {**at, "claim": turn["claim"], "seq": 1, "done": True, "qualification": report}
+    ended = _post(base, worker, "knowledge.source.worker.commit", body | sent)
+    assert ended.status_code == 200, ended.text[:300]
+    assert ended.json()["qualification"] == "stored_revision"
 
 
 def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
@@ -426,7 +465,12 @@ def test_a_changed_profile_is_shown_until_a_full_listing_rewrites_its_copies(
     assert sync["unconverted_reasons"] == {"profile_refused": 1}
     assert sync["profile_changed"] is False
 
+    assigned = [DIGEST]
+
     def assign(digest: str) -> None:
+        # A new digest is a revision of the spec: approved once it qualified.
+        qualify_revision(base, admin, worker, org, held=assigned[-1], digest=digest)
+        assigned.append(digest)
         moved = _post(
             base,
             admin,

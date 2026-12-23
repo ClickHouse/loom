@@ -220,7 +220,8 @@ def test_a_group_a_secret_opens_keeps_its_heading_and_note() -> None:
 
 
 # Names a description may give bare although a sibling setting ends in them: request,
-# row and ClickHouse fields (a request's `top_k`, a row's `on_expire`).
+# row, ClickHouse and JSON entry fields (a request's `top_k`, a row's `on_expire`, a rerank
+# endpoint option's `timeout_s`).
 _WIRE_NAMES = {
     "candidate_min_confidence",
     "co_occur",
@@ -242,6 +243,7 @@ _WIRE_NAMES = {
     "schema_profile",
     "scip_checkout_dir",
     "synth_model",
+    "timeout_s",
     "top_k",
     "world_knowledge",
 }

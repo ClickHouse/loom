@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
@@ -465,6 +466,9 @@ export interface RecordedCalls {
   trackerSources: number;
   /** How many times `knowledge.source.list` was read. */
   knowledgeSources: number;
+  /** Every `knowledge.catalog` body: the Catalogue tab, a source's Overview and its Edit
+   *  card dialog read it, and the Library's load does not. */
+  catalog: Record<string, unknown>[];
   /** Every `/v1/memory.*` path the page requested — a code/QA-only token must see none. */
   memory: string[];
   /** Every `memory.list` body — the page asks for the fields it renders and the preview
@@ -478,6 +482,8 @@ export interface RecordedCalls {
   browse: Record<string, unknown>[];
   /** Every `knowledge.access.explain` body — a source's Explain access sends one per press. */
   explain: Record<string, unknown>[];
+  /** Every `live.source.*` body, tagged with `op`. */
+  live: Record<string, unknown>[];
   other: string[];
 }
 
@@ -613,6 +619,12 @@ export interface CodeRepoFixture {
   searchable: boolean;
   /** The repository's trunk code namespace, whichever branch the row is. */
   primary_namespace?: string;
+  /** The trunk a call on the row's access reaches from: its own namespace on the trunk. */
+  trunk_namespace?: string;
+  /** How a branch stands toward its trunk's readers; "" on the trunk. */
+  inheritance?: "" | "inherits" | "from_upgrade" | "off";
+  inherits_trunk_access?: boolean | null;
+  inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown";
 }
 
 // `knowledge.formats` as a server answers it with the reference extractor and a transcriber
@@ -685,7 +697,19 @@ export const CODE_REPO = "ClickHouse/ClickHouse";
 
 // The keys `code.repos` sends on every row whatever `fields` names: the server's
 // `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test.
-const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"];
+const CODE_REPOS_ALWAYS = [
+  "namespace",
+  "tier_health",
+  "groups",
+  "default_branch",
+  "documents",
+  "pr_decisions",
+  "inherits_trunk_access",
+  "inheritance",
+  "inheritance_blocked_by",
+  "may_turn_on_inheritance",
+  "trunk_namespace",
+];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   const indexed = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
@@ -712,11 +736,21 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
     source: "config",
     searchable: true,
     primary_namespace: "code-clickhouse",
+    trunk_namespace: "code-clickhouse",
+    inheritance: "",
+    inherits_trunk_access: null,
+    inheritance_blocked_by: "",
   });
+  // 25.8 takes the trunk's readers; 25.7's approval rule is stricter than the trunk's.
   return [
     row("code-clickhouse", "master"),
-    row("code-clickhouse-25-8", "25.8"),
-    row("code-clickhouse-25-7", "25.7", "approval"),
+    { ...row("code-clickhouse-25-8", "25.8"), inheritance: "inherits", inherits_trunk_access: true },
+    {
+      ...row("code-clickhouse-25-7", "25.7", "approval"),
+      inheritance: "off",
+      inherits_trunk_access: true,
+      inheritance_blocked_by: "join_policy",
+    },
   ];
 }
 
@@ -1022,6 +1056,12 @@ export function sourceRateFixture(over: Record<string, unknown> = {}): Record<st
     rate_limited_24h: 0,
     ...over,
   };
+}
+
+/** A viewer's and a namespace admin's `knowledge.catalog` page, as the server models write
+ *  them (tests/unit/test_catalog_wire_fixture.py); the Catalogue's unit tests read them too. */
+export function catalogPages(): { viewer: Record<string, unknown>; admin: Record<string, unknown> } {
+  return JSON.parse(fs.readFileSync(new URL("../src/api/catalog.fixture.json", import.meta.url), "utf8"));
 }
 
 /** One document source on the trunk's namespace, as `knowledge.source.list` writes it to a
@@ -1525,6 +1565,9 @@ export interface InstallOptions {
   /** Answer `knowledge.source.list` with these sources and `enabled: true`, or 404 it
    *  ("absent"). Default: none, sync off. */
   knowledgeSources?: "absent" | Record<string, unknown>[];
+  /** Answer `live.source.list` with these live sources, which an add, approval or remove
+   *  changes for the next list, or 404 every `live.source.*` op ("absent"). Default: none. */
+  liveSources?: "absent" | Record<string, unknown>[];
   /** Sign in as a flat VIEWER instead of a platform admin. */
   viewer?: boolean;
   /** The token's `namespaces` claim (default: `[NAMESPACE]`). */
@@ -1586,6 +1629,10 @@ export interface InstallOptions {
   /** Answer `knowledge.access.explain` with this (default: the answer for an item the
    *  namespace does not hold). */
   accessExplain?: { reads: boolean; codes: string[] };
+  /** Answer `knowledge.catalog` with these pages, each a later page's `next.cursor` reads
+   *  (a request naming `sources` gets those cards alone), or a 500 with a request id
+   *  ("error"); `absentOps` answers it as absent. Default: one empty page. */
+  catalog?: "error" | Record<string, unknown>[];
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -1628,14 +1675,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     join: [],
     trackerSources: 0,
     knowledgeSources: 0,
+    catalog: [],
     memory: [],
     list: [],
     knowledge: [],
     audit: [],
     browse: [],
     explain: [],
+    live: [],
     other: [],
   };
+  const live = options.liveSources === "absent" ? null : [...(options.liveSources ?? [])];
   // The tracker sources and the caller's standing on each namespace; a join, a withdrawal
   // or a leave flips the standing the next list returns, and list_mine grows a `kind: qa`
   // grant row for a joined namespace.
@@ -1703,6 +1753,19 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       });
     const ns = String(body.namespace ?? "");
     if (url.pathname.startsWith("/v1/memory.")) calls.memory.push(url.pathname);
+    if (op.startsWith("live.source.")) {
+      calls.live.push({ op, ...body });
+      if (live === null)
+        return route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ code: "UNKNOWN_OP", message: "unknown operation" }),
+        });
+      const [status, answer] = liveAnswer(live, op, body);
+      return status === 200
+        ? json(answer)
+        : route.fulfill({ status, contentType: "application/json", body: JSON.stringify(answer) });
+    }
     switch (url.pathname) {
       case "/v1/whoami":
         return json(who);
@@ -1715,6 +1778,14 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             scopes: [],
             connect_url: `/settings/connected-accounts?kind=${kind}`,
           })),
+        });
+      case "/v1/delegation.list":
+        return json({
+          org: String(body.org ?? ""),
+          scope: "own",
+          delegations: [],
+          next_cursor: "",
+          last_use_unread: false,
         });
       // Well-shaped empties for the four reads of Health's namespace section, which its Is it
       // good tab opens with every other section of that tab; the default answer's bare rows
@@ -2000,6 +2071,36 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
       case "/v1/knowledge.source.list_org":
         return json(orgSourcesPage(body));
+      case "/v1/knowledge.catalog": {
+        calls.catalog.push(body);
+        const pages = options.catalog ?? [];
+        if (pages === "error")
+          return route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            headers: { "X-Request-Id": "req-catalog" },
+            body: JSON.stringify({ detail: { code: "INTERNAL", message: "The catalogue could not be read." } }),
+          });
+        // A page's cursor is its place: `p1` reads the second page.
+        const at = typeof body.cursor === "string" ? Number(body.cursor.slice(1)) : 0;
+        const answer: Record<string, unknown> = {
+          sources: [],
+          repository_sets: [],
+          pushed_sets: [],
+          summary: [],
+          ...pages[at],
+        };
+        const named = Array.isArray(body.sources) ? body.sources : [];
+        const cards = Array.isArray(answer.sources) ? answer.sources : [];
+        return json({
+          ...answer,
+          ...(named.length && { sources: cards.filter((c) => isRecord(c) && named.includes(c.name)) }),
+          next:
+            at + 1 < pages.length
+              ? { tool: "loom_op", op: "knowledge.catalog", arguments: { cursor: `p${at + 1}` } }
+              : null,
+        });
+      }
       case "/v1/knowledge.access.explain":
         calls.explain.push(body);
         return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
@@ -2186,6 +2287,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       // No meeting or chat decision waits for review.
       case "/v1/decision.review_queue":
         return json(queuePage([]));
+      // No stored credential: a source's, a repository's or a registration's admin sees the
+      // section's empty state, which the default answer's bare rows would make throw.
+      case "/v1/credentials.list":
+        return json({
+          credentials: [],
+          next_cursor: null,
+          max_age_days: 0,
+          uses_note:
+            "Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown with no use may be used outside it.",
+          as_of: "2026-11-01T10:00:00Z",
+        });
       default:
         break;
     }
@@ -2195,12 +2307,168 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
   return calls;
 }
 
+/** The digest `live.source.set_spec` answers for any spec here. */
+export const LIVE_DIGEST = "3f9a0c4be1d2".padEnd(64, "0");
+
+/** A live source as `live.source.list` answers a namespace admin: registered, its
+ *  checklist passing, waiting for an approved spec. */
+export function liveSourceRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    name: "events",
+    source_id: "src-events",
+    engine: "clickhouse",
+    credential_mode: "service",
+    generation: 1,
+    check_state: "pending",
+    serving: "pending",
+    checked_at: "2026-11-01T10:00:00Z",
+    check_ok_at: "2026-11-01T10:00:00Z",
+    check_expires_at: "2026-11-01T12:00:00Z",
+    objects: ["analytics.events"],
+    cluster_reads: false,
+    active_spec: "",
+    pending_spec: "",
+    operations: [],
+    ad_hoc_sql: false,
+    checks: [
+      { item: 1, code: "host", ok: true, sentence: "The host resolves to an address Loom may reach." },
+      { item: 7, code: "grants", ok: true, sentence: "The user holds only SELECT and SHOW access." },
+    ],
+    host: "db.example.com",
+    login: "loom_reader",
+    port: 9440,
+    secure: true,
+    database: "analytics",
+    replica_hosts: [],
+    limits: {
+      estimate_max_rows: 1_000_000_000,
+      max_execution_s: 60,
+      max_range_s: 604_800,
+      min_step_s: 15,
+      max_points_per_series: 11_000,
+      max_series: 500,
+      max_in_flight: 4,
+      permission_lag_s: 60,
+    },
+    attested_objects: [],
+    value_columns: [],
+    required_filters: {},
+    ad_hoc_sql_stored: false,
+    ad_hoc_sql_off: null,
+    pending: null,
+    breaker: "closed",
+    opened_at: null,
+    outcomes_24h: {},
+    org_cap: 32,
+    rate: null,
+    ...over,
+  };
+}
+
+const LIVE_OPERATION = {
+  id: "errors_by_service",
+  address: `${NAMESPACE}/events/errors_by_service`,
+  kind: "query",
+  title: "Errors by service",
+  description: "Error events per service in a window.",
+  tags: [],
+  params: [{ name: "start", type: "datetime", required: true }],
+  columns: [
+    { name: "service", type: "String" },
+    { name: "n", type: "UInt64" },
+  ],
+  probe_state: "ok",
+  probed_at: "2026-11-01T10:00:00Z",
+  probe_reason: "",
+};
+
+/** The answer to one `live.source.*` call over the page's live sources, which it
+ *  changes in place: (status, body). */
+function liveAnswer(rows: Record<string, unknown>[], op: string, body: Record<string, unknown>): [number, unknown] {
+  const name = String(body.name ?? "");
+  const at = rows.findIndex((r) => r.name === name);
+  const row = at >= 0 ? rows[at] : null;
+  const refused = (reason: string, message: string): [number, unknown] => [
+    422,
+    { detail: { code: "VALIDATION_ERROR", message, reason } },
+  ];
+  switch (op) {
+    case "live.source.list":
+      return [200, { sources: rows }];
+    case "live.source.add": {
+      const { org: _org, namespace: _ns, credential: _credential, ...fields } = body;
+      const added = { ...(row ?? liveSourceRow({ name, source_id: `src-${name}` })), ...fields };
+      if (row) rows[at] = added;
+      else rows.push(added);
+      return [200, added];
+    }
+    case "live.source.rotate":
+    case "live.source.check":
+      return row ? [200, row] : [404, { code: "RESOURCE_NOT_FOUND", message: `No live source named ${name}.` }];
+    case "live.source.set_spec": {
+      if (!row) return [404, { code: "RESOURCE_NOT_FOUND", message: `No live source named ${name}.` }];
+      const changes = [
+        {
+          id: "errors_by_service",
+          change: "added",
+          fields: ["audience", "sql"],
+          before: null,
+          after: { audience: [], sql: "SELECT service, count() AS n FROM analytics.events GROUP BY service" },
+          widens_audience: false,
+        },
+      ];
+      const diff = { added: ["errors_by_service"], changed: [], removed: [], changes, header: null };
+      rows[at] = {
+        ...row,
+        pending_spec: LIVE_DIGEST,
+        pending: {
+          digest: LIVE_DIGEST,
+          diff,
+          hosts_added: [],
+          set_by: "e2e@example.com",
+          set_at: "2026-11-01T10:05:00Z",
+        },
+      };
+      return [200, { name, digest: LIVE_DIGEST, state: "pending", ...diff, hosts_added: [] }];
+    }
+    case "live.source.approve": {
+      if (!row || row.pending_spec !== body.digest)
+        return refused("digest_mismatch", "The digest is not the pending spec's; read the spec again.");
+      const approved = {
+        ...row,
+        active_spec: body.digest,
+        pending_spec: "",
+        pending: null,
+        check_state: "ready",
+        serving: "ready",
+        generation: Number(row.generation ?? 1) + 1,
+        operations: [LIVE_OPERATION],
+      };
+      rows[at] = approved;
+      return [200, approved];
+    }
+    case "live.source.remove": {
+      if (!row) return [200, { removed: false, dry_run: !body.apply, name, summary: `No live source named ${name}.` }];
+      if (!body.apply)
+        return [
+          200,
+          { removed: true, dry_run: true, name, summary: `Removes ${name}, its stored credential and its operations.` },
+        ];
+      rows.splice(at, 1);
+      return [200, { removed: true, dry_run: false, name, summary: `Removed ${name}.` }];
+    }
+    default:
+      return [404, { code: "UNKNOWN_OP", message: "unknown operation" }];
+  }
+}
+
 /** A synced source's last error, past the 120 characters Health → Sources shows before Show all. */
 export const ORG_SOURCE_ERROR =
   "The provider refused the folder listing: the credential's scope no longer covers the shared drive. Reconnect the account with read access to that drive, then sync again.";
 
 /** `knowledge.source.list_org` as the server answers an org admin: one page of a synced
- *  source that failed and one that is current, and a live source whose breaker opened. */
+ *  source that failed and one that is current, with the totals and only the rows of the
+ *  states asked for, and a live source whose breaker opened. */
 function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> {
   if (body.rows === "live")
     return {
@@ -2219,19 +2487,36 @@ function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> 
       next: null,
     };
   const row = { namespace: NAMESPACE, kind: "gdrive", lag_bound_s: 10_800, rate: null, can_retry: true };
+  const sources = [
+    {
+      ...row,
+      name: "handbook",
+      state: "not_syncing",
+      status: "failed",
+      last_synced_at: "2026-09-19T09:00:00Z",
+      last_success_age_s: 7_200,
+      detail: ORG_SOURCE_ERROR,
+      failed_counts: { item: 3, dependency: 12, queued: 5 },
+      probe: { status: "failed", at: "2026-09-19T09:30:00Z", failures: 3, reason: "credential_refused" },
+    },
+    {
+      ...row,
+      name: "runbooks",
+      state: "current",
+      status: "ok",
+      last_synced_at: "2026-09-19T10:00:00Z",
+      last_success_age_s: 600,
+      detail: "",
+      failed_counts: { item: 0, dependency: 0, queued: 0 },
+      probe: null,
+    },
+  ];
+  const states = Array.isArray(body.states) ? body.states : null;
   return {
-    sources: [
-      {
-        ...row,
-        name: "handbook",
-        state: "not_syncing",
-        last_synced_at: "2026-09-19T09:00:00Z",
-        detail: ORG_SOURCE_ERROR,
-      },
-      { ...row, name: "runbooks", state: "current", last_synced_at: "2026-09-19T10:00:00Z", detail: "" },
-    ],
+    sources: states ? sources.filter((s) => states.includes(s.state)) : sources,
     live: [],
     next: null,
+    totals: body.cursor ? null : { sources: 2, failing: 1 },
   };
 }
 

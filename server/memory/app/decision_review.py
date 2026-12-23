@@ -2,7 +2,9 @@
 "Decision reviews"). The records in `loom.decision_reviews` are the truth of a decision's
 confirmation and of a person's mark; the decision's status, its lineage edges and
 `loom.memory.verified_by` follow them. `verified_by` is written only here
-(`sync_projection`) or by memory.verify from `on_verify`'s plan.
+(`sync_projection`), by memory.verify from `on_verify`'s plan, or by a user erasure's
+principal rewrite (`memory_principals.scrub`), which leaves it `human:<erased>` or
+`process:<erased>`.
 
 `decision.review` confirms; corrects (the reviewer's version first, then a `correct`
 record that confirms it); marks wrong (a `reject` record, then the decision rejected at
@@ -130,7 +132,7 @@ from server.memory.store import decision_reviews as store
 from server.memory.store import decision_sources
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
-from server.memory.store.reads import heads_by_ids
+from server.memory.store.reads import heads_by_ids, heads_by_ids_for_write
 from server.memory.store.records import live_writer_record
 from server.memory.store.rows import MemoryRow
 from server.observability import audit, degradations
@@ -389,10 +391,11 @@ async def persist_adopted(
 ) -> ReviewRecord | None:
     """Store the upgrade record `adopted` built for an attestation no record explains,
     unless an erasure forbids it, and answer the record as stored: by `<erased>` when a
-    user erasure of its actor is in the ledger (it never scrubbed `verified_by`); nothing
-    while a namespace erasure runs or the ledger cannot be read (`refuse`: 503, `skip`:
-    None). The ledger is read again after the insert, so an erasure that began meanwhile
-    deletes or scrubs what was stored."""
+    user erasure of its actor is in the ledger (one completed by a build whose erasure did
+    not rewrite `verified_by` left the name there until the re-verify repair rewrites
+    it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
+    503, `skip`: None). The ledger is read again after the insert, so an erasure that
+    began meanwhile deletes or scrubs what was stored."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
@@ -530,7 +533,7 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
     """The projection a stewardship result no memory.verify follows: from the records and
     head read again; one still behind is left to the leg."""
     try:
-        head, records = await _reread(row.org, row.namespace, str(row.memory_id))
+        head, records = await _reread(row.org, row.namespace, str(row.memory_id), for_write=True)
         if head is not None:
             await sync_projection(head, records, cause=cause, caller=actor)
     except Exception as e:  # noqa: BLE001 — the record stands; the leg finishes the rest
@@ -538,21 +541,27 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
         degradations.partial("stewardship.review", "followup_behind", e)
 
 
-async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+async def _head(
+    org: str, namespace: str, memory_id: str, *, for_write: bool = False
+) -> MemoryRow | None:
     """The decision's head, read where its last write went: under the review lease, the
-    version another review wrote while this one waited for it."""
+    version another review wrote while this one waited for it. A head the request's label
+    scope leaves out reads as None, unless `for_write`: a status, edge or projection write
+    goes on from the head whatever its caller may read (`heads_by_ids_for_write`)."""
+    read = heads_by_ids_for_write if for_write else heads_by_ids
     with own_write_reads():
-        heads = await heads_by_ids(org, namespace, [memory_id], strong=True)
+        heads = await read(org, namespace, [memory_id], strong=True)
     return heads.get(memory_id)
 
 
 async def _reread(
-    org: str, namespace: str, memory_id: str
+    org: str, namespace: str, memory_id: str, *, for_write: bool = False
 ) -> tuple[MemoryRow | None, list[ReviewRecord]]:
-    """The decision's head and records, read where their last writes went."""
+    """The decision's head (`_head`) and records, read where their last writes went."""
     with own_write_reads():
         head, read = await asyncio.gather(
-            _head(org, namespace, memory_id), store.records_of(org, [(namespace, memory_id)])
+            _head(org, namespace, memory_id, for_write=for_write),
+            store.records_of(org, [(namespace, memory_id)]),
         )
     return head, read.get(memory_id)
 
@@ -590,7 +599,9 @@ async def sync_projection(
                 row, actor=proj.actor, verified_at=_second(proj.at), sha=facts.current_sha256
             )
         except (HeadMoved, AdmissionContendedError, OverloadedError):
-            head, records = await _reread(row.org, row.namespace, str(row.memory_id))
+            head, records = await _reread(
+                row.org, row.namespace, str(row.memory_id), for_write=True
+            )
             if head is None:
                 return None
             row = head
@@ -1200,13 +1211,13 @@ async def _write_status(row: MemoryRow, standing: ReviewRecord | None) -> Memory
             or h.status == "rejected"
         ),
     )
-    return await _head(row.org, row.namespace, mid)
+    return await _head(row.org, row.namespace, mid, for_write=True)
 
 
 async def _reopen(row: MemoryRow) -> MemoryRow | None:
     """Set the rejected decision `row` back to active; its head read again."""
     await reopen_by_id(row.org, row.namespace, str(row.memory_id))
-    return await _head(row.org, row.namespace, str(row.memory_id))
+    return await _head(row.org, row.namespace, str(row.memory_id), for_write=True)
 
 
 async def _move_edges(
@@ -1510,7 +1521,8 @@ async def _repair_pairs(
     left: list[tuple[str, str]] = []
     for ns, ids in by_ns.items():
         heads, read = await asyncio.gather(
-            heads_by_ids(org, ns, ids, strong=True), store.records_of(org, [(ns, i) for i in ids])
+            heads_by_ids_for_write(org, ns, ids, strong=True),
+            store.records_of(org, [(ns, i) for i in ids]),
         )
         edges = await _key_edges(org, heads.values())
         for mid in ids:
@@ -1538,7 +1550,7 @@ async def _repair(org: str, namespace: str, memory_id: str) -> int:
     nothing (gone, or a review since wrote it). An edge write cut short twice raises, and
     the row stays pending."""
     async with review_lease(org, memory_id, wait_s=0):
-        head, records = await _reread(org, namespace, memory_id)
+        head, records = await _reread(org, namespace, memory_id, for_write=True)
         if head is None:
             return 0
         with own_write_reads():
@@ -1584,7 +1596,7 @@ async def _backfill_one(org: str, namespace: str, memory_id: str) -> int:
     stored. Its id is the attestation's, so running it twice stores one record."""
     try:
         async with review_lease(org, memory_id, wait_s=0):
-            head, records = await _reread(org, namespace, memory_id)
+            head, records = await _reread(org, namespace, memory_id, for_write=True)
             if head is None or records:
                 return 0
             folded = adopted([], row_facts(head))

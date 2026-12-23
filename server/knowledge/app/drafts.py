@@ -140,6 +140,11 @@ class Proposal:
     expected_draft_sha256: str | None
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
+    # Who wrote the text and how its writer knows it, the class as the write sent it
+    # (`writes.proposal_of`, `drafts.drafted_evidence`); '' before every live process
+    # stores them.
+    author_kind: str = ""
+    evidence_class: str = ""
 
     def sends_links(self) -> bool:
         """Whether it sends links a stored draft carries: `derived_from`, or entries of
@@ -314,7 +319,7 @@ class DraftBatch:
         if self._counts is None:
             with sequential_reads():
                 waiting = await store.open_counts(
-                    self.org, [self.namespace], actor=self.stamp["actor"]
+                    self.org, [self.namespace], actor=self.stamp["actor"], scoped=False
                 )
             counted = waiting.get(self.namespace)
             self._counts = DraftCounts(
@@ -573,6 +578,8 @@ def _draft_row(
         updated_at=at,
         version=documents_repo.version_past(own.version if own is not None else 0),
         bytes=len(p.content.encode()),
+        author_kind=p.author_kind,
+        evidence_class=p.evidence_class,
     )
 
 
@@ -683,6 +690,7 @@ def draft_out(row: DraftRow, live: Live, *, content: bool = False) -> DraftOut:
         namespace=row.namespace,
         source_uri=row.source_uri,
         title=row.title,
+        source_class=row.source_class,
         author=row.actor,
         author_kind=author_kind(row.actor),
         session_id=row.session_id,
@@ -880,8 +888,10 @@ async def get_reads(
     org: str, namespace: str, source_uri: str, *, mine: bool, draft_id: str | None
 ) -> GetReads:
     """knowledge.get's reads of the document's drafts for the caller (`GetReads`), named
-    as its writes stamp the drafts it authors (`document_rules.review_actor`). A copy of
-    an assigned source nobody verified within the bound has none of its drafts read: its
+    as its writes stamp the drafts it authors (`document_rules.review_actor`). A
+    withheld document, a copy of an assigned source nobody verified within the bound or a
+    native source's past its deletion bound, and a document whose newest row the label
+    condition leaves out (`documents.label_hidden`), have none of their drafts read: the
     address answers as one that holds none. A writer check that could not be read leaves
     out what a writer alone reads of the drafts: the other authors' drafts, the marks an
     open draft clears and what publishing the named draft does. It marks the request the
@@ -891,7 +901,8 @@ async def get_reads(
     (closed), the server's too."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
-    if await copy_freshness.hidden(org, namespace, source_uri):
+    withheld = await copy_freshness.hidden(org, namespace, source_uri)
+    if withheld or await documents_repo.label_hidden(org, namespace, [source_uri], own_write=True):
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
         return GetReads(actor, bool(writer), [], None, [], now)
     with own_write_reads():  # a get right after a write held as a draft must see it
@@ -920,14 +931,18 @@ async def _none() -> None:
 
 
 async def _lives(org: str, rows: Sequence[DraftRow]) -> dict[tuple[str, str], Live]:
-    """The live head of each listed draft's document, read without its text."""
+    """The live head of each listed draft's document, read without its text. A document
+    whose newest row the label condition leaves out (`documents.label_hidden`) has no
+    entry: its drafts are not served, as `get_reads` serves none of them."""
     by_ns: dict[str, set[str]] = {}
     for r in rows:
         by_ns.setdefault(r.namespace, set()).add(r.source_uri)
     lives: dict[tuple[str, str], Live] = {}
     for ns, uris in by_ns.items():
-        heads = await documents_repo.revision_heads(org, ns, sorted(uris))
-        for uri in uris:
+        hidden = await documents_repo.label_hidden(org, ns, sorted(uris))
+        shown = sorted(uris - hidden)
+        heads = await documents_repo.revision_heads(org, ns, shown, hidden=hidden)
+        for uri in shown:
             head = heads.get(uri)
             lives[(ns, uri)] = Live(head is not None, head.revision if head is not None else 0)
     return lives
@@ -944,8 +959,10 @@ async def listed(
     """knowledge.list's `drafts`: the caller's own drafts in `mine` (`my_drafts`) and every
     author's drafts in `writer_namespaces` (`has_open_draft`), changed within the keep
     window or still open; effective-open first, then the newest, at most
-    DRAFTS_LISTED_MAX. None at a copy address of an assigned source nobody verified
-    within the bound, as the list leaves its document out."""
+    DRAFTS_LISTED_MAX. None at a withheld document, a copy of an assigned source nobody
+    verified within the bound or a native source's past its deletion bound, nor at a
+    document the label condition leaves out (`_lives`), as the list leaves the document
+    out."""
     since = naive_utc_now_ms() - _KEEP
     limit = drafts.DRAFTS_LISTED_MAX
     held = await copy_freshness.withheld(org, sorted({*mine, *writer_namespaces}))
@@ -972,7 +989,8 @@ async def listed(
         ):
             rows[r.draft_id] = r
     lives = await _lives(org, list(rows.values()))
-    ordered = _ordered(list(rows.values()), lives)[:limit]
+    served = [r for r in rows.values() if (r.namespace, r.source_uri) in lives]
+    ordered = _ordered(served, lives)[:limit]
     return [draft_out(r, lives[(r.namespace, r.source_uri)]) for r in ordered]
 
 
@@ -1118,9 +1136,10 @@ async def waiting_counts(
     org: str, namespaces: Collection[str], *, held: copy_freshness.Withheld | None = None
 ) -> dict[str, tuple[int, datetime | None]]:
     """namespace -> (its effective-open drafts, the oldest one's `created_at`; 0 and None
-    for none), for each of `namespaces`. A draft at a copy address of an assigned source
-    nobody verified within the bound (`held`, read here when not given) is not counted,
-    as `listed` lists none there."""
+    for none), for each of `namespaces`. A draft at a document `held` withholds (read
+    here when not given), a copy of an assigned source nobody verified within the bound
+    or a native source's past its deletion bound, is not counted, as `listed` lists none
+    there."""
     wanted = sorted(set(namespaces))
     if held is None:
         held = await copy_freshness.withheld(org, wanted)
@@ -1180,7 +1199,8 @@ async def _writes_revision(row: DraftRow, prior: DocumentRow | None) -> bool:
 
     if drafts.creates(row) or not drafts.carries_links(row):
         return True
-    settled = writes.settle_text(await _body(row), prior, _author_stamp(row))
+    kind = await _writer_kind(row)
+    settled = writes.settle_text(await _body(row), prior, _author_stamp(row), kind=kind)
     return settled is None or not _relinks(row, settled)
 
 
@@ -1328,6 +1348,16 @@ def _landed(draft: DraftRow, prior: DocumentRow | None, rows: Sequence[DraftRow]
     )
 
 
+async def _writer_kind(draft: DraftRow) -> str | None:
+    """The author kind a publish of `draft` writes its text as: the one stored with it,
+    decided where its writer's token was read (`writes.proposal_of`), else, for a draft
+    stored before every live process stored kinds, its writer's
+    (`writes.writer_author_kind`)."""
+    from server.knowledge.app import writes
+
+    return await writes.writer_author_kind(_author_stamp(draft), draft.author_kind or None)
+
+
 def _author_stamp(draft: DraftRow) -> dict[str, str]:
     return {
         "agent": draft.agent,
@@ -1339,8 +1369,9 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
-    """The draft as the upsert its publish writes, guarded by its base, with the links its
-    write sent."""
+    """The draft as the upsert its publish writes, guarded by its base, with the links and
+    the evidence class its write sent: a draft that sent none keeps the document's class
+    over the same text, and one that sent `""` clears it."""
     return KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
@@ -1354,6 +1385,7 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         change_note=draft.change_note,
         derived_from=_sent_sources(draft),
         replaces=await _sent_replaces(draft),
+        evidence_class=drafts.published_evidence(draft.evidence_class),
     )
 
 
@@ -1537,6 +1569,7 @@ async def _prepared(
         publish=publish,
         carry_original=not screened.drop_original,
         screened=screened,
+        writer_kind=await _writer_kind(draft),
     )
     return p, links
 

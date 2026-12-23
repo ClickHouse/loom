@@ -540,13 +540,13 @@ def test_reliance_rules_stay_quiet_below_their_floors(monkeypatch: pytest.Monkey
     assert not ({"relied_on_chunk_ids", "relied_on_missing_keys", "reads_miss"} & codes)
 
 
-def _ledger_call(operation: str, key: str = "", **args: str) -> str:
+def _ledger_call(operation: str, key: str = "", *, session: str = "-", **args: str) -> str:
     """One call of the agent `claude-code`, as an insert into the ledger."""
     # A request id of its own: the table drops a repeat of an identical insert.
     pairs = ", ".join(f"'{k}', '{v}'" for k, v in args.items())
     return (
-        "INSERT INTO loom.agent_events (org, namespace, agent, operation, memory_key, "
-        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', "
+        "INSERT INTO loom.agent_events (org, namespace, agent, session_id, operation, memory_key, "
+        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', '{session}', "
         f"'{operation}', '{key}', 'request', 1, map({pairs}), generateUUIDv4(), now())"
     )
 
@@ -619,6 +619,45 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
     usage, facts, codes = profile(hook_keys="no/such/key")
     assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
     assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_hooks_reads_of_its_rows_are_not_among_the_calls_of_the_session_it_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hook's read is filed under the conversation it declares, with the code of the hint
+    its miss was answered with. The agent made one call, a write, in one of the sessions."""
+    from server.insights.store import mentor as store
+
+    cost = "repo:315f533aed/test-cost/pytest"
+    rows = [
+        _ledger_call("memory.set", "team/fact", session="s1"),
+        *(
+            _ledger_call("memory.get", cost, session=s, out_hint_code="get_miss")
+            for s in ("s1", "s1", "s1", "s2")
+        ),
+    ]
+
+    def by_session() -> tuple[dict[str, Any], int, int, set[str], set[str]]:
+        reads = _ledger_reads(rows, sets=mentor_rules.SETS)
+        who = ("o", "ns", "claude-code", 7 * 86400)
+        shown = asyncio.run(store.hints_shown(*who, cap=10, ch=reads.ch))
+        later = asyncio.run(store.last_calls(*who, sessions=["s1", "s2"], ch=reads.ch))
+        return (
+            asyncio.run(reads.hot_keys()),
+            asyncio.run(reads.named_sessions()),
+            asyncio.run(reads.session_openings())["sessions"],
+            {r["session_id"] for r in shown},
+            {r["operation"] for r in later},
+        )
+
+    hot = {"max_sets_one_key": 1, "hot_set_key": "team/fact"}
+    own = {**hot, "max_gets_one_key": 0, "hot_get_key": ""}
+    assert by_session() == (own, 1, 0, set(), {"memory.set"})
+    # Counted, the same rows are the agent's reads of one key and a hint it was shown.
+    monkeypatch.setattr(store, "HOOK_READ_KEYS", "no/such/key")
+    counted = {**hot, "max_gets_one_key": 3, "hot_get_key": cost}
+    assert by_session() == (counted, 2, 1, {"s1", "s2"}, {"memory.set", "memory.get"})
 
 
 def _calls(
@@ -743,7 +782,7 @@ def test_a_hooks_write_of_its_row_is_not_a_write_about_tests(name: str) -> None:
 
     def profile(body: dict[str, Any]) -> tuple[int, set[str]]:
         # The ledger's row of the request: its key, and its arguments as the ledger keeps them.
-        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body))]
+        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body, None))]
         reads = _ledger_reads(rows, sets=mentor_rules.SETS)
         usage, counted = asyncio.run(reads.op_counts()), asyncio.run(reads.outcomes())
         facts = {"tracker_tagged_sets": counted["tracker_tagged_sets"], "tracker_sources": ["qa"]}
@@ -2086,18 +2125,39 @@ def test_a_failed_retention_read_leaves_the_retention_unknown(
     assert out.ledger_retention_days is None and "retention: RuntimeError" in out.skipped
 
 
-def test_an_embedder_that_fails_leaves_only_the_indexed_rung_uncounted(
+def test_a_model_label_that_cannot_be_read_leaves_only_the_indexed_rung_uncounted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def broken() -> Any:
-        raise RuntimeError("no embedder")
+    def broken(_name: str) -> str:
+        raise RuntimeError("no label")
 
-    monkeypatch.setattr(handler, "get_embedder", broken)
+    monkeypatch.setattr(handler, "served_model_label", broken)
     ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
     out = _brief(monkeypatch, ch)
     ladder = {e.rung: e.count for e in out.usage_evidence}
     assert ladder["indexed_write"] is None and ladder["attempt"] == 1
     assert out.skipped == ["indexed_writes: RuntimeError"]
+
+
+def test_the_indexed_rung_is_counted_under_the_served_label_without_the_embedders_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rung reads the served model's label, not its embedder, so `loom mentor` counts
+    it where building the embedder refuses for a missing key."""
+    from server.embedding import embedder
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    ch = _CH({**_EVIDENCE_ROWS, M_INDEXED: [{"n": 11}], M_RETENTION: [{"retention_days": 0}]})
+    out = _brief(monkeypatch, ch)
+    ladder = {e.rung: e.count for e in out.usage_evidence}
+    assert ladder["indexed_write"] == 11 and out.skipped == []
+    (read,) = [params for sql, params in zip(ch.sqls, ch.params, strict=True) if M_INDEXED in sql]
+    assert read["model"] == "text-embedding-3-large"
 
 
 def test_a_brief_about_no_agent_in_particular_has_no_ladder(
@@ -3060,7 +3120,11 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
     assert out["pending_judgement"]["unknown"] == 5
     assert out["resolver_judged"]["caller_written"] == 2
     assert out["cosine_only"]["plugin_captured"] == 3
-    assert ch.params[0] == {"org": "org-x", "ns": "ns-y"}
+    # The namespace condition of the label scope, which with no loader is the plain one:
+    # the conflicted rows by `ls_t0`, the embedding marks by the names list `lk_n`.
+    assert ch.params[0] == {"org": "org-x", "ls_t0": "ns-y", "lk_n": ["ns-y"]}
+    assert "(namespace = {ls_t0:String})" in ch.sqls[0]
+    assert "namespace IN {lk_n:Array(String)}" in ch.sqls[0]
     # A failed read leaves the split out and the brief still answers.
     assert asyncio.run(conflict_backlog("o", "n", ch=_CH({M_CONFLICT_BACKLOG: OSError()}))) is None
 

@@ -366,7 +366,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 def _listing(uuid: str) -> Any:
     return source_sync_recording.listing_meta(
-        {"id": uuid, "uri": _uri(uuid), "modifiedTime": STARTED, "name": "", "meeting_id": ""}
+        {"id": uuid, "uri": _uri(uuid), "start": STARTED, "name": "", "meeting_id": ""}
     )
 
 
@@ -414,6 +414,25 @@ def _state(world: _World, src: KnowledgeSource) -> dict[str, Any]:
 
 
 # -- Zoom: one read of the store
+
+
+def test_a_transcript_dated_by_its_completion_is_mapped_at_its_meeting_start(
+    world: _World,
+) -> None:
+    """A transcript a build wrote created at its meeting's start and dated by the time its
+    transcript completed renders again at that start, and its map's item time is the
+    start."""
+    src = _zoom_src()
+    world.sources = [src]
+    doc = world.zoom_doc("r000")
+    doc.metadata |= {
+        "source_created_at": "2026-11-03T14:00:00+00:00",
+        "source_modified_at": "2026-11-03T15:00:00+00:00",
+    }
+    _run()
+    assert world.inserts == [[(NS, doc.source_uri, 1, "turn")]]
+    tm = world.maps[(NS, doc.source_uri, 1)]
+    assert tm.item_time is not None and tm.item_time.isoformat() == "2026-11-03T14:00:00+00:00"
 
 
 def test_a_transcript_rendered_again_to_its_stored_text_gets_its_turn_map(world: _World) -> None:

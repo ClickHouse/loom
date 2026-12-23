@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -25,7 +26,7 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, failures
 from server.knowledge.domain.sources import MIRRORED_ACCESS, home, mirror_uri
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirror_store
@@ -33,13 +34,18 @@ from server.settings import settings
 from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_sync import (
+    DOC1,
     DOCS,
     FOLDER,
     KEY,
     MEET_EXPORT,
     PDF,
+    REV1,
+    REV2,
+    T0,
     _detail,
     _file,
+    _Rolling,
     _source,
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -208,6 +214,53 @@ def test_a_mirrored_source_is_never_mined(world: Any, mirror: Any) -> None:
     assert world.mined == [] and result.errors == [] and result.failed == 0
 
 
+def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored rolling source keeps a copy past its window: its every-file
+    listing finds the copy at the same revision, which is derived again once due, and the
+    versions below the new head are purged in the mirror, judged by its `source-id` tag."""
+    src = _mirrored(kind_options={})
+    r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    _turn(world, src)
+    uri = mirror_uri(DOC1, src.source_id)
+    assert world.docs[uri]["metadata"]["derived_at"] == T0.isoformat()
+    assert _own(world)["rolling_since"] == T0.isoformat()
+    r.at(25)
+    _turn(world, src)
+    assert r.revisions == {uri: 1}
+    r.at(26)
+    _turn(world, src)
+    assert r.revisions == {uri: 2} and r.reuse == [False, False]
+    assert r.purges == [{"uris": [uri], "below": {uri: 2}, "vectors": "window"}]
+    assert _own(world)["rederived_total"] == 1
+
+
+def test_a_mirrored_strict_copy_removed_at_its_windows_end_is_not_fetched_again(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored strict source fetches again the revision whose copy the
+    governance pass removed at its window's end, keeps the record of a file its complete
+    listing no longer lists, or never fetches the file once it changes."""
+    src = _mirrored(kind_options={"rolling_rederive": False})
+    r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    _turn(world, src)
+    uri = mirror_uri(DOC1, src.source_id)
+    del world.docs[uri]  # the governance pass removed it, and recorded its revision
+    removed = {"doc1": REV1, "gone": REV1}
+    world.states[src.source_id]["detail"] = json.dumps(_own(world) | {"rolling_expired": removed})
+    _turn(world, src)
+    assert r.revisions == {uri: 1} and uri not in world.docs
+    assert _own(world)["skipped"] == 1 and _own(world)["rolling_expired"] == {"doc1": REV1}
+    world.files = [_file("doc1", DOCS, REV2, permissions=READERS)]
+    _turn(world, src)
+    assert r.revisions == {uri: 2} and _own(world)["rolling_expired"] == {}
+
+
 def test_a_mirror_never_takes_a_name_already_in_use(monkeypatch: pytest.MonkeyPatch) -> None:
     names = iter(["acl-" + "1" * 24, "acl-" + "2" * 24])
     taken = {"acl-" + "1" * 24}
@@ -283,12 +336,12 @@ def test_a_given_up_file_is_tried_again_once_per_full_interval(
         _turn(world, _mirrored())
     fetches = [r for r in world.requests if r.url.path.endswith("/bad1/export")]
     # One fetch a pass until it is given up, then none until the full interval.
-    assert len(fetches) == source_sync._WAIT_PASSES
+    assert len(fetches) == failures.GIVE_UP_PASSES
     assert list(_own(world)["file_waits"]) == ["bad1"]
     monkeypatch.setattr(settings, "knowledge_source_sync_full_interval_seconds", 0)
     _turn(world, _mirrored())
     fetches = [r for r in world.requests if r.url.path.endswith("/bad1/export")]
-    assert len(fetches) == source_sync._WAIT_PASSES + 1  # one more try at the interval
+    assert len(fetches) == failures.GIVE_UP_PASSES + 1  # one more try at the interval
     world.files = []
     _turn(world, _mirrored())
     assert "bad1" not in _own(world)["file_waits"]

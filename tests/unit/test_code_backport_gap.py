@@ -342,7 +342,7 @@ def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
     async def _as_of(repo, org, ns):
         return {"commit": f"{ns}-head", "status": "fresh"} if ns in BRANCHES else {}
 
-    monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
 
     async def _authorize(org, namespaces, *, op="code.search"):
         return None

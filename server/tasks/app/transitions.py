@@ -25,6 +25,7 @@ from server.core.errors import PreconditionFailedError
 from server.core.nesting import ANSWER_CUT, cut_copy
 from server.observability.metrics import record_question_event
 from server.tasks.api.models_task import (
+    TASK_OBJECT_MAX_BYTES,
     TaskAcceptInput,
     TaskBlockInput,
     TaskClaimInput,
@@ -45,6 +46,7 @@ from server.tasks.api.models_task import (
     TaskUnblockInput,
     TaskUpdateInput,
     TaskUpdateOutput,
+    task_object_bytes,
 )
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
@@ -152,7 +154,9 @@ async def _backfill_created_event(
     a late first create's event shares its dedup token, and readers keep only the
     first. `patch` and `source_class` are those of a task Loom itself posts; a caller's
     task names the mode it landed in."""
-    events = await repo.task_history(prior["org"], str(prior["task_id"]), consistent=True)
+    events = await repo.task_history(
+        prior["org"], str(prior["task_id"]), inbox=prior["inbox"], consistent=True
+    )
     if any(e["event"] == "created" for e in events):
         return False
     if events:
@@ -322,6 +326,26 @@ async def handle_task_accept(input: TaskAcceptInput) -> TaskOutput:
     if input.constraints is not None:
         brief = _loads(task.get("brief"), {})
         brief["constraints"] = input.constraints
+        # Held to the bound a create and an update hold a brief to, so an edit may send
+        # the stored brief back whole.
+        size = task_object_bytes(brief)
+        if size > TASK_OBJECT_MAX_BYTES:
+            # No constraints fit when even empty ones take the brief past the bound (stored
+            # past it, or a few bytes under it).
+            empty = task_object_bytes({**brief, "constraints": ""})
+            if empty > TASK_OBJECT_MAX_BYTES:
+                raise _invalid(
+                    f"even empty constraints take the brief to {empty} bytes of compact JSON"
+                    f" in UTF-8, past the {TASK_OBJECT_MAX_BYTES} a brief is held to, so no"
+                    " constraints fit: accept without constraints, or shorten the brief with"
+                    " task.update first",
+                    field="constraints",
+                )
+            raise _invalid(
+                f"with these constraints the brief is {size} bytes of compact JSON in UTF-8; "
+                f"a brief is at most {TASK_OBJECT_MAX_BYTES}",
+                field="constraints",
+            )
         changes["brief"] = json.dumps(brief, sort_keys=True, default=str)
         patch["constraints"] = input.constraints
     row, seq = await _record(

@@ -3,16 +3,21 @@ document sources and its sources with a channel waiting too long for its notice,
 from their sync states, and nothing of another org's; under auth,
 nothing for a member and no collection the caller holds no grant for; and the org's
 objectives from the SLI rollup on a ClickHouse-only server, none under the Postgres
-authority."""
+authority; and, in this process, a rate limiter that raises while `ratelimit_on_error`
+admits the call, listed as an `admission` entry that names no org or namespace."""
 
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 
+from tests.integration import _in_process
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
 
@@ -167,3 +172,60 @@ def test_the_answer_reports_the_orgs_objectives_on_a_clickhouse_only_server(
         "burn": 20.41,
         "state": "fast_burn",
     }
+
+
+@pytest_asyncio.fixture
+async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
+    """The real operations, gates and handlers on a server that requires a token, in this
+    process, beside this process's ClickHouse client, with no limiter error recorded."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from fastapi import FastAPI
+
+    from server.auth import revocation
+    from server.auth.context import set_current_auth
+    from server.core import limiter_errors
+    from server.settings import settings
+    from server.transport import http as http_transport
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    async with _in_process.stores():
+        await revocation.refresh()
+        app = FastAPI()
+        http_transport.attach(app)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    set_current_auth(None)
+
+
+@pytest.mark.asyncio
+async def test_a_limiter_that_raises_under_admit_is_listed_with_no_tenant(
+    served: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    from server.core.ratelimit import get_limiter
+    from server.settings import settings
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("bucket table unreadable")
+
+    org = unique_org("incidents")
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
+    monkeypatch.setattr(get_limiter(), "check_caller", _boom)
+    monkeypatch.setattr(get_limiter(), "check", _boom)
+    admin = mint_test_token(org=org, roles=["org_admin"], subject="incidents-admin")
+
+    # The call's own early charge raises, is admitted, and the answer lists it: a call
+    # that names no namespace draws no namespace tier.
+    resp = await served.post(
+        "/v1/ops.incidents", json={"org": org}, headers={"Authorization": f"Bearer {admin}"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    found = [i for i in resp.json()["incidents"] if i["kind"] == "admission"]
+    assert [(i["subject"], i["severity"], i["detail"]) for i in found] == [
+        ("early", "error", "rate limiter failed: 1 admitted, 0 refused (admit); last OSError")
+    ]
+    assert org not in json.dumps(found) and NS not in json.dumps(found)
