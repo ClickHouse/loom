@@ -19,6 +19,9 @@ from server.code.store.index.symbols import FUNCTION_KINDS
 
 # A decorator or an annotation, up to the parenthesis that opens its arguments
 _DECORATOR = r"@[\w$.:]*(?:(?:<[^()\n]*>)?\s*(?P<args>\())?"
+_STATIC = re.compile(r"\bstatic\b")
+# A brace, with the `namespace` of an unnamed one, or a line's end
+_BRACES = re.compile(r"(?P<unnamed>\bnamespace\s*)?\{|\}|\n")
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,20 +71,52 @@ class SentFile:
         return "".join(_elide_bodies_rows(source, whole, inner, self.lang)[0])
 
     def name_line(self, row: dict[str, Any]) -> int:
-        """The first line of the definition `row` whose code holds its name as a whole word,
-        which the compiler tier can give as its start; its start when none does. A decorator
-        above it can write the name too (`@routes.get("/x")` above `get`), also in its
-        arguments (`@Build(with = User.Builder.class)` above `User`)."""
-        start = int(row["start_line"])
-        code = "\n".join(self.code[start - 1 : int(row["end_line"])])
+        """The first line of the definition `row` whose code holds its name, which the compiler
+        tier can give as its start; its start when none does."""
+        return int(row["start_line"]) + self._before_name(row).count("\n")
+
+    def file_local(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Those of the definitions `rows` that another file can have too, as another
+        definition of the same name and id: in C and C++ a `main`, a `static`, or one in an
+        unnamed namespace."""
+        if self.lang != "cpp" or not rows:
+            return []
+        unnamed = self._unnamed_namespace_lines()
+        return [
+            r
+            for r in rows
+            if r["qualified_name"] == "main"
+            or r["start_line"] in unnamed
+            or _STATIC.search(self._before_name(r))
+        ]
+
+    def _unnamed_namespace_lines(self) -> set[int]:
+        out: set[int] = set()
+        opened: list[bool] = []  # of each open brace, whether it is an unnamed namespace's
+        line = 1
+        for m in _BRACES.finditer("\n".join(self.code)):
+            line += m[0].count("\n")
+            if m[0].endswith("{"):
+                opened.append(m["unnamed"] is not None)
+            elif m[0] == "}" and opened:
+                opened.pop()
+            if any(opened):
+                out.add(line)
+        return out
+
+    def _before_name(self, row: dict[str, Any]) -> str:
+        """The code of the definition `row` before its name as a whole word, empty when it does
+        not hold it. A decorator above it can write the name too (`@routes.get("/x")` above
+        `get`), also in its arguments (`@Build(with = User.Builder.class)` above `User`)."""
+        code = "\n".join(self.code[int(row["start_line"]) - 1 : int(row["end_line"])])
         name = rf"(?<![\w$]){re.escape(row['name'])}(?![\w$])"
         depth = 0  # of the parentheses a decorator opened: its arguments can nest
         for m in re.finditer(rf"{_DECORATOR}|[()]|(?P<name>{name})", code):
             if depth or m["args"]:
                 depth += m[0].endswith("(") - (m[0] == ")")
             elif m["name"]:
-                return start + code.count("\n", 0, m.start())
-        return start
+                return code[: m.start()]
+        return ""
 
 
 @dataclass(frozen=True, slots=True)

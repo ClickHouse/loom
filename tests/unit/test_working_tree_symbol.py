@@ -17,7 +17,15 @@ from server.code.store.index import collapse_outline_rows
 from server.code.store.index.symbol_rank import _prefer_scip
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.settings import settings
-from tests.unit.test_pr_post_image import APP, APP_WAS, OTHER, OTHER_WAS, UTIL, UTIL_WAS
+from tests.unit.test_pr_post_image import (
+    APP,
+    APP_WAS,
+    OTHER,
+    OTHER_WAS,
+    UTIL,
+    UTIL_WAS,
+    _Index,
+)
 from tests.unit.test_working_tree_input import (
     LOAD,
     NS,
@@ -34,9 +42,11 @@ __all__ = ["_checkout"]  # an autouse fixture: the namespace and its settings
 
 CPP, CPP_NEW = "src/a.cpp", "src/b.cpp"
 CPP_WAS = "namespace db\n{\n\nint size(int n)\n{\n    return n;\n}\n\n}\n"
-# Two tools: the index has one row for the `main` of both, at the second's path
+# Two tools with one function: the index has one row for it, at the second's path
 TOOL, TOOL_2 = "src/a.c", "src/b.c"
 MAIN = "int main(int argc, char **argv)\n{\n    return 0;\n}\n"
+STATIC = "static int\nusage(void)\n{\n    return 0;\n}\n"
+UNNAMED = "namespace\n{\nint usage()\n{\n    return 0;\n}\n}\n"
 HASH = "hash-of-the-indexed-chunk"
 
 
@@ -67,6 +77,11 @@ class _Repo(_Graph):
     async def functions_for_paths(self, org: str, ns: str, paths: list[str], **kw: Any) -> Any:
         rows = self._joined([r for r in self.symbols if r["path"] in paths])
         return [{"extent_commit": "a", **r} for r in rows]
+
+    async def live_symbols_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
+        """In the order of the table's key, which is not that of `symbols_by_name`."""
+        read = await super().live_symbols_for_paths(org, ns, paths, tier)
+        return {p: sorted(rows, key=lambda r: r["qualified_name"]) for p, rows in read.items()}
 
     def _joined(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return _prefer_scip([dict(r) for r in rows])
@@ -286,6 +301,28 @@ def test_a_definition_past_the_cut_of_a_common_name_is_compared(repo: _Repo) -> 
     assert _changes(out) == [("removed", UTIL, 5, 5, STORE)] and _known(out)
 
 
+def test_a_sent_definition_of_a_common_name_keeps_the_place_of_its_row(repo: _Repo) -> None:
+    """The index ranks it first of more source files than an answer lists."""
+    row = _row(repo, STORE)
+    others = [
+        {**row, "qualified_name": f"pkg.m{i}::store", "path": f"pkg/m{i}.py", "symbol_id": f"{i}"}
+        for i in range(30)
+    ]
+    repo.symbols = [row, *others]
+    out = _symbol("store", working_files={UTIL: "\n" + UTIL_WAS})
+    assert _found(out)[0] == (STORE, UTIL, 6, 7)
+    assert [d["path"] for d in out["definitions"]] == [UTIL, *(r["path"] for r in others[:9])]
+
+
+def test_the_definitions_of_one_sent_file_keep_the_order_of_the_index(repo: _Repo) -> None:
+    text = "".join(f"class C{i}:\n    def store(self):\n        return 1\n" for i in range(30))
+    repo.symbols = _Index({UTIL: text}, []).symbols[::-1]
+    repo.NAMES_MAX = 28  # the read is cut
+    was, out = (_symbol(f"{UTIL}:store", working_files=sent) for sent in ({}, {UTIL: text}))
+    assert out["overlay"] is True and len(out["definitions"]) == 10
+    assert _found(out) == _found(was) and _changes(out) == [] and _known(out)
+
+
 def test_a_new_member_is_not_joined_by_a_looser_match_of_its_name(repo: _Repo) -> None:
     """The index has no `Box`, so there the name binds the module's own `load`."""
     now = UTIL_WAS + "\n\nclass Box:\n    def load(self):\n        return 3\n"
@@ -307,6 +344,18 @@ def test_a_part_of_a_path_finds_a_definition_only_the_text_has(repo: _Repo) -> N
     # a whole path constrains the lookup, also to a file that lacks the function
     repo.symbols.append({**_row(repo, STORE), "path": "deep/store.py"})
     assert _symbol("deep/store.py:persist", working_files=sent)["definitions"] == []
+
+
+def test_a_part_of_a_path_that_two_files_end_with_finds_neither(repo: _Repo) -> None:
+    """As without the sent files. The answer does not say `added` for the function whose
+    signature changed, nor that nothing did."""
+    one, two = "pkg/a/util/store.py", "pkg/c/util/store.py"
+    text = "def persist():\n    return 1\n"
+    sent = {two: text.replace("()", "(key)")}
+    for indexed, files in (({one: text, two: text}, sent), ({}, {one: text, **sent})):
+        repo.symbols = _Index(indexed, []).symbols
+        out = _symbol("util/store.py:persist", working_files=files)
+        assert out["definitions"] == [] and _changes(out) == [] and not _known(out)
 
 
 def test_the_second_of_two_equal_definitions_is_no_added_one(repo: _Repo) -> None:
@@ -333,25 +382,42 @@ def test_each_overload_is_measured_from_its_own_line(repo: _Repo) -> None:
     assert _changes(out) == [] and _known(out)
 
 
-@pytest.mark.parametrize("asked", ["main", f"{TOOL}:main", f"{TOOL}:3", ""], ids=str)
-def test_a_name_the_index_has_in_another_file_alone_is_not_said_to_be_added(
-    repo: _Repo, asked: str
+@pytest.mark.parametrize("asked", ["name", "path:name", "path:line", "outline"])
+@pytest.mark.parametrize("text", [MAIN, STATIC, UNNAMED], ids=["main", "static", "unnamed"])
+def test_a_file_local_name_the_index_has_in_another_file_is_not_said_to_be_added(
+    repo: _Repo, text: str, asked: str
 ) -> None:
-    """A C name holds no file, so one row stands for the `main` of every tool."""
-    row = {**_row(repo, "db::size"), "qualified_name": "main", "name": "main", "path": TOOL_2}
-    [sent_id] = {d["unit_id"] for d in _symbol("main", working_files={TOOL: MAIN})["definitions"]}
-    repo.symbols.append({**row, "symbol_id": sent_id, "start_line": 1, "end_line": 4})
+    """A C name holds no file, so one row stands for the `main` of every tool. That it leaves
+    the row's file does not say that it came to this one."""
+    repo.symbols = _Index({TOOL: text, TOOL_2: text}, []).symbols
+    [row] = repo.symbols
+    name, start = row["name"], row["start_line"]
+    names = {"name": name, "path:name": f"{TOOL}:{name}", "path:line": f"{TOOL}:4"}
 
-    def ask(files: dict[str, str]) -> dict[str, Any]:
-        ask_of = {"working_files": files}
-        return _symbol(asked, **ask_of) if asked else _outline(path=TOOL, **ask_of)
+    def ask(**sent: Any) -> dict[str, Any]:
+        return _symbol(names[asked], **sent) if asked in names else _outline(path=TOOL, **sent)
 
-    for files in ({TOOL: "\n" + MAIN}, {TOOL: "\n" + MAIN, TOOL_2: MAIN}):
-        out = ask(files)
+    edited = {TOOL: "\n" + text}
+    for sent in ({}, {TOOL_2: text}):
+        out = ask(working_files={**edited, **sent})
         assert out["overlay"] is True and _changes(out) == [] and not _known(out)
-    # it left the other file
-    if not asked:
-        assert _changes(ask({TOOL: MAIN, TOOL_2: "\n"})) == [("added", TOOL, 0, 1, "main")]
+    gone = [("removed", TOOL_2, start, start, name)] if asked == "name" else []
+    for out in (
+        ask(working_files={**edited, TOOL_2: "\n"}),
+        ask(working_files=edited, working_deleted=[TOOL_2]),
+    ):
+        assert _changes(out) == gone and not _known(out)
+
+
+def test_a_name_of_the_whole_program_moves_with_the_row_that_leaves_its_file(repo: _Repo) -> None:
+    """The unnamed namespace above it does not hold it."""
+    usage = "int usage(void)\n{\n    return 0;\n}\n"
+    repo.symbols = _Index({TOOL: UNNAMED.replace("usage", "own"), TOOL_2: usage}, []).symbols
+    sent = {TOOL: UNNAMED.replace("usage", "own") + usage}
+    out = _outline(path=TOOL, working_files=sent)
+    assert _changes(out) == [] and not _known(out)  # the other file still has it
+    out = _outline(path=TOOL, working_files={**sent, TOOL_2: "\n"})
+    assert _changes(out) == [("added", TOOL, 0, 8, "usage")] and _known(out)
 
 
 @pytest.mark.parametrize("at", [3, 40], ids=["same_run", "older_run"])
@@ -415,6 +481,12 @@ def test_the_changes_of_a_file_the_answer_could_not_use_are_unknown(
         assert out["overlay_unused"] == [{"path": UTIL, "reason": "too_large"}]
         assert _changes(out) == [] and not _known(out), name
     assert _known(_symbol("other", working_files=sent))
+    # a new file, by its whole path and by a part of it
+    path = "pkg/deep/store.py"
+    sent = {path: "def persist():\n    return 1\n" + "# long\n" * 20, OTHER: OTHER_WAS}
+    for name in (f"{path}:persist", "deep/store.py:persist"):
+        out = _symbol(name, working_files=sent)
+        assert out["definitions"] == [] and not _known(out), name
 
 
 def test_a_definition_of_a_deleted_file_is_not_answered(repo: _Repo) -> None:

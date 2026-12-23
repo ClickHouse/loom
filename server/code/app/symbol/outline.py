@@ -201,7 +201,8 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     answer to "what is in this file?", which the plugin's read shunt redirects here
     instead of to a symbol lookup that needs a name the agent does not yet have. One
     symbol-table read (path bloom index) + as_of; no chunk read, no body. A file the
-    request sent is outlined from its text."""
+    request sent is outlined from its text; when it has a definition the index does not
+    have there, reads by key ask whether another file holds it."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)

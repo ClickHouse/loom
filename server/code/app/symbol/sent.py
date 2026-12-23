@@ -98,7 +98,9 @@ async def sent_lookup(
     scope = tree  # the replaced files the definition can be in: a filename constrains them
     if path:
         if in_file:
-            paths |= await _sent_ending(repo, org, ns, tree, path, name)
+            ending, sure = await _sent_ending(repo, org, ns, tree, path, name)
+            paths |= ending
+            known = known and (sure or bool(found))
         files = {p: f for p, f in tree.files.items() if p in paths}
         scope = replace(tree, files=files, deleted=tree.deleted & paths)
     local = in_file[1] if in_file else "" if at or symbol_id else name
@@ -167,33 +169,45 @@ async def _by_id(repo: CodeRepo, org: str, ns: str, tree: SentTree, symbol_id: s
 
 async def _sent_ending(
     repo: CodeRepo, org: str, ns: str, tree: SentTree, path: str, written: str
-) -> set[str]:
-    """The one sent file that `path`, of the name `written`, is the end of: the index lacks a
-    definition that only its text has, or the whole file."""
-    ends = {p for p in tree.files if p.endswith(f"/{path}")}
-    if len(ends) != 1 or path in tree.files:
-        return set()
-    return ends if await is_partial_path(repo, org, ns, path, written=written) else set()
+) -> tuple[set[str], bool]:
+    """(the one sent file that `path`, of the name `written`, is the end of: the index lacks a
+    definition that only its text has, or the whole file; whether a lookup that finds nothing
+    read every edited file `path` can mean). Of two files that end with it, in the text or in
+    the index, none is taken, as without sent files."""
+    edited = [*tree.files, *tree.deleted, *tree.unused, *tree.moved]
+    ends = {p for p in edited if p.endswith(f"/{path}")}
+    whole = not ends or path in tree.files
+    if whole or not await is_partial_path(repo, org, ns, path, written=written):
+        return set(), True
+    sent = ends & tree.files.keys()
+    indexed = (await repo.paths_by_suffix(org, ns, [path], limit=2)).get(path, [])
+    if len(sent) > 1 or len(indexed) > 1:
+        return set(), False
+    return sent, all(map(tree.compared, ends))
 
 
 async def _uncut(
     repo: CodeRepo, org: str, ns: str, scope: SentTree, found: list[Row], name: str
 ) -> list[Row]:
-    """`found`, the index rows of a name so common that its read can have been cut, with every
-    row of `name` in the replaced files of `scope`."""
+    """`found`, the index rows of a name so common that its read can have been cut, then the
+    rows of `name` it lacks in the replaced files of `scope`. A row it has keeps its place."""
     paths = [*scope.files, *sorted(scope.deleted)[: po.DELETED_MAX]]
     compiler, parser = await asyncio.gather(
         repo.live_symbols_for_paths(org, ns, paths, "scip"),
         repo.live_symbols_for_paths(org, ns, paths, "treesitter"),
     )
-    own = [
+    named = [
         r
         for tier in (compiler, parser)
         for rows in tier.values()
         for r in rows
         if _is_named(r, name)
     ]
-    return [*(r for r in found if r["path"] not in parser), *_prefer_scip(own)]
+    own = sorted(_prefer_scip(named), key=_place)
+    # the cut can have left one tier's row of a definition: the row read here is of both
+    whole = {(str(r["path"]), sid): r for r in own for sid in walk_ids(r)}
+    kept = [whole.get((str(r["path"]), str(r["symbol_id"])), r) for r in found]
+    return list({id(r): r for r in [*kept, *own]}.values())
 
 
 def _is_named(row: Row, name: str) -> bool:
@@ -364,19 +378,40 @@ async def _held_elsewhere(
     sent: list[Row],
     twins: Mapping[Place, Row],
 ) -> set[Place]:
-    """Those of `sent` that the index has no row of in their file and one of in another that
-    still has them. A C or C++ name holds no file, so of the files that each define a `main`
-    or a `static` of one signature the index has a row for one: the text of another does not
-    say whether its own is new."""
-    kept = {(r["path"], r["symbol_id"]) for r in sent if _place(r) in twins}  # and its repeats
-    fresh = [r for r in sent if _place(r) not in twins and (r["path"], r["symbol_id"]) not in kept]
+    """Those of `sent` that the index has only in another file, when that does not say whether
+    they are new. A C or C++ name holds no file: of the files that each define a `main` or a
+    `static` of one signature, the index has a row for one. So a definition that can be its
+    file's own (`SentFile.file_local`) is unsure beside a row of any other file. Another
+    definition is unsure while the row's file still has it: once it has not, it moved."""
+    here = {_in_file(r) for r in sent if (old := twins.get(_place(r))) and _same_file(old, r)}
+    moved = {_in_file(r) for r in sent if _place(r) in twins} - here
+    fresh = [r for r in sent if _in_file(r) not in here]
     if not fresh:
         return set()
-    ids = {r["symbol_id"] for r in fresh}
+    local = {
+        _in_file(r)
+        for path, file in tree.files.items()
+        for r in file.file_local([r for r in fresh if r["path"] == path])
+    }
+    rest = [r for r in fresh if _in_file(r) not in local | moved]
+    ids = {r["symbol_id"] for r in rest}
     left = {p for p, f in tree.files.items() if ids.isdisjoint(s.id for s in f.symbols)}
-    keys = list({(str(r["qualified_name"]), str(r["symbol_id"])) for r in fresh})
-    held = await repo.ids_defined_outside(org, ns, keys, left | tree.deleted)
-    return {_place(r) for r in fresh if r["symbol_id"] in held}
+    anywhere, held = await asyncio.gather(
+        repo.ids_defined_outside(org, ns, _keys(r for r in fresh if _in_file(r) in local), ()),
+        repo.ids_defined_outside(org, ns, _keys(rest), left | tree.deleted),
+    )
+    unsure = local & moved | {k for k in local if k[1] in anywhere}
+    unsure |= {_in_file(r) for r in rest if r["symbol_id"] in held}
+    return {_place(r) for r in fresh if _in_file(r) in unsure}
+
+
+def _in_file(row: Row) -> tuple[str, str]:
+    """What a definition and its repeats in one file share."""
+    return str(row["path"]), str(row["symbol_id"])
+
+
+def _keys(rows: Iterable[Row]) -> list[tuple[str, str]]:
+    return list({(str(r["qualified_name"]), str(r["symbol_id"])) for r in rows})
 
 
 async def _renamed(repo: CodeRepo, org: str, ns: str, tree: SentTree, gone: list[Row]) -> list[Row]:
