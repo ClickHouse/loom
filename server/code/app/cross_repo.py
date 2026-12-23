@@ -51,7 +51,7 @@ from server.code.domain.index.epistemic import (
     Envelope,
 )
 from server.code.domain.index.grep_plan import MIN_LITERAL_BYTES
-from server.code.domain.index.remote import repo_key
+from server.code.domain.index.remote import repository_key
 from server.code.domain.spread import round_robin_by_file
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.store.index import CodeRepo
@@ -690,13 +690,14 @@ def _at(site: Mapping[str, Any]) -> tuple[str, int]:
 
 
 def _repositories(org: str, members: Iterable[str]) -> dict[str, tuple[str, str]]:
-    """Each configured member's (repository, `repo_key`), from one pass over the entries."""
+    """Each configured member's (repository, `repository_key`), from one pass over the
+    entries."""
     from server.code.domain.index.repos import configured_repos, derived_once
 
     wanted = set(members)
     with derived_once():
         return {
-            c.namespace: (c.repo, repo_key(c.repo, c.git_remote))
+            c.namespace: (c.repo, repository_key(c.repo))
             for c in configured_repos()
             if c.org == org and c.namespace in wanted
         }

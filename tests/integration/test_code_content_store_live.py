@@ -1094,8 +1094,7 @@ async def test_store_stubs_only_an_excluding_branch_wrote_do_not_hold_back_the_s
     repo: Any, monkeypatch: pytest.MonkeyPatch, excluded: int, one_version: bool
 ) -> None:
     """With one key a page, older stubs only `excl` wrote, of paths it excludes, come before
-    `plain`'s `src/a.py`: two under the one version a copy writes its rows with, or eight, each
-    its own. A pass that reads from the start sends the eligible stub."""
+    `plain`'s `src/a.py`: two under one version, or eight, each its own. A pass that reads from the start sends the eligible stub."""
     from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
     from server.code.store.index.rows import version_now
     from server.code.workers import embed_recovery as er

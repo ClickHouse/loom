@@ -313,6 +313,16 @@ def repo_key(repo: str, git_remote: str) -> str:
     return f"{host}/{path}" if host else path
 
 
+def repository_key(repo: str) -> str:
+    """The key of the repository an entry is a branch of: its `repo` read alone, as
+    `repo_key` reads a name. Entries of one `repo` are one repository whatever remote each
+    fetches, so a branch fetched from a fork is a branch of the repository it shares, as
+    its store and its documents already take it (`repo_members`). Where `repo` names the
+    remote, as every entry `code.repo.add` writes does, the repository is the one
+    `repo_key` gives. A mirror, a duplicate check and a provider call stay per remote."""
+    return repo_key(repo, "")
+
+
 def stated_repo_key(value: str) -> str:
     """`repo_key` of a value that names its host: a URL, a `user@host:path` remote or
     `host/owner/name` (a dotted first segment). '' for a bare `owner/name`: `repo_key`

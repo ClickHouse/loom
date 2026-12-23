@@ -802,20 +802,19 @@ async def _overlaps(
 
 
 def _siblings(org: str, ns: str, against: str) -> list[str]:
-    """The configured namespaces of `ns`'s repository, other than the two compared."""
-    from server.code.domain.index.remote import repo_key
+    """The configured namespaces of `ns`'s repository (`repository_key`), other than the two
+    compared."""
+    from server.code.domain.index.remote import repository_key
     from server.code.domain.index.repos import configured_repos, repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
         return []
-    want = repo_key(cfg.repo, cfg.git_remote)
+    want = repository_key(cfg.repo)
     return sorted(
         c.namespace
         for c in configured_repos()
-        if c.org == org
-        and c.namespace not in (ns, against)
-        and repo_key(c.repo, c.git_remote) == want
+        if c.org == org and c.namespace not in (ns, against) and repository_key(c.repo) == want
     )
 
 

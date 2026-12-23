@@ -1381,3 +1381,53 @@ async def test_a_chunk_no_ordinal_gives_an_id_for_is_left_out_and_holds_no_marke
     assert "chunk(s) have no id in the store" in caplog.text
     assert set(await _store_rows(repo, org, store)) == {"beta"}
     assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != "", "the marker moved on"
+
+
+async def test_every_stub_a_copy_writes_is_sent_by_a_recovery_that_reads_one_key_a_page(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the stubs one copy writes into the store share the version the embedding
+    recovery pages by: three stubs of the existing index go into the store in one statement,
+    the recovery reads one key a page, and every one of them is sent."""
+    from server.code.workers import embed_recovery as er
+    from server.embedding import embedder as embedders
+    from server.settings import settings
+
+    repo, org, store, own, _entries = env
+    texts = ["alpha", "beta", "gamma"]
+    await repo.insert_rows(
+        "code_chunks",
+        [_own(org, "a.py", t[0], t, start=1 + 4 * i, stub=True) for i, t in enumerate(texts)],
+    )
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await _store_rows(repo, org, store) == dict.fromkeys(texts, 0)
+
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 1)
+    inner = embedders._served(settings.embedding_model)
+    sent: list[str] = []
+
+    class _Counting:
+        model_name = MODEL
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(inner, name)
+
+        async def embed_many(self, batch: list[str]) -> list[list[float]]:
+            sent.extend(batch)
+            return await inner.embed_many(batch)
+
+    for n in range(len(texts) + 2):
+        await er._recover_table(
+            "code_chunks",
+            [(org, store)],
+            repo,
+            _Counting(),
+            3,
+            er.CodeEmbedRecoveryResult(),
+            calls=er.OrgCalls(),
+            text_of=lambda r: str(r["content"]),
+            from_zero=n == 0,
+            refused=[],
+        )
+
+    assert sorted(sent) == texts

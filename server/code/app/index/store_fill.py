@@ -331,19 +331,22 @@ async def _copy_rows(
     """The store rows of `items` (own id, store id) of `model`, copied inside ClickHouse and
     always written: a chunk without a vector, where the store holds it embedded, is written
     under a version that ranks it below the store's own row (`content_store.ranked_version`).
-    The chunks written."""
+    Each row takes a clock of its own, as a row main writes does: the embedding recovery pages
+    its scan by the clock, and passes no row of a clock it has read. The chunks written."""
     ch, version = repo._ch, version_now()
     for start in range(0, len(items), _COPY):
         part = items[start : start + _COPY]
         with _fenced():
             await ch.execute(
-                f"INSERT INTO {table} SELECT * REPLACE ({{store:String}} AS namespace,"
+                f"INSERT INTO {table} SELECT * EXCEPT (clock)"
+                " REPLACE ({store:String} AS namespace,"
                 " toUUID(transform(toString(chunk_id), {src:Array(String)}, {dst:Array(String)},"
                 " toString(chunk_id))) AS chunk_id,"
-                " multiIf(embedding_dim > 0, bitOr({version:UInt64}, {vectored:UInt64}),"
-                " startsWith(embed_last_error, {unembedded:String}), {version:UInt64},"
-                " bitOr({version:UInt64}, {wanted:UInt64})) AS version)"
-                f" FROM (SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
+                " multiIf(embedding_dim > 0, bitOr(clock, {vectored:UInt64}),"
+                " startsWith(embed_last_error, {unembedded:String}), clock,"
+                " bitOr(clock, {wanted:UInt64})) AS version)"
+                f" FROM (SELECT *, {{version:UInt64}} + rowNumberInAllBlocks() AS clock"
+                f" FROM {table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND embedding_model = {model:String}"
                 " AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"
                 " AND toString(chunk_id) IN {src:Array(String)})",
@@ -361,4 +364,5 @@ async def _copy_rows(
                     "dst": [sid for _own, sid in part],
                 },
             )
+        version = max(version_now(), version + len(part))
     return len(items)

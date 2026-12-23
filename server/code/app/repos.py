@@ -29,7 +29,7 @@ from server.code.domain.index.remote import (
     stated_repo_key,
     without_user_info,
 )
-from server.code.domain.index.repos import externally_indexed
+from server.code.domain.index.repos import externally_indexed, repository_tag
 from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
@@ -305,7 +305,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 documents=await _documents(
                     (cfg.org, trunk_ns),
                     trunk_state,
-                    repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
+                    repo_id=repository_tag(cfg).removeprefix("repo:"),
                     can_enable=maintains,
                     reads=reads_collection,
                 ),

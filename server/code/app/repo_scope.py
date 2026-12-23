@@ -25,6 +25,7 @@ from server.code.domain.index.repos import (
     page_namespaces,
     repo_for_namespace,
     repo_members,
+    repository_tag,
 )
 from server.code.domain.scope import current_code_scope
 from server.observability import degradations
@@ -90,13 +91,11 @@ def namespace_repo_tag(org: str, namespace: str) -> str:
     """`repo:<id>` of the repository configured for code namespace `namespace` in
     `org`, whichever of its branches that is; "" when none is, or the registry is
     unread (closed). The namespace's name is never read as a repository id."""
-    from server.code.domain.index.remote import entry_tag
-
     try:
         cfg = repo_for_namespace(org, namespace)
     except RegistryUnread:
         return ""
-    return entry_tag(cfg.git_remote, cfg.repo) if cfg is not None else ""
+    return repository_tag(cfg) if cfg is not None else ""
 
 
 async def session_repo_tag(org: str, write_namespace: str) -> str:
@@ -117,12 +116,11 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     """`repo:<id>` tag -> (owner/name, trunk code namespace) of each repository
     configured in `org`."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import entry_tag
 
     names: dict[str, tuple[str, str]] = {}
     with derived_once():  # each entry is asked for its trunk
         for c in configured_repos():
-            if c.org == org and (tag := entry_tag(c.git_remote, c.repo)):
+            if c.org == org and (tag := repository_tag(c)):
                 name = repo_slug(c.repo) or c.repo
                 names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
     return names

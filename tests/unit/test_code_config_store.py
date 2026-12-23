@@ -487,19 +487,14 @@ async def test_an_entry_that_shares_goes_on_sharing_while_a_server_is_behind(
     assert repos.content_store_of(ORG, "code-api-main") == STORE
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="branches from another remote are grouped by their remote in repo_key/entry_tag/"
-    "the access trunk; the share groups by the repository",
-)
 async def test_a_branch_from_another_remote_is_a_branch_of_the_repository_it_shares(
     configured,
 ) -> None:
     """Three entries of one `repo` share its store; `code-api-fork` fetches from another
     remote, with a mirror of its own. As a branch of the repository it shares, it takes the
-    trunks readers, carries the repositorys `repo:<id>` tag, and `code.branch.diff` of
-    another branch against the trunk lists it among the siblings."""
-    from server.code.app import branch_diff
+    trunk's readers, carries the repository's `repo:<id>` tag, which stays the trunk's, and
+    `code.branch.diff` of another branch against the trunk lists it among the siblings."""
+    from server.code.app import branch_diff, repo_scope
     from server.code.domain.index.remote import entry_tag
     from server.identity.app import directory
 
@@ -513,5 +508,7 @@ async def test_a_branch_from_another_remote_is_a_branch_of_the_repository_it_sha
     assert {c.content_store for c in entries.values()} == {STORE}, "the share holds"
 
     assert directory.access_trunk(ORG, "code-api-fork") == "code-api-main"
-    assert entry_tag(fork, REPO) == entry_tag(upstream, REPO)
+    tags = {repo_scope.namespace_repo_tag(ORG, ns) for ns in entries}
+    assert tags == {entry_tag(upstream, REPO)}
+    assert list(repo_scope.repo_names(ORG)) == [entry_tag(upstream, REPO)]
     assert "code-api-fork" in branch_diff._siblings(ORG, "code-api-dev", "code-api-main")

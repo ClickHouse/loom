@@ -604,9 +604,9 @@ class EntryIndex:
     (None for an entry `is_trunk` names, for one whose repository has no trunk, and for a
     branch registered before its registry trunk), and each trunk's branches: a lookup finds
     an entry's trunk or a trunk's branches with no walk over the entries.
-    One repository is one org and one `repo_key`, whatever mirror each entry fetches into:
-    a branch added from the page beside an operator's entry has a mirror of its own, and a
-    fork is another repository."""
+    One repository is one org and one `repository_key`, whatever remote and mirror each
+    entry fetches from: a branch added from the page beside an operator's entry has a
+    mirror of its own, and a branch fetched from a fork is a branch of the repository."""
 
     entries: Mapping[tuple[str, str], tuple[RepoConfig, RepoConfig | None]]
     branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
@@ -647,11 +647,11 @@ def entry_index() -> EntryIndex:
 
 
 def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
-    from server.code.domain.index.remote import repo_key
+    from server.code.domain.index.remote import repository_key
 
     repositories: dict[tuple[str, str], list[RepoConfig]] = {}
     for c in entries:
-        repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
+        repositories.setdefault((c.org, repository_key(c.repo)), []).append(c)
     pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
     branches: dict[tuple[str, str], list[RepoConfig]] = {}
     kept_own: dict[tuple[str, str], Blocked] = {}
@@ -719,11 +719,11 @@ def registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
 def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk of `cfg`'s repository among `entries` (`_repository_trunk`): `cfg` itself
     when it is the trunk, None when the repository has none."""
-    from server.code.domain.index.remote import repo_key
+    from server.code.domain.index.remote import repository_key
 
-    key = repo_key(cfg.repo, cfg.git_remote)
+    key = repository_key(cfg.repo)
     return _repository_trunk(
-        [c for c in entries if c.org == cfg.org and repo_key(c.repo, c.git_remote) == key]
+        [c for c in entries if c.org == cfg.org and repository_key(c.repo) == key]
     )[0]
 
 
@@ -1259,3 +1259,14 @@ def repo_members(
         ),
         key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
     )
+
+
+def repository_tag(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> str:
+    """The `repo:<id>` of `cfg`'s repository: its trunk's (`repo_members`' first), so a
+    branch fetched from another remote carries the id of the repository it is a branch of,
+    and no trunk's id moves. The id of the entry's own remote still finds the repository
+    (`memory_links.trunk_entries`)."""
+    from server.code.domain.index.remote import entry_tag
+
+    trunk = next(iter(repo_members(cfg.org, cfg.repo, entries)), cfg)
+    return entry_tag(trunk.git_remote, trunk.repo)
