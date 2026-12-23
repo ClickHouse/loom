@@ -131,9 +131,8 @@ _LIVE_FIELDS = [
 # served by key only); read with memory.bulk_get.
 _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 # What memory.bulk_get is asked of a concept no listing returned, to find the row the target
-# rejected: its status, the hash of its text, and what `_moved_on` reads. None of the
-# metadata a live row is compared by, so a field that comparison gains never brings a
-# rejected copy back.
+# rejected: the status that tells a rejected row, the hash `_holds_text` compares, and the
+# trace and time `_moved_on` reads. A rejected copy is compared by the hash alone.
 _REJECTED_FIELDS = ["status", "content_sha256", "source_trace", "updated_at"]
 
 
@@ -1541,14 +1540,24 @@ def _merge_text(payload: dict[str, Any]) -> str:
 
 
 # What to do about a row that changed in Loom since the export. No export writes a rejected
-# row or a pending proposal, so the file of a rejected row is rewritten only once the row
-# is served again.
+# row or a pending proposal, so the file of either is rewritten only once the row is served.
 _MOVED_ON = "export again and re-apply any edit of this file"
+_MOVED_ON_PROPOSED = (
+    "the row waits for a review there and no export writes it: remove this file, or have a "
+    f"review accept it and then {_MOVED_ON}"
+)
 _MOVED_ON_REJECTED = (
     "the row is rejected there and no export writes it: remove this file, or have the row "
-    "served again (reopen and accept it, or withdraw the decision's mark) and then export "
-    "again"
+    "served again (reopen and accept it, or, for a decision, withdraw its mark) and then "
+    f"{_MOVED_ON}"
 )
+
+
+def _moved_on_remedy(row: dict[str, Any]) -> str:
+    """What ends the failure of a row that changed in Loom since the export, by its status."""
+    if row.get("status") == "rejected":
+        return _MOVED_ON_REJECTED
+    return _MOVED_ON_PROPOSED if row.get("status") == "proposed" else _MOVED_ON
 
 
 async def _import_concepts(
@@ -1571,12 +1580,12 @@ async def _import_concepts(
     n: Counter[str] = Counter()
     for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
-        exported = _exported_sha256(c)
+        exported_sha256 = _exported_sha256(c)
         row, rejected_row = live.get(_row_of(payload)), rejected.get(_row_of(payload))
-        if row is not None and _unchanged(payload, row, exported):
+        if row is not None and _unchanged(payload, row, exported_sha256):
             n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
-        if rejected_row is not None and _holds_text(payload, rejected_row, exported):
+        if rejected_row is not None and _holds_text(payload, rejected_row, exported_sha256):
             # The target judged this text: sending it again would undo that.
             n["rejected"] += 1
             print(f"  skipped {c.path}: rejected at the target")
@@ -1584,9 +1593,9 @@ async def _import_concepts(
         held = row if row is not None else rejected_row
         if held is not None and _moved_on(held, c):
             n["moved_on"] += 1
-            remedy = _MOVED_ON if row is not None else _MOVED_ON_REJECTED
             print(
-                f"  ✗ {c.path}: changed in Loom since the export, not written: {remedy}",
+                f"  ✗ {c.path}: changed in Loom since the export, not written: "
+                f"{_moved_on_remedy(held)}",
                 file=sys.stderr,
             )
             continue
@@ -1602,7 +1611,7 @@ async def _import_concepts(
                 row is not None
                 and isinstance(e, _OpRefused)
                 and e.code == "PINNED_CONFLICT"
-                and _holds_text_and_pin(payload, row, exported)
+                and _holds_text_and_pin(payload, row, exported_sha256)
             ):
                 # Only metadata differs, and the pin refuses it on every run: a scheduled copy
                 # that has the text must not fail each time.

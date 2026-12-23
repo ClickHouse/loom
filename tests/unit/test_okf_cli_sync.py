@@ -1015,7 +1015,7 @@ def test_a_rejected_copy_is_compared_by_its_text_alone(
         assert _REJECTED_B in printed.splitlines()
         assert "0 written, 1 unchanged, 0 failed, 1 rejected at the target (" in printed
         asked = [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
-        # Two reads by key, the cost the sync page states: the listed row's (a) and b's.
+        # Two reads by key, the cost docs/operations/okf-sync.md states: a's and b's.
         assert cli_okf._REJECTED_FIELDS in asked and len(asked) == 2
     # A reopen makes the copy a pending proposal, which is compared as a live row is: the
     # next run sends the concept to it, and the one after that finds nothing to send.
@@ -1032,8 +1032,9 @@ def test_a_first_import_of_a_bundle_with_files_asks_no_target_for_them(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
     """Fails when the read by key of concepts no listing returned asks for `files`, or for
-    any field beyond the four the upgrade notes name: a target that does not serve a field
-    answers 422 for it, so the first import would exit 1 there before any write."""
+    any field beyond the four docs/operations/okf-sync.md names: a target that does not
+    serve a field answers 422 for it, so the first import would exit 1 there before any
+    write."""
     root = _bundle(tmp_path / "b", [_entry("a", files=["src/retry.py"]), _entry("b")])
     assert _run(root) == 0
     asked = [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
@@ -1142,8 +1143,8 @@ def test_a_row_edited_in_loom_and_then_rejected_is_not_written_over(
 def test_a_row_edited_and_then_rejected_fails_no_run_once_its_file_left_or_the_row_is_back(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the line of a row edited in Loom and then rejected tells its reader to
-    export again, which rewrites no file of a rejected row and so ends no failing run; or
+    """Fails when the line of a row edited in Loom and then rejected tells its reader only
+    to export again, which rewrites no file of a rejected row and so ends no failing run; or
     when what the line gives instead stops holding: the run fails no more once the file
     is removed (a), or once the row is served again and an export rewrote its file (b,
     whose status is set to active here, as an accepted reopen or a withdrawn decision mark
@@ -1169,11 +1170,13 @@ def test_a_row_edited_and_then_rejected_fails_no_run_once_its_file_left_or_the_r
     capsys.readouterr()
     assert _run(repo, agent=None) == 1
     err = capsys.readouterr().err
+    remedy = (
+        "the row is rejected there and no export writes it: remove this file, or have the row "
+        "served again (reopen and accept it, or, for a decision, withdraw its mark) and then "
+        "export again and re-apply any edit of this file"
+    )
     for path in ("semantic/a.md", "semantic/b.md"):
-        line = f"{path}: changed in Loom since the export, not written: the row is rejected"
-        assert line in err
-    assert "no export writes it" in err and "export again and re-apply" not in err
-    assert "remove this file, or have the row served again (reopen and accept it, or" in err
+        assert f"{path}: changed in Loom since the export, not written: {remedy}\n" in err
     loom.rows[("claude", "-", "b")].update(status="active", updated_at="2026-09-04")
     _export(repo)
     assert "b holds more" in b.read_text()
@@ -1182,6 +1185,46 @@ def test_a_row_edited_and_then_rejected_fails_no_run_once_its_file_left_or_the_r
     assert _run(repo, agent=None) == 0
     assert loom.writes() == []
     assert "0 written, 2 unchanged, 0 failed (" in capsys.readouterr().out
+
+
+def test_a_pending_proposal_changed_since_the_export_is_told_to_wait_for_its_review(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of a row no import wrote that is a pending proposal newer than
+    its file (rejected and reopened since the export, not yet accepted) tells its reader
+    to export again, which writes no file of a pending proposal and so ends no failing
+    run; or when what the line gives instead stops holding: once a review accepted the
+    row and an export rewrote its file, the edit applied again is written."""
+    for key in ("a", "b"):  # rows written in this Loom, not by an import
+        loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
+        loom.rows[("claude", "-", key)].update(
+            source_trace="mcp:loom_memory_set",
+            tags=["lesson"],
+            content_sha256=sha256_value(f"{key} holds"),
+            updated_at="2026-09-01T00:00:00",
+        )
+    repo = tmp_path / "repo"
+    _export(repo)
+    row = loom.rows[("claude", "-", "b")]
+    row.update(status="proposed", requires_review=True, updated_at="2026-09-02")  # the reopen
+    edited = repo / "semantic" / "b.md"
+    edited.write_text(edited.read_text().replace("b holds", "b holds twice"))
+    capsys.readouterr()
+    assert _run(repo, agent=None) == 1
+    assert loom.writes() == []
+    line = (
+        "semantic/b.md: changed in Loom since the export, not written: the row waits for a "
+        "review there and no export writes it: remove this file, or have a review accept it "
+        "and then export again and re-apply any edit of this file"
+    )
+    assert line in capsys.readouterr().err
+    row.update(status="active", requires_review=False)  # a review accepts it
+    _export(repo)
+    edited.write_text(edited.read_text().replace("b holds", "b holds twice"))
+    loom.calls.clear()
+    assert _run(repo, agent=None) == 0
+    assert _sets(loom) == [("b", None)]
+    assert loom.rows[("claude", "-", "b")]["value"] == "b holds twice"
 
 
 @pytest.mark.parametrize(

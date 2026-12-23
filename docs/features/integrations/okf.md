@@ -199,9 +199,13 @@ every row rejected since the export; a rejected proposal keeps the `updated_at` 
 last write, and the same two conditions decide for it. An edit that left the value as it
 was, such as other tags, is not seen on a rejected row. No export writes a rejected row
 or a pending proposal, so exporting again does not rewrite the file, and the run's line
-says so. Two things end the failure: removing the file, or having the row
-[served again](#a-copy-rejected-at-the-target) (a reopen that a review then accepts, or,
-for a decision, a withdrawn mark) and exporting again, which rewrites the file.
+says so. Two things end the failure: removing the file, or keeping any edit of it, having
+the row [served again](#a-copy-rejected-at-the-target) (a reopen that a review then
+accepts, or, for a decision, a withdrawn mark), exporting again, which rewrites the file,
+and re-applying the edit. A pending proposal no import wrote that changed after the
+export, such as that row once it is reopened, is not written either, and its line says to
+remove the file, or to have a review accept the row and then export again and re-apply the
+edit.
 
 A concept whose copy was rejected at the target is skipped while the bundle holds the same
 text: [a copy rejected at the target](#a-copy-rejected-at-the-target). A concept whose text
