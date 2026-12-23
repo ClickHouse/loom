@@ -85,13 +85,16 @@ when the deployment indexes more than one repository.
   directory's mode only for a restricted entry: run the commands again for files an
   older build or another tool created.
 
-  Keep mirror, compiler entry and shipment spool locks on a local filesystem.
-  Loom creates lock files with mode 0640 where they inherit the configured group
-  and 0600 elsewhere. The group can take an exclusive `flock` with read access
-  alone. Loom leaves existing lock modes alone. After the recursive permission
-  change above, apply `chmod 0640` to existing shared lock files (`.clone-lock`,
-  `.fetch-lock` and `.gc-lock` beside a mirror, `scip.*.lock` in the entry lock
-  directory and `lock` inside each spool).
+  Keep shared locks on a local filesystem where the group can take an exclusive
+  `flock` with read access alone. Loom creates lock files with mode 0640 where they
+  inherit the configured group and 0600 elsewhere. Existing permissions stay in
+  place. After the recursive permission change above, apply `chmod 0640` to each
+  existing shared lock file.
+
+  - `.clone-lock`, `.fetch-lock` and `.gc-lock` beside each mirror
+  - `.sweep-lock` in `LOOM_CODE_REPOS_ROOT` and each shared tier cache root
+  - `scip.*.lock` in `LOOM_CODE_SCIP_LOCK_DIR`
+  - `lock` inside each shipment spool
 
   The group reads every mirror, restricted ones included, so it must hold only the
   users that run Loom: the host operator and the containers' user (`getent group 999`).
