@@ -327,14 +327,12 @@ async def link_value_updates(
             scoped = fact_scope.scope_key(row.tags, row.session_id) != fact_scope.EVERYWHERE_KEY
             return moved or scoped or refuses_cross_key_retirement(row)
 
-        async def _supersede(**how: Any) -> int:
-            n = 0
+        async def _supersede(**how: Any) -> None:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))
-                n += await memory_repo.write_versions_by_ids(
+                await memory_repo.write_versions_by_ids(
                     org, [older_id], _supersession_update(ln.newer_id, inv), **how
                 )
-            return n
 
         tracker = RetirementTracker(_refused, behind=behind)
         try:

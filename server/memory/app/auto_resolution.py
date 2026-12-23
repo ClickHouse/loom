@@ -128,17 +128,16 @@ class RetirementTracker:
         self.outranked: list[MemoryRow] = []
         self.protected: set[str] = set()
 
-    async def retire(
-        self, write: Callable[..., Awaitable[int]], *, org: str, namespace: str, ch: Any
-    ) -> int:
+    async def retire[T](
+        self, write: Callable[..., Awaitable[T]], *, org: str, namespace: str, ch: Any
+    ) -> T:
         """Run `write`, one batch of retirements in the namespace, with the rows only a
         person may retire left live: a commit refused for a row protected since the read
         judges the batch again (`protection_gate.rejudged`)."""
-        outranked = len(self.outranked)
 
-        async def once() -> int:
+        async def once() -> T:
             self._persons = await protection_gate.skipper(org, namespace, "retire", ch=ch)
-            del self.outranked[outranked:]  # `skip` finds again what a refused pass added
+            self.outranked.clear()  # `skip` finds again what a refused pass added
             return await write(
                 namespace=namespace,
                 ch=ch,

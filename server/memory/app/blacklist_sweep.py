@@ -197,8 +197,8 @@ async def sweep_pattern(
                 f"""
                 SELECT memory_id, namespace FROM loom.memory FINAL
                 WHERE {where}
-                -- the rows the sweep may leave come last, so they never fill the page
-                -- before one it can tombstone
+                -- the rows a person stands behind come last: the sweep leaves them where
+                -- the rule is on
                 ORDER BY {protected_sql()}
                 LIMIT {{lim:UInt32}}
                 """,

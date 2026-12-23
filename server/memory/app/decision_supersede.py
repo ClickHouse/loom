@@ -288,4 +288,6 @@ async def _retire(
             "no read confirmed the retirement of " + ", ".join(sorted(tracker.unconfirmed_ids))
         )
     outranked = {str(r.memory_id) for r in tracker.outranked}
-    return tracker.ids, tracker.held, tracker.protected, outranked
+    # A pass after a refused one can retire a row the refused pass held: its lock lapsed.
+    done = tracker.ids
+    return done, tracker.held - done, tracker.protected - done, outranked

@@ -192,8 +192,8 @@ class MemoryConsolidateApplyOutput(BaseModel):
     # One entry for each cluster sent, in the order sent.
     clusters: list[ConsolidateApplyResult] = Field(default_factory=list)
     # Members left as they are: a person verified them, and the namespace's
-    # `memory_protection` lets only a person's own call merge one away. Their cluster is
-    # skipped as `changed`.
+    # `memory_protection` lets only a person's own call merge one away. A cluster that
+    # still has such a member to retire is skipped as `changed`.
     skipped_protected: int = 0
 
 
