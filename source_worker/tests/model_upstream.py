@@ -372,6 +372,12 @@ class ModelBackend:
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         return None
 
+    def declared_contract(self, binding: SyncBinding) -> None:
+        return None
+
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
+
 
 async def turn(loom: MemoryLoom, backend: ModelBackend) -> sync.TurnReport:
     """One sync turn of the model's source against `loom`, every put it lists allowed,

@@ -38,6 +38,12 @@ class _Replayed:
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         return None
 
+    def declared_contract(self, binding: SyncBinding) -> None:
+        return None
+
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
+
 
 async def _watermark(bench: Bench) -> str:
     """With `watermark`: sync turns against a Loom held in memory. When a walk of `e0`

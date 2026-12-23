@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import dataclasses
 import json
 import os
 import sys
@@ -298,7 +297,9 @@ def _mcp_conformance(args: argparse.Namespace) -> int:
         # The relay could not listen, or the suite could not be started.
         check = CheckResult(CHECK, "not_run", "not_started")
     if args.json:
-        print(json.dumps({**dataclasses.asdict(check), "output": str(output)}, sort_keys=True))
+        # The check's fields as a report's `checks` carries them: this one names no fixture.
+        shown = {"name": check.name, "outcome": check.outcome, "reason": check.reason}
+        print(json.dumps({**shown, "output": str(output)}, sort_keys=True))
     else:
         print(f"{check.name} {check.outcome} {check.reason}".rstrip())
     return {"passed": 0, "failed": 1}.get(check.outcome, 2)
