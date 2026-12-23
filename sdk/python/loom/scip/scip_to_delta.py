@@ -1173,10 +1173,12 @@ class _SourceLines:
     file without a readable root: the converter then emits no factory constructor
     edge, and a JVM document no fallback call edge. `unaligned`: the paths whose text
     holds an `_UNALIGNED_RE` character, so no line read from them is known to match the
-    producer's (read with `newline=""`, so a lone CR stays visible)."""
+    producer's (read with `newline=""`, so a lone CR stays visible). `module`: the
+    directory under the root that the documents' paths are relative to."""
 
-    def __init__(self, root: Path | None) -> None:
+    def __init__(self, root: Path | None, module: str = "") -> None:
         self.root = root
+        self.module = module
         self._cache: dict[str, list[str] | None] = {}
         self.unaligned: set[str] = set()
 
@@ -1192,7 +1194,8 @@ class _SourceLines:
                 self._cache.clear()
             try:
                 assert self.root is not None
-                with open(self.root / rel, encoding="utf-8", errors="replace", newline="") as fh:
+                path = self.root / self.module / rel
+                with open(path, encoding="utf-8", errors="replace", newline="") as fh:
                     text = fh.read()
             except OSError:
                 self._cache[rel] = None
@@ -1716,14 +1719,17 @@ def _prepare_locked(
     context (Go package scopes, TypeScript workspace map and definition
     kinds), the constructor overloads, the implementation ancestors.
     `whole_checkout`: a TypeScript index converts only when the checkout maps each of
-    its packages once, at the index's own directory (`_ts_checkout_mismatch`)."""
-    if source_root is None:
-        src = _SourceLines(_project_root(data, scip_pb2))
-    else:
-        src = _SourceLines(Path(source_root) if source_root else None)
+    its packages once, at the index's own directory (`_ts_checkout_mismatch`), and
+    `source_root` is the repository checkout under a path prefix, as it is for every Go
+    index; otherwise it is the directory the document paths are relative to."""
     global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
     scheme, manager = _index_head(data, scip_pb2, skips)
+    if source_root is None:
+        src = _SourceLines(_project_root(data, scip_pb2))
+    else:
+        module = path_prefix.strip("/") if whole_checkout or scheme == GO_SCHEME else ""
+        src = _SourceLines(Path(source_root) if source_root else None, module)
     is_ts = scheme == TS_SCHEME
     is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
     # JVM definitions resolve through a map built index-wide: the qualified
@@ -1795,26 +1801,23 @@ def _edge(kind: str, encl: tuple[str, str], to_q: str, to_sig: str, line: int) -
     }
 
 
-def _is_factory_call(occ: Any) -> bool:
-    """Is `occ` a reference to a constructing factory (`std::make_shared`)?"""
-    parsed = _parse_symbol(occ.symbol)
-    return (
-        parsed is not None
-        and parsed[1] == "function"
-        and not occ.symbol_roles & 0x1
-        and len(occ.range) >= 3
-        and parsed[0].rsplit("::", 1)[-1] in _CTOR_FACTORY_NAMES
-    )
-
-
 def _factory_ends(doc: Any, lines: list[str] | None, wanted: bool) -> list[tuple[int, int]]:
     """(0-based line, end col) of every factory call in the document, sorted,
     for a type argument that sits on a later line than its factory."""
+    out: list[tuple[int, int]] = []
     if lines is None or not wanted:
-        return []
-    return sorted(
-        (int(occ.range[0]), int(occ.range[-1])) for occ in doc.occurrences if _is_factory_call(occ)
-    )
+        return out
+    for occ in doc.occurrences:
+        parsed = _parse_symbol(occ.symbol)
+        if (
+            parsed is not None
+            and parsed[1] == "function"
+            and not occ.symbol_roles & 0x1
+            and len(occ.range) >= 3
+            and parsed[0].rsplit("::", 1)[-1] in _CTOR_FACTORY_NAMES
+        ):
+            out.append((int(occ.range[0]), int(occ.range[-1])))
+    return sorted(out)
 
 
 # What ends a JVM callable's body on its definition's line: a statement or a block.
@@ -2161,11 +2164,6 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
         return None
     if lines is None and run.is_jvm:
         run.jvm_without_source += 1
-    wanted = bool(run.ctors) or not run.ctors_complete  # a C++ run that reads its root
-    if lines is None and wanted and any(map(_is_factory_call, doc.occurrences)):
-        # the root lacks this file: its factory calls would convert without their
-        # constructor edges; skipped, the file keeps its rows, marked
-        raise ValueError("a factory call, and the checkout lacks the file's source")
     scan = _scan_document(doc, run, lines)
     if scan.factory_refs and not run.ctors_complete:
         # converted without the type's constructors, the call would have no edge and the
@@ -2601,6 +2599,7 @@ def _arg_parser() -> argparse.ArgumentParser:
         help="directory at --commit that the index's document paths are relative to, "
         "read for C++ factory constructor calls and to bound every JVM call edge: for one "
         "module's scip-java index converted with --path-prefix, the module directory; for "
+        "a Go module's, the repository checkout; for "
         "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
         "the index's project_root; '' reads none. A JVM document whose source it does not "
         "hold carries no call edges, and one warning counts them",

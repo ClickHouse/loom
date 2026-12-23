@@ -82,7 +82,8 @@ def write_delta_file(
     module the index was built in (one scip-go run per `go.mod`): every path of the delta
     is then repository-relative, `changed_files` and `deleted_files` are too (a path
     outside the module's directory is not the index's and is left out), and
-    `source_root` names the repository checkout (ValueError without one).
+    `source_root` names the repository checkout (ValueError without one, and for Go
+    without the module's `go.mod` in it, unless the window only deletes).
     `exclude_generated`: leave out the documents whose source says they are generated (Go's
     `// Code generated … DO NOT EDIT.`, a leading `@generated`), as the entry's own
     `exclude_generated` does in the parser tier. The options map onto the converter as
@@ -90,10 +91,18 @@ def write_delta_file(
     converts only when the checkout's workspace declares each package it defines files
     of exactly once, at the index's own directory; otherwise ValueError names the
     package."""
-    if path_prefix.strip("/") and source_root is None:
-        # the index's project root is the module's directory, not the repository's: the
-        # package clauses would be read from the wrong directory
-        raise ValueError("a path prefix needs the repository checkout as source_root")
+    module = path_prefix.strip("/")
+    if module and (changed_files is None or changed_files):
+        # the index's project root is the module's directory, not the repository's, and a
+        # checkout without the module holds no package clause to name a Go symbol by
+        go = producer == PRODUCERS["go"]
+        if source_root is None or (
+            go and not (source_root and Path(source_root, module, "go.mod").is_file())
+        ):
+            raise ValueError(
+                "a path prefix needs the repository checkout as source_root"
+                + (f" (with {module}/go.mod in it)" if go else "")
+            )
     stream = open_stream(
         str(index),
         changed_files,
