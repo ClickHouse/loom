@@ -149,6 +149,18 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => "Waiting for its notice",
     fact: (e) => `source ${e.target_key}`,
   },
+  // A public Slack channel a source's propose item offered: the same place, where an admin
+  // confirms it, then a person adds the app.
+  channel_proposed: {
+    label: "Channels proposed by name",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to confirm ${e.label} of ${e.target_key}`,
+    }),
+    stateWords: () => "Proposed",
+    fact: (e) => `source ${e.target_key}`,
+  },
   conflict: { label: "Conflicts", opens: "drawer" },
   correction: {
     label: "Corrections",

@@ -174,6 +174,9 @@ class SearchPlan:
     listing: bool = False
     # `order` as the rule served it otherwise than sent; None when served as sent.
     order_applied: Applied | None = None
+    # `recheck_permissions` as the clamp served it (`permission_recheck.clamp`); None
+    # when served as sent.
+    recheck_applied: Applied | None = None
     # The knowledge scope under `sources` and `kinds` (`resolve_scope`): the namespaces
     # that hold the sources they select, and those sources. Resolved once for the
     # sections that honour them; None when the request sends neither.

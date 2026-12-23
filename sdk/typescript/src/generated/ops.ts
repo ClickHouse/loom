@@ -6445,6 +6445,76 @@ export interface DecisionReviewQueueOutput {
   degraded?: string[];
 }
 
+export interface DelegationAdminConsentListInput {
+  /** The org; the token's. */
+  org: string;
+  /** One bot's only. */
+  bot?: string;
+  /** Consents per page; 100 by default, at most 500. */
+  limit?: number;
+  /** The `next_cursor` of the previous page. */
+  cursor?: string;
+}
+
+export interface AdminConsent {
+  /** The group consent's id. */
+  consent_id: string;
+  bot: string;
+  group: string;
+  /** What the bot may read as a member: its roles when the consent was set, of what your view of the org reaches. */
+  namespaces: string[];
+  /** The org admin who created it. */
+  granted_by: string;
+  /** When it was created (UTC). */
+  granted_at: string; // date-time
+  /** When it ends (UTC). */
+  expires_at: string; // date-time
+}
+
+export interface DelegationAdminConsentListOutput {
+  org: string;
+  consents: AdminConsent[];
+  /** Pass as `cursor` for the next page. */
+  next_cursor?: string;
+  /** The longest a group consent may last from now (auth_delegation_max_days). */
+  max_days: number;
+}
+
+export interface DelegationAdminConsentRevokeInput {
+  /** The org; the token's. */
+  org: string;
+  /** The bot. */
+  bot: string;
+  /** The group's id (no `group:`). */
+  group: string;
+}
+
+export interface DelegationAdminConsentRevokeOutput {
+  bot: string;
+  group: string;
+  /** False: none was live, and nothing changed. */
+  revoked: boolean;
+  /** Seconds within which every server refuses the bot's next request with it. */
+  effective_within_s: number;
+}
+
+export interface DelegationAdminConsentSetInput {
+  /** The org; the token's. */
+  org: string;
+  /** The bot, registered with delegation consented. */
+  bot: string;
+  /** The group's id, as group grants name it (no `group:`). */
+  group: string;
+  /** When the consent ends: after now, at most auth_delegation_max_days ahead. */
+  expires_at: string; // date-time
+}
+
+export interface DelegationAdminConsentSetOutput {
+  consent: AdminConsent;
+  /** False: a live consent of this bot and group took the new expiry. */
+  created: boolean;
+}
+
 export interface DelegationConsentLinkInput {
   /** The bot's org; defaults to the token's. */
   org?: string | null;
@@ -6507,6 +6577,12 @@ export interface DelegationRow {
   bot: string;
   /** The person it reads as. */
   person: string;
+  /** `person`: the person approved it. `admin_group`: an org admin's group consent that holds you as a member of `group`, listed in your own scope only. */
+  kind?: "person" | "admin_group";
+  /** With kind `admin_group`: the group's id. */
+  group?: string;
+  /** With kind `admin_group`: you opted out of this bot reading as you through any group; it does not, unless you approve it yourself. */
+  opted_out?: boolean;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
   /** When it was approved (UTC). */
@@ -6542,6 +6618,8 @@ export interface DelegationRevokeOutput {
   revoked: boolean;
   /** Seconds within which every server refuses the bot's next request with it. */
   effective_within_s: number;
+  /** A group consent's member opted out: the consent stands for everyone else, and the bot no longer reads as you through any group. */
+  opted_out?: boolean;
 }
 
 export interface EntityDecideInput {
@@ -7733,6 +7811,10 @@ export interface HypothesisRecordOutput {
 }
 
 export interface IdentityMembersInInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   /** The bot's org; defaults to the token's. */
   org?: string;
   /** The group, as `group:<id>`: one of the bot's registered audience groups. */
@@ -11604,6 +11686,7 @@ export interface KnowledgeSearchInput {
   live_sources?: LiveSourceRef[];
   coverage?: "summary" | "full";
   snippet_chars?: number | null;
+  recheck_permissions?: number;
   fields?: string[] | null;
   format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
@@ -11941,6 +12024,9 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  origin?: string;
+  proposed_since?: string;
+  hint?: string;
   documents?: number | null;
   listing_state?: string;
   acl_state?: string;
@@ -12507,6 +12593,17 @@ export interface KnowledgeSourceFollow {
   overlap?: string[];
 }
 
+export interface KnowledgeSourcePropose {
+  include?: string[];
+  exclude?: string[];
+  listed_at?: string;
+  read?: string;
+  proposed?: number;
+  awaiting?: number;
+  awaiting_place?: number;
+  skipped_count?: number;
+}
+
 export interface SourceRetirements {
   days: number;
   counts?: RetirementCount[];
@@ -12658,6 +12755,8 @@ export interface KnowledgeSourceInspectOutput {
   notice?: string;
   /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
   follow?: KnowledgeSourceFollow | null;
+  /** Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. */
+  propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -12777,6 +12876,8 @@ export interface KnowledgeSourceEntry {
   notice?: string;
   /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
   follow?: KnowledgeSourceFollow | null;
+  /** Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. */
+  propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -13438,6 +13539,7 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   confirmed?: string[];
+  proposed_channels?: string[];
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -23910,6 +24012,7 @@ export interface SearchQueryInput {
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
   snippet_chars?: number | null;
+  recheck_permissions?: number;
   fields?: string[] | null;
   format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
@@ -26210,6 +26313,9 @@ export type OpName =
   | "decision.record"
   | "decision.review"
   | "decision.review_queue"
+  | "delegation.admin_consent.list"
+  | "delegation.admin_consent.revoke"
+  | "delegation.admin_consent.set"
   | "delegation.consent_link"
   | "delegation.grant"
   | "delegation.list"
@@ -26795,6 +26901,9 @@ export interface OpMap {
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
   "decision.review": { input: DecisionReviewInput; output: DecisionReviewOutput };
   "decision.review_queue": { input: DecisionReviewQueueInput; output: DecisionReviewQueueOutput };
+  "delegation.admin_consent.list": { input: DelegationAdminConsentListInput; output: DelegationAdminConsentListOutput };
+  "delegation.admin_consent.revoke": { input: DelegationAdminConsentRevokeInput; output: DelegationAdminConsentRevokeOutput };
+  "delegation.admin_consent.set": { input: DelegationAdminConsentSetInput; output: DelegationAdminConsentSetOutput };
   "delegation.consent_link": { input: DelegationConsentLinkInput; output: DelegationConsentLinkOutput };
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
@@ -27380,6 +27489,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
+  { name: "delegation.admin_consent.set", group: "delegation", method: "adminConsentSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -27416,7 +27528,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "help.search", group: "help", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "hypothesis.record", group: "hypothesis", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "inbox.policy_list", group: "inbox", method: "policyList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.policy_set", group: "inbox", method: "policySet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -27486,7 +27598,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "machine_authored": "", "page": "", "reply_chars": "", "sources": "", "audience": "audience"} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "machine_authored": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -27758,7 +27870,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "namespaces": "", "order": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "namespaces": "", "order": "", "recheck_permissions": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

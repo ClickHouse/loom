@@ -3709,6 +3709,13 @@ settings:
   # setting. [live]
   # knowledge_fetch_fresh_max_items: 10
 
+  # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+  # `recheck_permissions`; a larger request is served at this many and `applied` names
+  # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+  # so a page asks its sources about at most twice this many items. 0 turns rechecks
+  # off. [live]
+  # knowledge_search_recheck_max_items: 10
+
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
   # overrides it for its hits. [live]
@@ -4485,8 +4492,12 @@ settings:
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10
 
-  # The channels one Slack follow item reads or waits on; past it the rest are named
-  # (follow_capped) and not read, the copies of one read before kept. [live]
+  # The channels one Slack source's follow and propose items read, wait on or offer
+  # together. The follow item's read channels take their places first, then the ones
+  # read from offers, then the follow item's waiting ones: past it the rest are named
+  # (follow_capped) and not read, the copies of one read before kept. Offers take what
+  # is left: the rest are counted and not offered, and a confirmed one waits for a
+  # place. [live]
   # knowledge_source_follow_max_channels: 500
 
   # Days a followed Slack channel may wait for its notice before ops.incidents names its

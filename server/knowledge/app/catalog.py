@@ -124,6 +124,7 @@ from server.knowledge.domain.sources import (
     item_key,
     json_object,
     private_slack,
+    propose_item,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
@@ -756,9 +757,9 @@ def _pending_order(waiting: PendingItem) -> tuple[bool, datetime | None, str]:
 
 
 def _followed(src: KnowledgeSource) -> Callable[[str], bool] | None:
-    """Whether an item key is a channel the source's follow item follows, rather than one
-    of its own channel items; None for a source with no follow item."""
-    if follow_item(src.items) is None:
+    """Whether an item key is a channel the source's follow or propose item found, rather
+    than one of its own channel items; None for a source with neither."""
+    if follow_item(src.items) is None and propose_item(src.items) is None:
         return None
     own = frozenset(item_key(i) for i in channel_items(src.items))
     return lambda key: key.startswith(CHANNEL_ITEM) and key not in own

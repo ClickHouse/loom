@@ -98,6 +98,15 @@ class ValidationError(LoomServerError):
     those shown any more, and nothing was written; `delegation.consent_link` with `field`
     `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
     client state that make a link longer than a sign-in carries.
+    `delegation.admin_consent.set` answers it with `field` `bot` and `reason`
+    `not_delegation_bot` for a bot not registered to read as people or `no_ceiling` for
+    one that reads no namespace, `field` `expires_at` and `reason` `expires_at` for an end
+    not after now or past `auth_delegation_max_days` ahead, `field` `group` and `reason`
+    `group_unknown` for an id no group with members holds, and `reason`
+    `too_many_group_consents` when the org holds 1000 live group consents; nothing was
+    written. `delegation.revoke` answers it with `reason` `use_admin_consent_revoke` to an
+    org admin who names a group consent that does not hold them:
+    `delegation.admin_consent.revoke` ends it.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description or a text of an example
     that instructs agents, names an operation or a `loom_` word, links to another origin
@@ -494,9 +503,8 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one
-    this op issued: start again without a cursor."""
+    """422 — the `cursor` of a paged read cannot be read as one this op issued, such as a
+    `next_cursor` of another op: start again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
@@ -573,7 +581,11 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops,
+    outright, or a cutoff of theirs is later than their sign-in.
+    `delegation.admin_consent.set` answers it with `reason: delegation_disabled` too, and
+    the three `delegation.admin_consent.*` ops with `reason: person_required` for a token
+    the org admin does not use themselves (a bot reading as them, a token minted from
+    another, an impersonation or a service account). The connected-account ops,
     `knowledge.source_add` of a connected source and a non-admin owner's sync and retirement
     controls on a connected or worker source answer it with `reason:
     sign_in_session_required` to a caller with no sign-in session of its own (a password
@@ -1675,11 +1687,13 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
-    links or aliases before every live replica runs the link writers, and a live source's
-    add, rotate or remove while a live replica lacks the live source tables; a live
-    source's add, rotate or remove while another change of the namespace's live sources
-    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
-    org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    links or aliases before every live replica runs the link writers, a live source's
+    add, rotate or remove while a live replica lacks the live source tables, and a group
+    consent (`delegation.admin_consent.set`) or a member's opt-out of one
+    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    written); an archive import while the org already runs
+    `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,

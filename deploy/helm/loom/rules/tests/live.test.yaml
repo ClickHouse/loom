@@ -170,3 +170,41 @@ tests:
       - eval_time: 40m
         alertname: LoomLiveProbeFailing
         exp_alerts: []
+  - name: a third of one kind's permission rechecks fail for a quarter of an hour
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_permission_recheck_unavailable_ratio{job="loom/loom.loom",instance="loom-workers-0:12",kind="gdrive"}
+        values: 0.3x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomPermissionRecheckFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LoomPermissionRecheckFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: gdrive
+            exp_annotations:
+              summary: "gdrive: 30% of permission rechecks could not be checked live"
+              description: "Agents that sent recheck_permissions got these hits served as last synced and named in coverage.recheck_unavailable. Likely an upstream rate limit, an expired source credential, a spent source budget or access lists and evidence that cannot be read. The runbook's per-source query names the source."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompermissionrecheckfailing
+  - name: a tenth of the permission rechecks failing fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_permission_recheck_unavailable_ratio{job="loom/loom.loom",instance="loom-workers-0:12",kind="gdrive"}
+        values: 0.1x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomPermissionRecheckFailing
+        exp_alerts: []
+  - name: no permission recheck series fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_live_registrations_unsafe{job="loom/loom.loom",instance="loom-workers-0:12"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomPermissionRecheckFailing
+        exp_alerts: []
