@@ -744,6 +744,14 @@ class RunRequiredError(LoomServerError):
     status_code = 422
 
 
+class WrongRepositoryError(LoomServerError):
+    """403 — the sent files are not of the repository, or not under the paths, that the
+    addressed code namespace indexes. Name the namespace of the checkout's repository."""
+
+    code = "WRONG_REPOSITORY"
+    status_code = 403
+
+
 class RunNotYoursError(LoomServerError):
     """409 — the run is another principal's: only the run's own person, or any writer for
     a service run, may write this. The message names what to do instead."""

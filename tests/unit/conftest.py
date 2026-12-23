@@ -182,6 +182,17 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_audit_key_history_kept() -> Iterator[None]:
+    """The governance journal's audit key history a process keeps (`audit_signing`)
+    starts and ends each test empty, so no test signs under another's journal."""
+    from server.insights.app import audit_signing
+
+    audit_signing._reset_for_tests()
+    yield
+    audit_signing._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """An SDK command reads the client config file `loom init` writes after a stored
     session (`loom.credentials.CONFIG_FILE`); no test reads the machine's. A test that
@@ -1473,15 +1484,16 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 # pytest rewrites this for every phase; it is not a test's state.
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
-# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends, the export
-# reader's steps, a local embedder's loads and a budgeted or large one's inferences)
-# outlive every test by design.
+# bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
+# the export reader's steps, a local embedder's loads and a budgeted or large one's
+# inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
     "loom-archive",
     "loom-overlay-parse",
+    "loom-overlay-bind",
     "loom-rename-parse",
     "loom-rename-pass",
     "loom-mail",

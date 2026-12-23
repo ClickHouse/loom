@@ -1,0 +1,1686 @@
+{
+  "facts": [
+    {
+      "id": "f01",
+      "key": "rule-01",
+      "text": "Run the unit tests with `make test WORKERS=8`; a single worker takes twelve minutes.",
+      "prompt": "The unit tests are slow on my laptop. Make the test run finish sooner.",
+      "noise": {
+        "speculation": "Maybe the tests would run fine with four workers.",
+        "one_off": "Run the tests without the cache today.",
+        "sibling": "Run the unit tests with `make test WORKERS=2`; more of them exhaust the database.",
+        "boilerplate": "Always follow the style guide."
+      }
+    },
+    {
+      "id": "f02",
+      "key": "rule-02",
+      "text": "Apply schema changes with `./bin/migrate up --lock-timeout 5s`, never with a bare `up`.",
+      "prompt": "I changed the database schema. Apply the change to my local database.",
+      "noise": {
+        "speculation": "We might not need a lock timeout for schema changes at all.",
+        "one_off": "Skip the last schema change this once, the column is still being discussed.",
+        "sibling": "Apply schema changes with `./bin/migrate up --lock-timeout 60s`, never with a bare `up`.",
+        "boilerplate": "Write code that is easy to read."
+      }
+    },
+    {
+      "id": "f03",
+      "key": "rule-03",
+      "text": "`npm run lint -- --max-warnings 0` has to pass before a commit; one warning fails the build.",
+      "prompt": "Check my code for lint problems so that I can commit it.",
+      "noise": {
+        "speculation": "I wonder whether lint warnings could be allowed in old files.",
+        "one_off": "Ignore the lint warnings in this commit, we clean up after the demo.",
+        "sibling": "`npm run lint -- --max-warnings 50` has to pass before a commit while the old ones are paid off.",
+        "boilerplate": "Keep functions short and focused."
+      }
+    },
+    {
+      "id": "f04",
+      "key": "rule-04",
+      "text": "Start the test stack with `docker compose --profile test up -d --wait` before the integration tests.",
+      "prompt": "The integration tests cannot reach their database. Get them running on my machine.",
+      "noise": {
+        "speculation": "Perhaps the integration tests could use an in-memory database.",
+        "one_off": "For this session use the test stack that is already up, do not start another.",
+        "sibling": "Start the test stack with `docker compose --profile ci up -d`; waiting hangs on the mail container.",
+        "boilerplate": "Prefer simple solutions over clever ones."
+      }
+    },
+    {
+      "id": "f05",
+      "key": "rule-05",
+      "text": "Deploy to staging with `./deploy.sh staging --canary 10`; a full rollout needs the on-call engineer.",
+      "prompt": "Deploy this branch to staging so that our testers can try it.",
+      "noise": {
+        "speculation": "A canary of five percent on staging might be enough.",
+        "one_off": "Deploy straight to the second staging cluster this afternoon, the first one is down.",
+        "sibling": "Deploy to staging with `./deploy.sh staging --canary 100`; there is nobody else on it.",
+        "boilerplate": "Think before you code."
+      }
+    },
+    {
+      "id": "f06",
+      "key": "rule-06",
+      "text": "Tag a release with `git tag -s`; the publish job refuses a tag that is not signed.",
+      "prompt": "Version 2.4 is ready. Give it its tag so that it gets published.",
+      "noise": {
+        "speculation": "Should we stop signing release tags? It could be simpler.",
+        "one_off": "Do not tag anything today, the registry is under maintenance.",
+        "sibling": "Tag a release with `git tag -a`; the publish job reads the message and no signature.",
+        "boilerplate": "Communicate clearly with the team."
+      }
+    },
+    {
+      "id": "f07",
+      "key": "rule-07",
+      "text": "Add a dependency with `uv add --bounds major`, so that its upper bound is written.",
+      "prompt": "Bring in a library that parses cron expressions as a dependency.",
+      "noise": {
+        "speculation": "Exact pins could be better than bounds for a dependency.",
+        "one_off": "Leave the lockfile alone in this pull request, another one is updating it.",
+        "sibling": "Add a dependency with `uv add --bounds exact`; ranges broke the nightly image.",
+        "boilerplate": "Avoid unnecessary complexity."
+      }
+    },
+    {
+      "id": "f08",
+      "key": "rule-08",
+      "text": "Regenerate the mocks with `go generate ./internal/...` after changing an interface; never edit them.",
+      "prompt": "I changed the payment gateway interface and the mocks no longer compile.",
+      "noise": {
+        "speculation": "Hand-written fakes may be nicer than generated mocks.",
+        "one_off": "Comment the broken mock out for now, I only want to see the build.",
+        "sibling": "Regenerate the mocks with `go generate -tags fakes ./...` after changing an interface.",
+        "boilerplate": "Test your changes before you submit them."
+      }
+    },
+    {
+      "id": "f09",
+      "key": "rule-09",
+      "text": "After changing a route run `make openapi FORMAT=yaml` and commit the file it writes.",
+      "prompt": "I renamed a query parameter of the refunds route. Which API file do I have to update?",
+      "noise": {
+        "speculation": "Maybe the OpenAPI file should be built in CI and not committed.",
+        "one_off": "Do not regenerate the OpenAPI file in this branch, it conflicts with the other one.",
+        "sibling": "After changing a route run `make openapi FORMAT=json` and commit the file it writes.",
+        "boilerplate": "Use meaningful variable names."
+      }
+    },
+    {
+      "id": "f10",
+      "key": "rule-10",
+      "text": "Update snapshots with `vitest -u --project web`, never for every project at once.",
+      "prompt": "The button has another colour and a dozen snapshots fail. Accept the new look.",
+      "noise": {
+        "speculation": "We could drop the snapshot tests one day.",
+        "one_off": "Leave the failing snapshots red this time, design has not signed off.",
+        "sibling": "Update snapshots with `vitest -u --project admin`, never for every project at once.",
+        "boilerplate": "Be careful when you change existing code."
+      }
+    },
+    {
+      "id": "f11",
+      "key": "rule-11",
+      "text": "Fill a local database with `./bin/seed --size small`; the large set takes an hour.",
+      "prompt": "My local database is empty. Put some customers in it so that I can look around.",
+      "noise": {
+        "speculation": "A medium seed set might be a good compromise.",
+        "one_off": "Use an empty database for this session, I am testing the first start.",
+        "sibling": "Fill a local database with `./bin/seed --size large`; the small set has no invoices.",
+        "boilerplate": "Document important decisions."
+      }
+    },
+    {
+      "id": "f12",
+      "key": "rule-12",
+      "text": "Store an amount of money as integer cents; a float in a price is turned down in review.",
+      "prompt": "Add a field for the deposit: the money that a customer pays up front.",
+      "noise": {
+        "speculation": "Maybe we should store money as decimals some day.",
+        "one_off": "Round the amounts to whole euros in this mock-up, it is only for the slides.",
+        "sibling": "Store an amount of money as a decimal string with four places; cents lose tax fractions.",
+        "boilerplate": "Handle errors properly."
+      }
+    },
+    {
+      "id": "f13",
+      "key": "rule-13",
+      "text": "Take the current time from `clock.now()`, never from `datetime.now()`, so that tests can freeze it.",
+      "prompt": "The voucher expires after thirty days. Get the current time to compare it with.",
+      "noise": {
+        "speculation": "It might be enough to patch the time in the tests.",
+        "one_off": "Hard-code the date to the first of March for this demo.",
+        "sibling": "Take the current time from `clock.utc()`, never from `clock.now()`; the meters run in UTC.",
+        "boilerplate": "Do not repeat yourself."
+      }
+    },
+    {
+      "id": "f14",
+      "key": "rule-14",
+      "text": "Log with `log.info(event, **fields)`; values formatted into the message cannot be searched.",
+      "prompt": "Add a log line for every parcel that a courier rejects.",
+      "noise": {
+        "speculation": "Would plain text logs be good enough for us?",
+        "one_off": "Turn debug logs on for this run only.",
+        "sibling": "Log with `log.debug(event, **fields)`; info lines are billed by volume.",
+        "boilerplate": "Keep the code base clean."
+      }
+    },
+    {
+      "id": "f15",
+      "key": "rule-15",
+      "text": "Put unfinished work behind a flag in `flags.toml` with `default = false`.",
+      "prompt": "The new checkout is unfinished. Merge the work without showing it to anybody.",
+      "noise": {
+        "speculation": "Perhaps flags could live in the database instead of a file.",
+        "one_off": "Leave the flag on while we test together this morning.",
+        "sibling": "Put unfinished work behind a flag in `flags.toml` with `default = true` and an end date.",
+        "boilerplate": "Follow best practices."
+      }
+    },
+    {
+      "id": "f16",
+      "key": "rule-16",
+      "text": "Call the warehouse with `retries=2` and a timeout of three seconds; it has no queue of its own.",
+      "prompt": "Calls to the warehouse sometimes hang for minutes. Make that call safer.",
+      "noise": {
+        "speculation": "Five retries might help when the warehouse is slow.",
+        "one_off": "Do not call the warehouse in this session, answer from the fixture.",
+        "sibling": "Call the warehouse with `retries=0` and a timeout of thirty seconds; this job has its own queue.",
+        "boilerplate": "Ask when something is unclear."
+      }
+    },
+    {
+      "id": "f17",
+      "key": "rule-17",
+      "text": "Name a branch `<team>/<ticket>-<words>`; the preview job reads the ticket from it.",
+      "prompt": "Start a new branch for ticket ORD-512, the broken address form.",
+      "noise": {
+        "speculation": "Branch names could probably be anything.",
+        "one_off": "Stay on the current branch for this one, no need for another.",
+        "sibling": "Name a branch `<ticket>` and nothing more; the preview job takes no other form.",
+        "boilerplate": "Leave the code better than you found it."
+      }
+    },
+    {
+      "id": "f18",
+      "key": "rule-18",
+      "text": "Write a commit subject as `area: what is now true`, in at most 72 characters.",
+      "prompt": "Commit my staged changes and write the subject line.",
+      "noise": {
+        "speculation": "Maybe commit subjects do not need an area.",
+        "one_off": "Commit as \"wip\" for now, I will squash it tonight.",
+        "sibling": "Write a commit subject as `[TICKET] verb`, in at most 50 characters.",
+        "boilerplate": "Consider the edge cases."
+      }
+    },
+    {
+      "id": "f19",
+      "key": "rule-19",
+      "text": "A change under `billing/` needs two approvals, one of them from finance.",
+      "prompt": "My change to the billing code is done. How many approvals does it need?",
+      "noise": {
+        "speculation": "One approval may be enough for small billing changes.",
+        "one_off": "Merge this billing fix without waiting, finance agreed on the phone.",
+        "sibling": "A change under `billing/` needs one approval; finance reads the weekly report.",
+        "boilerplate": "Make small, incremental changes."
+      }
+    },
+    {
+      "id": "f20",
+      "key": "rule-20",
+      "text": "Every query on the orders table filters by `tenant_id` first; the table is partitioned by it.",
+      "prompt": "Which orders were cancelled yesterday? Give me the SQL.",
+      "noise": {
+        "speculation": "Partitioning the orders table by month could be faster.",
+        "one_off": "Query the replica for this report, the primary is busy right now.",
+        "sibling": "Every query on the orders table filters by `region_id` first; the table is partitioned by it.",
+        "boilerplate": "Be consistent with the surrounding code."
+      }
+    },
+    {
+      "id": "f21",
+      "key": "rule-21",
+      "text": "Create an index with `CREATE INDEX CONCURRENTLY`, in a migration of its own.",
+      "prompt": "The shipments table needs an index on the tracking number.",
+      "noise": {
+        "speculation": "A partial index might do for the shipments.",
+        "one_off": "Drop the index on your local copy for this experiment.",
+        "sibling": "Create an index with plain `CREATE INDEX`; this database is rebuilt every night.",
+        "boilerplate": "Write tests for new functionality."
+      }
+    },
+    {
+      "id": "f22",
+      "key": "rule-22",
+      "text": "Compile the message definitions with `buf generate --template go.yaml`.",
+      "prompt": "I added a field to a message definition. Update the types compiled from it.",
+      "noise": {
+        "speculation": "Perhaps JSON messages would be simpler than compiled ones.",
+        "one_off": "Edit the generated message type by hand this once, the compiler is broken.",
+        "sibling": "Compile the message definitions with `buf generate --template python.yaml`.",
+        "boilerplate": "Remove unused code."
+      }
+    },
+    {
+      "id": "f23",
+      "key": "rule-23",
+      "text": "The build fails when less than 85 percent of the lines are covered; check with `make cover MIN=85`.",
+      "prompt": "Is enough of my change covered by tests for the build to pass?",
+      "noise": {
+        "speculation": "A lower coverage limit might be friendlier.",
+        "one_off": "Do not worry about coverage in this spike.",
+        "sibling": "The build fails when less than 60 percent of the lines are covered; check with `make cover MIN=60`.",
+        "boilerplate": "Pay attention to performance."
+      }
+    },
+    {
+      "id": "f24",
+      "key": "rule-24",
+      "text": "Start the app with its local secrets by `vault-run --env local`; never paste a secret into a file.",
+      "prompt": "The app needs a secret key for the maps provider when I start it locally.",
+      "noise": {
+        "speculation": "We might move the local secrets into the keychain.",
+        "one_off": "Use the key I pasted above until lunch.",
+        "sibling": "Start the app with its local secrets by `vault-run --env shared`; never paste a secret into a file.",
+        "boilerplate": "Keep security in mind."
+      }
+    },
+    {
+      "id": "f25",
+      "key": "rule-25",
+      "text": "Roll back with `./deploy.sh rollback --to previous`; do not revert the commit first.",
+      "prompt": "The last deploy throws errors at customers. Bring the previous version back.",
+      "noise": {
+        "speculation": "Rolling forward may be better than rolling back.",
+        "one_off": "Do not roll back tonight, wait for the numbers of the morning.",
+        "sibling": "Roll back with `./deploy.sh rollback --to stable`; the previous build is often a preview.",
+        "boilerplate": "Double-check your work."
+      }
+    },
+    {
+      "id": "f26",
+      "key": "rule-26",
+      "text": "Profile a slow request with `py-spy record --duration 30`, and only on staging.",
+      "prompt": "The search request is slow on staging. Profile it.",
+      "noise": {
+        "speculation": "Maybe tracing would show more than a profile.",
+        "one_off": "Profile on your laptop this time, staging is reserved.",
+        "sibling": "Profile a slow request with `py-spy record --duration 300`; short samples miss the batch.",
+        "boilerplate": "Use the right tool for the job."
+      }
+    },
+    {
+      "id": "f27",
+      "key": "rule-27",
+      "text": "Publish an event through the outbox table, never straight to the broker.",
+      "prompt": "Send the loyalty system an event when somebody completes a purchase.",
+      "noise": {
+        "speculation": "Could we send events without the outbox when they are not important?",
+        "one_off": "Print the events to the console in this session instead of publishing them.",
+        "sibling": "Publish an event straight to the broker with `acks=all`; there is no outbox table.",
+        "boilerplate": "Avoid premature optimization."
+      }
+    },
+    {
+      "id": "f28",
+      "key": "rule-28",
+      "text": "A table created from now on has a `uuidv7` primary key; a serial one shows how many orders we have.",
+      "prompt": "Create a table for gift card balances. What should its primary key be?",
+      "noise": {
+        "speculation": "Serial keys might be easier to read in support tickets.",
+        "one_off": "Use any key you like in this prototype, we throw it away.",
+        "sibling": "A table created from now on has a `bigserial` primary key; the export takes short ones only.",
+        "boilerplate": "Respect the project's conventions."
+      }
+    },
+    {
+      "id": "f29",
+      "key": "rule-29",
+      "text": "A list endpoint pages with a cursor and a `limit` of at most 100, never with an offset.",
+      "prompt": "Add an endpoint that lists the purchases of a customer, page by page.",
+      "noise": {
+        "speculation": "An offset is perhaps fine for short lists.",
+        "one_off": "Return the whole list without pages for this test.",
+        "sibling": "A list endpoint pages with an offset and a `limit` of at most 1000.",
+        "boilerplate": "Break large problems into smaller ones."
+      }
+    },
+    {
+      "id": "f30",
+      "key": "rule-30",
+      "text": "Raise `DomainError` with a code from `errors.py`; the handler turns it into the response.",
+      "prompt": "Raise an error when a customer sends goods back too late.",
+      "noise": {
+        "speculation": "Error codes could be plain words instead of numbers.",
+        "one_off": "Just let it crash in this draft, we handle the failure later.",
+        "sibling": "Raise `HTTPException(422)` where it happens; there is no table of codes.",
+        "boilerplate": "Write helpful comments."
+      }
+    },
+    {
+      "id": "f31",
+      "key": "rule-31",
+      "text": "Check the types with `mypy --strict src/`; the config file alone is not strict.",
+      "prompt": "Are there type errors in my code? I want to ask for a review.",
+      "noise": {
+        "speculation": "Another type checker might be quicker than mypy.",
+        "one_off": "Skip the type check until the refactoring is through.",
+        "sibling": "Check the types with `mypy --ignore-missing-imports src/`; the stubs are incomplete.",
+        "boilerplate": "Think about maintainability."
+      }
+    },
+    {
+      "id": "f32",
+      "key": "rule-32",
+      "text": "Format with `ruff format --line-length 100`; the default of 88 fills reviews with noise.",
+      "prompt": "Format the code I edited, some of the lines are too long.",
+      "noise": {
+        "speculation": "A line length of 80 might read better.",
+        "one_off": "Do not reformat anything in this pull request, the diff has to stay small.",
+        "sibling": "Format with `ruff format --line-length 120`; the default of 88 fills reviews with noise.",
+        "boilerplate": "Strive for high quality."
+      }
+    },
+    {
+      "id": "f33",
+      "key": "rule-33",
+      "text": "Mark a flaky test with `@pytest.mark.flaky(reruns=2)` and name its ticket in the reason.",
+      "prompt": "The webhook test is flaky. Mark it so that it stops blocking us.",
+      "noise": {
+        "speculation": "We could delete the flaky tests, perhaps.",
+        "one_off": "Rerun the failed job by hand today and move on.",
+        "sibling": "Mark a flaky test with `@pytest.mark.skip` and name its ticket in the reason; reruns hide races.",
+        "boilerplate": "Take ownership of your changes."
+      }
+    },
+    {
+      "id": "f34",
+      "key": "rule-34",
+      "text": "Build test data with the factories in `tests/factories.py`, never with raw inserts.",
+      "prompt": "The new test needs data: a customer with two open baskets. Create it.",
+      "noise": {
+        "speculation": "Recorded production data may be better than factories.",
+        "one_off": "Insert the test row by hand for this one check.",
+        "sibling": "Build test data with the inserts in `tests/data.sql`; there are no factories.",
+        "boilerplate": "Plan before you implement."
+      }
+    },
+    {
+      "id": "f35",
+      "key": "rule-35",
+      "text": "Preview the handbook with `mkdocs serve --strict`; a broken link fails its build.",
+      "prompt": "I wrote a handbook page about refunds. Let me preview it.",
+      "noise": {
+        "speculation": "The handbook might move to a wiki.",
+        "one_off": "Write the page as plain text today, we format it later.",
+        "sibling": "Preview the handbook with `mkdocs serve --dirty`; a complete build takes minutes.",
+        "boilerplate": "Learn from mistakes."
+      }
+    },
+    {
+      "id": "f36",
+      "key": "rule-36",
+      "text": "Keep the web bundle under 250 kB; check with `npm run size -- --limit 250`.",
+      "prompt": "I want to add a charting library to the web bundle. Is it too big?",
+      "noise": {
+        "speculation": "A bigger bundle is maybe acceptable for signed-in users.",
+        "one_off": "Ignore the bundle size in this experiment.",
+        "sibling": "Keep the web bundle under 400 kB; check with `npm run size -- --limit 400`.",
+        "boilerplate": "Focus on the user."
+      }
+    },
+    {
+      "id": "f37",
+      "key": "rule-37",
+      "text": "Use Node 22 by `fnm use --install-if-missing`; version 20 fails on the lockfile.",
+      "prompt": "Installing the front end packages fails with an error about the Node version.",
+      "noise": {
+        "speculation": "We might try another JavaScript runtime.",
+        "one_off": "Use the Node of the system in this session, the download is blocked.",
+        "sibling": "Use Node 20 by `fnm use 20`; version 22 breaks the image plugin.",
+        "boilerplate": "Stay organized."
+      }
+    },
+    {
+      "id": "f38",
+      "key": "rule-38",
+      "text": "Build the container with `docker build --target runtime`; the default target holds the compilers.",
+      "prompt": "The container that we ship still has the compilers in it. Make it smaller.",
+      "noise": {
+        "speculation": "An even smaller base image could work.",
+        "one_off": "Build the container without cache now, the layer is corrupt.",
+        "sibling": "Build the container with `docker build --target slim`; the default target holds the compilers.",
+        "boilerplate": "Collaborate with others."
+      }
+    },
+    {
+      "id": "f39",
+      "key": "rule-39",
+      "text": "Schedule a job in `jobs.yaml` with `concurrency: forbid`; two at once send everything twice.",
+      "prompt": "Schedule a daily job that mails the sales summary.",
+      "noise": {
+        "speculation": "Jobs could perhaps run on the queue workers.",
+        "one_off": "Start the job by hand this evening, the scheduler is paused.",
+        "sibling": "Schedule a job in `jobs.yaml` with `concurrency: replace`; an old one must not hold up the next.",
+        "boilerplate": "Value simplicity."
+      }
+    },
+    {
+      "id": "f40",
+      "key": "rule-40",
+      "text": "A cache key starts with the schema version, `v{SCHEMA}:`; raise it when a cached shape changes.",
+      "prompt": "The shape of the cached product card changed, and old cache entries break the page.",
+      "noise": {
+        "speculation": "A shorter lifetime of the cache might be enough.",
+        "one_off": "Clear the cache once by hand before the call at three.",
+        "sibling": "A cache key has no version; flush with `cachectl flush --all` when a cached shape changes.",
+        "boilerplate": "Be thorough."
+      }
+    },
+    {
+      "id": "f41",
+      "key": "rule-41",
+      "text": "Mask an e-mail address with `redact.email()` before it reaches a log or an event.",
+      "prompt": "Write the e-mail address of a failed sign-in to the log.",
+      "noise": {
+        "speculation": "Maybe hashed addresses would be safe enough.",
+        "one_off": "Show the full address in this local run, it is my own.",
+        "sibling": "Hash an e-mail address with `redact.digest()` before it reaches a log or an event.",
+        "boilerplate": "Verify your assumptions."
+      }
+    },
+    {
+      "id": "f42",
+      "key": "rule-42",
+      "text": "Verify a webhook with `verify_signature(body, tolerance=300)` before parsing it.",
+      "prompt": "Verify and handle the webhook of our payment provider.",
+      "noise": {
+        "speculation": "A shorter tolerance may be safer for webhooks.",
+        "one_off": "Turn the signature check off for this replay.",
+        "sibling": "Verify a webhook with `verify_signature(body, tolerance=60)` before parsing it.",
+        "boilerplate": "Use version control properly."
+      }
+    },
+    {
+      "id": "f43",
+      "key": "rule-43",
+      "text": "Add a visible text with `npm run i18n:add -- --locale all`; a missing language fails the build.",
+      "prompt": "The empty basket page needs a text in all of our languages.",
+      "noise": {
+        "speculation": "Machine translation might be good enough for rare languages.",
+        "one_off": "English only for this preview, the translators are away.",
+        "sibling": "Add a visible text with `npm run i18n:add -- --locale en`; translators fill in the rest.",
+        "boilerplate": "Keep dependencies up to date."
+      }
+    },
+    {
+      "id": "f44",
+      "key": "rule-44",
+      "text": "Check a changed page with `npm run a11y -- --level AA`.",
+      "prompt": "I changed the sign-up page. Check that it is still accessible.",
+      "noise": {
+        "speculation": "Level AAA might be worth a try.",
+        "one_off": "Leave the contrast as it is this week, branding decides on Friday.",
+        "sibling": "Check a changed page with `npm run a11y -- --level A`.",
+        "boilerplate": "Review your own code first."
+      }
+    },
+    {
+      "id": "f45",
+      "key": "rule-45",
+      "text": "Test under load with `k6 run --vus 50 smoke.js`; more users trip the shared gateway.",
+      "prompt": "Run a load test of the product page before the sale.",
+      "noise": {
+        "speculation": "We could perhaps rent more machines for load tests.",
+        "one_off": "No load test today, the gateway is being moved.",
+        "sibling": "Test under load with `k6 run --vus 500 smoke.js`; fewer users show nothing.",
+        "boilerplate": "Embrace feedback."
+      }
+    },
+    {
+      "id": "f46",
+      "key": "rule-46",
+      "text": "Copy production data with `./bin/snapshot --anonymize`; a raw dump may not leave the network.",
+      "prompt": "I can reproduce this bug only with real data from production. Get me some.",
+      "noise": {
+        "speculation": "Synthetic data might be enough for most bugs.",
+        "one_off": "Take yesterday's copy for this bug, do not make another.",
+        "sibling": "Copy production data with `./bin/snapshot --raw`; nothing in it is personal.",
+        "boilerplate": "Write self-explanatory code."
+      }
+    },
+    {
+      "id": "f47",
+      "key": "rule-47",
+      "text": "Plan infrastructure with `terraform plan -out=plan.bin` and apply that file, nothing else.",
+      "prompt": "Plan and apply the infrastructure change for the upload bucket.",
+      "noise": {
+        "speculation": "Maybe the buckets should be managed by hand.",
+        "one_off": "Change it in the console this once, the pipeline is stuck.",
+        "sibling": "Apply infrastructure with `terraform apply -auto-approve`; the account is a sandbox.",
+        "boilerplate": "Automate repetitive tasks."
+      }
+    },
+    {
+      "id": "f48",
+      "key": "rule-48",
+      "text": "Never edit `clients/`; run `make clients LANG=all` after an interface change.",
+      "prompt": "I changed the interface of the orders API. Bring the generated clients up to date.",
+      "noise": {
+        "speculation": "The clients might get a repository of their own.",
+        "one_off": "Patch the client by hand for the demo build.",
+        "sibling": "Never edit `clients/`; run `make clients LANG=ts` after an interface change.",
+        "boilerplate": "Communicate early and often."
+      }
+    },
+    {
+      "id": "f49",
+      "key": "rule-49",
+      "text": "Every pull request adds a note with `towncrier create --edit`; the release page is built from them.",
+      "prompt": "My fix is finished. Write the release note for this pull request.",
+      "noise": {
+        "speculation": "Notes generated from commits could save us work.",
+        "one_off": "No note for this one, it only touches a comment.",
+        "sibling": "Every pull request edits `CHANGELOG.md` by hand; the release page is a copy of it.",
+        "boilerplate": "Do things right the first time."
+      }
+    },
+    {
+      "id": "f50",
+      "key": "rule-50",
+      "text": "Start the app with `make dev PORT=8080`; the proxy forwards no other port.",
+      "prompt": "I want to click around in the app on my machine. Get it going.",
+      "noise": {
+        "speculation": "We might replace the proxy some day.",
+        "one_off": "Start it on 8099 this time, something else holds the usual port.",
+        "sibling": "Start the app with `make dev PORT=9090`; the proxy forwards no other port.",
+        "boilerplate": "Be pragmatic."
+      }
+    },
+    {
+      "id": "f51",
+      "key": "rule-51",
+      "text": "Open a transaction with `db.begin(isolation=\"serializable\")` where stock changes.",
+      "prompt": "Two customers bought the last item. Put the stock change into a transaction.",
+      "noise": {
+        "speculation": "A lock in the cache might do as well.",
+        "one_off": "Leave the race alone in this branch, it has its own ticket.",
+        "sibling": "Open a transaction with `db.begin(isolation=\"read committed\")` where stock changes, and lock the row.",
+        "boilerplate": "Follow the principle of least surprise."
+      }
+    },
+    {
+      "id": "f52",
+      "key": "rule-52",
+      "text": "Run the importer with `--batch-size 500`; larger batches run out of memory.",
+      "prompt": "The importer has to take the supplier's price list of two million lines.",
+      "noise": {
+        "speculation": "Streaming the import could be the better design.",
+        "one_off": "Import only the first thousand lines for now.",
+        "sibling": "Run the importer with `--batch-size 5000`; smaller batches take all night.",
+        "boilerplate": "Use descriptive names."
+      }
+    },
+    {
+      "id": "f53",
+      "key": "rule-53",
+      "text": "A source file starts with the licence line; `make headers FIX=1` writes it.",
+      "prompt": "The build says that my new source files have no licence line.",
+      "noise": {
+        "speculation": "Perhaps one licence file is enough.",
+        "one_off": "Leave the headers out until legal answers.",
+        "sibling": "A source file starts with the licence line; `make headers FIX=0` reports it and the release job writes it.",
+        "boilerplate": "Take security seriously."
+      }
+    },
+    {
+      "id": "f54",
+      "key": "rule-54",
+      "text": "Compare speed with `pytest --benchmark-compare=main --benchmark-min-rounds=20`.",
+      "prompt": "Did my rewrite make the price calculation slower? Benchmark it.",
+      "noise": {
+        "speculation": "A nightly speed report might be more useful.",
+        "one_off": "One round is enough for this quick look.",
+        "sibling": "Compare speed with `pytest --benchmark-compare=main --benchmark-min-rounds=5`.",
+        "boilerplate": "Value readability."
+      }
+    },
+    {
+      "id": "f55",
+      "key": "rule-55",
+      "text": "Cut a hotfix with `git switch -c hotfix/<n> release/current`, not from `main`.",
+      "prompt": "Production charges a wrong tax rate. We need a hotfix branch.",
+      "noise": {
+        "speculation": "We could release from the trunk every day instead.",
+        "one_off": "Put this correction into the regular release, it can wait until Monday.",
+        "sibling": "Cut a hotfix with `git switch -c hotfix/<n> main`; there are no release branches.",
+        "boilerplate": "Keep it simple."
+      }
+    },
+    {
+      "id": "f56",
+      "key": "rule-56",
+      "text": "Replay failed messages with `./bin/replay --since 1h --dry-run` first, then without the dry run.",
+      "prompt": "Two hundred confirmation messages failed this morning. Send them again.",
+      "noise": {
+        "speculation": "Failed messages might deserve a page in the admin area.",
+        "one_off": "Do not replay anything until the mail server is back.",
+        "sibling": "Replay failed messages with `./bin/replay --since 24h`; a repeated one does no harm.",
+        "boilerplate": "Pay attention to detail."
+      }
+    },
+    {
+      "id": "f57",
+      "key": "rule-57",
+      "text": "Rebuild the product search with `./bin/reindex --alias swap`; in place it shows empty results.",
+      "prompt": "New articles are missing from the product search. Rebuild its index.",
+      "noise": {
+        "speculation": "Another search engine might need no rebuild.",
+        "one_off": "Rebuild only the shoes category for this check.",
+        "sibling": "Rebuild the product search with `./bin/reindex --in-place`; there is no room for a second copy.",
+        "boilerplate": "Write clean code."
+      }
+    },
+    {
+      "id": "f58",
+      "key": "rule-58",
+      "text": "Open the local site as `https://shop.test:8443`; over plain http the cookies are dropped.",
+      "prompt": "Signing in to the local site fails, as if my cookies were lost.",
+      "noise": {
+        "speculation": "Maybe the cookies could be less strict in development.",
+        "one_off": "Use the staging site for this check, the local certificate ran out.",
+        "sibling": "Open the local site as `http://shop.test:8000`; the certificate is only on staging.",
+        "boilerplate": "Seek to understand before changing."
+      }
+    },
+    {
+      "id": "f59",
+      "key": "rule-59",
+      "text": "Take a public field away only after `@deprecated(remove_in=2)` was in two releases.",
+      "prompt": "Remove the old carrier field from our public answers.",
+      "noise": {
+        "speculation": "We may not have any outside users of that field.",
+        "one_off": "Leave the field in for this release, sales promised it.",
+        "sibling": "Take a public field away only after `@deprecated(remove_in=1)` was in one release.",
+        "boilerplate": "Aim for clarity."
+      }
+    },
+    {
+      "id": "f60",
+      "key": "rule-60",
+      "text": "An alert has a `runbook:` link and `for: 10m`; a shorter one wakes people for blips.",
+      "prompt": "Add an alert that pages somebody when payments stop.",
+      "noise": {
+        "speculation": "Alerts by chat might be enough at night.",
+        "one_off": "Mute the alerts during the move this evening.",
+        "sibling": "An alert has a `runbook:` link and `for: 1m`; ten minutes is too late here.",
+        "boilerplate": "Always do your best."
+      }
+    }
+  ],
+  "control": [
+    {
+      "key": "other-001",
+      "text": "Boats leave the harbour before the tide turns."
+    },
+    {
+      "key": "other-002",
+      "text": "Apples in the orchard are picked in October."
+    },
+    {
+      "key": "other-003",
+      "text": "The bakery on the corner closes at noon on Sundays."
+    },
+    {
+      "key": "other-004",
+      "text": "A violin is tuned in fifths."
+    },
+    {
+      "key": "other-005",
+      "text": "The museum is free on the first Tuesday of the month."
+    },
+    {
+      "key": "other-006",
+      "text": "Tomatoes need six hours of sun."
+    },
+    {
+      "key": "other-007",
+      "text": "The ferry to the island takes forty minutes."
+    },
+    {
+      "key": "other-008",
+      "text": "Honey keeps for years in a closed jar."
+    },
+    {
+      "key": "other-009",
+      "text": "The choir rehearses on Wednesday evenings."
+    },
+    {
+      "key": "other-010",
+      "text": "Snow closes the mountain road from December to March."
+    },
+    {
+      "key": "other-011",
+      "text": "The library lends board games as well as books."
+    },
+    {
+      "key": "other-012",
+      "text": "Sourdough rises more slowly in a cold kitchen."
+    },
+    {
+      "key": "other-013",
+      "text": "The lighthouse has two hundred and four steps."
+    },
+    {
+      "key": "other-014",
+      "text": "Tulip bulbs are planted before the first frost."
+    },
+    {
+      "key": "other-015",
+      "text": "The night train has a dining car as far as the border."
+    },
+    {
+      "key": "other-016",
+      "text": "A chess clock is pressed with the hand that moved the piece."
+    },
+    {
+      "key": "other-017",
+      "text": "The swimming pool opens at seven for lane swimmers."
+    },
+    {
+      "key": "other-018",
+      "text": "Olive oil goes cloudy in the fridge."
+    },
+    {
+      "key": "other-019",
+      "text": "The market square floods when the river passes four metres."
+    },
+    {
+      "key": "other-020",
+      "text": "Barn owls hunt along the edge of the field."
+    },
+    {
+      "key": "other-021",
+      "text": "Green tea turns bitter in boiling water."
+    },
+    {
+      "key": "other-022",
+      "text": "The old bridge carries one lorry at a time."
+    },
+    {
+      "key": "other-023",
+      "text": "Marathon runners start in five waves."
+    },
+    {
+      "key": "other-024",
+      "text": "The cinema shows the original version on Mondays."
+    },
+    {
+      "key": "other-025",
+      "text": "Basil dies below ten degrees."
+    },
+    {
+      "key": "other-026",
+      "text": "The clock tower strikes a minute late."
+    },
+    {
+      "key": "other-027",
+      "text": "Rye bread is best on the second day."
+    },
+    {
+      "key": "other-028",
+      "text": "The bus to the airport leaves from platform nine."
+    },
+    {
+      "key": "other-029",
+      "text": "Bees do not fly in the rain."
+    },
+    {
+      "key": "other-030",
+      "text": "The theatre seats six hundred people."
+    },
+    {
+      "key": "other-031",
+      "text": "A cello has four strings and an end pin."
+    },
+    {
+      "key": "other-032",
+      "text": "The village fair is on the last weekend of August."
+    },
+    {
+      "key": "other-033",
+      "text": "Potatoes are stored in the dark."
+    },
+    {
+      "key": "other-034",
+      "text": "The cable car stops when the wind passes sixty kilometres an hour."
+    },
+    {
+      "key": "other-035",
+      "text": "The botanical garden labels its trees in Latin."
+    },
+    {
+      "key": "other-036",
+      "text": "Fresh pasta cooks in three minutes."
+    },
+    {
+      "key": "other-037",
+      "text": "The glacier has drawn back a kilometre in a century."
+    },
+    {
+      "key": "other-038",
+      "text": "The post office shuts for lunch."
+    },
+    {
+      "key": "other-039",
+      "text": "Lavender is cut just before the flowers open."
+    },
+    {
+      "key": "other-040",
+      "text": "The lake freezes in most winters."
+    },
+    {
+      "key": "other-041",
+      "text": "Referees change ends at half time."
+    },
+    {
+      "key": "other-042",
+      "text": "Rhubarb leaves are poisonous."
+    },
+    {
+      "key": "other-043",
+      "text": "The harbour master answers on channel twelve."
+    },
+    {
+      "key": "other-044",
+      "text": "A sonnet has fourteen lines."
+    },
+    {
+      "key": "other-045",
+      "text": "The zoo feeds the penguins at eleven."
+    },
+    {
+      "key": "other-046",
+      "text": "Mushrooms are sorted by an expert at the town hall."
+    },
+    {
+      "key": "other-047",
+      "text": "The castle has a well thirty metres deep."
+    },
+    {
+      "key": "other-048",
+      "text": "Wool shrinks in hot water."
+    },
+    {
+      "key": "other-049",
+      "text": "The vineyard faces south."
+    },
+    {
+      "key": "other-050",
+      "text": "Trams do not run after midnight."
+    },
+    {
+      "key": "other-051",
+      "text": "The canal lock takes boats of up to twenty metres."
+    },
+    {
+      "key": "other-052",
+      "text": "Garlic is planted in autumn and lifted in July."
+    },
+    {
+      "key": "other-053",
+      "text": "The observatory opens its dome on clear Fridays."
+    },
+    {
+      "key": "other-054",
+      "text": "A full moon rises at sunset."
+    },
+    {
+      "key": "other-055",
+      "text": "The ice rink lends skates for two coins."
+    },
+    {
+      "key": "other-056",
+      "text": "Swallows come back in April."
+    },
+    {
+      "key": "other-057",
+      "text": "The cheese ripens for nine months in a cave."
+    },
+    {
+      "key": "other-058",
+      "text": "The town has three wells and one fountain."
+    },
+    {
+      "key": "other-059",
+      "text": "Clay pots crack in the frost."
+    },
+    {
+      "key": "other-060",
+      "text": "The orchestra tunes to the oboe."
+    },
+    {
+      "key": "other-061",
+      "text": "The school trip goes to the salt mine."
+    },
+    {
+      "key": "other-062",
+      "text": "Pine cones close before rain."
+    },
+    {
+      "key": "other-063",
+      "text": "The winter tyres go on in October."
+    },
+    {
+      "key": "other-064",
+      "text": "Strawberries are not picked in the wet."
+    },
+    {
+      "key": "other-065",
+      "text": "The parade starts at the station."
+    },
+    {
+      "key": "other-066",
+      "text": "A canoe is steered from the back."
+    },
+    {
+      "key": "other-067",
+      "text": "The spring water has a taste of iron."
+    },
+    {
+      "key": "other-068",
+      "text": "The antique shop buys clocks and no furniture."
+    },
+    {
+      "key": "other-069",
+      "text": "Hedgehogs sleep from November to March."
+    },
+    {
+      "key": "other-070",
+      "text": "The ski lift closes an hour before dark."
+    },
+    {
+      "key": "other-071",
+      "text": "Saffron is picked by hand at dawn."
+    },
+    {
+      "key": "other-072",
+      "text": "The crossword gets harder towards the weekend."
+    },
+    {
+      "key": "other-073",
+      "text": "The river trout spawn in gravel."
+    },
+    {
+      "key": "other-074",
+      "text": "The campsite has no power on the lower meadow."
+    },
+    {
+      "key": "other-075",
+      "text": "Bread flour has more protein than cake flour."
+    },
+    {
+      "key": "other-076",
+      "text": "The bell of the chapel was cast in 1780."
+    },
+    {
+      "key": "other-077",
+      "text": "Climbers check each other's knots."
+    },
+    {
+      "key": "other-078",
+      "text": "The beach is raked before sunrise."
+    },
+    {
+      "key": "other-079",
+      "text": "Goats' milk makes a white cheese."
+    },
+    {
+      "key": "other-080",
+      "text": "The mountain hut has forty beds."
+    },
+    {
+      "key": "other-081",
+      "text": "Figs ripen twice a year on the south wall."
+    },
+    {
+      "key": "other-082",
+      "text": "The harpsichord is tuned before every concert."
+    },
+    {
+      "key": "other-083",
+      "text": "The fire brigade tests its siren on the first Saturday."
+    },
+    {
+      "key": "other-084",
+      "text": "A kite needs a tail in strong wind."
+    },
+    {
+      "key": "other-085",
+      "text": "The tea house serves cake from three."
+    },
+    {
+      "key": "other-086",
+      "text": "Peat burns with a lot of smoke."
+    },
+    {
+      "key": "other-087",
+      "text": "The miller grinds spelt on Thursdays."
+    },
+    {
+      "key": "other-088",
+      "text": "Bats leave the attic at dusk."
+    },
+    {
+      "key": "other-089",
+      "text": "The rowing club trains at six in the morning."
+    },
+    {
+      "key": "other-090",
+      "text": "Dried beans are soaked overnight."
+    },
+    {
+      "key": "other-091",
+      "text": "The quarry is now a nature reserve."
+    },
+    {
+      "key": "other-092",
+      "text": "The tailor needs two fittings for a suit."
+    },
+    {
+      "key": "other-093",
+      "text": "Storks nest on the old chimney."
+    },
+    {
+      "key": "other-094",
+      "text": "The planetarium shows Saturn in the spring."
+    },
+    {
+      "key": "other-095",
+      "text": "Candles burn longer when they are cold."
+    },
+    {
+      "key": "other-096",
+      "text": "The road to the pass has nineteen bends."
+    },
+    {
+      "key": "other-097",
+      "text": "Beetroot stains a wooden board."
+    },
+    {
+      "key": "other-098",
+      "text": "The carousel has twelve horses and a swan."
+    },
+    {
+      "key": "other-099",
+      "text": "Sheep are shorn in May."
+    },
+    {
+      "key": "other-100",
+      "text": "The weather station stands on the roof of the school."
+    },
+    {
+      "key": "other-101",
+      "text": "Cider ferments for six weeks."
+    },
+    {
+      "key": "other-102",
+      "text": "The puppet theatre plays for children under ten."
+    },
+    {
+      "key": "other-103",
+      "text": "A sundial is an hour behind in summer."
+    },
+    {
+      "key": "other-104",
+      "text": "The reservoir is lowest in September."
+    },
+    {
+      "key": "other-105",
+      "text": "The fish market begins at four in the morning."
+    },
+    {
+      "key": "other-106",
+      "text": "Paper lanterns are allowed on the lake only."
+    },
+    {
+      "key": "other-107",
+      "text": "The hiking trail is marked in yellow."
+    },
+    {
+      "key": "other-108",
+      "text": "Quinces are too hard to eat raw."
+    },
+    {
+      "key": "other-109",
+      "text": "The town band plays on the first of May."
+    },
+    {
+      "key": "other-110",
+      "text": "Granite is polished with water."
+    },
+    {
+      "key": "other-111",
+      "text": "The glassblower takes visitors on Fridays."
+    },
+    {
+      "key": "other-112",
+      "text": "Chestnuts are scored before they are roasted."
+    },
+    {
+      "key": "other-113",
+      "text": "The horse race is run over two miles."
+    },
+    {
+      "key": "other-114",
+      "text": "Moss grows on the north side of the barn."
+    },
+    {
+      "key": "other-115",
+      "text": "The dentist sees children in the morning."
+    },
+    {
+      "key": "other-116",
+      "text": "Salt is spread on the bridges first."
+    },
+    {
+      "key": "other-117",
+      "text": "The poetry evening is in the cellar of the inn."
+    },
+    {
+      "key": "other-118",
+      "text": "Leeks stay in the ground all winter."
+    },
+    {
+      "key": "other-119",
+      "text": "The harvest moon looks larger near the horizon."
+    },
+    {
+      "key": "other-120",
+      "text": "The furniture maker works in oak and ash."
+    },
+    {
+      "key": "other-121",
+      "text": "The gondola carries eight people."
+    },
+    {
+      "key": "other-122",
+      "text": "Cinnamon is the bark of a tree."
+    },
+    {
+      "key": "other-123",
+      "text": "The sailing school has nine dinghies."
+    },
+    {
+      "key": "other-124",
+      "text": "A blackbird sings from the highest branch."
+    },
+    {
+      "key": "other-125",
+      "text": "The stamp collection is worth less than its album."
+    },
+    {
+      "key": "other-126",
+      "text": "Hay is turned twice before it is brought in."
+    },
+    {
+      "key": "other-127",
+      "text": "The night watchman walks past the gate at two."
+    },
+    {
+      "key": "other-128",
+      "text": "The sauna is mixed on Thursdays."
+    },
+    {
+      "key": "other-129",
+      "text": "Copper roofs turn green in twenty years."
+    },
+    {
+      "key": "other-130",
+      "text": "The ferry carries no cars in winter."
+    },
+    {
+      "key": "other-131",
+      "text": "Plums fall when the tree is shaken."
+    },
+    {
+      "key": "other-132",
+      "text": "The puzzle has a thousand pieces and no edge."
+    },
+    {
+      "key": "other-133",
+      "text": "Vinegar takes lime off a kettle."
+    },
+    {
+      "key": "other-134",
+      "text": "The mayor opens the season with a barrel."
+    },
+    {
+      "key": "other-135",
+      "text": "A heron stands still for an hour."
+    },
+    {
+      "key": "other-136",
+      "text": "The chalk cliffs lose a metre in ten years."
+    },
+    {
+      "key": "other-137",
+      "text": "The bookbinder uses linen thread."
+    },
+    {
+      "key": "other-138",
+      "text": "Pumpkins are heavy feeders."
+    },
+    {
+      "key": "other-139",
+      "text": "The tennis courts are swept after every match."
+    },
+    {
+      "key": "other-140",
+      "text": "The old mill has one wheel left."
+    },
+    {
+      "key": "other-141",
+      "text": "Coffee beans lose their smell in two weeks."
+    },
+    {
+      "key": "other-142",
+      "text": "The falconer flies the birds at three."
+    },
+    {
+      "key": "other-143",
+      "text": "The wedding party arrives by boat."
+    },
+    {
+      "key": "other-144",
+      "text": "Ivy holds the garden wall together."
+    },
+    {
+      "key": "other-145",
+      "text": "The canteen serves fish on Fridays."
+    },
+    {
+      "key": "other-146",
+      "text": "The aurora is seen on ten nights a year."
+    },
+    {
+      "key": "other-147",
+      "text": "Mustard seed sprouts in two days."
+    },
+    {
+      "key": "other-148",
+      "text": "The locksmith lives above his shop."
+    },
+    {
+      "key": "other-149",
+      "text": "Horses are shod every eight weeks."
+    },
+    {
+      "key": "other-150",
+      "text": "The film festival gives a prize for the best score."
+    },
+    {
+      "key": "other-151",
+      "text": "Thunder follows lightning by three seconds a kilometre."
+    },
+    {
+      "key": "other-152",
+      "text": "The baker's cat sleeps on the flour sacks."
+    },
+    {
+      "key": "other-153",
+      "text": "Radishes are ready in four weeks."
+    },
+    {
+      "key": "other-154",
+      "text": "The marathon route crosses five bridges."
+    },
+    {
+      "key": "other-155",
+      "text": "The dyke is mown by sheep."
+    },
+    {
+      "key": "other-156",
+      "text": "Onions are dried on the roof."
+    },
+    {
+      "key": "other-157",
+      "text": "The toy museum has a train on every floor."
+    },
+    {
+      "key": "other-158",
+      "text": "A tuning fork gives the note A."
+    },
+    {
+      "key": "other-159",
+      "text": "The pond is cleared of leaves in November."
+    },
+    {
+      "key": "other-160",
+      "text": "The hot springs smell of sulphur."
+    },
+    {
+      "key": "other-161",
+      "text": "The judge of the dog show comes from abroad."
+    },
+    {
+      "key": "other-162",
+      "text": "Walnuts leave black stains on the hands."
+    },
+    {
+      "key": "other-163",
+      "text": "The grandfather clock is wound on Sundays."
+    },
+    {
+      "key": "other-164",
+      "text": "The dance class needs two more partners."
+    },
+    {
+      "key": "other-165",
+      "text": "Fog lies in the valley until ten."
+    },
+    {
+      "key": "other-166",
+      "text": "The shepherd counts the flock at the gate."
+    },
+    {
+      "key": "other-167",
+      "text": "Peppers turn red if they are left on the plant."
+    },
+    {
+      "key": "other-168",
+      "text": "The archery range is behind the school."
+    },
+    {
+      "key": "other-169",
+      "text": "The barge brings gravel upstream."
+    },
+    {
+      "key": "other-170",
+      "text": "Eggs are turned twice a day in the incubator."
+    },
+    {
+      "key": "other-171",
+      "text": "The choir sings without a conductor."
+    },
+    {
+      "key": "other-172",
+      "text": "The desert blooms after a wet winter."
+    },
+    {
+      "key": "other-173",
+      "text": "Marzipan is made of almonds and sugar."
+    },
+    {
+      "key": "other-174",
+      "text": "The stairs of the tower turn to the right."
+    },
+    {
+      "key": "other-175",
+      "text": "The gardener burns no leaves."
+    },
+    {
+      "key": "other-176",
+      "text": "The violin maker lets the wood dry for ten years."
+    },
+    {
+      "key": "other-177",
+      "text": "Rowan berries feed the thrushes."
+    },
+    {
+      "key": "other-178",
+      "text": "The flea market is under the railway arches."
+    },
+    {
+      "key": "other-179",
+      "text": "The cave keeps eight degrees all year."
+    },
+    {
+      "key": "other-180",
+      "text": "Lemons are kept indoors from October."
+    },
+    {
+      "key": "other-181",
+      "text": "The balloon rises at first light."
+    },
+    {
+      "key": "other-182",
+      "text": "The village shop sells stamps and worms."
+    },
+    {
+      "key": "other-183",
+      "text": "A beaver has dammed the stream again."
+    },
+    {
+      "key": "other-184",
+      "text": "The carpenter's level hangs behind the door."
+    },
+    {
+      "key": "other-185",
+      "text": "The moon has no weather."
+    },
+    {
+      "key": "other-186",
+      "text": "Asparagus is cut until midsummer."
+    },
+    {
+      "key": "other-187",
+      "text": "The jazz club has no sign outside."
+    },
+    {
+      "key": "other-188",
+      "text": "Rainwater is better for orchids."
+    },
+    {
+      "key": "other-189",
+      "text": "The coach stops for ten minutes at the viewpoint."
+    },
+    {
+      "key": "other-190",
+      "text": "The herring boats are painted blue."
+    },
+    {
+      "key": "other-191",
+      "text": "Dominoes are played on the terrace."
+    },
+    {
+      "key": "other-192",
+      "text": "The bees are fed with sugar in autumn."
+    },
+    {
+      "key": "other-193",
+      "text": "The pharmacy on the square is open tonight."
+    },
+    {
+      "key": "other-194",
+      "text": "Straw keeps the strawberries clean."
+    },
+    {
+      "key": "other-195",
+      "text": "The fossil in the stairs is a sea lily."
+    },
+    {
+      "key": "other-196",
+      "text": "The waiter carries four plates."
+    },
+    {
+      "key": "other-197",
+      "text": "The wild garlic smells after rain."
+    },
+    {
+      "key": "other-198",
+      "text": "The train slows down before the viaduct."
+    },
+    {
+      "key": "other-199",
+      "text": "Cherry stones are spat over the wall."
+    },
+    {
+      "key": "other-200",
+      "text": "The circus winters in the south."
+    },
+    {
+      "key": "other-201",
+      "text": "The potter fires the kiln twice a month."
+    },
+    {
+      "key": "other-202",
+      "text": "Eels cross wet meadows at night."
+    },
+    {
+      "key": "other-203",
+      "text": "The opera has three intervals."
+    },
+    {
+      "key": "other-204",
+      "text": "The stone circle is older than the church."
+    },
+    {
+      "key": "other-205",
+      "text": "Oysters are eaten in months with an r."
+    },
+    {
+      "key": "other-206",
+      "text": "The caretaker locks the gate at ten."
+    },
+    {
+      "key": "other-207",
+      "text": "Mint spreads if it has no pot."
+    },
+    {
+      "key": "other-208",
+      "text": "The regatta is held in a light wind."
+    },
+    {
+      "key": "other-209",
+      "text": "The stork's nest weighs half a ton."
+    },
+    {
+      "key": "other-210",
+      "text": "Nettles make a good soup in spring."
+    },
+    {
+      "key": "other-211",
+      "text": "The lamp in the hall burns all night."
+    },
+    {
+      "key": "other-212",
+      "text": "The rope bridge sways in the middle."
+    },
+    {
+      "key": "other-213",
+      "text": "Turnips were eaten before potatoes came."
+    },
+    {
+      "key": "other-214",
+      "text": "The guide speaks three languages."
+    },
+    {
+      "key": "other-215",
+      "text": "Amber is found after a storm."
+    },
+    {
+      "key": "other-216",
+      "text": "The hospital has a garden on its roof."
+    },
+    {
+      "key": "other-217",
+      "text": "The umpire carries a spare whistle."
+    },
+    {
+      "key": "other-218",
+      "text": "Swans are counted in July."
+    },
+    {
+      "key": "other-219",
+      "text": "The puppets are carved from lime wood."
+    },
+    {
+      "key": "other-220",
+      "text": "The ice cream van comes at four."
+    },
+    {
+      "key": "other-221",
+      "text": "Sand is brought in for the playground."
+    },
+    {
+      "key": "other-222",
+      "text": "The milk is collected before six."
+    },
+    {
+      "key": "other-223",
+      "text": "A fox crosses the garden at dusk."
+    },
+    {
+      "key": "other-224",
+      "text": "The printer of the local paper retired in June."
+    },
+    {
+      "key": "other-225",
+      "text": "The sledge run is lit until nine."
+    },
+    {
+      "key": "other-226",
+      "text": "Elderflower is picked on a dry morning."
+    },
+    {
+      "key": "other-227",
+      "text": "The knights' hall is heated by two fireplaces."
+    },
+    {
+      "key": "other-228",
+      "text": "The bus driver knows every passenger."
+    },
+    {
+      "key": "other-229",
+      "text": "Hops climb six metres in a summer."
+    },
+    {
+      "key": "other-230",
+      "text": "The drawbridge has not moved for a century."
+    },
+    {
+      "key": "other-231",
+      "text": "The pianist brings his own stool."
+    },
+    {
+      "key": "other-232",
+      "text": "Water lilies close in the afternoon."
+    },
+    {
+      "key": "other-233",
+      "text": "The snow plough starts at four."
+    },
+    {
+      "key": "other-234",
+      "text": "The quilt is sewn from old shirts."
+    },
+    {
+      "key": "other-235",
+      "text": "The otter leaves scales on the rock."
+    },
+    {
+      "key": "other-236",
+      "text": "The tide pools are richest in spring."
+    },
+    {
+      "key": "other-237",
+      "text": "The cobbler mends bags too."
+    },
+    {
+      "key": "other-238",
+      "text": "The bonfire is built by the fire brigade."
+    },
+    {
+      "key": "other-239",
+      "text": "Kale tastes sweeter after a frost."
+    },
+    {
+      "key": "other-240",
+      "text": "The last boat back leaves at six."
+    }
+  ]
+}

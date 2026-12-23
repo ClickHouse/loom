@@ -2816,8 +2816,11 @@ the latest user message through `memory.search` and persist conversation items t
 `memory.set`, so both are session content. Its coalesced delivery through
 `memory.bulk_set` has the same class. Automatic tool interception also sends
 `code.test_gate`, `code.symbol`, `code.outline`, `code.enclosing` and
-`tracker.duplicate_check` with session-derived inputs. The rule decides; the
-registry's classes and a test over what the shipped hooks send pin the full set.
+`tracker.duplicate_check` with session-derived inputs. A field can carry the class alone:
+`code.callers`, `code.callees`, `code.verify_citations` and `code.review_brief` are session
+content only in a call that sends a checkout's edited files (`session_content_fields`).
+The rule decides; the registry's classes and a test over what the shipped hooks send pin
+the full set.
 
 Once a session has seen the flag, no Loom hook sends any op from it, reads included, and
 no client sends a session-content op on its own; the calls the agent makes go on,
@@ -4942,6 +4945,11 @@ statements and census keys against these, and its tests pin each one:
   gets a new mirror; the registry keeps them, so a resume or a replay after a restore
   still reaches them. A `user_id` erasure touches no mirror row (the sync writes them
   as `-`), and its census and export name none.
+- A person erasure that includes a mirror line reads the mirror by every stored version
+  of its documents, not their heads alone: a version below a head edited or deleted
+  since the preview, which a preview of the namespace never lists, still names the
+  person, and the saga purges it and its census counts it until it is gone
+  ([speaker erasure](speaker-erasure.md#change-history-and-mirrors)).
 - A source's record of held writes lives and dies with its sync state row: it is served
   by no op once the source is removed, reset when a source of the name is registered
   again, and deleted with the namespace's other rows of the table by the namespace's

@@ -1578,16 +1578,17 @@ version purged), those no stored version held any more (`already_removed`) and t
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`); the source kinds whose upstream
-system keeps its own original (`upstream_holders`); the copies Loom holds no record of,
-which no erasure reaches (`held_outside`: a table source owner's raw copy, answers the
-chat app posted, Ask AI conversations a browser keeps, results callers kept); and two
-fixed sentences: what the erasure leaves inside a message, comment or block the source
-credits to another author, the code-host and tracker kinds named as "edits by others not
-checked" (`unattributed`), the same on every receipt, and what it covered, worded for the
-kind of view its requester confirmed it from, a namespace admin's, an org admin's or a
-platform admin's, the same on every receipt of that kind whoever reads it
-(`scope_sentence`).
+erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+purged of every version that named the person below a head that no longer does); the
+source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
+Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's
+raw copy, answers the chat app posted, Ask AI conversations a browser keeps, results
+callers kept); and two fixed sentences: what the erasure leaves inside a message, comment
+or block the source credits to another author, the code-host and tracker kinds named as
+"edits by others not checked" (`unattributed`), the same on every receipt, and what it
+covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
+an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
+it (`scope_sentence`).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them, a copy in an included mirror too;

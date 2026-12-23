@@ -524,8 +524,9 @@ def test_a_person_s_erasure_records_its_removals_as_the_erasure(
     monkeypatch.setattr(document_removals, "privacy_remove", privacy_remove)
     asyncio.run(
         speaker_documents.remove_deleted(
-            ORG, NS, ["doc://a"], erasure_id="e_1", held=HeldSet({}, {})
+            ORG, NS, {"doc://a": "d-1"}, erasure_id="e_1", held=HeldSet({}, {})
         )
     )
     (call,) = calls
     assert (call["cause"], call["decided"]) == ("erasure", Decided("erasure"))
+    assert call["expected"] == {"doc://a": "d-1"}  # only the document read at the head

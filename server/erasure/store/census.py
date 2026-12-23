@@ -2006,7 +2006,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
-# rewritten head (`versions:<table>`), a purged decision's Postgres rows
+# rewritten head, and an `erased` document's removal record not yet written
+# (`versions:<table>`), a purged decision's Postgres rows
 # (`decisions:pg:<table>`), an exclusion rule's note still naming the person
 # (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
 # them (`events:<table>`, tables the census does not count in any scope of its own).

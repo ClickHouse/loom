@@ -21,6 +21,7 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
     CodeStateOptional,
+    DependenciesOptional,
     MemoryGetInput,
     MemoryGetOutput,
     MemoryListInput,
@@ -50,9 +51,9 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
-# it applies everywhere, and the code state while it is linked to no code. A row that is
-# no decision carries no decision trust field, no review field and no `use_guidance`, and
-# a row of no kind no `kind_state`.
+# it applies everywhere, the code state while it is linked to no code, and the changed
+# dependencies while none changed. A row that is no decision carries no decision trust
+# field, no review field and no `use_guidance`, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
@@ -77,6 +78,7 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
+    *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
@@ -179,7 +181,7 @@ def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset
     out = _get_out()
     out._projection = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
     with reach.bound(reach.Reach(org="o", audience=reach.parse_audience("group:g"))):
-        echoed = gates._echoed(OPERATIONS_BY_NAME["memory.get"], out)
+        echoed = gates.echoed(OPERATIONS_BY_NAME["memory.get"], out)
     dumped = echoed.model_dump(mode="json")
     assert dumped["audience"] == "group:g" and dumped["value"] == {"a": 1}
     assert "tags" not in dumped and "audience" not in out.model_dump(mode="json")
