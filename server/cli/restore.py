@@ -516,7 +516,9 @@ async def _applied(
 ) -> int:
     """The applied run past its refusals, then its `restore.reconciled` record, written
     however the run ended: after a step that failed, stopped the run or raised too, with
-    `completed` false, since the steps before it may have changed a store."""
+    `completed` false, since the steps before it may have changed a store. A drill
+    (`--journal-read-only`) writes none: it appends nothing to the journal it reads, and a
+    drainer of that journal would append a record left in the drill's outbox."""
     from server.core import pg
 
     tally = _Tally()
@@ -536,7 +538,8 @@ async def _applied(
                 store, point, live=live, ch=ch, steps=steps, tally=tally, journal=journal
             )
     finally:
-        mark = await _restore_mark(store, point, tally, completed=code == 0)
+        drill = journal is not None and journal.read_only
+        mark = 0 if drill else await _restore_mark(store, point, tally, completed=code == 0)
     return max(code, mark)
 
 
@@ -745,7 +748,6 @@ async def _reconcile(
     run, which counts into `tally` for its record (`_applied`)."""
     from server.core import pg
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from server.memory.app import restore_reconcile
 
     # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
@@ -831,10 +833,7 @@ async def _reconcile(
         erasures = journal.hold_back(erasures)
     # Counted as they go, so the restore's record has them however the run ends.
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
-    if await _index_reset(steps):
-        tally.failed += 1
-    elif journal is not None:
-        journal.report.index_resets[DOCUMENT_INDEX.index_table] = indexes
+    tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(after, ch, steps, held=not unfinished)
@@ -1180,16 +1179,21 @@ async def _erasures(
     return failed
 
 
-async def _index_reset(steps: list[StepTime]) -> int:
+async def _index_reset(
+    steps: list[StepTime], journal: JournalRun | None = None, indexes: int = 0
+) -> int:
     """Every document vector index asked to be built again, after the erasures: 1 when that
-    did not complete."""
+    did not complete. Once it did, the journal's report counts the `indexes` reset."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
     with timed(steps, "index_reset"):
         if await _run_entry(knowledge_reconcile.reset_document_indexes()) == "failed":
             print("  document vector indexes: failed")
             return 1
         print("  document vector indexes: reset")
+    if journal is not None:
+        journal.report.index_resets[DOCUMENT_INDEX.index_table] = indexes
     return 0
 
 

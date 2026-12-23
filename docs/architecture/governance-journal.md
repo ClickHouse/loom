@@ -384,7 +384,7 @@ keeps the first record written under it; `evidence_change` builds each one.
 | `audit.checkpoint`   | the audit verifier's checkpoint leg ([audit](../features/observability/audit.md#checkpoints-in-the-governance-journal)) | the deployment                | the window as epoch seconds and its checkpoint row: counts, digests, hashes, the signed note and its key id                                                                                                                                                                                                                                                                    | after the checkpoint row; the next run hands a record the outbox refused                                                                                                                     |
 | `compliance.export`  | an evidence pack's stream ([evidence pack](../features/observability/evidence-pack.md#exporting))                       | the org                       | the export id, the window, the sections, the manifest's SHA-256 and the key id                                                                                                                                                                                                                                                                                                 | before `manifest.json`, naming the manifest whether or not the pack then completes: the export row, `done` or `failed`, says which; a refused record stops the pack (`evidence_unavailable`) |
 | `erasure.receipt`    | an erasure saga that completes                                                                                          | where its request's record is | the erasure id, scope type, urgency, request and completion times, the steps completed, the residue, the mirror mark and the stores reached                                                                                                                                                                                                                                    | before the completed ledger row; a refused record leaves the saga `in_progress`, its attempt given back, for the recovery worker                                                             |
-| `restore.reconciled` | an applied `loom reconcile`, at its end                                                                                 | the deployment                | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them or had no other store to list them from), how many of those, the journal's records it made again and the index reset did not complete, and whether every step completed | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
+| `restore.reconciled` | an applied `loom reconcile` other than a `--journal-read-only` drill, at its end                                        | the deployment                | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them or had no other store to list them from), how many of those, the journal's records it made again and the index reset did not complete, and whether every step completed | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
 
 An erasure's receipt follows its request's record (`erasure:` + id) under the id
 `uuid5(OUTBOX_NS, "erasure.receipt:" + erasure_id)`, and names the actor of the
@@ -655,16 +655,17 @@ through the erasure replay, then, without the Postgres authority, the residue ce
 erasure's own census counts it, bounded at the second the erasure was recorded in (under
 the authority one store was restored, and a census would count the person's later writes in
 the other); `memory.redact` through the redaction replay; `memory.clear` through the bulk
-tombstone, bounded to rows written before the clear's second and weighing each lock at that
-second, so a row a lock kept from the clear stays once the lock has lapsed. Under the
-Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows are all
-projections the reconcile writes again from their Postgres heads (memory rows with their
-search documents and vectors: a blacklist sweep) is carried by that republication. A
-document's chunks live in ClickHouse alone, so no document removal is. Every other removal
-(a memory or version delete, which retires a procedure's run ledger too, a document
-deletion or move, which takes its datasets, a held value's or an opted-out person's purge,
-a source removal or retirement) retires what was derived from its rows through its own
-path, has no replay here, and is listed.
+tombstone, bounded to rows whose version stamp falls at or before the clear's recorded
+time, to the microsecond, and weighing each lock at that time's second, so a row a lock
+kept from the clear stays once the lock has lapsed. Under the Postgres authority after a
+ClickHouse restore, a removal whose ClickHouse rows are all projections the reconcile
+writes again from their Postgres heads (memory rows with their search documents and
+vectors: a blacklist sweep) is carried by that republication. A document's chunks live in
+ClickHouse alone, so no document removal is. Every other removal (a memory or version
+delete, which retires a procedure's run ledger too, a document deletion or move, which
+takes its datasets, a held value's or an opted-out person's purge, a source removal or
+retirement) retires what was derived from its rows through its own path, has no replay
+here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by

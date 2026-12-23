@@ -169,8 +169,12 @@ async def test_a_bounded_clear_tombstones_only_the_rows_written_before_it(
     clickhouse_only: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org = unique_org("reconcile-clear")
-    cleared_at = REVOKED_AT.replace(microsecond=0)
-    for key, written in (("old", cleared_at - timedelta(minutes=5)), ("new", cleared_at)):
+    cleared_at = REVOKED_AT
+    for key, written in (
+        ("old", cleared_at - timedelta(minutes=5)),
+        ("same_second", cleared_at - timedelta(milliseconds=200)),
+        ("new", cleared_at + timedelta(milliseconds=100)),
+    ):
         row = {
             "org": org,
             "namespace": NAMESPACE,
@@ -180,7 +184,7 @@ async def test_a_bounded_clear_tombstones_only_the_rows_written_before_it(
             "memory_key": key,
             "value": json.dumps(key),
             "version": _ns(written),
-            "updated_at": written.replace(tzinfo=None),
+            "updated_at": written.replace(microsecond=0, tzinfo=None),
         }
         ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
     body = {
@@ -198,7 +202,8 @@ async def test_a_bounded_clear_tombstones_only_the_rows_written_before_it(
         parameters={"org": org},
         settings={"select_sequential_consistency": 1},
     ).result_rows
-    # The row written in the clear's own second is taken to be written after it.
+    # Rows store whole seconds: the version stamp tells the rows of the clear's own
+    # second apart.
     assert live == [("new",)]
 
 

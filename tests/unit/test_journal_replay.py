@@ -572,6 +572,80 @@ def test_an_entry_whose_key_or_carried_row_does_not_fit_its_record_is_never_writ
     assert unfit(SS, entry, "") == ""
 
 
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("service_accounts", {"rows": []}),
+        ("service_accounts", {}),
+        ("service_accounts", {"rows": ["ci-bot"]}),
+        ("erasure.request", {"scope_type": "user_id", "scope_value": "ada"}),
+        ("memory.redact", {"ids": [], "version": 3}),
+    ],
+)
+def test_a_record_that_holds_nothing_its_replay_reads_is_listed_never_held(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, kind: str, body: dict[str, Any]
+) -> None:
+    """A signed record whose body lacks what its replay reads is a writer's fault: the
+    operator makes the change again, and the run does not report it as held."""
+    heads = _Heads(monkeypatch, _sa_head())
+    run = _run(_journal(ring, [outbox_row(T0 + timedelta(minutes=1), body=body, kind=kind)]))
+    assert _replayed(run) == [(kind, "re-issue")]
+    assert heads.written == []
+    assert not run.report.recovery_target_met
+
+
+def test_a_sealed_keep_out_entry_is_written_again_with_its_values_opened(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keep-out entry's row record holds its person-hash columns sealed under the data
+    key of its append month, and its address hashes plain. The run opens the record before
+    it plans: the entry is written as the live one held it, with no sealed token left."""
+    entry = {
+        "user_id": "u-9",
+        "email_sha256": ["1" * 64],
+        "name_sha256": ["2" * 64],
+        "title_token_sha256": ["4" * 64],
+        "uid_sha256": ["5" * 64],
+        "form_sha256": ["6" * 64],
+        "selected": {"doc-1": ["7" * 64]},
+        "added_sha256": ["3" * 64],
+        "unit_sha256": ["8" * 64],
+    }
+    at = T0 + timedelta(minutes=1)
+    body = {"rows": [{"key": SS_KEY, "fields": {"row": {"set": True, "row": entry}}}]}
+    store = _journal(ring, [outbox_row(at, body=body, kind="speaker_suppressions")])
+
+    async def stored() -> list[journal_store.StoredRecord]:
+        return [r async for r in store.read()]
+
+    sealed = asyncio.run(stored())[-1].body.decode()
+    assert "s1:" in sealed and "u-9" not in sealed and "1" * 64 not in sealed
+    assert "3" * 64 in sealed and "8" * 64 in sealed
+    types = {
+        **SS_TYPES,
+        **{column: "Array(String)" for column in entry if column.endswith("_sha256")},
+        "selected": "Map(String, Array(String))",
+    }
+    written: list[dict[str, Any]] = []
+
+    async def column_types(table: str, *, ch: Any) -> dict[str, str]:
+        return types
+
+    async def heads(table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
+        return {}
+
+    async def write(table: str, rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(governance_replay, "column_types", column_types)
+    monkeypatch.setattr(governance_replay, "heads", heads)
+    monkeypatch.setattr(governance_replay, "write", write)
+    assert _replayed(_run(store)) == [("speaker_suppressions", "applied")]
+    (row,) = written
+    assert row == {**SS_KEY, **entry, "state": "active", "version": _ns(at)}
+    assert "s1:" not in json.dumps(row)
+
+
 def test_a_record_that_fails_verification_stops_the_run_before_anything_is_applied(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:

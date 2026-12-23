@@ -614,20 +614,21 @@ The notes verify after a reseal restore: a reseal moves the audit key's private 
 keeps every public part, retired keys included.
 
 After a ClickHouse restore the `audit_verifier` worker seals the windows after the
-restore point again. With a governance journal store configured, `loom reconcile
---apply` ends by handing the governance outbox a `restore.reconciled` record, so the
-journal shows the restore before the checkpoint records of the windows sealed again
-([evidence records](../architecture/governance-journal.md#evidence-records)). The record
-names the store restored and its point, counts the erasures listed to run again, the open
-erasures left to the recovery worker and the redactions listed, counts those, the
-journal's records made again and the index reset that did not complete, and says whether
-every step completed. It is written however a run past its refusals ends, since the steps
-before the end may have changed a store: after a step that failed, stopped the run (a
-failed read of the code repository registry among them, which comes after the mirror
-steps) or raised too, with `completed` false and no listed counts when the run stopped
-before listing. A run on a ClickHouse-only deployment, which has no other store to list
-from, writes no listed counts either. The run exits 1 when the outbox refuses it. A dry run writes none, nor does a run refused before it changes
-anything ([restoring one store](#restoring-one-store)).
+restore point again. With a governance journal store configured, `loom reconcile --apply`
+ends by handing the governance outbox a `restore.reconciled` record, so the journal shows
+the restore before the checkpoint records of the windows sealed again ([evidence
+records](../architecture/governance-journal.md#evidence-records)). The record names the
+store restored and its point, counts the erasures listed to run again, the open erasures
+left to the recovery worker and the redactions listed, counts those, the journal's
+records made again and the index reset that did not complete, and says whether every step
+completed. It is written however a run past its refusals ends, since the steps before the
+end may have changed a store: after a step that failed, stopped the run (a failed read of
+the code repository registry among them, which comes after the mirror steps) or raised
+too, with `completed` false and no listed counts when the run stopped before listing. A
+run on a ClickHouse-only deployment, which has no other store to list from, writes no
+listed counts either. The run exits 1 when the outbox refuses it. A dry run writes none,
+nor does a `--journal-read-only` drill, which appends nothing to the journal it reads, or
+a run refused before it changes anything ([restoring one store](#restoring-one-store)).
 
 ## Undoing changes inside a namespace
 
@@ -1503,18 +1504,17 @@ Before anything is applied the reconcile:
    too (`overwritten`), whatever its current version says. A note that does not verify, or
    a record whose month data key was destroyed, stops the run (exit 4) and names the record
    and the fault, with the bucket object or the head row that shows a fault of the store. A
-   store that cannot be read stops it (exit 2). A
-   journal whose genesis records a coverage start after the earliest replay start, or that
-   holds no genesis, leaves the recovery target not met: a change made in between is in no
-   record;
+   store that cannot be read stops it (exit 2). A journal whose genesis records a coverage
+   start after the earliest replay start, or that holds no genesis, leaves the recovery
+   target not met: a change made in between is in no record;
 2. reads the outbox, whether or not its store was restored, for the records the journal
    does not hold: in a restored outbox, a change committed before the point that the
-   drainer had not appended yet; in one that was not, a change it had not appended when
-   the workers stopped. With `--apply` it appends them under the drainer's lease and
-   verifies them; with `--journal-read-only`, as a restore drill runs, it appends nothing.
-   Either way it makes them again from the outbox rows. A journal store that fails during
-   the append stops the run (exit 2) and may have taken some of the rows: the next run
-   reads those back as journal records.
+   drainer had not appended yet; in one that was not, a change it had not appended when the
+   workers stopped. With `--apply` it appends them under the drainer's lease and verifies
+   them; with `--journal-read-only`, as a restore drill runs, it appends nothing, and the
+   run leaves no `restore.reconciled` record. Either way it makes them again from the
+   outbox rows. A journal store that fails during the append stops the run (exit 2) and may
+   have taken some of the rows: the next run reads those back as journal records.
 
 It then takes each selected record, every governed write before any removal, so holds and
 revocations are in force first, each in journal order:
@@ -1536,8 +1536,9 @@ revocations are in force first, each in journal order:
   theirs. Under the Postgres authority one store was restored, and a census would count
   the person's later writes in the other;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
-  written before the clear's second, weighing each lock at that second: a row a lock kept
-  from the clear stays once the lock has lapsed;
+  whose version was stamped by the time the clear recorded, to the microsecond, so a row
+  written later in the same second stays; it weighs each lock at that second: a row a lock
+  kept from the clear stays once the lock has lapsed;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the reconcile writes again from their Postgres heads (memory rows
   with their search documents and vectors: a blacklist sweep) is carried by that

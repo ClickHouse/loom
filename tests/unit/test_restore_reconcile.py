@@ -749,6 +749,33 @@ def test_an_applied_clickhouse_only_reconcile_leaves_its_restore_record(
     assert (body["listed"], body["failed"], body["completed"]) == (None, 2, False)
 
 
+def test_a_journal_read_only_reconcile_leaves_no_restore_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drill appends nothing to the journal it reads, and its outbox, which a drainer of
+    that journal would append, gets no record either."""
+    from server.cli import journal_replay
+    from server.core import pg
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    rows = _outbox(monkeypatch)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", AsyncMock(return_value=None))
+    monkeypatch.setattr(cli_restore, "_journal_replay", AsyncMock(return_value=0))
+    monkeypatch.setattr(cli_restore, "_refusal", AsyncMock(return_value=""))
+    monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
+    journal = journal_replay.JournalRun(
+        points, report, MemoryJournalStore(read_only=True), read_only=True
+    )
+    run = cli_restore.reconcile(
+        "clickhouse", _now(), apply=True, ch=_CH(), steps=[], journal=journal
+    )
+    assert asyncio.run(run) == 0
+    assert _marks(rows) == []
+
+
 def test_the_report_counts_the_document_indexes_an_apply_reset(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

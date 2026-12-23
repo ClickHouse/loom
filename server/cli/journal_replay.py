@@ -97,6 +97,9 @@ NO_GENESIS: Final = (
     "the governance journal holds no genesis: nothing says from when it covers changes"
 )
 NO_STEP: Final = "this build has no replay of this removal: make it again"
+# A record whose body lacks what its replay reads, which only a writer's fault leaves: it
+# is listed, never taken as held.
+UNREADABLE: Final = "the record holds nothing the replay can read: make the change again"
 PG_KEYED_APART: Final = (
     "its Postgres head is keyed apart from its record and written by its own path alone: "
     "make the change again"
@@ -128,10 +131,9 @@ class GroupPoint:
 
 def _time(raw: str) -> datetime:
     try:
-        at = datetime.fromisoformat(raw)
+        return as_aware_utc(datetime.fromisoformat(raw))
     except ValueError:
         raise ValueError(f"{raw!r} is not an ISO 8601 time") from None
-    return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def parse_points(raw: Sequence[str]) -> list[GroupPoint]:
@@ -736,7 +738,7 @@ def checklist_steps(points: Sequence[GroupPoint], *, uncovered: bool) -> list[st
 
 # -- replays ----------------------------------------------------------------------------------
 
-Outcome = tuple[Status, str]
+RecordOutcome = tuple[Status, str]
 
 
 @dataclass
@@ -762,7 +764,7 @@ class _Run:
     def memory_store(self) -> Literal["clickhouse", "postgres"]:
         return "postgres" if pg.enabled() else "clickhouse"
 
-    async def one(self, record: Opened) -> Outcome:
+    async def one(self, record: Opened) -> RecordOutcome:
         """One record made again; its status and the line that says why. A legal hold's
         record not made again holds back every later erasure of its org."""
         outcome = await self._one(record)
@@ -770,7 +772,7 @@ class _Run:
             self.unplaced.append(Unplaced(record.org, record.committed_at, record.record_id))
         return outcome
 
-    async def _one(self, record: Opened) -> Outcome:
+    async def _one(self, record: Opened) -> RecordOutcome:
         governed = family(record.kind) == "field"
         try:
             with (
@@ -788,7 +790,7 @@ class _Run:
     def done(self) -> Status:
         return "applied" if self.apply else "would apply"
 
-    async def field(self, record: Opened) -> Outcome:
+    async def field(self, record: Opened) -> RecordOutcome:
         """A governed write's record: each entry planned over the key's row, the restored
         one or the one this run planned before, and one version per key written."""
         table = f"loom.{record.kind}"
@@ -803,8 +805,8 @@ class _Run:
         keyed: list[tuple[tuple[Any, ...], Mapping[str, Any]]] = []
         for entry in record.body.get("rows") or ():
             if not isinstance(entry, Mapping):
-                continue
-            if why := _unfit(table, entry, record.org):
+                plans.append(governance_replay.Planned({}, "re-issue", "the entry is not a row"))
+            elif why := _unfit(table, entry, record.org):
                 plans.append(
                     governance_replay.Planned(dict(entry.get("key") or {}), "re-issue", why)
                 )
@@ -867,7 +869,7 @@ class _Run:
             print(f"  {table} mirror: rebuilt from the Postgres head ({rows} rows)")
         return failed
 
-    def unreplayed(self, record: Opened) -> Outcome:
+    def unreplayed(self, record: Opened) -> RecordOutcome:
         """A removal with no replay of its own: carried by the republication of its
         Postgres heads, outside the restored store, or for the operator."""
         tables = governance_journal.REMOVAL_PATHS[record.kind].tables
@@ -880,12 +882,14 @@ class _Run:
             return "skipped", "its rows are in a store that was not restored"
         return "re-issue", NO_STEP
 
-    async def erasure(self, record: Opened) -> Outcome:
+    async def erasure(self, record: Opened) -> RecordOutcome:
         from server.erasure.app import replay as erasure_replay
         from server.erasure.store.steps_pg import threads_copy_unchecked
 
         body = record.body
         erasure_id = str(body.get("erasure_id") or "")
+        if not erasure_id or not body.get("scope_type"):
+            return "re-issue", UNREADABLE
         if erasure_id in self.from_ledger:
             return "skipped", "run from the erasure ledger"
         if "scope_value" not in body:
@@ -904,12 +908,14 @@ class _Run:
         self.erased.append(entry)
         return "applied", shown
 
-    async def redaction(self, record: Opened) -> Outcome:
+    async def redaction(self, record: Opened) -> RecordOutcome:
         from server.memory.app import restore_reconcile
 
         body = record.body
         memory_id = str((body.get("ids") or [""])[0])
         version = int(body.get("version") or 0)
+        if not memory_id or version <= 0:
+            return "re-issue", UNREADABLE
         if (memory_id, version) in self.ledger_redactions:
             return "skipped", "run from the redaction records"
         if self.memory_store != self.restored:
@@ -927,7 +933,7 @@ class _Run:
         state = await restore_reconcile.replay_redaction(entry, self.memory_store)
         return "applied", f"memory {memory_id} v{version}: {state}"
 
-    async def clear(self, record: Opened) -> Outcome:
+    async def clear(self, record: Opened) -> RecordOutcome:
         import server.memory.store as memory_repo
 
         if self.memory_store != self.restored:
@@ -962,7 +968,7 @@ class _Run:
         self.registry_read = True
 
 
-_REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[Outcome]]]] = {
+_REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[RecordOutcome]]]] = {
     ERASURE: _Run.erasure,
     REDACTION: _Run.redaction,
     CLEAR: _Run.clear,
@@ -1015,9 +1021,11 @@ def _axis(value: Any) -> str | None:
     return None if value in (None, "*") else str(value)
 
 
-def _summary(plans: Sequence[governance_replay.Planned], done: Status) -> Outcome:
-    """A governed write's record by its rows: re-issue when one cannot be made again, else
-    done when one is written, else held."""
+def _summary(plans: Sequence[governance_replay.Planned], done: Status) -> RecordOutcome:
+    """A governed write's record by its rows: re-issue when it holds none or one cannot be
+    made again, else done when one is written, else held."""
+    if not plans:
+        return "re-issue", UNREADABLE
     counts = Counter(p.outcome for p in plans)
     reasons = sorted({p.detail for p in plans if p.detail})
     detail = ", ".join(f"{n} {o}" for o, n in sorted(counts.items()))
