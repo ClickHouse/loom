@@ -59,12 +59,13 @@ class Tracker:
         assert "ignored_args" not in answer, answer["ignored_args"]
         return answer
 
-    def mcp_search(self, **arguments: Any) -> dict[str, Any]:
-        """The knowledge section of `loom_search` over MCP, which reads the token's
-        namespace."""
+    def mcp_search(self, toolset: str = "core", **arguments: Any) -> dict[str, Any]:
+        """The knowledge section of `loom_search` over MCP on the listing `toolset`, which
+        reads the token's namespace."""
         r = past_rate_limit_sync(
             lambda: httpx.post(
                 f"{self.base}/mcp",
+                params={"toolset": toolset},
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,

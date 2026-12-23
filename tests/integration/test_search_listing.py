@@ -3,12 +3,13 @@
 documents its filters keep, newest first, one hit per document, each matched by the
 filters alone, names the order in `applied`, and counts the facets of the whole filter
 set: a kind, a facet and a link filter list the closed issues no visible change fixes,
-with their count per component. The counts are the same at any `top_k` and on the page
-a cursor reads, and a later page sent with other facets is refused. A listing pages to
-its end through `knowledge.cut.next` as `knowledge.list` lists the same documents, and
-MCP `loom_search`, HTTP and `loom call` list the same refs. `knowledge.search` ranks an
-empty query by relevance unless it is sent `order: "recent"`. A request with nothing to
-list by is refused with 422 `ORDER_RECENT_NEEDS_A_WORD`, and so is one that names only
+with their count per component. The counts are the same at any `top_k`, on the page a
+cursor reads and on the page `knowledge.cut.next` names, and a later page sent with other
+facets is refused. A listing pages to its end through `knowledge.cut.next` as
+`knowledge.list` lists the same documents, and MCP `loom_search` on the `context`
+listing, HTTP and `loom call` list the same refs. `knowledge.search` ranks an empty query
+by relevance unless it is sent `order: "recent"`. A request with nothing to list by is
+refused with 422 `ORDER_RECENT_NEEDS_A_WORD`, and so is one that names only
 `namespaces`, `sections` or `lifecycle`.
 
 A defect these fail on: an empty query refused under a facet or link filter or served by
@@ -96,7 +97,9 @@ def test_the_counts_cover_the_filter_set_on_every_page(world: IssueWorld) -> Non
     """A `knowledge.search` listing read one hit a page counts the same components on
     its first page, on the page its cursor reads and at `top_k` 50, and that page
     holds the next issue. The cursor, sent with other facets, is refused with 422
-    `CURSOR_FILTERS_CHANGED`: a page is continued only under the facets it was cut for."""
+    `CURSOR_FILTERS_CHANGED`: a page is continued only under the facets it was cut for.
+    The page a `search.query` listing of one hit names in `knowledge.cut.next` holds the
+    next issue and answers the same counts at its top level, as its first page does."""
     t = world.reader
     listing = {**UNFIXED_LISTING, "order": "recent"}
     first = t.ok("knowledge.search", **listing, top_k=1)
@@ -111,6 +114,14 @@ def test_the_counts_cover_the_filter_set_on_every_page(world: IssueWorld) -> Non
     r = t.post("knowledge.search", **other, top_k=1, cursor=first["next_cursor"])
     assert r.status_code == 422, r.text[:400]
     assert r.json()["detail"]["code"] == "CURSOR_FILTERS_CHANGED"
+    unified = t.ok("search.query", **UNFIXED_LISTING, top_k=1)
+    follow = unified["knowledge"]["cut"]["next"]
+    assert follow["op"] == "search.query"
+    page = t.ok("search.query", **follow["arguments"])
+    assert _uris(page["knowledge"]) == UNFIXED[1:2]
+    assert "facet_counts" not in page["knowledge"]
+    assert page["facet_counts"] == {"component": UNFIXED_COMPONENTS}
+    assert page["coverage"]["facet_counts_scope"] == "filters"
 
 
 def test_a_listing_pages_to_its_end_as_knowledge_list_lists_it(world: IssueWorld) -> None:
@@ -158,12 +169,14 @@ def test_mcp_http_and_loom_call_list_the_same_refs(
     world: IssueWorld, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The listing of the closed issues no change fixes answers the same refs in the
-    same order over HTTP, over MCP `loom_search` and through `loom call`."""
+    same order over HTTP, over MCP `loom_search` on the `context` listing and through
+    `loom call`."""
     t = world.reader
     over_http = t.ok("search.query", **UNFIXED_LISTING)["knowledge"]
+    over_mcp = t.mcp_search(toolset="context", **UNFIXED_LISTING)
     monkeypatch.setenv("LOOM_API_KEY", t.token)
     called = _cli(t, UNFIXED_LISTING, capsys)["knowledge"]
-    assert _uris(over_http) == _uris(t.mcp_search(**UNFIXED_LISTING)) == _uris(called) == UNFIXED
+    assert _uris(over_http) == _uris(over_mcp) == _uris(called) == UNFIXED
     assert [h["ref"] for h in over_http["results"]] == [h["ref"] for h in called["results"]]
 
 

@@ -17774,9 +17774,13 @@ in ClickHouse as before.
      unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
      never sends. When `sources` or `kinds` select no source, N reads no declared field
      and counts each asked field empty, where N-1, left no source that declares a field,
-     refuses each with `unknown_facet`. Nothing is stored, so a rollback needs no step
-     and brings the refusal back. `tests/unit/test_search_order_recent.py` checks N's
-     side; the mixed-version gate does not check this rule.
+     refuses each with `unknown_facet`. A later page of a `search.query` listing answers
+     its facet counts at the top level on N, as the first page does, and on N-1 inside
+     its knowledge section, or not at all when the page reads no document past its
+     cursor. Nothing is stored, so a rollback needs no step and brings the refusal back.
+     The mixed-version gate checks the listing by a link filter
+     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
+     side of the rest.
 
 ## What checks them
 
@@ -17797,6 +17801,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `search.query` of the knowledge section with an empty query whose one filter is
+  `not_linked` lists a document this build wrote, matched by the filter alone and with
+  the order named in `applied`, on this build, and a base build that does not list by
+  the filter refuses it with 422 `ORDER_RECENT_NEEDS_A_WORD` (`listing_filters_across`,
+  rule 753);
 - a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
   one's `next` by the other process of this build (this build, then N+1, then this
   build), serves the whole answer's sets once and in order, and a base build sent this

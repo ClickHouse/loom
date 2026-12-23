@@ -1352,7 +1352,7 @@ async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> 
         input.facet_counts,
         input.facet_values,
         sources=None if scope.sources is None else scope.sources.named(),
-        reads=not _selects_nothing(scope.sources, scope.namespaces),
+        selects_nothing=_selects_nothing(scope.sources, scope.namespaces),
     )
 
 
@@ -1484,21 +1484,11 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     embedder = get_embedder()
-    docset = request.docset()
     # The counts read the filters alone, so they run while the query is embedded and
     # ranked, in this context's private scope and scan slots.
-    counting = (
-        asyncio.create_task(
-            facet_reads.counts(
-                count_query(request, embedder.model_name, docset), request.facets, plan
-            ),
-            name="knowledge.search.facet_counts",
-        )
-        if request.facets.count_fields
-        else None
-    )
+    counting = _counting(request, plan)
     try:
-        checked_search = await _ranked_search(request, plan, embedder, docset)
+        checked_search = await _ranked_search(request, plan, embedder, request.docset())
     except BaseException:
         await facet_reads.stop_counts(counting)  # a failed search leaves no count running
         raise
@@ -1508,6 +1498,26 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
     checked_search.facets = request.facets
     _set_counts(checked_search.output, checked_search.counted, checked_search.facets)
     return checked_search
+
+
+def _counting(
+    request: SearchRequest, plan: ReadPlan
+) -> asyncio.Task[facet_reads.CountsRead] | None:
+    """`request`'s facet counts as a task over its filters alone, the source filter's
+    included (`count_query`); None when nothing is counted."""
+    if not request.facets.count_fields:
+        return None
+    query = count_query(request, get_embedder().model_name, request.docset())
+    return asyncio.create_task(
+        facet_reads.counts(query, request.facets, plan), name="knowledge.search.facet_counts"
+    )
+
+
+async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.Counted:
+    """`request`'s facet counts read with no search, under its source access `plan`:
+    those a page of a listing answers when it reads no document past its cursor."""
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+        return await facet_reads.joined(_counting(request, plan), plan)
 
 
 def _set_counts(

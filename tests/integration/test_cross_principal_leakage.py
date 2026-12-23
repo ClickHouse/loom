@@ -19825,9 +19825,10 @@ async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
     and leaves the mirrored issue its list keeps it from out of the hits and the counts.
     Items added out of its reach, a closed issue of that namespace, a fix stated there
     and a component of the mirrored issue, leave each answer byte for byte as it was,
-    `missing` and `other_count` included. The controls: the person the copy's list admits
-    finds the copy listed and counted, and a caller who reads both namespaces sees the
-    fixes stated there leave their issues out and counts the closed issue there."""
+    `missing` and `other_count` included, the listing by the closed state alone, with no
+    kind, among them. The controls: the person the copy's list admits finds the copy
+    listed and counted, and a caller who reads both namespaces sees the fixes stated there
+    leave their issues out and counts the closed issue there."""
     from tests.integration._issue_tracker import (
         ISSUE_BASE,
         ISSUE_KIND,
@@ -19853,6 +19854,9 @@ async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
         "facet_counts": ["component"],
         "facet_values": 1,
     }
+    # Every closed item, by its facet alone: no kind leaves out the closed issue of the
+    # namespace the reader cannot read.
+    closed_only = {"order": "recent", "facets": {"state": "closed"}, "facet_counts": ["component"]}
 
     def search(token: str, **body: Any) -> dict[str, Any]:
         return _link_search(control_plane_url, token, org, home, "", **body)
@@ -19868,6 +19872,7 @@ async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
         return {
             "unfixed": search(reader, **listing),
             "by_kind": search(reader, **by_kind),
+            "closed": search(reader, **closed_only),
             "unified": unified(reader),
         }
 
@@ -19883,6 +19888,13 @@ async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
     assert before["by_kind"]["facet_counts"]["component"] == {
         "values": [{"value": "api", "count": 4}],
         "other_count": 3,
+        "distinct_values": 2,
+        "missing": 1,
+    }
+    assert uris(before["closed"]) == [ISSUE_BASE + n for n in ("7", "6", "5", "4", "2", "1")]
+    assert before["closed"]["facet_counts"]["component"] == {
+        "values": [{"value": "api", "count": 3}, {"value": "web", "count": 2}],
+        "other_count": 0,
         "distinct_values": 2,
         "missing": 1,
     }

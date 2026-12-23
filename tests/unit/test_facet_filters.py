@@ -513,7 +513,7 @@ async def test_the_source_list_names_the_declared_fields_and_null_when_unread(
     assert "knowledge.source.list: facets_unread (ConnectionError)" in degradations.current()
 
 
-async def test_a_search_that_reads_nothing_resolves_its_facets_without_the_declared_fields(
+async def test_a_search_that_selects_nothing_resolves_its_facets_without_the_declared_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A search whose source filter selects no item reads no declared field: it keeps no
@@ -553,7 +553,9 @@ async def test_a_search_that_reads_nothing_resolves_its_facets_without_the_decla
     assert counts["component"].values is not counts["points"].values
     monkeypatch.setattr(settings, "knowledge_facet_count_max_fields", 1)
     with pytest.raises(ValidationError) as limited:
-        await facet_reads.resolve("acme", [], None, ["component", "points"], None, reads=False)
+        await facet_reads.resolve(
+            "acme", [], None, ["component", "points"], None, selects_nothing=True
+        )
     assert limited.value.extra["reason"] == "limit_exceeded"
 
 

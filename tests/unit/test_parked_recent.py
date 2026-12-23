@@ -1,7 +1,8 @@
 """A `search.query` ordered by date lists past its `top_k`: the knowledge section names
 the page of its next documents, a version 4 list that holds the `knowledge.search`
 cursor beside any refs a reply budget cut; its page serves those refs, then the
-documents after the cursor, and says whether the listing changed since the first page."""
+documents after the cursor, answers the facet counts of the whole filter set at its top
+level, and says whether the listing changed since the first page."""
 
 from __future__ import annotations
 
@@ -17,12 +18,14 @@ from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import LimitExceededError
 from server.core.read_envelope import Coverage, LegCoverage, ReplyBudget, bind_budget
+from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import parked_reads
+from server.knowledge.app import facet_reads, parked_reads
 from server.knowledge.app.knowledge_search import SearchRequest
 from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_filter import SourceSelection
+from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_candidates
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
@@ -261,6 +264,46 @@ def test_the_change_check_reads_one_row_written_after_the_listing() -> None:
     assert params["written"] == LISTED and params["page_k"] == 1
 
 
+class _WrittenSince:
+    """ClickHouse holding one document written since a listing's first page, in the
+    facet state `state`: a statement reads it unless its facet term leaves that state
+    out."""
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+
+    async def query_all(self, sql: str, *, params: dict[str, Any]) -> list[dict[str, Any]]:
+        kept = params.get("fct0_v", [self.state])
+        return [{"source_uri": "doc://new"}] if self.state in kept else []
+
+
+async def test_the_change_check_reads_under_the_listings_facets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document written since a listing's first page changes the listing only when the
+    listing's facet conditions keep it, as they keep its hits. Fails when the check reads
+    its namespaces' documents without the facets, so a write the listing leaves out sets
+    `set_changed`."""
+    from server.knowledge.app import search
+
+    closed = FacetPredicate("state", values=("closed",))
+    request = dataclasses.replace(
+        _scoped(facets={"state": "closed"}), facets=facet_reads.FacetAsk(filters=(closed,))
+    )
+
+    async def where(q: Any, ch: Any) -> tuple[list[str], dict[str, Any]]:
+        return search._filters(q)
+
+    async def changed(state: str) -> bool | None:
+        monkeypatch.setattr(parked_reads, "get_client", lambda: _WrittenSince(state))
+        return await parked_reads.written_since(request, ReadPlan(ORG), LISTED)
+
+    monkeypatch.setattr(parked_reads.search, "_where", where)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    assert await changed("open") is False
+    assert await changed("closed") is True
+
+
 def _blob(refs: list[dict[str, Any]], cursor: str | None = CURSOR) -> dict[str, Any]:
     return {
         "v": parked.PAGE_VERSION_RECENT,
@@ -275,14 +318,23 @@ def _blob(refs: list[dict[str, Any]], cursor: str | None = CURSOR) -> dict[str, 
 
 
 class _Listing:
-    """The fresh knowledge search a page runs from its cursor, and what it was asked."""
+    """The fresh knowledge search a page runs from its cursor, and what it was asked; with
+    `counted`, the facet counts it answers and the leg of what they left out."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, written: bool = False) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        written: bool = False,
+        counted: facet_reads.Counted | None = None,
+    ) -> None:
         self.asked: list[tuple[SearchInput, str | None]] = []
         # The named sets the plan was handed, checked already.
         self.named: list[plan.Named | None] = []
         self.searched = 0
         self.request = RepoSearchRequest(_scoped(), None, "", 0.0)
+        # The knowledge section's source access, which counts read alone take.
+        self.read = ReadPlan(ORG)
 
         async def build(
             input: SearchInput,
@@ -295,7 +347,7 @@ class _Listing:
             assert continued, "a page selects what is left of its sources, never refused"
             self.asked.append((input, cursor))
             self.named.append(named)
-            return SimpleNamespace(knowledge=(self.request, ReadPlan(ORG)))
+            return SimpleNamespace(knowledge=(self.request, self.read))
 
         async def search(plan_: Any, deadline: Any) -> tuple[dict[str, Any], Coverage]:
             self.searched += 1
@@ -303,6 +355,10 @@ class _Listing:
             cov.legs.append(LegCoverage(leg="knowledge", state="searched", hits=1))
             cov.trimmed["no_created_at"] = 2
             section = {"results": [_document("r9", "doc://z")], "next_cursor": "cursor-two"}
+            if counted is not None and counted.counts is not None:
+                section["facet_counts"] = {f: c.model_dump() for f, c in counted.counts.items()}
+            if counted is not None and counted.leg is not None:
+                cov.legs.append(counted.leg)
             return {"knowledge": section, fanout.SERVED_APPLIED: []}, cov
 
         async def written_since(request: Any, read: ReadPlan, listed_at: datetime) -> bool:
@@ -505,6 +561,64 @@ def _stored(monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]) -> Non
         return None if parsed is None else (parsed[0], parsed[1], stored[parsed[0]])
 
     monkeypatch.setattr(search_pages, "read_page", read)
+
+
+_COUNTS = {
+    "component": FacetFieldCounts(
+        values=[FacetValueCount(value="api", count=2)],
+        other_count=0,
+        distinct_values=1,
+        missing=1,
+    )
+}
+_COUNTED = facet_reads.Counted(
+    _COUNTS, LegCoverage(leg="facet_counts", state="partial", reason="access_lists")
+)
+
+
+def _counting(refs: list[dict[str, Any]]) -> tuple[str, int, dict[str, Any]]:
+    """A page of a listing that asked its components counted, holding `refs`."""
+    blob = _blob(refs)
+    blob["args"] = {**blob["args"], "facet_counts": ["component"]}
+    return ("page/x", 0, blob)
+
+
+def _counted_at_the_top(page: SearchOutput | None) -> None:
+    assert page is not None and page.facet_counts == _COUNTS
+    assert "facet_counts" not in page.knowledge
+    assert page.coverage is not None and page.coverage.facet_counts_scope == "filters"
+    counting = [leg for leg in page.coverage.legs if leg.leg == "facet_counts"]
+    assert [(leg.state, leg.reason) for leg in counting] == [("partial", "access_lists")]
+
+
+async def test_a_page_answers_the_counts_of_the_filter_set_at_its_top_level(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A later page of a listing that asked facet counts answers them at its top level,
+    as the first page does, with their scope and the leg that says what they left out:
+    the counts of the knowledge section run past the cursor, or, when the refs fill
+    `top_k` and the section does not run, the counts read alone under the section's
+    source access. Fails when a page leaves its counts inside the knowledge section,
+    answers no scope or drops the leg, or answers no counts when the section does not
+    run."""
+    from server.knowledge.app import knowledge_search
+
+    listing = _Listing(monkeypatch, counted=_COUNTED)
+    _counted_at_the_top(
+        await parked.search_query_recent_page(_call(), _counting([_ref("doc://a")]))
+    )
+    assert listing.searched == 1
+    alone: list[tuple[Any, Any]] = []
+
+    async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:
+        alone.append((request, read))
+        return _COUNTED
+
+    monkeypatch.setattr(knowledge_search, "counted_alone", counted_alone)
+    listing = _Listing(monkeypatch)
+    refs = [_ref(f"doc://{n}") for n in "abc"]
+    _counted_at_the_top(await parked.search_query_recent_page(_call(), _counting(refs)))
+    assert listing.searched == 0 and alone == [(listing.request.base, listing.read)]
 
 
 async def test_a_version_4_page_is_read_by_its_principal_alone(

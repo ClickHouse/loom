@@ -7748,7 +7748,9 @@ over a field of another type; `facet_type_conflict` for a range over a field the
 declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply.
+`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
+search whose `sources` or `kinds` select no source reads no declared field, so it refuses
+none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or

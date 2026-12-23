@@ -484,17 +484,17 @@ async def resolve(
     values: int | None,
     *,
     sources: Collection[tuple[str, str]] | None = None,
-    reads: bool = True,
+    selects_nothing: bool = False,
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses (422)
-    before any search read. With `reads` false, for a search whose source filter selects
-    no item, no declared field is read: it keeps no condition, and each asked field counts
-    empty (`counts`)."""
+    before any search read. For a search whose source filter `selects_nothing`, no
+    declared field is read: it keeps no condition, and each asked field counts empty
+    (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
-    known = await declared(org, namespaces, sources=sources) if reads else None
+    known = None if selects_nothing else await declared(org, namespaces, sources=sources)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:

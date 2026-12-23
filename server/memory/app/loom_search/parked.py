@@ -94,6 +94,7 @@ from server.knowledge.api.models_docset import shaping_arguments
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
+from server.knowledge.app.facet_reads import Counted
 from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
 from server.knowledge.domain.session_refs import parse_ref
@@ -1150,10 +1151,11 @@ async def search_query_recent_page(
     None for the expired answer: one of another op, or parked for another principal.
 
     It serves the parked refs (`_served_refs`), then the documents after the listing's
-    cursor (`_listed_on`), and names the page of the next ones when any follow.
-    `set_changed` says whether the scope digests otherwise than on the first page or a
-    document it lists was written since (`parked_reads.written_since`); absent when that
-    cannot be told."""
+    cursor (`_listed_on`), and names the page of the next ones when any follow. Every
+    page answers the facet counts of the whole filter set at its top level, as the first
+    does. `set_changed` says whether the scope digests otherwise than on the first page
+    or a document it lists was written since (`parked_reads.written_since`); absent when
+    that cannot be told."""
     blob_key, _, blob = found
     if (
         blob.get("v") != PAGE_VERSION_RECENT
@@ -1180,12 +1182,18 @@ async def search_query_recent_page(
     if listed.section is not None:
         sections["knowledge"] = _joined(sections["knowledge"], listed.section)
     applied = [*answer.applied, *(a for a in listed.applied if a not in answer.applied)]
-    coverage = _listing_coverage(answer, listed.coverage, view=input.coverage)
+    coverage = _listing_coverage(answer, listed.coverage, listed.counted, view=input.coverage)
     metrics.record_coverage("search.query", coverage)
     if listed.note.cursor is not None:
         await continue_listing(input, sections["knowledge"], listed.note)
     out = SearchOutput.model_validate(
-        {**sections, "coverage": coverage, "applied": applied, "set_changed": listed.changed}
+        {
+            **sections,
+            "coverage": coverage,
+            "applied": applied,
+            "set_changed": listed.changed,
+            "facet_counts": listed.counted.counts,
+        }
     )
     out._memory_hits = answer.hits("memory")
     out._recent = listed.note
@@ -1219,13 +1227,15 @@ class _ListedOn(NamedTuple):
     """What a listing's page read past its cursor (`_listed_on`): the note of where the
     listing continues, the knowledge section it listed and that run's coverage (None
     when it did not run), whether the listing changed since its first page (None when
-    that cannot be told), and the options the run served otherwise than sent."""
+    that cannot be told), the options the run served otherwise than sent, and the facet
+    counts of the whole filter set: the run's, or read alone when it did not run."""
 
     note: RecentNote
     section: dict[str, Any] | None = None
     coverage: Coverage | None = None
     changed: bool | None = None
     applied: tuple[Applied, ...] = ()
+    counted: Counted = Counted()
 
 
 async def _listed_on(
@@ -1236,12 +1246,14 @@ async def _listed_on(
     knowledge section runs from the cursor under the first call's arguments `asked`, its
     `recheck_permissions` included, over the scope the caller reads now (a named set's
     readable names, `named`, checked once for the page), and its cursor is the next
-    page's. When it does not run the listing keeps its cursor. When it fails the listing
-    ends there, its coverage naming the leg that failed: a next page from the same cursor
-    would repeat the failure, and the caller searches again. A source the first call
-    named that is gone selects nothing (`build_plan`'s `continued`) and changes the
-    scope's digest. Nothing is read for a first call that searched no documents, whose
-    note holds neither a cursor nor a scope."""
+    page's. When it does not run the listing keeps its cursor, and the facet counts the
+    first call asked for are read alone (`knowledge_search.counted_alone`). When it fails
+    the listing ends there, its coverage naming the leg that failed: a next page from the
+    same cursor would repeat the failure, and the caller searches again. A source the
+    first call named that is gone selects nothing (`build_plan`'s `continued`) and
+    changes the scope's digest. Nothing is read for a first call that searched no
+    documents, whose note holds neither a cursor nor a scope."""
+    from server.knowledge.app.knowledge_search import counted_alone
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.plan import build_plan
@@ -1257,17 +1269,24 @@ async def _listed_on(
     section: dict[str, Any] | None = None
     coverage: Coverage | None = None
     applied: tuple[Applied, ...] = ()
+    counted = Counted()
+    prepared, read = plan.knowledge if plan.knowledge is not None else (None, None)
     if note.cursor is not None and room > 0:
         payload, coverage = await search_sections(plan, BudgetDeadline())
         section = payload["knowledge"]
         # A page in date order sets `next_cursor`, None at the listing's end; a failed
         # run sets none.
         note = note._replace(cursor=section.pop("next_cursor", None))
+        # The search's counts answer the request, not its section; their leg is in
+        # `coverage`.
+        counted = Counted(section.pop("facet_counts", None))
         applied = tuple(payload.get(SERVED_APPLIED, []))
+    elif asked.facet_counts and isinstance(prepared, RepoSearchRequest) and read is not None:
+        counted = await counted_alone(prepared.base, read)
     changed = None
-    if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
-        changed = await _changed(plan.knowledge[0].base, plan.knowledge[1], note)
-    return _ListedOn(note, section, coverage, changed, applied)
+    if isinstance(prepared, RepoSearchRequest) and read is not None:
+        changed = await _changed(prepared.base, read, note)
+    return _ListedOn(note, section, coverage, changed, applied, counted)
 
 
 def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
@@ -1300,16 +1319,20 @@ async def _changed(request: SearchRequest, read: ReadPlan, note: RecentNote) -> 
         return None
 
 
-def _listing_coverage(answer: PageAnswer, fresh: Coverage | None, *, view: Any) -> Coverage:
+def _listing_coverage(
+    answer: PageAnswer, fresh: Coverage | None, counted: Counted, *, view: Any
+) -> Coverage:
     """The coverage of a listing's page: that of the knowledge section's run past the
     cursor (`fresh`, None when it did not run), its knowledge leg counting the refs'
     hits too, and a leg per other section whose refs it read, as a version 3 page names
-    them (`page_coverage`). A run that served keeps its leg when the read of the
-    knowledge refs raised, `partial` for the refs it left unread."""
-    if fresh is None:
-        return page_coverage(answer, view=view)
-    cov = fresh.model_copy(deep=True)
+    them (`page_coverage`); then the leg of its facet counts, the run's or that of those
+    read alone (`counted`), when they left something out. A run that served keeps its
+    leg when the read of the knowledge refs raised, `partial` for the refs it left
+    unread. When the page answers counts, `facet_counts_scope` says they cover the
+    filters."""
+    cov = Coverage(complete=True, summary="") if fresh is None else fresh.model_copy(deep=True)
     knowledge = next((leg for leg in cov.legs if leg.leg == "knowledge"), None)
+    counting = next((leg for leg in cov.legs if leg.leg == "facet_counts"), counted.leg)
     cov.legs = []
     for section in PARKABLE:
         hits = len(answer.served.get(section, ()))
@@ -1325,9 +1348,14 @@ def _listing_coverage(answer: PageAnswer, fresh: Coverage | None, *, view: Any) 
             coverage_add_leg(cov, knowledge.model_copy(update={"hits": hits}))
         elif section in answer.served:
             coverage_add_leg(cov, LegCoverage(leg=section, state="searched", hits=hits))
+    if counting is not None:
+        coverage_add_leg(cov, counting)
     coverage_withhold(cov, "changed_since_page", answer.failed)
     empty = not any(leg.hits for leg in cov.legs)
-    return finish_coverage(cov, empty=empty, view=view)
+    out = finish_coverage(cov, empty=empty, view=view)
+    if counted.counts is not None:
+        out.facet_counts_scope = "filters"
+    return out
 
 
 __all__ = [
