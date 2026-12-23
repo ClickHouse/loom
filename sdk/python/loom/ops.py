@@ -8505,6 +8505,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "dry_run": "",
         "link_suggestions": "",
+        "memory_protection": "memory_protection",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
     },
@@ -10269,6 +10270,7 @@ class BlacklistAddOutput(TypedDict, total=False):
     swept: NotRequired[int]
     swept_truncated: NotRequired[bool]
     sweep_error: NotRequired[str]
+    skipped_protected: NotRequired[int]
 
 
 class BlacklistListInput(TypedDict, total=False):
@@ -10353,6 +10355,7 @@ class BlacklistSweepOutput(TypedDict, total=False):
     tombstoned: Required[int]
     truncated: Required[bool]
     error: NotRequired[str]
+    skipped_protected: NotRequired[int]
 
 
 class CalibrationGetInput(TypedDict, total=False):
@@ -11164,7 +11167,7 @@ class OverlayUnused(TypedDict, total=False):
 
 
 class OverlayChangeWire(TypedDict, total=False):
-    "One call, or one citation of `code.verify_citations`, that the edits changed."
+    "One call, definition or citation that the edits changed."
 
     change: Required[str]
     path: Required[str]
@@ -12343,6 +12346,10 @@ class CodeEditContextBody(TypedDict, total=False):
 
 class CodeSymbolOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    overlay_unused: NotRequired[list["OverlayUnused"]]
+    overlay_changes: NotRequired[list["OverlayChangeWire"]]
+    overlay_changes_more: NotRequired[int]
+    overlay_changes_known: NotRequired[bool]
     lead: NotRequired[list[dict[str, Any]]]
     definitions: Required[list["CodeUnit"]]
     lessons_left_out: NotRequired[int]
@@ -12368,6 +12375,8 @@ class CodeSymbolOutput(TypedDict, total=False):
     names_not_read: NotRequired[list[str]]
     names_not_listed: NotRequired[int]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
+    overlay: NotRequired[bool]
+    overlay_head_sha: NotRequired[str]
 
 
 class CodeUnit(TypedDict, total=False):
@@ -13283,6 +13292,9 @@ class CodeOutlineInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13304,6 +13316,9 @@ class CodeOutlineBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13317,6 +13332,10 @@ class CodeOutlineBody(TypedDict, total=False):
 
 class CodeOutlineOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    overlay_unused: NotRequired[list["OverlayUnused"]]
+    overlay_changes: NotRequired[list["OverlayChangeWire"]]
+    overlay_changes_more: NotRequired[int]
+    overlay_changes_known: NotRequired[bool]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     path: Required[str]
@@ -13333,6 +13352,9 @@ class CodeOutlineOutput(TypedDict, total=False):
     head_truncated: NotRequired[bool]
     as_of: NotRequired[dict[str, Any]]
     trace_run_id: NotRequired[str]
+    overlay: NotRequired[bool]
+    overlay_head_sha: NotRequired[str]
+    overlay_note: NotRequired[str]
 
 
 class CodePathGuardsInput(TypedDict, total=False):
@@ -15045,6 +15067,9 @@ class CodeSymbolInput(TypedDict, total=False):
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
     reply_set: NotRequired[Optional[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -15083,6 +15108,9 @@ class CodeSymbolBody(TypedDict, total=False):
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
     reply_set: NotRequired[Optional[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -15994,6 +16022,7 @@ class ConflictsBulkAcceptOutput(TypedDict, total=False):
     resolved: Required[int]
     stale: Required[int]
     failed: Required[int]
+    skipped_protected: NotRequired[int]
 
 
 class ConflictBulkResult(TypedDict, total=False):
@@ -27930,6 +27959,8 @@ class PreviewItem(TypedDict, total=False):
     dropped: NotRequired[dict[str, int]]
     matches: NotRequired[Optional[list["PreviewMatch"]]]
     matches_total: NotRequired[Optional[int]]
+    keys: NotRequired[Optional[list["PreviewKey"]]]
+    keys_total: NotRequired[Optional[int]]
 
 
 PreviewLink = TypedDict(
@@ -27958,6 +27989,14 @@ class PreviewMatch(TypedDict, total=False):
     after: NotRequired[str]
     address: NotRequired[str]
     outcome: Required[str]
+
+
+class PreviewKey(TypedDict, total=False):
+    "One exact key `<kind>:<value>` a profile change would give an item's chunks."
+
+    kind: Required[str]
+    value: Required[str]
+    span: Required[tuple[int, int]]
 
 
 class RuleChanges(TypedDict, total=False):
@@ -29565,6 +29604,7 @@ class VectorIvfStatus(TypedDict, total=False):
     probes: NotRequired[int]
     codes_multiplier: NotRequired[int]
     fresh_rows: NotRequired[int]
+    recentre_due: NotRequired[bool]
     checked_recall: NotRequired[Optional[float]]
     checked_recall_strict: NotRequired[Optional[float]]
     phase: NotRequired[str]
@@ -30516,6 +30556,7 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     written: Required[list["BulkSetResult"]]
     skipped_pinned: NotRequired[list[str]]
+    skipped_protected: NotRequired[list[str]]
     skipped_locked: NotRequired[list[str]]
     skipped_blacklisted: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["ChecksHeld"]]
@@ -30674,6 +30715,7 @@ class MemoryApplyOutput(TypedDict, total=False):
     applied: NotRequired[int]
     would_apply: NotRequired[int]
     refused: NotRequired[int]
+    skipped_protected: NotRequired[int]
     noop: NotRequired[int]
     failed: NotRequired[int]
     truncated: NotRequired[bool]
@@ -31035,6 +31077,7 @@ class MemorySearchHit(TypedDict, total=False):
     event: NotRequired[Optional["EventFlag"]]
     upstream_changed: NotRequired[Optional[bool]]
     upstream_change: NotRequired[Optional["UpstreamFlag"]]
+    protected: NotRequired[bool]
     explanation: NotRequired[str]
     session_id: NotRequired[str]
     speaker: NotRequired[str]
@@ -31429,6 +31472,7 @@ class MemoryGetOutput(TypedDict, total=False):
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verification: NotRequired[str]
+    protected: NotRequired[bool]
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     kept_tags: NotRequired[list[str]]
@@ -31869,6 +31913,7 @@ class MemoryClearOutput(TypedDict, total=False):
     rows_affected: Required[dict[str, int]]
     total: Required[int]
     locked_skipped: NotRequired[int]
+    skipped_protected: NotRequired[int]
 
 
 class MemoryConsolidateInput(TypedDict, total=False):
@@ -31909,6 +31954,7 @@ class MemoryConsolidateOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     consolidated: NotRequired[list["MemoryConsolidateResult"]]
     examined: NotRequired[int]
+    skipped_protected: NotRequired[int]
     clusters_found: NotRequired[int]
     clusters_failed: NotRequired[int]
     clusters_refused_lossy: NotRequired[int]
@@ -31980,6 +32026,7 @@ class MemoryConsolidateApplyBody(TypedDict, total=False):
 
 class MemoryConsolidateApplyOutput(TypedDict, total=False):
     clusters: NotRequired[list["ConsolidateApplyResult"]]
+    skipped_protected: NotRequired[int]
 
 
 class ConsolidateApplyResult(TypedDict, total=False):
@@ -33689,6 +33736,7 @@ class MemoryImportOutput(TypedDict, total=False):
     results: Required[list["MemoryImportResult"]]
     dry_run: NotRequired[bool]
     valid_to_written: NotRequired[Optional[int]]
+    skipped_protected: NotRequired[list[str]]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -33707,6 +33755,7 @@ class MemoryImportResult(TypedDict, total=False):
             "",
             "blacklist",
             "blacklist_unchecked",
+            "memory_protected",
             "pinned",
             "locked",
             "pinned_peer",
@@ -33771,6 +33820,7 @@ class MemoryImportCuratedOutput(TypedDict, total=False):
     merged: Required[int]
     rejected: Required[int]
     skipped: Required[int]
+    skipped_protected: NotRequired[list[str]]
 
 
 class MemoryImportCuratedRow(TypedDict, total=False):
@@ -34476,6 +34526,7 @@ class MemoryListEntry(TypedDict, total=False):
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]
     verification: NotRequired[str]
+    protected: NotRequired[bool]
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
@@ -36446,6 +36497,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     foresight: NotRequired[int]
     forgotten: NotRequired[int]
     forgotten_keys: NotRequired[list[str]]
+    skipped_protected: NotRequired[list[str]]
     forget_requests: NotRequired[int]
     about_other: NotRequired[int]
     premise_facts: NotRequired[int]
@@ -36840,6 +36892,7 @@ class MemoryTouchOutput(TypedDict, total=False):
     expires_at: NotRequired[Optional[str]]
     results: NotRequired[list["MemoryTouchResult"]]
     touched_count: NotRequired[int]
+    skipped_protected: NotRequired[list[str]]
 
 
 class MemoryTouchResult(TypedDict, total=False):
@@ -37776,6 +37829,7 @@ class NamespaceGetInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
+    protected_counts: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37787,6 +37841,7 @@ class NamespaceGetBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
+    protected_counts: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37832,6 +37887,9 @@ class NamespaceGetOutput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[str]]
     review_policy: NotRequired[Optional[str]]
+    memory_protection: NotRequired[Optional[str]]
+    memory_protection_ready: NotRequired[bool]
+    protected_counts: NotRequired[Optional["ProtectedCounts"]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
     classification: NotRequired[Optional[Literal["standard", "restricted"]]]
     guide_revision: NotRequired[Optional[int]]
@@ -37844,6 +37902,13 @@ class NamespaceGetOutput(TypedDict, total=False):
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
+
+
+class ProtectedCounts(TypedDict, total=False):
+    "How many memories `memory_protection` keeps from agents, each counted once."
+
+    pinned: Required[int]
+    verified: Required[int]
 
 
 class NamespaceGuideGetInput(TypedDict, total=False):
@@ -38153,6 +38218,7 @@ class NamespaceEntry(TypedDict, total=False):
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
+    memory_protection: NotRequired[str]
     user_corrections: NotRequired[Optional[bool]]
     link_suggestions: NotRequired[Optional[bool]]
     classification: NotRequired[Literal["standard", "restricted"]]
@@ -38445,6 +38511,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    memory_protection: NotRequired[Optional[Literal["off", "people"]]]
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
@@ -38539,6 +38606,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    memory_protection: NotRequired[Optional[Literal["off", "people"]]]
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
@@ -38556,6 +38624,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     classification: NotRequired[Literal["standard", "restricted"]]
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
+    memory_protection: NotRequired[str]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
 
@@ -38827,6 +38896,7 @@ class NamespaceRollbackOutput(TypedDict, total=False):
     remove: Required[int]
     skipped_no_head: NotRequired[int]
     skipped_already_gone: NotRequired[int]
+    skipped_protected: NotRequired[int]
     truncated: NotRequired[bool]
     sample: NotRequired[list[dict[str, Any]]]
     applied_at: NotRequired[Optional[str]]

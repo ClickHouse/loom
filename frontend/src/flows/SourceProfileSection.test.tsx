@@ -451,12 +451,52 @@ describe("SourceProfileSection", () => {
     );
   });
 
+  it("lists each item's keys and counts the ones not listed", async () => {
+    const keyed: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          keys: [
+            { kind: "error_code", value: "62", span: [12, 20] },
+            { kind: "error_code", value: "7", span: [30, 37] },
+          ],
+          keys_total: 7,
+        },
+      ],
+      truncated: true,
+    };
+    server(EXTRACTING, { name: "tickets", preview: keyed });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const keys = await screen.findByRole("list", { name: "Keys of tracker://acme/ENG-1" });
+    expect(
+      within(keys)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["error_code:62", "error_code:7"]);
+    expect(screen.getByText("+5 more")).toBeInTheDocument();
+    expect(screen.getByText("More items, links or keys than listed.")).toBeInTheDocument();
+  });
+
+  it("shows no key list for an item without keys", async () => {
+    server(EXTRACTING, { name: "tickets", preview: PREVIEW });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(screen.queryByRole("list", { name: /^Keys of / })).not.toBeInTheDocument();
+  });
+
   it("passes axe at desktop and phone width", async () => {
     const withMatch: ProfilePreview = {
       ...PREVIEW,
       items: [
         {
           ...PREVIEW.items[0],
+          keys: [{ kind: "error_code", value: "62", span: [0, 8] }],
+          keys_total: 2,
           matches: [
             {
               extractor: "default/closing_references@2",

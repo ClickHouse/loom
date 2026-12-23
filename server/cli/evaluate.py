@@ -65,7 +65,9 @@ SOURCE = "def retry_delay(attempt: int) -> int:\n    return {}\n"
 # An erasure walks every table that can hold memory content.
 ERASE_TIMEOUT_S = 300.0  # not a setting: this command's own patience
 POLL_S = 10.0  # not a setting: how often this command reads the memory's code state
-# not a setting: the seconds this command allows the ingest and link passes beyond their intervals
+# not a setting: this command's own patience past what the worker settings account for (the
+# ingest and link intervals, and the link pass's lag behind the newest write), in its first
+# wait (clone, index and link) and in its second (index and link of the change)
 WORK_S = 180
 NOT_BESIDE_THE_SERVER = (
     "Part two needs to run in Loom's container: "

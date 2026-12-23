@@ -45,7 +45,13 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
-from server.memory.store import ReindexPosition, categories, operator_edges
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.store import (
+    ReindexPosition,
+    categories,
+    operator_edges,
+    protection_gate,
+)
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
@@ -72,7 +78,8 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     dashboard a `used` one too: a person confirms what they relied on.
     Negative is audit-logged and counted as harm and as misleading; once the negative
     count crosses LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD (>0) the memory is auto-quarantined
-    (status -> 'rejected') unless it is locked or a definition's namespace-wide row. The
+    (status -> 'rejected') unless it is locked, a definition's namespace-wide row or one
+    only a person may change. The
     evidence count is read back from the totals table and is eventually consistent.
     """
     import server.memory.store as memory_repo
@@ -169,8 +176,9 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             )
             rejections = await rejection_count(input.org, input.namespace, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
-            # reject skips every copy that is either.
+            # reject skips every copy that is either, and every one only a person may reject.
             if rejections >= threshold and not refuses_retirement(row):
+                leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
                 # The row resolved above, as the authority holds it.
                 try:
                     rejected = await reject_by_identity(
@@ -180,13 +188,13 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                         row.user_id,
                         row.memory_key,
                         f"auto-quarantine: {rejections} negative outcomes",
-                        skip=refuses_retirement,
+                        skip=lambda copy: refuses_retirement(copy) or leaves(copy),
                         ch=ch,
                     )
                     # Only if the named row itself was rejected: a lock or a delete since
                     # the read above leaves it.
                     quarantined = memory_id in rejected
-                except AdmissionContendedError:
+                except (AdmissionContendedError, MemoryProtectedError):
                     # The outcome is recorded, and a retry would count it again: the
                     # next negative outcome over the threshold quarantines the key.
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)

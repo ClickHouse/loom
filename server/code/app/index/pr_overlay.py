@@ -43,8 +43,9 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -95,6 +96,8 @@ TYPE_KINDS = ("class", "struct", "interface", "enum", "type", "trait", "record")
 # not a setting: a coding agent's hook asks after each edit and stops waiting after a few
 # seconds; the parse one ask leaves running is kept for the next
 WORKING_PARSE_WINDOW_S = 1.0
+# The budget shape of a request that sends a working tree (OP_SHAPE_BUDGETS_P99_MS)
+WORKING_SHAPE = "working_tree"
 _CACHE_MAX = 64
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -341,6 +344,17 @@ def posted(pr_number: int) -> PostImage | None:
     return img if img is not None and img.kind == "pr" and img.pr_number == int(pr_number) else None
 
 
+@contextmanager
+def index_alone() -> Iterator[None]:
+    """Reads inside answer from the index alone: those of a namespace that the text this
+    request sent is not of."""
+    token = _POSTED.set(None)
+    try:
+        yield
+    finally:
+        _POSTED.reset(token)
+
+
 def has_working() -> bool:
     """Whether this request sent a working tree."""
     img = _POSTED.get()
@@ -431,7 +445,7 @@ def reads_post_image[H: Callable[..., Awaitable[Any]]](handler: H) -> H:
             _POSTED.reset(token)
             if img.kind == "working":
                 # last: a parse outweighs the shape the handler notes for its answer
-                note_budget_shape("working_tree")
+                note_budget_shape(WORKING_SHAPE)
 
     return run  # type: ignore[return-value]
 
@@ -1586,7 +1600,7 @@ def _merged_files(
                 sites=(f.facts.sites or ()) if f else (),
                 missed=f.edges.misses if f else (),
                 declined=declined.get(at, ()),
-                was=[_indexed_definition(r) for r in defined],
+                was=[row_definition(r) for r in defined],
                 now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
                 text=f.facts.text if f else SentText(),
                 lost=ov.gone,
@@ -1597,7 +1611,8 @@ def _merged_files(
     return out
 
 
-def _indexed_definition(r: Mapping[str, Any]) -> Definition:
+def row_definition(r: Mapping[str, Any]) -> Definition:
+    """The definition a symbol row is of: an index row, or a `SentFile.row`."""
     return Definition(
         name=norm(str(r["qualified_name"])),
         symbol_id=str(r["symbol_id"]),

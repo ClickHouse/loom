@@ -666,6 +666,20 @@ def test_a_rules_scans_of_one_item_sharing_what_they_saw_match_a_reference_once(
     assert (body.counts["matched"], body.counts["repeated"], budget.limit) == (1, 1, 498)
 
 
+def test_a_hidden_candidate_is_counted_before_the_dedupe_and_the_limit() -> None:
+    """It takes none of the limit and is never sampled, and the same reference where it
+    shows is the match; a defect: the hidden one wins the dedupe, or a sample holds
+    hidden text."""
+    text = "#1 #2 #1 #3"
+    hidden = rr.disjoint([(3, 5), (0, 2), (1, 2)])
+    assert hidden == ((0, 2), (3, 5))
+    budget = rr.Budget(2, 2_000)
+    ctx = rr.MatchContext(container={"owner": "o", "repo": "r"}, hidden=hidden)
+    res = run(rr.compile(rule(r"#(?P<value>\d)")), text, ctx, budget)
+    assert [(m.address, m.span) for m in res.matches] == [("ref://1", (6, 8)), ("ref://3", (9, 11))]
+    assert (res.counts["hidden"], res.sample, budget.limit) == (2, [], 0)
+
+
 def test_budget_for_item_reads_at_least_the_scan_floor() -> None:
     assert rr.Budget.for_item(500) == rr.Budget(500, 2_000)
     assert rr.Budget.for_item(5_000) == rr.Budget(5_000, 10_000)

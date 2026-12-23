@@ -11,6 +11,7 @@ rules."""
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -333,17 +334,8 @@ async def supersede_same_key_rows(
             org=org, namespace=namespace, victims=planned, reason=SAME_KEY_NEWEST_WINS, agent=agent
         )
         try:
-            # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-            n = await memory_repo.supersede_duplicates(
-                org,
-                victims,
-                namespace=namespace,
-                ch=ch,
-                skip=tracker.skip,
-                strong=True,
-                on_written=tracker.written,
-                on_unconfirmed=tracker.unconfirmed,
-            )
+            supersede = functools.partial(memory_repo.supersede_duplicates, org, victims)
+            n = await tracker.retire(supersede, org=org, namespace=namespace, ch=ch)
         finally:
             # What reached loom.memory is recorded even when the embeddings mirror failed.
             await settle_retirements(

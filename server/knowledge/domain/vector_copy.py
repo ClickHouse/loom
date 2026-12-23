@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.core import label_scope
@@ -65,6 +66,16 @@ COPY_NOT_WRITTEN: Final = (
     "The write stopped before any chunk was stored: the vector copy of its namespace "
     "could not be written. Retry the write."
 )
+
+
+@dataclass(frozen=True)
+class CopyRows:
+    """Copy rows of `loom.chunk_ivf` as a condition with no org, namespace or model term,
+    and its parameters: the rows an erasure step deletes in each namespace and model,
+    which a re-centre's means leave out."""
+
+    where: str
+    params: Mapping[str, Any]
 
 
 def carries_vector(row: Mapping[str, Any]) -> bool:

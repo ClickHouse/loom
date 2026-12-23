@@ -188,8 +188,9 @@ class _PrPostImage(BaseModel):
         return self
 
 
-# What describes a commit the server holds, or a pull request: not with a working tree.
-_NOT_A_WORKING_TREE = ("pr_number", "pr_files", "pr_diff", "merge_sha", "at_commit")
+# What describes a commit the server holds, a pull request or several namespaces: not with a
+# working tree.
+_NOT_A_WORKING_TREE = ("pr_number", "pr_files", "pr_diff", "merge_sha", "at_commit", "presence")
 
 
 class _WorkingTree(BaseModel):
@@ -200,8 +201,8 @@ class _WorkingTree(BaseModel):
 
     # Repo-relative path -> the file's full text as the checkout holds it, for each edited or
     # new file (at most 50, within the request body cap). A file the answer could not use is
-    # in `overlay_unused` and is answered from the index. Not with `pr_number`, `merge_sha`
-    # or `at_commit`.
+    # in `overlay_unused` and is answered from the index. Not with `pr_number`, `merge_sha`,
+    # `at_commit` or `presence`.
     working_files: dict[str, str] = Field(
         default_factory=dict,
         max_length=WORKING_FILES_MAX,
@@ -347,7 +348,7 @@ class OverlayUnused(BaseModel):
 
 
 class OverlayChangeWire(BaseModel):
-    """One call, or one citation of `code.verify_citations`, that the edits changed."""
+    """One call, definition or citation that the edits changed."""
 
     # added | removed | moved (it is at another line now, a citation also in another file) |
     # unresolved (it names a definition or a file the edits remove)
@@ -358,9 +359,9 @@ class OverlayChangeWire(BaseModel):
     line: int
     # The indexed line; 0 for `added`, and where `line` is 0.
     was_line: int = 0
-    # The calling function's qualified name; "" for a citation.
+    # The calling function's qualified name; "" for a definition or a citation.
     caller: Annotated[str, CONTENT] = ""
-    # The called function's qualified name; for a citation, its text.
+    # The called function's qualified name, or the definition's; for a citation, its text.
     callee: Annotated[str, CONTENT] = ""
 
 

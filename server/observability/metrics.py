@@ -74,6 +74,7 @@ _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
+_memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
 _links_written: Any = None
@@ -408,7 +409,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _names_replaced_cut
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
-    global _extractor_matches
+    global _extractor_matches, _memory_protected
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -447,6 +448,16 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Items the memory ingest pipeline dropped, truncated or gave "
             "up on, by stage and reason (mirrors loom.memory_drops)"
+        ),
+        unit="1",
+    )
+
+    _memory_protected = meter.create_counter(
+        name="loom.memory.protected",
+        description=(
+            "Changes of a memory a person pinned or verified that a namespace's protection "
+            "kept out, by op, action and outcome: refused or skipped (a bulk op or a worker "
+            "left the row and went on)"
         ),
         unit="1",
     )
@@ -2697,6 +2708,20 @@ def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
         _memory_drops.add(
             int(n),
             attributes={"stage": str(stage)[:32], "reason": str(reason)[:32]},
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_memory_protected(*, op: str, action: str, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.memory.protected`. Never raises."""
+    if _memory_protected is None:
+        return
+    try:
+        _memory_protected.add(
+            int(n),
+            attributes={"op": str(op)[:48], "action": str(action)[:16], "outcome": outcome},
         )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass

@@ -17,7 +17,7 @@ from typing import Any, get_args
 
 import pytest
 
-from server.auth import local_orgs, oauth, oidc, tenancy
+from server.auth import local_orgs, login, oauth, oidc, tenancy
 from server.core import instances, org_names, org_registry
 from server.core.errors import BackendUnavailableError, OrgSuspendedError, ValidationError
 from server.core.paths import MIGRATIONS_DIR
@@ -562,6 +562,7 @@ async def test_where_the_deployment_has_no_directory_of_its_own_nothing_is_read(
     assert not org_registry.gates_locally()
     if case != "cell":
         await tenancy.ensure_held("acme", None)
+        await login.refuse_unadmitted_org("acme")  # a sign-in's check, as a call's
         assert await org_registry.work_refused() == []
         assert org_registry.takes_work("acme", [])
         assert await org_registry.changed_since(0, datetime(2031, 5, 1)) == []

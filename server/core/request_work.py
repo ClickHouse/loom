@@ -719,9 +719,9 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
     try:
         if not isinstance(summary, dict) or not summary:
             return {}
-        rows = _int(summary.get("read_rows"))
-        nbytes = _int(summary.get("read_bytes"))
-        elapsed_ns = _int(summary.get("elapsed_ns"))
+        rows = summary_int(summary.get("read_rows"))
+        nbytes = summary_int(summary.get("read_bytes"))
+        elapsed_ns = summary_int(summary.get("elapsed_ns"))
         qid = str(summary.get("query_id") or "")
         if rows is None and nbytes is None and elapsed_ns is None:
             return {}
@@ -849,7 +849,9 @@ def note_document_section(namespace: str, source_uri: str, section_key: str) -> 
         bag.document_sections.append(entry)
 
 
-def _int(v: Any) -> int | None:
+def summary_int(v: Any) -> int | None:
+    """A number of a statement's response summary, which sends each as a string; None
+    when it is missing or not a number."""
     if v is None or isinstance(v, bool):
         return None
     try:
@@ -889,4 +891,5 @@ __all__ = [
     "note_share_wait",
     "policy_call",
     "row_namespace",
+    "summary_int",
 ]
