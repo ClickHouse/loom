@@ -485,7 +485,6 @@ def records_receipts(
     *,
     required_from: int | None = None,
     writes: bool | Callable[[Any], bool] = False,
-    reads_run: bool = False,
 ) -> _KeepsSignature:
     """Wrap an op's handler so each item of its answer (`items_of`) gets a receipt, and so
     does each live leg it served from. With no `items_of`, or one that answers None, the
@@ -499,9 +498,7 @@ def records_receipts(
     whose call changes state only when asked) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
-    (`_commits_first`). An op that `reads_run` names in its `run_id` the run it reads,
-    which is not the run the call is made in: its receipts take the run the request is
-    bound to, as those of a read that names none do (`receipt_reader`)."""
+    (`_commits_first`)."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
@@ -522,14 +519,13 @@ def records_receipts(
                 _notes.reset(token)
             # No await from here to the built rows or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
-            read_as = _named_no_run(input) if reads_run else input
             scope = _deferred.get()
             # A continued call's reply leaves out what earlier pages served, so it waits
             # for the fitted reply as a call under a budget does.
             if scope is not None and (current_budget().chars is not None or continues(input)):
                 held = _Answer(
                     handler.__name__,
-                    read_as,
+                    input,
                     out,
                     items_of,
                     bag.copy(),
@@ -538,20 +534,12 @@ def records_receipts(
                 )
                 scope.answers.append(held)
             else:
-                await _commit_answer(
-                    handler.__name__, read_as, out, items_of, bag, required=required
-                )
+                await _commit_answer(handler.__name__, input, out, items_of, bag, required=required)
             return out
 
         return handle
 
     return wrap
-
-
-def _named_no_run(input: Any) -> Any:
-    """The request as its receipts read it when its `run_id` names the run it reads: with
-    no run of its own."""
-    return input.model_copy(update={"run_id": ""})
 
 
 def _commits_first(
@@ -904,9 +892,10 @@ def receipt_reader(input: Any) -> store.Reader:
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability.genai import admitted_identity, current_operation
-    from server.observability.run_context import ledger_run_for
+    from server.observability.run_context import RUN_ID_NAMES_RUN_READ, ledger_run_for
 
     auth = current_auth()
+    operation = current_operation()
     principal = _principal(auth, reach.current())
     # The request's own reader, under private work too: private work keeps a read out of
     # logs, spans and metrics, not out of its receipt, which goes to the private store.
@@ -917,11 +906,18 @@ def receipt_reader(input: Any) -> store.Reader:
     # one, and fails with every row it carries.
     return store.Reader(
         org=str(input.org),
-        operation=current_operation(),
+        operation=operation,
         request_id=request_id_var.get() or "",
         # The run the op ledger and the exposure ledger file this request under, so
-        # the three join on it: the request's own `run_id`, else the run bound to it.
-        run_id=as_valid_unicode(ledger_run_for(getattr(input, "run_id", None))),
+        # the three join on it: the request's own `run_id`, else the run bound to it. An
+        # op whose `run_id` names the run it reads (`RUN_ID_NAMES_RUN_READ`) is the
+        # exception: its receipts take the run bound to the request, and its op ledger
+        # row names the run read.
+        run_id=as_valid_unicode(
+            ledger_run_for(
+                None if operation in RUN_ID_NAMES_RUN_READ else getattr(input, "run_id", None)
+            )
+        ),
         actor=principal.actor,
         token_id=str(getattr(auth, "token_id", "") or ""),
         agent=as_valid_unicode(reader(input) or named(named_to_transport.get("agent")) or ""),

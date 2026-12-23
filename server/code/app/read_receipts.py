@@ -104,7 +104,7 @@ def catch_up_items(input: Any, out: Any) -> list[Item]:
     path at the version the path read noted, and one a linked run recorded (`via: run`)
     at the version of the head its record was read with (`_run_decisions`), not recorded
     where it has none. The runs themselves are listed without their decisions."""
-    runs = getattr(out, "_run_decisions", {})
+    runs = out._run_decisions
     items: list[Item] = []
     for ref in (ref for group in out.groups for pr in group.prs for ref in pr.decisions):
         if ref.via != "run":

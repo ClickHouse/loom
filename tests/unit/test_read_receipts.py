@@ -560,9 +560,12 @@ def test_a_read_of_a_run_files_its_receipts_under_the_readers_run(
 ) -> None:
     """run.get names in its `run_id` the run it reads, not the run the call is made in, so
     its receipts take the run the request is bound to, `-` with none: a run read on the
-    dashboard, or from another session, is not served its own decisions."""
-    from server.observability import run_context
+    dashboard, or from another session, is not served its own decisions. The rule keys
+    on the op the transport stamped (`RUN_ID_NAMES_RUN_READ`)."""
+    from server.observability import genai, run_context
 
+    assert "run.get" in run_context.RUN_ID_NAMES_RUN_READ
+    monkeypatch.setattr(genai, "current_operation", lambda: "run.get")
     monkeypatch.setattr(run_context, "current_ledger_run", lambda: bound)
     _serve(monkeypatch, "run.get")
     assert written and {row["run_id"] for rows in written for row in rows} == {bound or "-"}

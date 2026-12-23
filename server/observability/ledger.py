@@ -60,7 +60,9 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
 
     `declared` is the fields of the op's input. A `run_id` the input has no
     field for names no run: the request's receipts read the input
-    (`ledger_run_for`), and the row names the run they name.
+    (`ledger_run_for`), and the row names the run they name, but for an op
+    whose `run_id` names the run it reads (`RUN_ID_NAMES_RUN_READ`): the row
+    names the run read, and its receipts the run bound to the request.
 
     A request that names no run of its own takes the transport-bound ledger
     run (the MCP session's implicit run, or the SDK's ambient

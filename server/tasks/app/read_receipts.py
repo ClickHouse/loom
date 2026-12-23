@@ -4,10 +4,11 @@ The receipt recorder lives with the memory plane's (`server.memory.app.read_rece
 which an op declaration of this plane may not import, so the handler is wrapped here and
 the op is declared with it. A decision recorded under the run is a memory row, and its
 receipt names the version of the live row it was read from, 0 where none was read
-(`run_decision_items`). The `run_id` of
-the request names the run read, not the run the caller reads in, so the receipts take
-the run the request is bound to (`reads_run`): a run read on the dashboard is not served
-its own decisions.
+(`run_decision_items`).
+
+The request's `run_id` names the run read, not the run the caller reads in, so the
+receipts take the run the request is bound to (`RUN_ID_NAMES_RUN_READ`): a run read on
+the dashboard is not served its own decisions.
 """
 
 from __future__ import annotations
@@ -27,6 +28,6 @@ def run_get_items(input: Any, out: Any) -> list[Item]:
     return run_decision_items([run])
 
 
-receipted_run_get = records_receipts(
-    run_get_items, required_from=RECEIPT_COVERAGE_MIGRATION, reads_run=True
-)(handle_run_get)
+receipted_run_get = records_receipts(run_get_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
+    handle_run_get
+)
