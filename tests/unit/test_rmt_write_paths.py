@@ -150,6 +150,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_pr_decision_reads": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_history": ("gap", "code"),
     "code_pr_reviews": ("gap", "code"),
+    "code_registrations": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_repair_done": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_repos": ("gap", "code"),
     "code_review_briefs": ("gap", "code"),
