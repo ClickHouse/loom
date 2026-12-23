@@ -2,8 +2,9 @@
 it: on a bucket of a local S3-compatible store (`LOOM_TEST_S3_ENDPOINT`) with object lock,
 or in Postgres under the Postgres authority. The drainer appends nothing before an audit
 key signs, and the workers make the first one within their first hour: `first_key` makes
-it with `loom secrets rotate --audit-key` and waits for the genesis. Every helper takes
-the server's environment."""
+it with `loom secrets rotate --audit-key` and waits for the genesis. `bucket_copy` makes a
+restore drill's own document bucket, holding a copy of the journal alone. Every helper
+takes the server's environment."""
 
 from __future__ import annotations
 
@@ -47,6 +48,22 @@ def bucket_env(prefix: str) -> dict[str, str]:
         "LOOM_DOCUMENT_S3_PREFIX": prefix,
         "LOOM_GOVERNANCE_JOURNAL_STORE": "bucket",
     }
+
+
+def bucket_copy(env: Mapping[str, str]) -> dict[str, str]:
+    """A new bucket holding a copy of every journal object of `env`'s bucket under the same
+    key, and nothing else, and the setting that makes it the document bucket: a restore
+    drill's own, from which it reads the journal (docs/operations/backup-and-recovery.md)."""
+    client = _client(env["LOOM_DOCUMENT_S3_ENDPOINT_URL"])
+    source, bucket = env["LOOM_DOCUMENT_S3_BUCKET"], f"loom-it-{uuid.uuid4().hex[:12]}"
+    client.create_bucket(Bucket=bucket)
+    prefix = f"{env['LOOM_DOCUMENT_S3_PREFIX']}/governance-journal/"
+    for page in client.get_paginator("list_objects_v2").paginate(Bucket=source, Prefix=prefix):
+        for o in page.get("Contents", []):
+            client.copy_object(
+                Bucket=bucket, Key=o["Key"], CopySource={"Bucket": source, "Key": o["Key"]}
+            )
+    return {"LOOM_DOCUMENT_S3_BUCKET": bucket}
 
 
 def cli(env: Mapping[str, str], *args: str) -> subprocess.CompletedProcess[str]:

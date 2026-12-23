@@ -248,13 +248,7 @@ def _new_replica(stack: ReplicaStack) -> None:
     """Runbook step 3.7: an empty ch-1 takes both databases, as on the first install, under
     the lost replica's name; once ch-2 counts its tables active, it joins the cluster."""
     stack.replace(0)
-    for db in (stack.database, f"{stack.database}_telemetry"):
-        _command(
-            stack,
-            0,
-            f"CREATE DATABASE IF NOT EXISTS {db} ENGINE = Replicated('/loom/databases/{db}',"
-            " '{shard}', '{replica}') SETTINGS collection_name = 'replicas'",
-        )
+    stack.create_databases(0)
     wait_until(
         lambda: (
             _query(

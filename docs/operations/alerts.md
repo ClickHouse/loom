@@ -1963,11 +1963,16 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
   the drill again.
 - `the erasure residue census found … rows in scope`: an erasure run again left rows; a
   real restore would serve them. File it as a bug with the report.
-- `… reset scopes not rebuilt` or `… failed their build`: the build's status on the drill
-  deployment names why (`loom knowledge vector-search status`).
+- `… reset scopes not rebuilt` or `… failed their build`: the report's `scopes_not_ready`
+  names each such index (`<class>:<org>/<namespace>`) with `failed` or `not rebuilt`, and
+  its `errors` name a build pass that failed. Indexes not rebuilt within the recovery time
+  on a drill deployment smaller than production want its `vector_index_memory_budget_bytes`
+  and `vector_index_builds_in_flight` at production's. An index named `failed before the
+  drill` or `held before the drill` was so before the restore and fails no drill.
 - `a ready vector index did not load its graphs or reads past the rescoring bound`: the
-  drill's output names the index whose load failed; otherwise a graph index's files did not
-  restore with its parts. Check that the backup destination keeps every file of a part.
+  drill's error output names the index whose load failed; otherwise a graph index's files
+  did not restore with its parts. Check that the backup destination keeps every file of a
+  part.
 
 The alert clears once a passing drill is recorded.
 

@@ -111,7 +111,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: A ClickHouse replica is not active
-              description: "1 ClickHouse replicas are inactive. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
+              description: "Inactive ClickHouse replicas: 1. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomreplicadown
   - name: every replica active
     interval: 1m

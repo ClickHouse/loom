@@ -40,6 +40,7 @@ from server.core.backup_groups import (
     FULL_EVERY,
     GROUPS,
     PATH_RE,
+    RESTORE_PREFIX,
     RUNNING_STALE,
     BackupPath,
     Group,
@@ -72,8 +73,6 @@ WAIT_S: Final = 600.0  # not a setting: a run that gives up runs again at its ne
 FOLD_ROUNDS: Final = 3
 BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
 RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
-# What every reason `restore_refusal` gives starts with, as `parse_path`'s does.
-RESTORE_PREFIX: Final = "loom backup restore: "
 NO_DESTINATION: Final = (
     "LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
     "(s3:<collection>) or a backup disk (disk:<disk>)"

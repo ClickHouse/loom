@@ -294,24 +294,36 @@ time runs from an empty ClickHouse to the last vector index the reconcile reset 
 again.
 
 The drill deployment holds a copy of production's data, erased people's rows included
-until the reconcile erases them again. It writes to every store it is given but the two
-it reads, so none of these may be production's:
+until the reconcile erases them again. It writes to every store it is given but the backup
+destination, so none of these may be production's:
 
 - a ClickHouse of its own, empty, whose Keeper or `keeper_map_path_prefix` is its own, with
   `LOOM_CH_DATABASE` equal to production's: `RESTORE` finds each table under the name it
   was backed up with, and that name also gives it production's KeeperMap paths, which on a
   shared Keeper its migrate and rebuild would read and write;
-- under the Postgres authority, a Postgres of its own restored from production's to the
-  content backup's point. Before the restore, whose migrations write there, the drill
-  refuses a Postgres whose leases a running process keeps, or whose leases it cannot read;
+- under the Postgres authority, a Postgres of its own, a copy of production's taken after
+  the backups: the drill restores ClickHouse alone and reconciles it against that copy as
+  against a live Postgres. Before the restore, whose migrations write there, the drill
+  refuses a Postgres whose leases a running process keeps, or whose leases it cannot read,
+  and the restore refuses live process heartbeats. Those a copy carries end once their
+  terms pass;
 - a document bucket of its own, or none: an erasure the reconcile runs again deletes the
   scope's objects from the bucket it is given, which in production's bucket would take
   what the person stored after the erasure.
 
-It reads production's `backup_destination` and governance journal store, each with
-read-only credentials (the drill never appends to the journal), and takes production's
-sealing root, which opens the journal's records, and embedder. Run it with every worker
-off (`LOOM_BACKGROUND_WORKERS=off`) and no client on its address.
+The governance journal is read from a copy too, taken after the last of the backups so it
+holds every record from their points on, since each journal store is one of those stores:
+
+- a bucket journal sits in the document bucket, under `<prefix>/governance-journal/`
+  (`LOOM_DOCUMENT_S3_PREFIX`). Copy every object under that prefix of production's bucket
+  to the same key in the drill's bucket, and nothing else of production's: the drill reads
+  its journal from its own document bucket;
+- a Postgres journal is in the drill's Postgres copy already.
+
+The drill opens the journal read only and appends nothing to it. It reads production's
+`backup_destination` with read-only credentials, and takes production's sealing root, which
+opens the journal's records, and embedder. Run it with every worker off
+(`LOOM_BACKGROUND_WORKERS=off`) and no client on its address.
 
 Then, on the drill deployment, with the paths `loom backup run` printed for each group:
 
@@ -330,10 +342,13 @@ It runs and times each step:
    journal read only, its report written to `drill.json.reconcile.json`. It ends the
    copy's connected accounts and crawl sources on the drill deployment alone, and asks no
    provider to revoke a grant: production still serves on those grants;
-3. the build of every vector index the reconcile left to build again, by the build passes
-   run in the command itself, until each is ready or failed or the recovery time is spent.
-   A pass that fails, or that notes a failure such as an unread memory budget, ends its
-   vector class's rebuild, and the report names the step and the error type;
+3. the build of every `hnsw` vector index whose build has not ended for its newest reset
+   (one the reconcile reset, or one restored mid-build), by the build passes run in the
+   command itself, until each is ready or failed or the recovery time is spent. An index
+   whose build had failed or was held for that reset is left as it was, since the
+   reconcile did not reset it. A pass that fails, or that notes a failure such as an
+   unread memory budget, ends its vector class's rebuild, and the report names the step
+   and the error type;
 4. the load of each ready index's graphs, as a replica's first search does, and a check that
    each still reads within the rescoring bound its build was called ready under: a part
    whose graph files did not restore is scanned whole. An index not reached within the
@@ -348,11 +363,13 @@ It runs and times each step:
    the scope, counting the same Postgres rows.
 
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
-census finds no row, every reset index is ready again, every ready index kept its graphs
-and no step failed. The report (`drill.json`, owner-only) holds each step's seconds, the rebuild per
-vector class with the count of indexes the reconcile reset, ids and the verdict with a
-reason for each failed condition; it never holds a value. The command exits 0 when the
-drill passed and 1 when it failed. Tear the drill deployment down afterwards.
+census finds no row, every index it built is ready again, every ready index kept its graphs
+and no step failed. The report (`drill.json`, owner-only) holds each step's seconds, the
+rebuild per vector class with the count of indexes the reconcile reset, each index that is
+not ready with why (`scopes_not_ready`: `failed`, `not rebuilt`, `failed before the drill`
+or `held before the drill`), ids and the verdict with a reason for each failed condition;
+it never holds a value. The command exits 0 when the drill passed and 1 when it failed.
+Tear the drill deployment down afterwards.
 
 On production, record the report:
 
@@ -363,8 +380,8 @@ loom restore-drill record --report drill.json
 `loom doctor`'s `restore_drill` line then reads
 `passed 2h ago (10m, 2h41m of 4h, 41 index scopes rebuilt in 1h05m)`, and
 [`LoomRestoreDrillFailed`](./alerts.md#loomrestoredrillfailed) fires while the newest drill
-recorded failed. The row holds the report without its per-scope warm-up times, which stay in
-your file.
+recorded failed. The row holds the report without its per-index warm-up times and
+`scopes_not_ready`, which stay in your file.
 
 ## The portable dump
 

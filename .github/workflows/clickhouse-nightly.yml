@@ -4,7 +4,8 @@ name: ClickHouse nightly
 # oldest minor Loom runs on, the other on the release CI tests, each reading what the
 # other wrote, then the roll (dev/clickhouse_mixed_pair.sh). The LoomReplicaDown runbook on
 # two replicas, one lost with its disk, under each storage authority. A restore drill of
-# every group into a second ClickHouse.
+# every group into a second ClickHouse, under each storage authority. Each job's file is
+# the only evidence for what it covers, so a skipped case fails the job (tests/_no_skips.py).
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -73,7 +74,7 @@ jobs:
       - name: Start the mixed pair
         run: bash dev/clickhouse_mixed_pair.sh up
       - name: Read across the releases, then roll
-        run: .venv/bin/python -m pytest tests/integration/test_clickhouse_mixed_versions.py -q -rs
+        run: .venv/bin/python -m pytest tests/integration/test_clickhouse_mixed_versions.py -q -rs -p tests._no_skips
       - name: Stop the mixed pair
         if: always()
         run: bash dev/clickhouse_mixed_pair.sh down
@@ -144,16 +145,20 @@ jobs:
       - name: Lose the live replica and recover the stopped one
         env:
           AUTHORITY: ${{ matrix.authority }}
-        run: .venv/bin/python -m pytest tests/integration/test_two_replica_recovery.py -q -rs -k "$AUTHORITY"
+        run: .venv/bin/python -m pytest tests/integration/test_two_replica_recovery.py -q -rs -p tests._no_skips -k "$AUTHORITY"
       - name: Stop the stack
         if: always()
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml down -v
 
   restore-drill:
-    name: a restore drill of every group into a second ClickHouse passes
+    name: a restore drill of every group into a second ClickHouse passes (${{ matrix.authority }} authority)
     needs: clickhouse
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        authority: [clickhouse, postgres]
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       LOOM_ENV_FILE: ""
@@ -168,11 +173,12 @@ jobs:
       LOOM_CH_PORT: "8123"
       LOOM_CH_USER: loom
       LOOM_CH_PASSWORD: loomdev
-      LOOM_CH_DATABASE: loom
       LOOM_CH_SECURE: "false"
+      # The test's deployment has databases of its own, which the session's purge does
+      # not read.
+      LOOM_IT_KEEP_ROWS: "1"
       # The drill's ClickHouse, empty, with its own Keeper and the same backups directory.
       LOOM_TEST_DRILL_CH_PORT: "18123"
-      LOOM_TEST_S3_ENDPOINT: http://127.0.0.1:5000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,7 +203,9 @@ jobs:
           LOOM_CH_BACKUPS_DIR="$backups" bash dev/ci_start_clickhouse.sh
           LOOM_CH_BACKUPS_DIR="$backups" LOOM_CH_CONTAINER=loom-ch-drill \
             LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000 bash dev/ci_start_clickhouse.sh
+      # The bucket the ClickHouse authority's governance journal is on.
       - name: Start a local S3-compatible store
+        if: matrix.authority == 'clickhouse'
         run: |
           docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
             motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
@@ -206,5 +214,13 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
+          echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
+      - name: Start Postgres with a synchronous standby
+        if: matrix.authority == 'postgres'
+        run: |
+          bash dev/ci_start_postgres.sh
+          echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom" >> "$GITHUB_ENV"
       - name: Back up, erase, and drill the restore
-        run: .venv/bin/python -m pytest tests/integration/test_restore_drill.py -q -rs
+        env:
+          AUTHORITY: ${{ matrix.authority }}
+        run: .venv/bin/python -m pytest tests/integration/test_restore_drill.py -q -rs -p tests._no_skips -k "$AUTHORITY"

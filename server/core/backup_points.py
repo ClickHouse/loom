@@ -176,12 +176,6 @@ def drill_of(rows: Iterable[Mapping[str, Any]]) -> Drill | None:
     return None
 
 
-async def latest_drill(ch: _CHClient | None = None) -> Drill | None:
-    """The newest restore drill recorded on this deployment, or None."""
-    ch = ch or _default_client()
-    return drill_of(await ch.query_all(LATEST_DRILL_SQL))
-
-
 async def restorable(ch: _CHClient | None = None) -> RestorableSet:
     """The newest backups `loom backup restore` can take together (`restorable_set`)."""
     ch = ch or _default_client()

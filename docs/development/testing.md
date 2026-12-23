@@ -295,8 +295,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_TEST_S3_ENDPOINT`, a local S3-compatible store that holds the governance journal.
   `tests/integration/test_restore_drill.py` runs `loom restore-drill` into a second, empty
   ClickHouse at `LOOM_TEST_DRILL_CH_PORT` that shares the first's `backups` directory
-  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`). The `ClickHouse nightly`
-  workflow runs both each night.
+  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`); its ClickHouse authority case
+  needs `LOOM_TEST_S3_ENDPOINT` and its Postgres authority case `LOOM_PG_DSN`. The
+  `ClickHouse nightly` workflow runs both each night, under each authority, with
+  `-p tests._no_skips`, which fails a run where a case skipped.
 - **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
   stack with its first replica on the oldest release Loom runs on and its second on the
   release `latest` names, both pinned with `compatibility` to the older line, and prints

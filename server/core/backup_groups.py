@@ -231,6 +231,9 @@ PATH_RE: Final = re.compile(
     r"^(?P<group>governance|memory|content)/(?P<point>\d{8}T\d{9})Z-m(?P<head>\d+)"
     r"(?:-i(?P<in_flight>\d{8}T\d{9})Z)?(?P<retake>-r1)?$"
 )
+# What every reason a restore's paths are refused for starts with (`parse_path`,
+# `server.cli.backup.restore_refusal`).
+RESTORE_PREFIX: Final = "loom backup restore: "
 
 
 @dataclass(frozen=True)
@@ -278,7 +281,7 @@ def parse_path(path: str) -> BackupPath:
     """The facts a path `backup_path` wrote names; ValueError for any other text."""
     m = PATH_RE.fullmatch(path)
     if m is None:
-        raise ValueError(f"loom backup restore: {path} is not a path loom backup run wrote")
+        raise ValueError(f"{RESTORE_PREFIX}{path} is not a path loom backup run wrote")
     in_flight = m["in_flight"]
     return BackupPath(
         group=m["group"],  # type: ignore[arg-type]  # the pattern admits only a Group

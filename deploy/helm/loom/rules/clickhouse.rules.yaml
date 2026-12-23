@@ -46,5 +46,5 @@ groups:
           job: __JOB__
         annotations:
           summary: "A ClickHouse replica is not active"
-          description: "{{ $value }} ClickHouse replicas are inactive. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
+          description: "Inactive ClickHouse replicas: {{ $value }}. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
           runbook_url: __RUNBOOK_URL__#loomreplicadown

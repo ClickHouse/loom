@@ -101,6 +101,20 @@ class ReplicaStack:
         checks = json.loads(run.stdout)["checks"]
         return {c["name"]: (c["grade"], c["detail"]) for c in checks}
 
+    def create_databases(self, i: int) -> None:
+        """Loom's two databases as Replicated on replica `i`, as a replicated deployment
+        creates them before its first migration."""
+        self.on_databases(i, _CREATE)
+
+    def on_databases(self, i: int, statement: str) -> None:
+        """`statement` run on replica `i` for each of Loom's two databases (`{db}`)."""
+        client = self.client(i)
+        try:
+            for db in (self.database, f"{self.database}_telemetry"):
+                client.command(statement.format(db=db))
+        finally:
+            client.close()
+
     def answers(self, i: int) -> bool:
         try:
             return httpx.get(f"http://127.0.0.1:{self.ports[i]}/ping", timeout=2.0).is_success
@@ -204,24 +218,18 @@ def replica_stack(
     admin = ""
     if postgres:
         admin = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
-    telemetry = f"{stack.database}_telemetry"
     # Every replica drops its copy before any creates one: a copy created while another
     # replica keeps one joins it and reads its tables back.
     for statement in (_DROP, _CREATE) if postgres else (_CREATE,):
         for i in range(len(ports)):
-            client = stack.client(i)
-            try:
-                for db in (stack.database, telemetry):
-                    client.command(statement.format(db=db))
-            finally:
-                client.close()
+            stack.on_databases(i, statement)
     server_env = {
         "LOOM_CH_HOST": "127.0.0.1",
         "LOOM_CH_PORT": str(ports[0]),
         "LOOM_CH_USER": _USER,
         "LOOM_CH_PASSWORD": _PASSWORD,
         "LOOM_CH_DATABASE": stack.database,
-        "LOOM_CH_TELEMETRY_DATABASE": telemetry,
+        "LOOM_CH_TELEMETRY_DATABASE": f"{stack.database}_telemetry",
         "LOOM_CH_SECURE": "false",
         "LOOM_CH_REPLICATED_MERGETREE": "true",
         "LOOM_CH_CLUSTER": "default",
