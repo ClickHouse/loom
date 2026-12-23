@@ -397,6 +397,8 @@ server/knowledge/app/vector_index_read.py::copy_page::1                         
 server/knowledge/app/vector_index_read.py::ivf_page::1                                 noted_by_caller  # a failed clustered read: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
 server/knowledge/app/vector_index_read.py::page::1                                     noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
 server/knowledge/app/vector_ivf_build.py::run_once::1                                  logged_only_nonanswer  # the index worker's ivf builds: one namespace's failure is noted on the pass and counted, and its build stays as it is
+server/knowledge/app/vector_ivf_maintenance.py::_count::1                              telemetry
+server/knowledge/app/vector_ivf_maintenance.py::run_once::1                            logged_only_nonanswer  # the index worker's ivf maintenance: one namespace's failure is noted on the pass and counted, and its clusters stay as they are
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
@@ -604,8 +606,8 @@ server/memory/app/handlers.py::_retire_derived::1                               
 server/memory/app/handlers.py::_retire_derived::2                                      write
 server/memory/app/handlers.py::_retire_derived::3                                      write
 server/memory/app/handlers.py::_retire_derived::4                                      write
+server/memory/app/handlers.py::_touch::1                                               write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
-server/memory/app/handlers.py::handle_memory_touch::1                                  write
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
