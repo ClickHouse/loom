@@ -312,14 +312,13 @@ def _ts_descriptors(desc: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def _ts_symbol_file(symbol: str) -> str | None:
-    """The workspace file a scip-typescript symbol is defined in; None for locals,
-    externals and a symbol with no file."""
-    ctx = _TS
-    if ctx is None or symbol.startswith("local "):
+def _ts_symbol_package_file(symbol: str) -> tuple[str, str] | None:
+    """(package name, path inside the package) of the file a scip-typescript symbol
+    is defined in; None for locals and a symbol with no file."""
+    if symbol.startswith("local "):
         return None
     parts = symbol.split(" ", 4)
-    if len(parts) < 5 or parts[1] != "npm" or parts[2] not in ctx.pkg_dirs:
+    if len(parts) < 5 or parts[1] != "npm":
         return None
     segs: list[str] = []
     for name, suffix, _disamb in _ts_descriptors(parts[4]):
@@ -327,9 +326,39 @@ def _ts_symbol_file(symbol: str) -> str | None:
             return None
         segs.append(name)
         if name.endswith(_TS_CODE_EXTS):
-            pkg_dir = ctx.pkg_dirs[parts[2]]
-            return f"{pkg_dir}/{'/'.join(segs)}" if pkg_dir else "/".join(segs)
+            return parts[2], "/".join(segs)
     return None
+
+
+def _ts_symbol_file(symbol: str) -> str | None:
+    """The workspace file a scip-typescript symbol is defined in; None for locals,
+    externals and a symbol with no file."""
+    ctx = _TS
+    if ctx is None:
+        return None
+    found = _ts_symbol_package_file(symbol)
+    if found is None or found[0] not in ctx.pkg_dirs:
+        return None
+    pkg_dir = ctx.pkg_dirs[found[0]]
+    return f"{pkg_dir}/{found[1]}" if pkg_dir else found[1]
+
+
+def _ts_own_package_missing(doc: Any) -> bool:
+    """`doc` defines a symbol of its own file in a package the checkout's workspace
+    map does not hold: converted, each of its definitions would read as an external."""
+    ctx = _TS
+    if ctx is None:
+        return False
+    rel = doc.relative_path
+    for occ in doc.occurrences:
+        if not occ.symbol_roles & 0x1:
+            continue
+        found = _ts_symbol_package_file(occ.symbol)
+        if found is None or found[0] in ctx.pkg_dirs:
+            continue
+        if rel == found[1] or rel.endswith("/" + found[1]):
+            return True
+    return False
 
 
 def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool:
@@ -2048,6 +2077,9 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
     rel = doc.relative_path
     if run.is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
         return None  # a dependency's declaration file is not the repository
+    if run.is_ts and _ts_own_package_missing(doc):
+        # converted, the entry would replace the file's rows with none: skipped, they stay
+        raise ValueError("its package is not in the checkout's workspace map (--source-root)")
     lines = run.src.lines(rel)
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index
@@ -2493,21 +2525,24 @@ def main() -> int:
         # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
         # UTF-8 either, so the delta converts none of the module's files and lists none.
         changed, deleted = set(), []
-    stream = DeltaStream(
-        args.index,
-        changed,
-        deleted,
-        args.commit,
-        args.base,
-        source_root=args.source_root,
-        full=args.full,
-        exclude_generated=bool(args.exclude_generated),
-        path_prefix=prefix,
-        stop_on_failed_document=bool(args.stop_on_failed_document),
-        failed=_path_list(args.failed_files),
-        delta_version=delta_version,
-        indexed_at=args.indexed_at,
-    )
+    try:
+        stream = DeltaStream(
+            args.index,
+            changed,
+            deleted,
+            args.commit,
+            args.base,
+            source_root=args.source_root,
+            full=args.full,
+            exclude_generated=bool(args.exclude_generated),
+            path_prefix=prefix,
+            stop_on_failed_document=bool(args.stop_on_failed_document),
+            failed=_path_list(args.failed_files),
+            delta_version=delta_version,
+            indexed_at=args.indexed_at,
+        )
+    except ValueError as e:  # an index that does not decode, a TypeScript one with no checkout
+        sys.exit(f"{args.index}: {type(e).__name__}: {e}")
 
     if args.dry_run:
         # written beside the target and renamed into place: a reader never

@@ -23,7 +23,7 @@ index is converted, and `--full` says the index covers the whole repository.
 Prints the converter's summary, the batch id and the apply's outcome. Exit 0 when the
 batch applied (or, with `--wait 0`, when every part was taken), 1 when it failed or was
 not applied in time, 2 when the command could not run: a refusal of the server, a
-server out of reach, or an index the converter could not read.
+server out of reach, or an index or a path list the command could not read.
 """
 
 from __future__ import annotations
@@ -96,8 +96,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if args.source_root and not Path(args.source_root).is_dir():
         print(_escaped(f"--source-root {args.source_root} is not a directory"), file=sys.stderr)
         return EXIT_FAILED
-    changed = _path_list(str(args.changed_files)) if args.changed_files else None
-    deleted = _path_list(str(args.deleted_files)) if args.deleted_files else []
+    try:
+        changed = _path_list(str(args.changed_files)) if args.changed_files else None
+        deleted = _path_list(str(args.deleted_files)) if args.deleted_files else []
+    except OSError as e:
+        print(_escaped(f"scip-upload: {e}"), file=sys.stderr)
+        return EXIT_FAILED
     with tempfile.TemporaryDirectory() as work:
         delta = Path(work) / "delta.json"
         counts = _convert(args, delta, changed, deleted)

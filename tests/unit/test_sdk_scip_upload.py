@@ -259,6 +259,78 @@ def test_a_typescript_index_without_its_checkout_is_refused(
     assert code == 2 and "--source-root" in err and server.parts == []
 
 
+def test_an_empty_checkout_sends_no_empty_replacements(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The checkout moved aside and its directory recreated empty, the index and its
+    project root unchanged: no package maps, so each document is skipped (its rows stay,
+    marked stale) instead of being sent with no symbols."""
+    root, index = _ts_index(tmp_path)
+    intact = write_delta_file(
+        index, tmp_path / "intact.json", commit=SHA, producer="scip-typescript"
+    )
+    assert intact["symbols"] == 3
+    aside = tmp_path / "aside"
+    root.rename(aside)
+    root.mkdir()
+    moved = aside / index.name
+    out = tmp_path / "d.json"
+    counts = write_delta_file(moved, out, commit=SHA, producer="scip-typescript")
+    delta = json.loads(out.read_text())
+    assert delta["files"] == [] and counts["skipped_failed"] == 2
+    assert delta["skipped_files"] == ["a/src/index.ts", "b/src/index.ts"]
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = [*_args(moved)]
+    argv[argv.index("clang")] = "typescript"
+    code, out_text, _err = _cli(capsys, *argv)
+    sent = json.loads(server.payload())
+    assert code == 0 and "2 failed documents skipped" in out_text
+    assert sent["files"] == [] and sent["skipped_files"] == delta["skipped_files"]
+
+
+@pytest.mark.parametrize("flag", ["--changed-files", "--deleted-files"])
+def test_a_path_list_that_cannot_be_read_exits_2(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    code, _out, err = _cli(capsys, *_args(_index(tmp_path), flag, str(tmp_path / "missing.txt")))
+    assert code == 2 and "missing.txt" in err and server.parts == []
+
+
+def test_the_converter_script_refuses_a_typescript_index_without_its_checkout(
+    tmp_path: Path,
+) -> None:
+    """`scip_to_delta.py` gives the refusal `loom scip-upload` gives, not a traceback."""
+    import subprocess
+    import sys
+
+    from tests.unit.test_scip_ts_kind_prepass import _CONVERTER
+
+    root, index = _ts_index(tmp_path)
+    moved = tmp_path / "moved.scip"
+    index.rename(moved)
+    shutil.rmtree(root)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_CONVERTER),
+            "--index",
+            str(moved),
+            "--commit",
+            SHA,
+            "--dry-run",
+            str(tmp_path / "d.json"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1 and "pass --source-root" in proc.stderr
+    assert "Traceback" not in proc.stderr and not (tmp_path / "d.json").exists()
+
+
 def test_interleaved_conversions_keep_their_own_scheme_state(tmp_path: Path) -> None:
     """A clang conversion prepared while a TypeScript one is half written, in another
     thread, does not change what the TypeScript one writes."""
