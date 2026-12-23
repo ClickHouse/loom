@@ -1906,9 +1906,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost) and over a person's pin or verification the
-namespace's `memory_protection` keeps from agents (the store admitted the delete), retiring what was derived from the value as the
-delete retired it, below its version and by its time (a backup that copied the derived
-tables after a later write of the key holds that write's rows, which stay), first writing
+namespace's `memory_protection` keeps from agents (the store admitted the delete),
+retiring what was derived from the value as the delete retired it, below its version and
+by its time (a backup that copied the derived tables after a later write of the key holds
+that write's rows, which stay), first writing
 that head's history row where the copy lacks it (a redaction of its version, or of a
 version it copies, then reaches the row and the tombstone, which copies its text and names
 that head's version in its trace, so the redaction scrubs it on every run, past a later
@@ -2023,9 +2024,12 @@ runs it again, which removes the turns written to the session in between.
 
 The apply is a command, no person's own call. In a namespace whose `memory_protection` is
 on, a summary a person pinned or verified that was built only from a key whose delete it
-carries is flagged `conflicted` and left, as an agent's delete leaves it. Where a person's
-own delete removed that summary in the store, the copy keeps it: the file cannot tell the
-two calls apart. A person deletes it once the deployment serves.
+carries is flagged `conflicted` with the tag `stale-source:<key>` and left, as an agent's
+delete leaves it. The file holds no tombstone of the summary itself, so where the store
+removed it (a person's own delete, a delete while the rule was off, or one after its pin
+or verification was lifted), the copy keeps it. Once the deployment serves, a person lists
+them with `memory.list` (`conflicted_only` and `tags` `["stale-source:<key>"]`) and
+deletes each one the store no longer served.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
