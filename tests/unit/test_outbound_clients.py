@@ -153,10 +153,14 @@ def _client_sites(tree: ast.Module) -> list[int]:
     return sorted(sites)
 
 
+def _last_name(e: ast.expr) -> str | None:
+    """The last name of a name or attribute: `f` of `f` or of `x.f`."""
+    return e.attr if isinstance(e, ast.Attribute) else e.id if isinstance(e, ast.Name) else None
+
+
 def _call_name(call: ast.Call) -> str | None:
     """A call's last name: `f` of `f(..)` or of `x.f(..)`."""
-    f = call.func
-    return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
+    return _last_name(call.func)
 
 
 def _called(node: ast.AST) -> set[str]:
@@ -518,9 +522,7 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         if not isinstance(node, ast.ClassDef):
             continue
         for b in node.bases:
-            base = (
-                b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else ""
-            )
+            base = _last_name(b)
             if base in (target_class, "Pinned"):
                 faults.append(f"line {node.lineno} extends {base}")
     typed = _annotation_nodes(tree)
@@ -571,22 +573,18 @@ def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
     return one if isinstance(one, ast.ClassDef) and one in tree.body else None
 
 
-def _fields(cls: ast.ClassDef | None) -> list[str]:
-    """The fields an instance of dataclass `cls` holds, in order: each annotated name but a
-    `ClassVar` or an `InitVar`, which an instance does not hold, and a quoted annotation,
-    which could name either; none without a class."""
+def _bare_fields(cls: ast.ClassDef | None) -> list[str]:
+    """Each name dataclass `cls` annotates without a default, in order; none without a
+    class. A base or pin without a default is the instance's own however it is annotated:
+    as a `ClassVar` the maker's keyword is refused, and as an `InitVar` the instance holds
+    none, so its first read raises, where a default would have been read instead."""
     if cls is None:
         return []
-    out = []
-    for s in cls.body:
-        if not (isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)):
-            continue
-        ann = s.annotation
-        head = ann.value if isinstance(ann, ast.Subscript) else ann
-        named = head.id if isinstance(head, ast.Name) else getattr(head, "attr", None)
-        if not (isinstance(ann, ast.Constant) or named in ("ClassVar", "InitVar")):
-            out.append(s.target.id)
-    return out
+    return [
+        s.target.id
+        for s in cls.body
+        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name) and s.value is None
+    ]
 
 
 def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
@@ -646,13 +644,12 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     one with another pin or on a base that does not read its pin's address."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     node = _class_named(tree, target_class)
-    fields = _fields(node)
-    shaped = {"base", "pin"} <= set(fields)
+    shaped = {"base", "pin"} <= set(_bare_fields(node))
     faults = []
     if len(_binding_sites(tree, target_class)) > 1:
         faults.append(f"{target_class} is bound other than by its one class")
     elif not shaped:
-        faults.append(f"no class {target_class} holds a base and a pin")
+        faults.append(f"no class {target_class} holds a base and a pin without a default")
     if node is not None:
         if not _frozen_with_slots(tree, node):
             faults.append(
@@ -1205,8 +1202,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
 # Each fault the builder rule must find: a target made with another pin, by position,
 # through `**`, or on a base built on the pin's host; a pin replaced on its way to the
 # maker; a renamed target class; a pin taken again; a target class that is not a frozen
-# dataclass with slots, holds more than its docstring and fields, or holds its base or pin
-# other than as a field; and a builder that takes no pin, or is missing.
+# dataclass with slots, holds more than its docstring and fields, or gives its base or pin
+# a default; and a builder that takes no pin, or is missing.
 _PLANTED_BUILDERS = """
 from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
@@ -1229,16 +1226,16 @@ def _target(opts, pin: Pinned, *, port):
 def _row_target(row, opts, pin: Pinned, address):
     return _target(opts, replace(pin, address=address), port=row.port)
 """
-# A target class whose pin and base an instance would not hold as fields: a quoted
-# annotation, an `InitVar` whose default the class keeps, and a `ClassVar`.
-_PLANTED_NOT_FIELDS = """
-from dataclasses import dataclass, field, InitVar
+# A target class whose pin and base have defaults: a pin the class supplies when a maker
+# passes none, and a base under an aliased `InitVar`, whose default the class keeps while
+# no instance holds one.
+_PLANTED_DEFAULTS = """
+from dataclasses import dataclass, InitVar as Init
 @dataclass(frozen=True, slots=True)
 class _Target:
-    headers: dict = field(repr=False)
-    pin: "Pinned"
-    base: InitVar[str] = "https://elsewhere.example"
-    tag: typing.ClassVar[str] = "promql"
+    headers: dict
+    pin: Pinned = NO_PIN
+    base: Init[str] = "https://elsewhere.example"
 """
 # A maker whose base is assigned only in a nested function, so the name it passes is not
 # that one.
@@ -1307,13 +1304,13 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "line 21 makes a pin or address no live vetter returned"
     ]
     assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), rule) == [
-        "no class _Target holds a base and a pin",
+        "no class _Target holds a base and a pin without a default",
         "_target binds its pin again",
         "_target makes no _Target",
         "_row_target does not take exactly one Pinned parameter",
     ]
     assert _live_builder_faults(ast.parse(""), rule) == [
-        "no class _Target holds a base and a pin",
+        "no class _Target holds a base and a pin without a default",
         "no function _row_target",
         "no function _target",
     ]
@@ -1330,9 +1327,13 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "_Target is bound other than by its one class",
         "line 21 passes on a pin other than _row_target's",
     ]
-    not_fields = ast.parse(_PLANTED_NOT_FIELDS)
-    assert _fields(_class_named(not_fields, "_Target")) == ["headers"]
-    assert _live_builder_faults(not_fields, rule)[0] == "no class _Target holds a base and a pin"
+    defaults = ast.parse(_PLANTED_DEFAULTS)
+    assert _bare_fields(_class_named(defaults, "_Target")) == ["headers"]
+    assert _live_builder_faults(defaults, rule) == [
+        "no class _Target holds a base and a pin without a default",
+        "no function _row_target",
+        "no function _target",
+    ]
     assert _live_builder_faults(ast.parse(_PLANTED_NESTED), rule) == [
         "line 11 makes a target on a base off its pin's address"
     ]
