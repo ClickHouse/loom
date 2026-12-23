@@ -1629,6 +1629,79 @@ async def _erase_in_pages(
     return removed
 
 
+# A run's record of the namespaces it read (`server.memory.store.run_reads_pg`): the reads
+# of a namespace, those a user made or that were made for them (any of `subjects`), and
+# those of a session, by the namespace its requests named as their own, whatever namespace
+# each read. A page names its rows themselves: another reader's row of the same read is a
+# row of its own, which the step leaves.
+_RUN_READS = "loom.run_reads"
+_DELETE_RUN_READS = """
+WITH gone AS (
+    DELETE FROM loom.run_reads
+    WHERE ctid IN (SELECT ctid FROM loom.run_reads WHERE org = $1 AND {pred} LIMIT $3)
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+# A user's rows by one lower-cased spelling ($2), which the GIN index on `subjects` serves.
+_RUN_READS_OF_SPELLING = "subjects @> ARRAY[$2::text]"
+# A session's rows: its namespace ($2) and its id ($4), beside the page's limit ($3).
+_RUN_READS_OF_SESSION = "session_namespace = $2 AND session_id = $4"
+
+
+def _run_read_subjects(user_id: str, spellings: Sequence[str]) -> list[str]:
+    """The lower-cased names a user's run reads hold in `subjects`, as stamped at write."""
+    return sorted({s.lower() for s in (user_id, *spellings) if not pg.unstorable(s)})
+
+
+async def delete_pg_run_reads_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_in_pages(org, _DELETE_RUN_READS, "namespace = $2", names, None)
+
+
+async def delete_pg_run_reads_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
+    """The reads whose `subjects` hold one of the user's spellings, lower-cased
+    (`folded_spellings`)."""
+    names = _run_read_subjects(user_id, spellings)
+    if pg.unstorable((org, user_id)) or not names:
+        return 0
+    return await _erase_in_pages(org, _DELETE_RUN_READS, _RUN_READS_OF_SPELLING, names, user_id)
+
+
+async def delete_pg_run_reads_by_session(org: str, namespace: str, session_id: str) -> int:
+    """The reads of the session of `namespace`, of every namespace each read, in pages,
+    the last of which marks the step."""
+    if pg.unstorable((org, namespace, session_id)):
+        return 0  # no row holds what Postgres cannot store
+    sql = _DELETE_RUN_READS.format(pred=_RUN_READS_OF_SESSION)
+    limit = settings.pg_erasure_page_rows
+    removed, deleted = 0, limit
+    while deleted == limit:
+        async with pg.transaction() as conn:
+            deleted = int(await conn.fetchval(sql, org, namespace, limit, session_id))
+            if deleted < limit:
+                await _mark_step(conn, org)
+        removed += deleted
+    return removed
+
+
+async def _session_run_reads(org: str, scope_value: str) -> int:
+    """The session's reads, of every namespace each read, as its step deletes them."""
+    session = parse_session_scope(scope_value)
+    if pg.unstorable((org, session.namespace, session.session_id)):
+        return 0
+    n = await pg.fetchval(
+        f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND session_namespace = $2 "
+        "AND session_id = $3",
+        org,
+        session.namespace,
+        session.session_id,
+    )
+    return int(n or 0)
+
+
 async def delete_pg_working_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
@@ -3970,6 +4043,10 @@ _SESSION_WRITES = {
         "SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND namespace = $2 "
         "AND thread_id = $3 AND to_timestamp(version / 1e6) > $4"
     ),
+    "pg_run_reads.delete": (
+        "SELECT count(*) FROM loom.run_reads WHERE org = $1 AND session_namespace = $2 "
+        "AND session_id = $3 AND first_read_at > $4"
+    ),
 }
 
 
@@ -4306,13 +4383,14 @@ def erased_message_terms(erased: ErasedMessages) -> list[tuple[str, str, dict[st
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no column
     names the end user; `row_namespace` names only the namespace that held the row of a call
-    addressed by a row's id, and `handler_checks` the namespaces the call's handler
-    checked). A claim a request in flight holds is fenced instead, its token advanced and
-    its lease ended: that request's commit no longer matches it and is refused
-    (`pg_memory.IdempotencyFenced`), so no answer it built from erased rows is stored, and a
-    retry takes the claim over above it. The org's answer keys go with the fence, counted,
-    so the `key_tables_rewrite` worker rewrites their table and no copy of an answer this
-    step deletes can be opened after it (`erasure.status`'s `keys_retired`)."""
+    addressed by a row's id, `handler_checks` the namespaces the call's handler checked, and
+    `served_namespaces` the ones it noted it served from). A claim a request in flight
+    holds is fenced instead, its token advanced and its lease ended: that request's commit
+    no longer matches it and is refused (`pg_memory.IdempotencyFenced`), so no answer it
+    built from erased rows is stored, and a retry takes the claim over above it. The org's
+    answer keys go with the fence, counted, so the `key_tables_rewrite` worker rewrites
+    their table and no copy of an answer this step deletes can be opened after it
+    (`erasure.status`'s `keys_retired`)."""
     if not pg.enabled() or pg.unstorable(org):
         return 0
     # Alone under the org's claim lock for the fence only: every claim is fenced here or
@@ -4425,6 +4503,9 @@ PG_CENSUS: dict[str, str] = {
     # and a target's removal entries; namespace names, set ids and person entries.
     "pg:loom.label_sets": "pg_label_state.delete",
     "pg:loom.label_removals": "pg_label_state.delete",
+    # A run's record of the namespaces it read: namespace names, run keys and the readers'
+    # names (`subjects`).
+    f"pg:{_RUN_READS}": "pg_run_reads.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -4443,7 +4524,12 @@ PG_NAMESPACE_ONLY = frozenset(
 # and its extraction jobs, since its other rows are ClickHouse's under either authority,
 # and its projection_repair jobs are the user and namespace scopes' (`_FENCE_SESSION`).
 PG_SESSION = frozenset(
-    {"pg:loom.conversation_threads", "pg:loom.conversation_states", "pg:loom.jobs"}
+    {
+        "pg:loom.conversation_threads",
+        "pg:loom.conversation_states",
+        "pg:loom.jobs",
+        f"pg:{_RUN_READS}",
+    }
 )
 
 
@@ -5348,6 +5434,7 @@ async def pg_residue(
             "pg:loom.conversation_threads": await _session_threads(org, str(scope_value)),
             "pg:loom.conversation_states": await _session_states(org, str(scope_value)),
             "pg:loom.jobs": await _session_jobs(org, str(scope_value)),
+            f"pg:{_RUN_READS}": await _session_run_reads(org, str(scope_value)),
         }
     census = pg_census(scope_type)
     out = dict.fromkeys(census, 0)
@@ -5463,6 +5550,7 @@ async def pg_residue(
             tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
         out["pg:loom.tasks"] = int(tasks or 0)
         out |= await _scope_label_state(conn, org, scope_type, arg)
+        out[f"pg:{_RUN_READS}"] = await _scope_run_reads(conn, org, scope_type, arg, names)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts
@@ -5475,6 +5563,20 @@ async def pg_residue(
             or 0
         )
     return out
+
+
+async def _scope_run_reads(
+    conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
+) -> int:
+    """A namespace's reads, or those whose `subjects` hold one of a user's spellings."""
+    if scope_type == "namespace":
+        pred, value = "namespace = ANY($2::text[])", arg
+    else:
+        pred, value = "subjects && $2::text[]", _run_read_subjects(str(arg), spellings)
+    n = await conn.fetchval(
+        f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND {pred}", org, value
+    )
+    return int(n or 0)
 
 
 async def _scope_label_state(conn: Any, org: str, scope_type: str, arg: Any) -> dict[str, int]:
@@ -5535,6 +5637,7 @@ _WRITE_TIMES = {
     _CORRECTIONS: "updated_at",
     "loom.label_sets": "first_at",
     "loom.label_removals": "counted_at",
+    _RUN_READS: "first_read_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or migration 137
 # copied is stamped with the copy's now(). A revision with a journal row dated by the cut
@@ -5653,6 +5756,20 @@ def _unless_dropped(counts: str, pred: str | None) -> str:
     )
 
 
+def _subjects_written(
+    user_id: str, steps: set[str], spellings: Sequence[str]
+) -> list[tuple[str, Any]]:
+    """The count of a user's run reads written after `$3`, by any of the names their
+    `subjects` hold, as the step deletes them (the GIN index serves it), with the names `$2`
+    binds; none when the step does not run or no name can be stored."""
+    subjects = _run_read_subjects(user_id, spellings)
+    if PG_CENSUS[f"pg:{_RUN_READS}"] not in steps or not subjects:
+        return []
+    at = _WRITE_TIMES[_RUN_READS]
+    sql = f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND subjects && $2::text[]"
+    return [(f"{sql} AND {at} > $3", subjects)]
+
+
 async def pg_written_after(
     org: str,
     scope_type: str,
@@ -5689,8 +5806,9 @@ async def pg_written_after(
         if scope_type == "namespace"
         else {"loom.conversation_states": _STATES_OF_USER, "loom.label_sets": _LABEL_SET_OF_USER}
     )
-    # A candidate has no user column: a user scope counts its curator drafts below.
-    skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
+    # A candidate has no user column: a user scope counts its curator drafts below. A run
+    # read names the user in `subjects`, counted with the access rows (`_subjects_written`).
+    skip = set() if scope_type == "namespace" else {"loom.learning_candidates", _RUN_READS}
     counted, named_tables = [], []
     for table, at in _WRITE_TIMES.items():
         step, changed = census.get(f"pg:{table}"), ""
@@ -5716,7 +5834,10 @@ async def pg_written_after(
         )
         counted.append(f"({enqueued})")
     access = (
-        [] if scope_type == "namespace" else _access_writes(org, str(scope_value), steps, spellings)
+        []
+        if scope_type == "namespace"
+        else _access_writes(org, str(scope_value), steps, spellings)
+        + _subjects_written(str(scope_value), steps, spellings)
     )
     if not held:
         counted, access = [], []  # no row holds what Postgres cannot store
@@ -5767,7 +5888,8 @@ async def pg_session_written_after(
     org: str, namespace: str, session_id: str, after: datetime, steps: set[str]
 ) -> int:
     """The session's rows written after `after` that `steps`, run again, would delete: its
-    extraction jobs enqueued since, and its thread and message heads written since."""
+    extraction jobs enqueued since, its thread and message heads written since, and its run
+    reads recorded since."""
     named = (org, namespace, session_id)
     if pg.unstorable(named):
         return 0  # no row holds what Postgres cannot store

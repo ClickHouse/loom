@@ -7535,6 +7535,9 @@ export interface FactRow {
   stale?: boolean;
   current?: boolean;
   not_current_reason?: string | null;
+  via_inverse?: boolean;
+  read_from?: string | null;
+  relation_stored?: string | null;
 }
 
 export interface SourceRef {
@@ -7595,6 +7598,9 @@ export interface PathEdge {
   co_occur: number;
   valid_from?: string | null;
   valid_to?: string | null;
+  via_inverse?: boolean;
+  read_from?: string | null;
+  relation_stored?: string | null;
 }
 
 export interface FactsPathOutput {
@@ -7674,6 +7680,9 @@ export interface TraversalNode {
   degree?: number;
   via_relation?: string;
   via_direction?: string;
+  via_inverse?: boolean;
+  read_from?: string | null;
+  relation_stored?: string | null;
   via_provenance?: string;
   valid_from?: string;
   valid_to?: string;
@@ -23948,6 +23957,7 @@ export interface RunBeginInput {
   base_commit?: string;
   task_id?: string;
   presence?: "on" | "off" | null;
+  parent_run?: string;
 }
 
 export interface RunBeginOutput {
@@ -23955,6 +23965,7 @@ export interface RunBeginOutput {
   status?: "active" | "completed" | "failed" | "cancelled";
   started_at: string;
   next?: string;
+  parent_run?: string;
 }
 
 export interface RunCompareRevisionsTaskSet {
@@ -28534,7 +28545,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "requirement.record", group: "requirement", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"} },
-  { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
+  { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"parent_run": "parent_run"} },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

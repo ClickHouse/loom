@@ -3,9 +3,10 @@ read back from them, and refused where this build cannot enforce them.
 
 This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`: a
 grants-only bot's grant ops pass to their own checks, a content read is refused in a missing
-namespace's words and every other op 403 `grants_only`, and a token with a flag it cannot
-read is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
-a token and are read through `for_subject`. A replace names each flag it would drop."""
+namespace's words and every other op 403 `grants_only`, and a token with any other narrowing
+flag, or one it cannot read, is refused 503 `bot_flags_pending` with a 30-second retry. The
+run record's flags travel in a token and narrow nothing. Row-only attributes never enter a
+token and are read through `for_subject`. A replace names each flag it would drop."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clock_fake import ManualClock
 
-# Each narrowing flag on its own, as a row stores it and as a token carries it.
+# Each flag a token carries on its own, as a row stores it and as the token carries it.
 _EACH = [
     (BotFlags(read_only=True), {"read_only": 1}, {"read_only": True}),
     (
@@ -37,6 +38,12 @@ _EACH = [
     ),
     (BotFlags(acting_for="strict"), {"acting_for": "strict"}, {"acting_for": "strict"}),
     (BotFlags(require_audience=True), {"require_audience": 1}, {"require_audience": True}),
+    (BotFlags(companion_writer="w"), {"companion_writer": "w"}, {"companion_writer": "w"}),
+    (
+        BotFlags(declares_derivation=True),
+        {"declares_derivation": 1},
+        {"declares_derivation": True},
+    ),
 ]
 
 
@@ -189,6 +196,9 @@ def test_a_flag_this_build_does_not_enforce_is_refused_with_a_retry(flags: BotFl
         BotFlags(require_audience=True),
         BotFlags(read_only=True, acting_for="strict", require_audience=True),
         BotFlags(reads_as=("support",)),
+        # The run record's flags narrow nothing: a token with them is served.
+        BotFlags(companion_writer="w", declares_derivation=True),
+        BotFlags(read_only=True, companion_writer="w"),
     ],
 )
 def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> None:
@@ -407,6 +417,8 @@ def test_the_wire_shape_holds_every_key_and_the_row_alone_its_delegation() -> No
         "grants_only_max_role": "viewer",
         "acting_for": "attribution",
         "require_audience": False,
+        "companion_writer": "",
+        "declares_derivation": False,
         "unknown": [],
     }
     assert bot_flags.flags_out(NO_FLAGS, row=True) == {**token, "delegation": ""}
@@ -423,6 +435,8 @@ def test_one_wording_names_every_flag() -> None:
     writer = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER, reads_as=("support",))
     assert bot_flags.label(writer) == "grants only (max writer)"
     assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
+    runs = BotFlags(read_only=True, companion_writer="scribe", declares_derivation=True)
+    assert bot_flags.label(runs) == "read-only, writes through scribe, declares derivation"
 
 
 @pytest.mark.parametrize(("fleet", "said"), [(True, "enforced"), (False, "pending")])

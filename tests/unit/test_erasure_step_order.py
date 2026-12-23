@@ -425,6 +425,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("run_reads.delete", ((L, "loom.run_reads"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -799,6 +800,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("run_reads.delete", ((L, "loom.run_reads"),)),
     (
         "code_search_trace.delete",
         (

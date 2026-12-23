@@ -292,6 +292,10 @@ class BotInput(_Input):
     audience_groups: list[str] = Field([], max_length=account_admin.MAX_AUDIENCE_GROUPS)
     # Save nothing: answer what `reads_as` would read as (`_reads_as_dry_run`).
     dry_run: bool = False
+    # The bot that writes what this one reads: a read-only bot's reads are then recorded.
+    companion_writer: str = Field("", max_length=128)
+    # The bot declares what each of its writes derives from.
+    declares_derivation: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -334,6 +338,11 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     disable or saves without delegation, and the org it turns delegation on in. A
     disable there revokes them.
 
+    A bot with `companion_writer` or `declares_derivation` is registered once every
+    replica records a run's reads, and answers 503 `OVERLOADED`, reason
+    `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
+    the org answers 422.
+
     With `dry_run` nothing is saved and no other field is checked: the answer is what the
     `reads_as` labels would read as (`_reads_as_dry_run`)."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
@@ -372,6 +381,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             redirect_uris=input.redirect_uris,
             reads_as=input.reads_as,
             audience_groups=input.audience_groups,
+            companion_writer=input.companion_writer,
+            declares_derivation=input.declares_derivation,
         )
     except ValueError as e:
         raise _invalid(e) from None

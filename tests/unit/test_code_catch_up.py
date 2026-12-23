@@ -480,6 +480,24 @@ async def test_remember_keeps_the_newest_pr_listed(wired) -> None:
     assert wired.noted == [(ORG, TRUNK, "prefix:src/", position, {"past_kept": True})]
 
 
+async def test_the_position_is_kept_only_once_the_reply_may_leave(wired) -> None:
+    """While the transport holds a read for its run's record, the position waits: a list
+    the record refuses moves no position, so the next list from it loses no pull request."""
+    from server.memory.app import read_receipts
+
+    at = NOW - timedelta(days=1)
+    wired.repo.prs = [_pr(812, at)]
+    with read_receipts.holding():
+        refused = await catch_up.handle_code_catch_up(_input(remember=True))
+    assert wired.noted == [] and not refused.remembered
+    with read_receipts.holding() as release:
+        out = await catch_up.handle_code_catch_up(_input(remember=True))
+        assert wired.noted == []
+        await release()
+    assert (out.remembered, out.remember_cause) == (True, "")
+    assert [position for *_, position, _ in wired.noted] == [cu.encode_cursor(at, 812)]
+
+
 @pytest.mark.parametrize("since", ["2026-12-01", "2026-12-01T00:00:00Z#5", COMMIT[:9]])
 async def test_a_list_from_a_date_or_a_commit_has_its_position_checked(wired, since: str) -> None:
     """It can end before the caller's position, which then stays (`already_past`)."""

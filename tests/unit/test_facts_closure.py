@@ -55,13 +55,22 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class ClosureCH:
-    """Answers a closure hop from `edges` (subject -> [(object, weight)]) as the statement
-    does: the half its direction reads, the visited names left out, each new name once
-    through its strongest edge, at most `cap` rows. Every other statement, the identity's
-    reads among them, answers no rows, so every name is its own entity."""
+    """Answers a closure hop from `edges` (subject -> [(object, weight)], stored under
+    `depend_on`) as the statement does: the half its direction reads, the visited names
+    left out, each new name once through its strongest edge, at most `cap` rows. With
+    `irels` bound, the other half too, over `inverse` (stored under `inverse_form`). Every
+    other statement, the identity's reads among them, answers no rows, so every name is
+    its own entity."""
 
-    def __init__(self, edges: dict[str, list[tuple[str, int]]]) -> None:
+    def __init__(
+        self,
+        edges: dict[str, list[tuple[str, int]]],
+        inverse: dict[str, list[tuple[str, int]]] | None = None,
+        inverse_form: str = "need_by",
+    ) -> None:
         self.edges = edges
+        self.inverse = inverse or {}
+        self.inverse_form = inverse_form
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.tags: list[str] = []  # the query tag of each of `calls`
 
@@ -71,28 +80,42 @@ class ClosureCH:
         self.tags.append(current_query_tag())
         if "frontier" not in p:
             return []
-        if "subject IN {frontier" in sql:
-            out = [(s, o, w, "out") for s, objs in self.edges.items() for o, w in objs]
-        else:
-            out = [(o, s, w, "in") for s, objs in self.edges.items() for o, w in objs]
+        out_first = sql.find("subject IN {frontier") != -1 and (
+            sql.find("object IN {frontier") == -1
+            or sql.find("subject IN {frontier") < sql.find("object IN {frontier")
+        )
+        out = _half(self.edges, "depend_on", "out" if out_first else "in")
+        if "irels" in p:
+            out += _half(self.inverse, self.inverse_form, "in" if out_first else "out")
         best: dict[str, dict[str, Any]] = {}
         rows = sorted(
-            (r for r in out if r[0] in p["frontier"] and r[1] not in p["visited"]),
-            key=lambda r: (-r[2], r[0], r[1]),
+            (r for r in out if r["src"] in p["frontier"] and r["dst"] not in p["visited"]),
+            key=lambda r: (-r["pair_co_occur"], r["src"], r["dst"]),
         )
-        for src, dst, w, direction in rows:
-            best.setdefault(dst, _row(src, dst, w, direction))
+        for row in rows:
+            best.setdefault(row["dst"], row)
         return list(best.values())[: p["cap"]]
 
     def hops(self) -> list[dict[str, Any]]:
         return [p for _, p in self.calls if "frontier" in p]
 
 
-def _row(src: str, dst: str, w: int, direction: str = "out") -> dict[str, Any]:
+def _half(
+    edges: dict[str, list[tuple[str, int]]], relation: str, direction: str
+) -> list[dict[str, Any]]:
+    """The rows of one half of a hop over `edges` stored under `relation`."""
+    if direction == "out":
+        return [_row(s, o, w, "out", relation) for s, objs in edges.items() for o, w in objs]
+    return [_row(o, s, w, "in", relation) for s, objs in edges.items() for o, w in objs]
+
+
+def _row(
+    src: str, dst: str, w: int, direction: str = "out", relation: str = "depend_on"
+) -> dict[str, Any]:
     return {
         "src": src,
         "dst": dst,
-        "relation": "depend_on",
+        "relation": relation,
         "direction": direction,
         "pair_co_occur": w,
         "provenance": "extracted",
@@ -139,12 +162,15 @@ async def test_out_lists_what_the_seed_reaches_with_the_chain_behind_each_node(
     }
     tax = next(n for n in out.nodes if n.entity == "tax")
     assert [(e.entity_a, e.entity_b, e.relation, e.direction, e.co_occur) for e in tax.chain] == [
-        ("checkout", "cart", "depend_on", "out", 5),
-        ("cart", "pricing", "depend_on", "out", 3),
-        ("pricing", "tax", "depend_on", "out", 2),
+        ("checkout", "cart", "depends_on", "out", 5),
+        ("cart", "pricing", "depends_on", "out", 3),
+        ("pricing", "tax", "depends_on", "out", 2),
     ]
     assert all(e.valid_from == T0 and e.valid_to is None for e in tax.chain)
-    assert (tax.via_relation, tax.via_direction, tax.via_co_occur) == ("depend_on", "out", 2)
+    # The registered name, not the stored form; nothing is stored the other way.
+    assert (tax.via_relation, tax.via_direction, tax.via_co_occur) == ("depends_on", "out", 2)
+    assert not tax.via_inverse and tax.read_from is None and tax.relation_stored is None
+    assert not any(e.via_inverse for e in tax.chain)
     assert tax.via_provenance == "extracted" and tax.cumulative_weight == pytest.approx(1 / 3)
     assert (tax.valid_from, tax.valid_to) == ("2026-03-01T00:00:00.000Z", "")
     # The cycle back to checkout ends the walk: hop 4 reads tax's edges and finds none new.
@@ -197,8 +223,66 @@ async def test_an_inverse_walks_its_verbs_facts_the_other_way(
     ch = ClosureCH(GRAPH)
     out = await _closure(monkeypatch, ch, relations=["needed_by"], closure="out")
     assert {n.entity: n.hop for n in out.nodes} == {"payment": 1, "tax": 1, "pricing": 2, "cart": 3}
-    assert all(h["rels"] == ["depend_on"] for h in ch.hops())
-    assert all("object IN {frontier" in sql for sql, p in ch.calls if "frontier" in p)
+    assert all(h["rels"] == ["depend_on"] and h["irels"] == ["need_by"] for h in ch.hops())
+    hops = [sql for sql, p in ch.calls if "frontier" in p]
+    assert all(sql.index("object IN {frontier") < sql.index("subject IN {frontier") for sql in hops)
+    # Served as asked: `payment depends_on checkout` reads `checkout needed_by payment`.
+    payment = next(n for n in out.nodes if n.entity == "payment")
+    assert (payment.via_relation, payment.via_direction) == ("needed_by", "out")
+    assert payment.via_inverse and payment.read_from == "depends_on"
+    assert payment.relation_stored == "depend_on"
+
+
+@pytest.mark.asyncio
+async def test_a_closure_walks_the_facts_stored_under_the_inverse_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `cart needed_by checkout` states `checkout depends_on cart`; `pricing` is stated
+    # under the name. Both are reached, each chain edge served under the name, out.
+    _verbs(monkeypatch, RelationDef("depends_on", inverse="needed_by", transitive=True))
+    ch = ClosureCH({"cart": [("pricing", 3)]}, inverse={"cart": [("checkout", 5)]})
+    out = await _closure(monkeypatch, ch)
+    assert {n.entity: n.hop for n in out.nodes} == {"cart": 1, "pricing": 2}
+    pricing = next(n for n in out.nodes if n.entity == "pricing")
+    assert [
+        (e.entity_a, e.entity_b, e.relation, e.direction, e.via_inverse, e.read_from)
+        for e in pricing.chain
+    ] == [
+        ("checkout", "cart", "depends_on", "out", True, "needed_by"),
+        ("cart", "pricing", "depends_on", "out", False, None),
+    ]
+    assert all(h["rels"] == ["depend_on"] and h["irels"] == ["need_by"] for h in ch.hops())
+    # Without an inverse the other half is not read.
+    _verbs(monkeypatch, RelationDef("depends_on", transitive=True))
+    facts_handlers.reset_traverse_cache()
+    plain = ClosureCH(GRAPH)
+    await _closure(monkeypatch, plain)
+    assert all("irels" not in h for h in plain.hops())
+    assert all("object IN {frontier" not in sql for sql, p in plain.calls if "frontier" in p)
+
+
+@pytest.mark.asyncio
+async def test_a_verb_that_is_its_own_inverse_walks_its_facts_from_both_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a symmetric verb's closure reads only its facts' stored direction, or
+    # serves a fact read from its far end against the walk's direction: `pricing
+    # depends_on cart` states `cart depends_on pricing`, walked out from `cart`.
+    _verbs(monkeypatch, RelationDef("depends_on", inverse="depends_on", transitive=True))
+    graph = {"checkout": [("cart", 5)], "pricing": [("cart", 3)]}
+    ch = ClosureCH(graph, inverse=graph, inverse_form="depend_on")
+    out = await _closure(monkeypatch, ch)
+    assert {n.entity: n.hop for n in out.nodes} == {"cart": 1, "pricing": 2}
+    pricing = next(n for n in out.nodes if n.entity == "pricing")
+    assert [
+        (e.entity_a, e.entity_b, e.relation, e.direction, e.via_inverse, e.read_from)
+        for e in pricing.chain
+    ] == [
+        ("checkout", "cart", "depends_on", "out", False, None),
+        ("cart", "pricing", "depends_on", "out", True, "depends_on"),
+    ]
+    assert pricing.relation_stored is None
+    assert all(h["rels"] == h["irels"] == ["depend_on"] for h in ch.hops())
 
 
 @pytest.mark.asyncio
@@ -461,7 +545,9 @@ async def test_a_closure_without_its_resolved_relation_is_not_walked(
         **SCOPE, seed_entity="checkout", relations=["depends_on"], closure="out"
     )
     with pytest.raises(AssertionError):
-        await facts_handlers._handle_facts_traverse_uncached(walk, follow=None)
+        await facts_handlers._handle_facts_traverse_uncached(
+            walk, follow=None, rmap=relation_map.IDENTITY
+        )
     assert not ch.calls
 
 
@@ -483,8 +569,11 @@ def _key(**kw: Any) -> tuple[Any, ...]:
     """The memo key of a walk from checkout over depends_on, a closure keyed by what
     `require_transitive` resolves it to."""
     walk = FactsTraverseInput(**SCOPE, seed_entity="checkout", relations=["depends_on"], **kw)
-    follow = facts_closure.Closure(("depend_on",), walk.closure) if walk.closure else None
-    return facts_handlers._traverse_key(walk, follow=follow)
+    asked = relation_map.Forms(frozenset({"depend_on"}), frozenset(), "depends_on", "")
+    follow = (
+        facts_closure.Closure(("depend_on",), walk.closure, (), asked) if walk.closure else None
+    )
+    return facts_handlers._traverse_key(walk, follow=follow, rmap=relation_map.IDENTITY)
 
 
 def test_the_memo_keys_a_closure_by_the_hops_it_walks() -> None:

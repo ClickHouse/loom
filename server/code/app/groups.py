@@ -20,6 +20,7 @@ from server.code.app.search_fanout import fanout_cap
 from server.code.domain.repo_groups import GroupRecord, refusal_text
 from server.code.domain.scope import current_code_scope
 from server.code.store import repo_groups as store
+from server.core import request_work
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.operations.base import Role
@@ -88,7 +89,8 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
     read is refused (403): the refusal names each member `code.repos` lists to the caller
     as request-only and counts the ones it hides. Members no longer indexed are skipped.
     A gate that cannot decide lists its member request-only or hides it, so the group is
-    refused: this path fails closed."""
+    refused: this path fails closed. Each member returned counts as one the reply serves
+    from (`request_work.note_served`)."""
     from server.code.app.repos import listing_gates
 
     rec = await resolve(org, group)
@@ -109,6 +111,8 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
         err = await scope_refusal(text, Role.VIEWER, org, *refused)
         err.extra.update(repo_group=rec.repo_group, request_access=named, hidden_members=hidden)
         raise err
+    for member in configured:
+        request_work.note_served(member)
     return configured
 
 

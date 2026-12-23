@@ -8724,6 +8724,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "ops.capabilities": {"cursor": ""},
     "procedure.match": {"page": "", "audience": "audience"},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"},
+    "run.begin": {"parent_run": "parent_run"},
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -19948,6 +19949,9 @@ class FactRow(TypedDict, total=False):
     stale: NotRequired[bool]
     current: NotRequired[bool]
     not_current_reason: NotRequired[Optional[str]]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
 
 
 class SourceRef(TypedDict, total=False):
@@ -20037,6 +20041,9 @@ class PathEdge(TypedDict, total=False):
     co_occur: Required[int]
     valid_from: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
 
 
 class FactsRelatedInput(TypedDict, total=False):
@@ -20153,6 +20160,9 @@ class TraversalNode(TypedDict, total=False):
     degree: NotRequired[int]
     via_relation: NotRequired[str]
     via_direction: NotRequired[str]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
     via_provenance: NotRequired[str]
     valid_from: NotRequired[str]
     valid_to: NotRequired[str]
@@ -41746,6 +41756,7 @@ class RunBeginInput(TypedDict, total=False):
     base_commit: NotRequired[str]
     task_id: NotRequired[str]
     presence: NotRequired[Optional[Literal["on", "off"]]]
+    parent_run: NotRequired[str]
 
 
 class Requirement(TypedDict, total=False):
@@ -41777,6 +41788,7 @@ class RunBeginBody(TypedDict, total=False):
     base_commit: NotRequired[str]
     task_id: NotRequired[str]
     presence: NotRequired[Optional[Literal["on", "off"]]]
+    parent_run: NotRequired[str]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -41784,6 +41796,7 @@ class RunBeginOutput(TypedDict, total=False):
     status: NotRequired[Literal["active", "completed", "failed", "cancelled"]]
     started_at: Required[str]
     next: NotRequired[str]
+    parent_run: NotRequired[str]
 
 
 class RunCompareRevisionsInput(TypedDict, total=False):

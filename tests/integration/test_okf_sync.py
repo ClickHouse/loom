@@ -9,10 +9,11 @@ another agent stay); every namespace into one folder and back under each row's w
 coming home to the namespace it was exported from; a pinned row with files and an older
 row of its key, copied to another namespace, one beside its duplicates, one beside another
 user's row with its text, and one retired by a decision at the source; a copy deleted at
-the target, which stays deleted and fails no run, beside a rejected one, which is written
-again; a raw chunk that quotes the deleted copy, which is left out while the chunk beside
-it is written; the chunks and digests of one call under one user and under two, of which
-those that quote a text their own user deleted are left out and no other; rows the target
+the target, which stays deleted and fails no run, beside one marked wrong there, which
+stays rejected until its content changes at the source; a raw chunk that quotes the
+deleted copy, which is left out while the chunk beside it is written; the chunks and
+digests of one call under one user and under two, of which those that quote a text their
+own user deleted are left out and no other; rows the target
 stores with other tags or another type than the bundle sends, which are written once; and
 the commands with no token on a server without sign-in, as Loom Lite runs."""
 
@@ -636,12 +637,14 @@ def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
     assert versions("kept") == before["kept"]
 
 
-def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_comes_back(
+def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_rejected(
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
-    """A writer of the target deletes one copy and rejects another. Each later import of
-    the unchanged source exits 0, names the deleted copy's file, counts it apart from the
-    failed and writes no row for it; the rejected copy is written again, active."""
+    """A writer of the target deletes one copy and marks another wrong (`memory.reject`).
+    Each later import of the unchanged source exits 0, names both files, counts each
+    apart from the failed and writes no row for either: the rejected copy keeps its
+    status and its version. Once its content changes at the source, the next import
+    writes it over the rejected copy, which is served again."""
     url = control_plane_url
     ns = f"okf-del-{uuid.uuid4().hex[:6]}"
     seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
@@ -671,22 +674,32 @@ def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_comes_back(
     assert gone["tombstoned"]
     wrong = {**who, "memory_key": "rejected", "rejection_reason": "wrong"}
     _op(url, writer, DST_ORG, "memory.reject", wrong)
-    assert copy("rejected")["status"] == "rejected"
+    marked = copy("rejected")
+    assert marked["status"] == "rejected"
 
     named = "skipped semantic/deleted.md: refused by a previous deletion"
-    refused = "0 failed, 1 refused by a previous deletion ("
-    second = sync(2)
-    assert named in second
-    assert f"1 written, 1 unchanged, {refused}" in second
-    assert not copy("deleted")["found"]
-    back = copy("rejected")
-    assert (back["status"], back["value"]) == ("active", values["rejected"])
-    assert (back["source_class"], back["source_trace"]) == ("imported", "okf:semantic/rejected.md")
+    stands = "skipped semantic/rejected.md: rejected at the target"
+    apart = "0 failed, 1 refused by a previous deletion, 1 rejected at the target ("
+    for run in (2, 3):
+        again = sync(run)
+        assert named in again and stands in again
+        assert f"0 written, 1 unchanged, {apart}" in again
+        assert not copy("deleted")["found"]
+        kept = copy("rejected")
+        assert (kept["status"], kept["version"]) == ("rejected", marked["version"])
 
-    third = sync(3)
-    assert named in third
-    assert f"0 written, 2 unchanged, {refused}" in third
-    assert not copy("deleted")["found"]
+    # The rejection judged the earlier content: the changed one is written over the copy.
+    changed = "The cache for the search service is flushed before each deploy."
+    body = {"namespace": ns, "agent": "writer-a", "memory_key": "rejected", "value": changed}
+    _op(url, seed, SRC_ORG, "memory.set", {**body, "memory_type": "semantic"})
+    refused = "0 failed, 1 refused by a previous deletion ("
+    fourth = sync(4)
+    assert named in fourth and stands not in fourth
+    assert f"1 written, 1 unchanged, {refused}" in fourth
+    back = copy("rejected")
+    assert (back["status"], back["value"]) == ("active", changed)
+    assert (back["source_class"], back["source_trace"]) == ("imported", "okf:semantic/rejected.md")
+    assert f"0 written, 2 unchanged, {refused}" in sync(5)
 
 
 def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
