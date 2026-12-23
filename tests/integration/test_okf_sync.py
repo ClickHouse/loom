@@ -746,8 +746,11 @@ def test_a_pruned_copy_is_withdrawn_so_its_text_returns_and_a_renamed_key_is_wri
         return _loom(url, writer, *imp, "--agent", "okf-sync", "--prune")
 
     def copy(key: str) -> dict[str, Any]:
+        """The import's own row of `key`. memory.get answers another agent's row of the
+        key when the agent asked for has none, which is no copy."""
         asked = {"namespace": ns, "agent": "okf-sync", "memory_key": key}
-        return _op(url, writer, DST_ORG, "memory.get", asked)
+        got = _op(url, writer, DST_ORG, "memory.get", asked)
+        return got if got["found"] and got["agent"] == "okf-sync" else {"found": False}
 
     def served(key: str, value: str) -> None:
         got = copy(key)
