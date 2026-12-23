@@ -31060,6 +31060,7 @@ class MemoryGetOutput(TypedDict, total=False):
     resolved_from: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     entities: NotRequired[list[str]]
+    files: NotRequired[list[str]]
     content_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     recall_count: NotRequired[int]

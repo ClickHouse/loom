@@ -2256,6 +2256,9 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # Store the functions C and C++ tables hold and the calls through them: at ingest, and for files
+    # indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row.
+    code_registration_facts: bool = True
     # --- document anchors (the code_doc_anchors worker) -----------------------
     # Follow the code that documents' anchors name and mark the sections it changed. Off
     # stops both anchor passes; document writes still close and open the marks they cause.

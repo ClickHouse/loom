@@ -86,6 +86,7 @@ _NOT_ON_A_PLAIN_READ = {
     "shared",  # only on a read with include_shared
     "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
 }
 # What an entry of a list with no time field never carries: the item fields and the
@@ -134,6 +135,20 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert "events" not in _get_out().model_dump(mode="json")
     ref = EventRef(ref="#1", kind="pr", state="merged", marks=True)
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
+
+
+def test_get_files_ride_only_when_the_memory_names_one() -> None:
+    assert "files" not in _get_out().model_dump(mode="json")
+    out = _get_out(files=["src/retry.py"])
+    assert out.model_dump(mode="json")["files"] == ["src/retry.py"]
+    out._projection = read_projection.resolve(
+        MemoryGetOutput, ["files"], always=read_projection.GET_ALWAYS
+    )
+    assert out.model_dump(mode="json") == {
+        "found": True,
+        "unchanged": False,
+        "files": ["src/retry.py"],
+    }
 
 
 def test_get_projection_keeps_found_and_requested_only() -> None:

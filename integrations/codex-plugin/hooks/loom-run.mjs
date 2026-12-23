@@ -18,8 +18,9 @@
 //   SessionEnd        → run.complete with the transcript's last assistant
 //                       text as final_response, the checks the session
 //                       reported, again under their ids (lib/run-checks.mjs),
-//                       and the commits made since the run began
-//                       (lib/run-code.mjs).
+//                       the commits made since the run began
+//                       (lib/run-code.mjs), and what the session's
+//                       automatic recall did (lib/recall-gate.mjs).
 //                       outcome:"none" — the hook knows the run ended, not
 //                       whether it succeeded, and it never guesses which
 //                       memories were used.
@@ -44,6 +45,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { recallRecord } from "../lib/recall-gate.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
 import { GIT_MS, ownCommitsSince } from "../lib/run-code.mjs";
@@ -228,7 +230,11 @@ async function main() {
     // past its own request is reported as cancelled even after the row
     // landed. loom-record runs this script beside others in one process,
     // where scheduleExit leaves the exit to it.
-    const extras = { ...(checks.length ? { checks } : {}), ...(commits.length ? { commits } : {}) };
+    const extras = {
+      ...(checks.length ? { checks } : {}),
+      ...(commits.length ? { commits } : {}),
+      recall: recallRecord(sessionId),
+    };
     const body = fitChecks(completeBody(scope, payload, finalText, process.env, recalled, view, counts, extras));
     // No longer begun, so a resumed session's next prompt opens a new run. The
     // id stays for the other SessionEnd hooks, which run beside this one; the

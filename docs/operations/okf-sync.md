@@ -19,11 +19,12 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals
   under its identity first and skips a concept whose row already holds the same value,
   type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
-  declared class, else `imported`), and the entities when the bundle carries them. Tags
-  `memory.set` adds itself (`sensitivity:`, `attribute:`) are not a difference, nor are
-  the [tags the server owns](../concepts/memory.md#how-the-state-is-stored)
-  (`kind-status:`, `set-aside:`, `decision:owner:`, `decision:maker:` and their
-  companions), which the public Loom drops from a write, nor the `semantic` type it stores
+  declared class, else `imported`), and the entities, the pin and the files when the
+  bundle carries them. Tags `memory.set` adds itself (`sensitivity:`, `attribute:`) are
+  not a difference, nor are the
+  [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`,
+  `set-aside:`, `decision:owner:`, `decision:maker:` and their companions), which the
+  public Loom drops from a write, nor the `semantic` type it stores
   a `procedural` concept under when the value is not a procedure body. It skips an edge
   that is already live. When several concepts in the bundle share a key (rows of different
   writers), the most recently updated one is written. Re-sending an identical row would
@@ -31,7 +32,9 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   every run. A concept with `sources:` is the exception: it is written on every run,
   because the reads the import makes do not return the source it links to. So is a concept
   the target merges into another key's row: each run sends it again and reinforces that
-  row, and the last line counts it as merged. A concept the public Loom stores as a
+  row, and the last line counts it as merged. A duplicate at the source that a pinned copy
+  refuses is sent again and counted the same way, and each run names its file in a
+  `skipped <path>` line. A concept the public Loom stores as a
   proposal is sent once: while the proposal is pending and holds the concept, each run
   counts it as unchanged and names its key among the writes that wait for an
   administrator, and a concept that changed is sent to it as a proposal, whoever runs the
@@ -43,6 +46,26 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   `derived` or `external` keeps that class; every other row is stored as `imported`,
   which the server derives from the `okf:` trace. With the same org and namespace on both
   sides the copy carries no `origin:` tags.
+- **A pin, and never its removal.** The copy of a pinned memory is pinned, and stays
+  pinned when the source unpins or retires it. When that memory's text then changes at the
+  source, or another memory gets a text close to it, the public Loom refuses the new text
+  (409 `PINNED_CONFLICT`): the copy keeps the earlier text, if any, and each run counts
+  the concept as failed and exits 1 until an admin of the public namespace runs
+  `memory.unpin` on the pinned copy. The job's writer token cannot. A refused change to a
+  memory's tags or other metadata alone fails no run: the text is already in the copy, so
+  the run prints `skipped <path>` and counts the concept as unchanged. A pinned memory
+  that the public Loom merges into another key's row does not pin that row: each run names
+  the file and that key on standard error. One that the public Loom stores as a duplicate of
+  another memory, because that memory holds the fact in other words, has a pin that guards
+  nothing: each run names the file on standard error.
+- **A memory's files, and never the removal of the last one.** The export leaves an empty
+  list out, so a memory whose files are all removed at the source keeps its earlier files
+  in the copy, `memory.for_file` still serves it for them, and a run that finds no other
+  change counts the concept as unchanged. To clear them, add `files: []` to the `loom:`
+  block of that memory's file in an exported bundle and import the bundle once with the
+  job's token and flags, but without `--prune`, which refuses an edited bundle. A
+  `memory.set` on the copy with `files: []` clears them too, but replaces the `okf:`
+  trace, and `--prune` then leaves that row when its source is deleted.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
@@ -116,6 +139,10 @@ names no org with no `--org`, or an agent's run without a token.
 - A target replica too old to know `memory.delete_version` answers 404 and deletes
   nothing; the prune counts the failure and the import exits 1. A rolling upgrade of
   either Loom needs no pause.
+- Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
+  target already holds one of its rows, the import reads `files` with `memory.bulk_get`. A
+  replica too old to serve that field answers 422, and the run exits 1 before any write; a
+  later run against an upgraded replica writes the changes.
 - A link is retracted only from a bundle whose `index.md` carries
   `loom.links_complete: true`, which the export writes when it marked the bundle complete
   and read every typed edge: not with `--no-links`, and not when a page of edges was

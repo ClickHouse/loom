@@ -16426,6 +16426,7 @@ export interface MemoryGetOutput {
   resolved_from?: string | null;
   tags?: string[];
   entities?: string[];
+  files?: string[];
   content_sha256?: string;
   char_limit?: number | null;
   recall_count?: number;

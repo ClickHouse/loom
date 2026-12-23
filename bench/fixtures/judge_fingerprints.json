@@ -74,6 +74,12 @@
         "gpt-4o-2024-08-06"
       ]
     },
+    "stale_memory": {
+      "fingerprint": "jf1:2901c7455e1c945c0e216830e2dd4b8a",
+      "models": [
+        "gemini-3.1-flash-lite"
+      ]
+    },
     "supersession_audit": {
       "fingerprint": "jf1:dd3839c2d24d4cea669b0d025326749d",
       "models": [
