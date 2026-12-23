@@ -1,16 +1,20 @@
 """Revoking a subject: what `loom revoke-token` and `POST /v1/admin/revoke_subject`
 share, so the two cannot drift.
 
-Outright, the subject's own row in loom.revoked_tokens (`revocation.revoke`)
-refuses every token whose `sub` is the subject, every token it made or that
-descends from one of its tokens (their `creator` and `parent_subjects`), and
-every refresh of its sign-in sessions. Up to an instant, a cutoff does the same
-for what was issued before it, so a later sign-in works; it is written beside
-the subject's own row (`revocation.cut_off`), so whatever that row says stays
-in force. Every mint and refresh reads revocations from their store, so neither
-makes the subject a token it refuses. The tokens it ends are then marked
-revoked in their token lists, freeing their names, as a SCIM deactivation does
-(`service_accounts.revoke_created_by`).
+A subject is revoked in one org: a subject name is unique only within an org, so another
+org's account of that name keeps working. Outright, the subject's row in that org in
+loom.revoked_tokens (`revocation.revoke` with the org, keyed by `revocation.subject_key`)
+refuses every token of the org whose `sub` is the subject, every token of the org it made
+or that descends from one of its tokens (their `creator` and `parent_subjects`), and every
+refresh of its sign-in sessions there. Up to an instant, a cutoff does the same for what was
+issued before it, so a later sign-in works; it is written beside that row
+(`revocation.record_cutoff`), so whatever that row says stays in force. An end user's key,
+which names its org, and an `sa:` name, unique in the deployment, are keyed by the subject
+alone, and so is a revocation for no one org (the cell's own, `org` ''), which holds in
+every org as a row written before the org-keyed rows does. Every mint and refresh reads
+revocations from their store, so neither makes the subject a token it refuses. The tokens it
+ends are then marked revoked in their token lists, freeing their names, as a SCIM
+deactivation does (`service_accounts.revoke_created_by`).
 
 `record` writes the revocation (or finds one that already covers it) and
 `finish` counts and marks what it ends and audits it: a failure in `record`
@@ -53,8 +57,8 @@ async def audit_revocation(
     **extra: Any,
 ) -> None:
     """The durable record of a revocation: identifiers only, never token
-    material. A subject's revocation spans every org; `org` is where it is
-    recorded ('-' for the deployment, an end user's own org for theirs)."""
+    material. `org` is where it is recorded: the org a subject's revocation holds in, '-'
+    for the deployment, an end user's own org for theirs."""
     await audit.emit(
         "token.revoked",
         org=org,
@@ -90,24 +94,24 @@ class Revoked:
 
 
 async def record(
-    subject: str, *, by: str, reason: str = "", at: datetime | None = None
+    subject: str, *, org: str, by: str, reason: str = "", at: datetime | None = None
 ) -> tuple[dict[str, Any], bool]:
-    """Revoke `subject` for good: outright (`at` None), on its own key, unless
-    that key already revokes it outright for good; or up to the cutoff `at` (from
-    `cutoff`), on the cutoff key beside it, unless that key already holds a
-    later cutoff. The subject's own row is never touched by a cutoff, so an
-    outright revocation stays, a time-boxed one until it lapses. Returns the row
-    in force for the request and whether it was there already. Raises when the
-    revocation cannot be written: nothing was written, unless the error says
-    `outcome_unknown` (a commit whose answer was lost), and then a second call
-    finds the row or writes it."""
+    """Revoke `subject` in `org` for good ('' for every org): outright (`at` None), on its
+    key there (`revocation.subject_key`), unless that key already revokes it outright for
+    good; or up to the cutoff `at` (from `cutoff`), on the cutoff key beside it, unless that
+    key already holds a later cutoff. The subject's row is never touched by a cutoff, so an
+    outright revocation stays, a time-boxed one until it lapses. Returns the row in force
+    for the request and whether it was there already. Raises when the revocation cannot be
+    written: nothing was written, unless the error says `outcome_unknown` (a commit whose
+    answer was lost), and then a second call finds the row or writes it."""
     subject = subject.strip()  # as `revocation.revoke` keys it
     if at is not None:
         return await revocation.record_cutoff(
-            subject, issued_before=at, reason=reason, revoked_by=by
+            subject, org=org, issued_before=at, reason=reason, revoked_by=by
         )
-    async with revocation.subject_change(subject):
-        current = await revocation.stored(subject)
+    key = revocation.subject_key(org, subject)
+    async with revocation.subject_change(key):
+        current = await revocation.stored(key)
         if (
             current is not None
             and current["issued_before"] is None
@@ -115,36 +119,40 @@ async def record(
         ):
             revocation.remember_row(current)
             return current, True
-        return await revocation.revoke(subject, reason=reason, revoked_by=by), False
+        return await revocation.revoke(subject, org=org, reason=reason, revoked_by=by), False
 
 
 async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org: str) -> Revoked:
     """After `record`: count the sign-in sessions the subject's revocations end
     (a logout or a refusal ended some already; one refreshed since a cutoff
-    lives on), mark revoked the tokens they end, and audit it. Raises, the
-    revocation in force all the same, when marking the tokens did not finish;
-    run again, it finishes and answers the same counts."""
+    lives on), mark revoked the tokens they end, and audit it in `org`. All of them in the
+    org `row` holds in alone, else in every org. Raises, the revocation in force all the
+    same, when marking the tokens did not finish; run again, it finishes and answers the
+    same counts."""
     from server.auth import oauth_store, service_accounts
     from server.auth.account_lifecycle import stop_connections
 
     subject = subject.strip()
+    held_in = revocation.in_org_of(str(row["jti"]))
     outright, in_force, sessions, tokens = False, None, 0, 0
     try:
-        # Its own row, the cutoff's and SCIM's: an operator's revocation names no one org.
-        revoked = await revocation.cutoffs([subject], org="")
+        # Its own row, the cutoff's and SCIM's, and with an org its rows there.
+        revoked = await revocation.cutoffs([subject], org=held_in)
+        # Each connection is judged by the revocations in its own org.
         await stop_connections([subject], respect_cutoff=True)
         if subject in revoked:
             at = revoked[subject]
             outright = at is None
             in_force = None if at is None else datetime.fromtimestamp(at, UTC)
-            families = await oauth_store.session_families(subject)
+            families = await oauth_store.session_families(subject, org=held_in)
             killed = [
                 family
                 for family, newest in families.items()
                 if revocation.kills(at, newest) and not revocation.is_revoked(family)
             ]
             sessions = len(killed) - len(await _ended_before(killed))
-        tokens = len(await service_accounts.revoke_created_by([subject], revoked_by=by))
+        made = await service_accounts.revoke_created_by([subject], revoked_by=by, org=held_in)
+        tokens = len(made)
     finally:  # a revocation that landed is recorded, even if the marking did not finish
         end_user_org = org_of_end_user_revocation(subject)
         await audit_revocation(
@@ -179,15 +187,16 @@ async def _ended_before(families: list[str]) -> set[str]:
 async def revoke_subject(
     subject: str, *, by: str, org: str, reason: str = "", at: datetime | None = None
 ) -> Revoked:
-    """`record` then `finish`. The caller has checked `principals.revocation_refusal`."""
-    row, kept = await record(subject, by=by, reason=reason, at=at)
+    """`record` in `org` then `finish`. The caller has checked
+    `principals.revocation_refusal`."""
+    row, kept = await record(subject, org=org, by=by, reason=reason, at=at)
     return await finish(subject, row, kept, by=by, org=org)
 
 
 async def revoke_in_org(
     org: str, subject: str, *, by: str, reason: str = "", at: datetime | None = None
 ) -> list[tuple[str, Revoked]]:
-    """`revoke_subject` for `subject` and every spelling `org`'s directory
+    """`revoke_subject` in `org` for `subject` and every spelling `org`'s directory
     pairs with it, its email verified or not (`aliases.spellings`): an email
     (and its lower case) reaches the login handle of the account naming it, a
     handle its email. Raises, revoking nothing, when the directory cannot be read."""
@@ -197,7 +206,7 @@ async def revoke_in_org(
     errors = []
     for s in await spellings(org, subject.strip()):
         try:
-            recorded.append((s, await record(s, by=by, reason=reason, at=at)))
+            recorded.append((s, await record(s, org=org, by=by, reason=reason, at=at)))
         except Exception as e:  # noqa: BLE001 — finish every revocation that was recorded
             errors.append(e)
     completed = []

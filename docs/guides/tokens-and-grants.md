@@ -1195,9 +1195,9 @@ of one person at the same moment are kept to one account on one server; on two s
 every predictable name taken, each may pick a different random name, and an operator
 releases the extra one.
 
-To offboard a JIT user, revoke their subject (`loom revoke-token --subject <namespace>`)
-and delete their account: JIT refuses while any inactive account in the org still naming
-their email is revoked outright. Deleting alone is not offboarding (its owner can do it),
+To offboard a JIT user, revoke their subject in its org
+(`loom revoke-token --subject <namespace> --org <org>`) and delete their account: JIT
+refuses while any inactive account in the org still naming their email is revoked outright. Deleting alone is not offboarding (its owner can do it),
 and removing the domain from `LOOM_OIDC_JIT_EMAIL_DOMAINS` stops only new accounts from it,
 not the sign-in of an account that exists; removing the person at the IdP stops both. A
 revocation of a subject has no undo and lasts ten years: to let an offboarded person back
@@ -1412,13 +1412,20 @@ against the set.
 
 ```bash
 loom revoke-token --jti <jti>                                    # exactly one token
-loom revoke-token --subject my-bot --reason "laptop lost"        # every token for my-bot, in every org
-loom revoke-token --subject my-bot --issued-before <ISO-8601>    # only tokens issued before that instant
+loom revoke-token --subject lee --org acme --reason "left"       # every token of lee in acme
+loom revoke-token --subject lee --org acme --issued-before <ISO-8601>  # only those issued before
+loom revoke-token --subject sa:ci-bot --reason "laptop lost"     # every token of a bot's name
 loom revoke-token --jti <jti> --expires-at <token exp, ISO-8601> # let the row lapse with the token
 loom revoke-token --list                                         # unexpired revocations
 ```
 
-`--issued-before` keeps a token re-minted after a leak working. Without `--expires-at` the
+A subject name is an org's: `--org` names the org the revocation holds in, and the same
+name's account in another org keeps working, so revoking a person in every org is one run
+per org. A token of no one org (`*`) is refused by its subject's revocation in any org. An
+end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
+deployment, so neither takes `--org`
+([revocation](../architecture/security.md#tokens)). `--issued-before` keeps a token
+re-minted after a leak working. Without `--expires-at` the
 row is kept for ten years. Revoking a service account from the dashboard
 (`/v1/me/service_accounts.revoke`) revokes its subject the same way, along with the grants
 the token held.

@@ -401,13 +401,11 @@ and a map naming more than 10,000 orgs, counting those prefixes.
     the target's own provisioning decides.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
-    with it, until the target revokes that account
-    (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
-    has had there since. The plan reads earlier landings only in the target org each
-    source org lands in now. The revocation reaches the handle in every org of the
-    target deployment; where another org has an account under it, deleting the landed
-    account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
-    token it already holds keeps its grants until it expires. For a landing an earlier
+    with it, until the target revokes that account in the org it landed in
+    (`loom revoke-token --subject <handle> --org <org>`), which also ends the tokens and
+    sessions it has had there since. The plan reads earlier landings only in the target
+    org each source org lands in now. The revocation holds in that org alone, so another
+    org's account under the handle keeps working. For a landing an earlier
     run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users, and whoever verified or locked a memory, wrote a policy

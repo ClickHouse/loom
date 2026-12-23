@@ -393,20 +393,18 @@ def test_cli_refuses_to_restore_tokens_revoked_by_another_process(
 ) -> None:
     fake_ch.rows.append(
         {
-            "jti": "alice",
+            "jti": revocation.in_org_key("acme", "alice"),
             "issued_before": None,
             "expires_at": revocation.revocation_expiry(None),
             "revoked_at": datetime.now(UTC).replace(tzinfo=None),
             "version": 1,
         }
     )
-    rc = cli.main(["revoke-token", "--subject", "alice", "--issued-before", "2026-09-17T16:30:00Z"])
+    cutoff = ["--org", "acme", "--issued-before", "2026-09-17T16:30:00Z"]
+    rc = cli.main(["revoke-token", "--subject", "alice", *cutoff])
     assert rc == 2 and "cannot expire or restore" in capsys.readouterr().err
     assert len(fake_ch.rows) == 1 and fake_ch.rows[0]["issued_before"] is None
-    assert (
-        cli.main(["revoke-token", "--subject", "bob", "--issued-before", "2026-09-17T16:30:00Z"])
-        == 0
-    )
+    assert cli.main(["revoke-token", "--subject", "bob", *cutoff]) == 0
 
 
 @asynccontextmanager
@@ -528,7 +526,8 @@ def test_a_plain_narrowing_says_scim_still_revokes_it(
 ) -> None:
     asyncio.run(revocation.scim_revoke("alice", reason="scim: deactivated", revoked_by="scim"))
     when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert cli.main(["revoke-token", "--subject", "alice", "--issued-before", when]) == 0
+    narrowing = ["--subject", "alice", "--org", "acme", "--issued-before", when]
+    assert cli.main(["revoke-token", *narrowing]) == 0
     assert "SCIM also revokes 'alice' outright" in capsys.readouterr().err
 
 

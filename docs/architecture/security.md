@@ -234,6 +234,15 @@ fails (a failover lost commits and new writes took their seqs), it reads every r
 again, as it does at boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A
 full read keeps the revocations the process writes while it runs.
 
+A subject name is an org's, as `user:<id>` is: a subject's revocation and its cutoff name
+the org they hold in (`revocation.subject_key`), so the same name's account in another org
+keeps working, and a token is refused by the revocations in its own org of its subject and
+of the subjects it was made from. A token of no one org (`*`) is refused by its subject's
+revocation in any org. Three kinds of row still hold in every org: an `sa:` subject's, since
+a bot's name is unique in the deployment; one in an org whose name is not a DNS label; and
+one written before revocations named their org, which is never narrowed, since the directory
+cannot list every org a subject holds tokens in.
+
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling
 before token-list housekeeping, so a busy token name cannot leave its login subject active.
@@ -306,13 +315,11 @@ email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
 revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
 emails are accepted (202) and ignored.
 
-A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
-sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
-revocation exists only for an org's own SCIM token under the Postgres authority, on that
-SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
-revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
-end the sessions of a person outside its orgs, and one it may name loses their earlier
-tokens everywhere.
+The revocation holds in that listed org alone, as `/v1/admin/revoke_subject`'s does, and
+the sign-in sessions and bot tokens it ends are the subject's in that org. So a
+transmitter's `orgs` decide whom it may name and where: an email no listed org has
+verified is ignored, so a transmitter cannot end the sessions of a person outside its
+orgs, and one it may name loses their earlier tokens in each listed org that verified it.
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
@@ -2399,17 +2406,18 @@ an operator with database access. A namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
-and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
-names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
+and its operator cutoff (`/v1/admin/revoke_subject`) hold in the org they name, but also
+refuse the subject's tokens of no one org, which act in every org, and hold in every org
+for an `sa:` subject or an org whose name is not a DNS label, so only such a caller
+writes them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
 `issued_before` that are valid (422 otherwise), in a body whose org is active here and
 admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
-without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
-whose org is active here and admits the caller,
+without `keep_tokens` writes a cutoff that holds in every org for each owner it links, so
+only such a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for
+every body whose org is active here and admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
 A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
 person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;

@@ -142,7 +142,7 @@ account keeps its subject, grants, namespaces and data; no new one is made.
 link --email <their provider address> --org <org> --namespace <ns>` shows
   the account, and `--apply` makes that address its contact and links it, so
   their next SSO sign-in lands on it with its subject, grants, data and tokens
-  (none are revoked; `loom revoke-token --subject` ends them). On a cell that
+  (none are revoked; `loom revoke-token --subject --org` ends them). On a cell that
   requires SCIM provisioning, the account's own org decides those tokens by the
   address the account now holds, an org other than the account's own admits the
   person only on a token issued after the link and its margin, and a session
@@ -175,7 +175,7 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   under the address (written before the link) stop admitting the account.
   Grants made while it was linked are stored under the login handle and stay;
   revoke those with `grants.revoke`. Sessions already open are not ended;
-  revoke them with `loom revoke-token --subject`.
+  revoke them with `loom revoke-token --subject --org`.
 - Someone who says a password account naming their address is not theirs is
   denied when that account is in `LOOM_OIDC_JIT_ORG`, and
   `auth.sso_link_declined` is audited: beside that account, a password sign-in
@@ -328,7 +328,7 @@ with their verified email, under any name, and every email of both accounts is
 provisioned for that org: by the deployment's SCIM, or by
 [that org's own SCIM token](#an-orgs-own-scim-token). An account there with only the same
 name is another person's and admits no one. A link revokes no token: the account's own
-org decides them by the address the account now holds, and `loom revoke-token --subject`
+org decides them by the address the account now holds; `loom revoke-token --subject --org`
 ends them. Another org admits the person only on a token issued after the newest link of
 their password account and that link's margin: a token issued before the link, or inside
 the margin after it, acts in no other org, so a platform admin signs in again once the
@@ -906,7 +906,8 @@ revoking the consent ends its tokens on every replica within the revocation poll
   its next provisioning run (Okta when the person is deactivated, Entra within
   its cycle), and Loom revokes the person and every token they made. Without it,
   revoke the person when offboarding, which ends every token they made too:
-  `loom revoke-token --subject <their subject>`, or
+  `loom revoke-token --subject <their subject> --org <org>` in each org they
+  have an account in, or
   [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) as a caller
   every org admits.
 - Every sign-in, device approval and denial, MCP consent, JIT account and
@@ -1082,16 +1083,16 @@ What Loom does with each request:
   them with `loom bot disable` if they should stop. A password account that
   names the email but was never linked to it (not adopted, linked or proven at
   an SSO sign-in) is not one an SSO sign-in reaches, so it is left alone:
-  revoke it with `loom revoke-token --subject`, or adopt it before offboarding
+  revoke it with `loom revoke-token --subject --org`, or adopt it before offboarding
   ([Accounts](#accounts)). Likewise a token an operator minted with the email
   itself as its subject (`loom mint-token --subject <email>`) for an adopted
   account whose subject is a handle: revoke the email with
-  `loom revoke-token --subject <email>`. A subject is a name, not an org's:
-  when one also owns an account or holds a grant in an org where the email
-  does not reach that subject (another person's `alice`), it is still revoked,
-  and Loom logs a warning and audits `auth.scim_collateral` naming those orgs.
-  Find it in `loom revoke-token --list` (`scim→<it>`) and, if it is someone
-  else's, give it back with
+  `loom revoke-token --subject <email> --org <org>`. The cell's SCIM revokes a
+  subject in every org: when one also owns an account or holds a grant in an
+  org where the email does not reach that subject (another person's `alice`),
+  it is still revoked, and Loom logs a warning and audits
+  `auth.scim_collateral` naming those orgs. Find it in `loom revoke-token --list`
+  (`scim→<it>`) and, if it is someone else's, give it back with
   `loom revoke-token --subject <it> --issued-before <now> --scim`: its new
   tokens work, and its tokens from before the deactivation stay dead (Loom
   refuses an earlier `--issued-before`). The provider repeating the
@@ -1254,19 +1255,24 @@ when every subject is revoked outright. `outright` names the subjects refused
 outright now: all of them after an outright request, and after a cutoff those an
 outright revocation (their own, time-boxed or not, or SCIM's) still holds. `sessions` counts the sign-in sessions of those subjects the revocation
 ends (each refreshed before the cutoff), and `tokens` the tokens they made,
-directly or through their tokens, that it ends. A subject is a name, not an
-org's, so the revocation holds in every org; `org` picks the directory the
-spellings come from and the audit log each `token.revoked` row lands in, and an
-end user's subject, `<org>/user:<id>`, must name its own org. When the directory
+directly or through their tokens, that it ends. A subject name is an org's, so
+the revocation holds in `org` alone: the same name's account in another org keeps
+working, and a person with accounts in several orgs is revoked by one request per
+org. A token of no one org (`*`) is refused by its subject's revocation in any
+org; an `sa:` subject's revocation, one in an org whose name is not a DNS label
+and one written before revocations named their org hold in every org
+([tokens](../architecture/security.md#tokens)). `org` also picks the directory
+the spellings come from and the audit log each `token.revoked` row lands in, and
+an end user's subject, `<org>/user:<id>`, must name its own org. When the directory
 cannot be read, nothing is revoked and the request fails. A repeat answers the
 same and writes nothing more, so a caller retries until it gets a 200; a failure
 after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
 
-Because the revocation holds in every org, Loom writes it with auth off, or for
-a caller every org of the namespace directory, and on a cell every org the cell
-holds, admits. A platform admin that one
-of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
+Since the revocation also refuses the subject's tokens that act in every org,
+Loom writes it with auth off, or for a caller every org of the namespace
+directory, and on a cell every org the cell holds, admits. A platform admin that
+one of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
 subject is a handle and for whom one of them holds no account with their verified
 email, or holds an email that is not provisioned, or whose token was issued before
 the newest link of their password account or inside its margin:
@@ -1278,32 +1284,33 @@ whose org is active here and admits the caller,
 and nothing is revoked; while the orgs or one org's decision
 cannot be read the answer is 503. To revoke a subject, send the request as a
 caller every org admits, such as a platform-admin bot, or run
-`loom revoke-token --subject` on the host; `bots.disable` ends one bot for a
-caller its org admits. The host command revokes only the subject it is given, so
-it is run for the email and for each login handle, and it writes an outright
-revocation; a cutoff as the route writes it with `issued_before` is sent as a
-caller every org admits. An end user's subject names its org, so it is decided in
-that org alone and revoked alone: no spelling of the directory is revoked with
-it.
+`loom revoke-token --subject <subject> --org <org>` on the host; `bots.disable`
+ends one bot for a caller its org admits. The host command revokes only the
+subject it is given, in the org it is given, so it is run for the email and for
+each login handle, and it writes an outright revocation; a cutoff as the route
+writes it with `issued_before` is sent as a caller every org admits. An end
+user's subject names its org, so it is decided in that org alone and revoked
+alone: no spelling of the directory is revoked with it.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
-its own, an operator cutoff's, SCIM's and the removals of its org admin role,
-each with the `org` it was removed in (`kind`). An org name from before the
-DNS-label rule may hold `/`, so the removal of `c` in org `a/b` shares its key
-with the removal of `b/c` in org `a` and cuts off both: a listing by either
-subject finds it, as org `a` and subject `b/c`. Without `subject` it lists
+its own, an operator cutoff's, SCIM's, its revocations and cutoffs in one org,
+and the removals of its org admin role, each row of one org with that `org`
+(`kind`). An org name from before the DNS-label rule may hold `/`, so the
+removal of `c` in org `a/b` shares its key with the removal of `b/c` in org `a`
+and cuts off both: a listing by either subject finds it, as org `a` and subject
+`b/c`. Without `subject` it lists
 every unexpired one, newest first. Either way it leaves out a row that names an
-org that refuses the caller (an org admin removal there, or a revocation of one
-of its end users) and a row of a bot registered in such an org, or of one of the
-bot's agents, whether the row's key or its revoker names the bot; an `sa:` subject
-that is no registered bot's, such as a person's own token, names no org and is
-listed. `loom revoke-token --list` on the host lists them all.
-`since` (RFC 3339) keeps those written since, and `limit` (1 to 10000,
-default 1000) bounds the listed rows. The Python SDK passes them as
-`agent.deployment.routes.revocations(params={"subject": ...})`. To let a person
-revoked outright back in, narrow the revocation rather than remove it: with
-`loom revoke-token --subject <it> --issued-before <now>`, tokens made from then
-on work and everything from before stays dead.
+org that refuses the caller (a revocation or cutoff in that org, an org admin
+removal there, or a revocation of one of its end users) and a row of a bot
+registered in such an org, or of one of the bot's agents, whether the row's key
+or its revoker names the bot; an `sa:` subject that is no registered bot's, such
+as a person's own token, names no org and is listed. `loom revoke-token --list`
+on the host lists them all. `since` (RFC 3339) keeps those written since, and
+`limit` (1 to 10000, default 1000) bounds the listed rows. The Python SDK passes
+them as `agent.deployment.routes.revocations(params={"subject": ...})`. To let a
+person revoked outright back in, narrow the revocation rather than remove it:
+with `loom revoke-token --subject <it> --org <org> --issued-before <now>`, tokens
+made from then on work and everything from before stays dead.
 
 ## Session revocation events
 
@@ -1334,11 +1341,12 @@ email `user`) names a person only when a listed org has an account with that ema
 verified: one made by single sign-on, or linked to the address. It then revokes every token
 issued before the event to the people that org's directory pairs with the email: their
 sessions, and the tokens they made. They sign in again as usual. As with
-`loom revoke-token --subject`, the revocation is the person's: it ends their tokens issued
-before the event in every org, not only the listed one. An email no listed org holds is
-ignored, so a provider cannot end the sessions of someone outside its orgs. Every replica
-refuses those tokens within `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`. Other event types and
-subject formats are accepted and ignored.
+`loom revoke-token --subject --org`, the revocation holds in that org alone: it ends their
+tokens there issued before the event, and the same name's account in another org keeps
+working. An email no listed org holds is ignored, so a provider cannot end the sessions of
+someone outside its orgs. Every replica refuses those tokens within
+`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`. Other event types and subject formats are accepted
+and ignored.
 
 Loom answers 202 to an event it took, 400 with the RFC 8935 error code (`invalid_issuer`,
 `invalid_key`, `invalid_audience`, `invalid_request`) to one that does not verify, 503 with
@@ -1460,7 +1468,7 @@ tokens still work there. Set `LOOM_SCIM_TOKEN` only once every replica runs
 this build, and do not roll back past it while anyone is deactivated: the
 previous build lets them sign in. Before a rollback, block each of them at the
 identity provider (suspend them, or remove them from the application), and
-revoke each subject they reach with `loom revoke-token --subject`. A
+revoke each subject they reach with `loom revoke-token --subject --org`. A
 deactivated email that reaches no account has no subject to revoke: the
 provider's block is all that keeps it out of the previous build.
 

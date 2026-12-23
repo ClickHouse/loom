@@ -2,7 +2,8 @@
 
 `loom.revoked_tokens` holds a row per (kind, key), written in place. A revocation key's NUL
 prefix (`CUTOFF_PREFIX`, `SCIM_PREFIX`, an org admin removal's cutoff, an org SCIM token's
-`ORG_SCIM_PREFIX`) is its `kind` here and the rest its `key`, stored escaped
+`ORG_SCIM_PREFIX`, a subject's revocation in one org, `IN_ORG_PREFIX`, and its cutoff) is
+its `kind` here and the rest its `key`, stored escaped
 (`pg.escape_text`) with the reason and who revoked: every key, reason and name comes back as
 the revocation module wrote it, so its snapshot and readers are the same in both modes.
 `folded` holds the key lower-cased by Python, as the readers that fold a subject lower it,
@@ -21,6 +22,7 @@ from typing import Any
 from server.auth.pg_oauth_store import NOW_S
 from server.auth.revocation import (
     CUTOFF_PREFIX,
+    IN_ORG_PREFIX,
     ORG_ADMIN_PREFIX,
     ORG_SCIM_PREFIX,
     SCIM_PREFIX,
@@ -28,14 +30,20 @@ from server.auth.revocation import (
 )
 from server.core import governance_journal, pg
 
-# Each prefix and its kind, the longest first: an org admin removal is a cutoff on a key of
-# its own.
+# Each prefix and its kind, the longest first: an org admin removal and a cutoff in one org
+# are cutoffs on keys of their own.
 _KINDS = (
     (CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"),
+    (CUTOFF_PREFIX + IN_ORG_PREFIX, "in_org_cutoff"),
     (CUTOFF_PREFIX, "cutoff"),
     (SCIM_PREFIX, "scim"),
     (ORG_SCIM_PREFIX, "org_scim"),
+    (IN_ORG_PREFIX, "in_org"),
 )
+# A revocation in one org and its cutoff are keyed `<org>/<subject>`, the org a DNS label:
+# the subject past the first `/` (the index `revoked_tokens_in_org_subject`).
+_IN_ORG_SUBJECT = "substr(key, strpos(key, '/') + 1)"
+_IN_ORG_KINDS = "kind IN ('in_org', 'in_org_cutoff')"
 _PREFIX = {kind: prefix for prefix, kind in _KINDS}
 BARE = "subject_or_jti"
 _UNEXPIRED = "expires_at > clock_timestamp()"
@@ -229,14 +237,18 @@ async def stored(key: str) -> dict[str, Any] | None:
     return None if row is None else _row(row)
 
 
-async def rows_of(keys: Sequence[str]) -> list[dict[str, Any]]:
-    """The unexpired rows of `keys`."""
+async def rows_of(keys: Sequence[str], anywhere: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """The unexpired rows of `keys`, and those of the revocations of the subjects
+    `anywhere` in every org."""
     kinds, stored_keys = _pairs(keys)
+    where, args = _IN_KEYS, [kinds, stored_keys]
+    if anywhere:
+        where = f"({where} OR ({_IN_ORG_KINDS} AND {_IN_ORG_SUBJECT} = ANY($3::text[])))"
+        args.append([pg.escape_text(s) for s in anywhere])
     rows = await pg.fetch(
         "SELECT kind, key, issued_before, revoked_by, revoked_at, expires_at "
-        f"FROM loom.revoked_tokens WHERE {_IN_KEYS} AND {_UNEXPIRED}",
-        kinds,
-        stored_keys,
+        f"FROM loom.revoked_tokens WHERE {where} AND {_UNEXPIRED}",
+        *args,
     )
     return [_row(r) for r in rows]
 
@@ -247,19 +259,21 @@ async def active(
     since: datetime | None,
     limit: int | None,
 ) -> list[dict[str, Any]]:
-    """The unexpired rows, newest first: with `keys`, theirs and the org admin removals and
-    org SCIM revocations of `subject` in every org; with `since`, those written since; at
-    most `limit`."""
+    """The unexpired rows, newest first: with `keys`, theirs and the org admin removals, org
+    SCIM revocations, revocations and cutoffs of `subject` in every org; with `since`, those
+    written since; at most `limit`."""
     where = [_UNEXPIRED]
     args: list[Any] = []
     if keys is not None:
         kinds, stored_keys = _pairs(keys)
         args += [kinds, stored_keys, pg.escape_text(subject or "")]
-        # An org's key is the org, a `/` and the subject. An org SCIM token's org is a DNS
-        # label, so its first `/` ends the org; an org admin removal's org may hold `/`, and
-        # every key that ends in `/` and the subject cuts it off in some org.
+        # An org's key is the org, a `/` and the subject. An org SCIM token's org and that of
+        # a revocation in one org are DNS labels, so the first `/` ends the org; an org admin
+        # removal's org may hold `/`, and every key that ends in `/` and the subject cuts it
+        # off in some org.
         where.append(
             f"({_IN_KEYS} OR (kind = 'org_scim' AND substr(key, strpos(key, '/') + 1) = $3) "
+            f"OR ({_IN_ORG_KINDS} AND {_IN_ORG_SUBJECT} = $3) "
             "OR (kind = 'org_admin' AND right(key, length($3::text) + 1) = '/' || $3::text))"
         )
     if since is not None:
@@ -293,15 +307,16 @@ async def outright_among(lowered: Sequence[str]) -> list[dict[str, Any]]:
     ]
 
 
-async def org_scim_outright_among(pairs: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
-    """Those of the (org, subject) pairs (subjects lower-cased by Python) that the org's own
-    SCIM token revoked outright, each with its `org`, `subject` and `reason` (`loom instance
-    export`). An org with a token is a DNS label (`revocation.scim_org`), so the first `/`
-    of a key ends its org."""
+async def org_outright_among(pairs: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Those of the (org, subject) pairs (subjects lower-cased by Python) revoked outright in
+    the org alone, by a revocation there or by the org's own SCIM token, each with its
+    `org`, `subject` and `reason` (`loom instance export`). Each such org is a DNS label
+    (`revocation.subject_org`, `revocation.scim_org`), so the first `/` of a key ends its
+    org."""
     rows = await pg.fetch(
         "SELECT folded, reason FROM loom.revoked_tokens "
         "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "
-        f"AND kind = 'org_scim' AND {_UNEXPIRED}",
+        f"AND kind IN ('org_scim', 'in_org') AND {_UNEXPIRED}",
         [pg.escape_text(f"{org}/{subject}") for org, subject in pairs],
     )
     found = []

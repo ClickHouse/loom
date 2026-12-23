@@ -1433,9 +1433,9 @@ read-only scope, lists any tenancy row the directory does not place.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
   repository. The text of a worker's pass on `workers.status`, a namespace's rate
-  limit, a subject's own revocation and cutoff on `revoke_subject`, and the cutoff of
-  each owner an `sso.adopt` links when it applies without `keep_tokens`, name no org and
-  hold for every org, and the tokens of a bot `bots.create` registers with
+  limit and the cutoff of each owner an `sso.adopt` links when it applies without
+  `keep_tokens` name no org and hold for every org, a subject's own revocation and cutoff
+  on `revoke_subject` also refuse its tokens of no one org, and the tokens of a bot `bots.create` registers with
   `platform_admin` act in every org, whichever org its body names: the text is served,
   the limit set, the revocation or cutoff written and the bot registered only where
   every org of the namespace directory and every org the cell holds (the rows of
