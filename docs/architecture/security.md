@@ -4350,7 +4350,10 @@ The outbound calls of a server process pass one check, `egress_check` in
   file to a file host on another domain;
 - an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
   which a platform admin names in `instance.absorb`, before it opens either, and the
-  operation refuses them in `enforce` before it queues the pass.
+  operation refuses them in `enforce` before it queues the pass. It refuses an address
+  that names more than one host or escapes a character in its host
+  (`server.identity.domain.absorb_source`): the Postgres driver would open hosts of a list
+  the gate never checked, or read `%2F` as a local socket.
 
 This deployment's ClickHouse and Postgres, the SMTP relay, the telemetry exporter, DNS
 lookups and the cloud SDKs' own credential providers connect to what the deployment

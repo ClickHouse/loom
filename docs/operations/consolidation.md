@@ -462,9 +462,11 @@ settles it; any other error runs it again, as for every transfer. A pass the wor
 deadline (`LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS`) cuts off stops between partitions and
 resumes from what it recorded at its next run; one too large for three such runs runs
 from the CLI instead. The servers must reach the team's stores, and only a platform admin
-names them. With `outbound_hosts_mode=enforce`, `outbound_hosts_allowlist` lists their
-hosts: `instance.absorb` refuses a host it does not admit, and a pass fails on one taken
-off it since. `instance.absorb` writes an audit row naming the orgs and the addresses; it
+names them. Each address names one host, with no percent escape: the driver tries each
+host of a comma-separated list in turn, so `instance.absorb` refuses a list. With
+`outbound_hosts_mode=enforce`, `outbound_hosts_allowlist` lists their hosts:
+`instance.absorb` refuses a host it does not admit, and a pass fails on one taken off it
+since. `instance.absorb` writes an audit row naming the orgs and the addresses; it
 answers 503 until every replica serves the absorb's columns.
 
 ```python

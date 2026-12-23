@@ -4,6 +4,7 @@ which it keeps sealed until the pass ends. Pure."""
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 
 # The purpose an absorb's credentials are sealed under (`server.core.secrets_at_rest`).
@@ -13,6 +14,10 @@ SEALED_PURPOSE = "instance-absorb"
 # refused: it could carry a credential the transfer would show.
 PG_PARAMS = frozenset({"sslmode", "sslrootcert"})
 SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+# One host name or IP address, which the outbound host gate checks as the host the worker
+# opens: the driver reads commas in a Postgres host as a list of hosts it tries in turn, and
+# a percent escape as the character it stands for (`%2F` names a local socket).
+_ONE_HOST = re.compile(r"[a-z0-9_.-]+|[0-9a-f:.]+")
 
 
 class BadAddress(ValueError):
@@ -28,6 +33,8 @@ def _split(
         raise BadAddress(f"a {shape}") from None
     if parsed.scheme not in schemes or not parsed.hostname:
         raise BadAddress(f"a {shape}")
+    if not _ONE_HOST.fullmatch(parsed.hostname):
+        raise BadAddress(f"a {shape}, naming one host")
     if parsed.fragment or (parsed.query and not params):
         raise BadAddress(f"a {shape}, with no " + ("fragment" if params else "query or fragment"))
     if parsed.query:
