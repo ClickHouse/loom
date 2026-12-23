@@ -6,7 +6,10 @@ fakes compute coverage in Python; here the statements run."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -916,8 +919,10 @@ def _owed_world(
     """The rows above in a local ClickHouse, under a Postgres authority whose heads and
     upload records are stand-ins: the client, and what the stand-in of the owed heads
     answers by, `published` (no head is owed) and `later` (the head at
-    docs://owed-later is owed too, under a bound). The read of the heads an erasure
-    covered, which takes a session of its own, answers none."""
+    docs://owed-later is owed too, under a bound). A session outside the pool
+    (`pg.dedicated`) is a stand-in whose reads answer no row, and `sessions` keeps, for
+    each read, the keywords its session was opened with and what the read binds: the
+    read of the heads an erasure covered runs as written on one."""
     from server.core import pg
     from server.erasure.store import hold_waits, steps_held, steps_pg
 
@@ -930,7 +935,7 @@ def _owed_world(
     )
     for rows in (_OWED_DOCUMENTS, _OWED_UPLOADS, _SOURCE_HOLD):
         asyncio.run(ch.execute(rows))
-    state: dict[str, Any] = {"published": False, "later": False}
+    state: dict[str, Any] = {"published": False, "later": False, "sessions": []}
 
     async def no_mirror(_sql: str, *_args: Any) -> list[dict[str, Any]]:
         return []
@@ -958,13 +963,18 @@ def _owed_world(
     async def uploaded_by(org: str, user_id: str, **_k: Any) -> list[tuple[str, str]]:
         return list(_OWED_UPLOADED) if (org, user_id) == (ORG, "ana") else []
 
-    async def none_covered(_org: str, **_k: Any) -> list[dict[str, Any]]:
-        return []
+    @contextlib.asynccontextmanager
+    async def session(**opened: Any) -> AsyncIterator[Any]:
+        async def fetch(_sql: str, *bound: Any) -> list[dict[str, Any]]:
+            state["sessions"].append((opened, bound))
+            return []
+
+        yield SimpleNamespace(fetch=fetch)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", no_mirror)
+    monkeypatch.setattr(pg, "dedicated", session)
     monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed_heads)
-    monkeypatch.setattr(steps_pg, "covered_heads", none_covered)
     monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
     for module in (steps_held, hold_waits, store):
         monkeypatch.setattr(module, "_default_client", lambda: ch)
@@ -1097,8 +1107,11 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     one the user wrote and the one another writer wrote that names nobody. With a
     replay's bound it writes the same rows. A third such head, which the bounded read
     answers as none of the scope's and no other writer's, gets no row, and the original
-    the version stored at its address names is not erasable."""
-    from datetime import datetime, timedelta
+    the version stored at its address names is not erasable. The record with no bound
+    reads no covered head. Under the bound it reads them once, on a long session opened
+    with no statement budget, binding the bound and the time the holds count from as
+    UTC."""
+    from datetime import UTC, datetime, timedelta
 
     from server.erasure.app import saga_steps
     from server.erasure.store import steps_held
@@ -1123,6 +1136,7 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     waiting = {(uri, "plans", "waiting") for _, uri in _OWED_ADDRESSES}
     written = asyncio.run(saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE))
     assert written == 3 and recorded(ERASURE) == waiting
+    assert state["sessions"] == []
 
     asyncio.run(ch.execute(_OWED_LATER))
     state["later"] = True
@@ -1138,6 +1152,10 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
         )
     )
     assert written == 3 and recorded(replayed) == waiting
+    aware = bound.replace(tzinfo=UTC)  # an aware time equals no naive one
+    assert state["sessions"] == [
+        ({"session_class": "long"}, (ORG, "ana", aware, aware - timedelta(minutes=1)))
+    ]
     held = asyncio.run(
         steps_held.held_scope(
             ORG,
