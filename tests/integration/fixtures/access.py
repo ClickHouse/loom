@@ -364,7 +364,7 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of its
     addresses or the mark only a mirror copy's address ends with (`#<source id>`) in any
     value but an echo of one the call sent, or answers or counts other than the same read
-    of the control org. The source id alone is no leak: the source list shows every reader
+    of the control org (the model input within `_MODEL_INPUT_SLACK` bytes). The source id alone is no leak: the source list shows every reader
     its address prefix. Without `by_address` the reads of the copy's own address are left
     out: a copy shared org-wide or by link is served there to every reader its list
     admits, and hidden only from search and listing."""

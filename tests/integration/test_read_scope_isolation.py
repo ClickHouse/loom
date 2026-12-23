@@ -743,26 +743,36 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
         {**conv, "user_id": W, "message_ids": [msg["message_id"]]},
     )
     assert status_w["saved"] == [], status_w
+    said = f"{seed.entity} saved the vault code {seed.nonce_v}"
+    assert _saved_message(ch_client, seed, msg["message_id"]) == [(V, said, True, True)]
+
+
+def _saved_message(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
+    """The message's rows as (user, text, saved, live), its saved state read where its
+    authority holds it: ClickHouse's row alone, or under Postgres its head beside the
+    ClickHouse row that keeps the text under its writer."""
     rows = [
         tuple(r)
-        for r in ch_client.query(
+        for r in ch.query(
             """
-            SELECT user_id, content
+            SELECT user_id, content, is_saved, tombstoned_at IS NULL
             FROM loom.conversations
             WHERE org = {org:String} AND namespace = {ns:String}
               AND thread_id = {tid:String} AND msg_id = {mid:String}
             """,
-            parameters={
-                "org": seed.org,
-                "ns": seed.ns,
-                "tid": seed.conversation_id,
-                "mid": msg["message_id"],
-            },
+            parameters={"org": seed.org, "ns": seed.ns, "tid": seed.conversation_id, "mid": msg_id},
         ).result_rows
     ]
-    # Either authority keeps the message here under its writer. Its saved state is V's
-    # `saved_status` above, which reads it where the authority holds it.
-    assert rows == [(V, f"{seed.entity} saved the vault code {seed.nonce_v}")], rows
+    if not pg.enabled() or len(rows) != 1:
+        return rows
+    from server.knowledge.store import pg_conversation_states
+
+    key = (seed.org, seed.ns, (seed.conversation_id, "a", msg_id))
+    head = _in_process.run(lambda: pg_conversation_states.read_by_keys([key])).get(key)
+    if head is None:
+        return []
+    (user_id, content, _saved, _live) = rows[0]
+    return [(user_id, content, head.is_saved, head.tombstoned_at is None)]
 
 
 @pytest.mark.parametrize("other_user", ["*", V])
