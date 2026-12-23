@@ -696,7 +696,7 @@ Two wheels, both pure Python:
   backup taken before it did
   ([backup and recovery](../operations/backup-and-recovery.md#loom-lite)).
 
-Every pinned package needs a wheel for macOS 14 or later on Apple silicon and for Linux
+Every package Lite installs needs a wheel for macOS 14 or later on Apple silicon and for Linux
 on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4
 or later in the 3.12 or 3.13 series for private directory creation. Intel macOS is not
 among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple silicon only.

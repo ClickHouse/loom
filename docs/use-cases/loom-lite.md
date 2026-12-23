@@ -1,6 +1,6 @@
 ---
 title: "ClickHouse Loom: a local memory server with no Docker"
-description: ClickHouse Loom for one person on one machine, with no Docker and no separate database. A final Loom release publishes the package to PyPI and npm.
+description: ClickHouse Loom for one person on one machine, with no Docker and no separate database. A final Loom release publishes the package to PyPI and npm once the Pillow release it pins is on PyPI.
 seo:
   title: "ClickHouse Loom: a local memory server with no Docker"
 ---

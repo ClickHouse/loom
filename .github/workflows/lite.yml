@@ -356,7 +356,7 @@ jobs:
     if: ${{ needs.cells.outputs.published == 'true' }}
     strategy:
       fail-fast: false
-      # The platforms every pinned package has a wheel for (docs/architecture/loom-lite.md),
+      # The platforms every package Lite installs has a wheel for (docs/architecture/loom-lite.md),
       # with Python 3.12 and 3.13; the cells job says which run.
       matrix: ${{ fromJSON(needs.cells.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
