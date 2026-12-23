@@ -352,8 +352,9 @@ for the audience, whatever its place in the list. The others are counted, not se
 one statement counts their lexical candidates, at most the lexical leg's pool of each,
 and the answer's `coverage.withheld.audience` carries the count, a lower bound since the
 vector leg's candidates are not counted. The code leg is `partial` with reason
-`audience` either way, and `withheld.audience` is left out when the count finds none or
-does not finish inside the fan-out's deadline.
+`audience` either way, and `withheld.audience` is left out when the count finds none. A
+count that fails or does not finish inside the fan-out's deadline leaves the read served
+with no `withheld.audience` and names `code_index: audience_uncounted` in `degraded`.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
@@ -371,22 +372,25 @@ live grant there (a person whose tokens Loom did not mint at sign-in has no acco
 row), under the spelling stored for it. The answer names the subject as `grants.create`
 writes it: a handle that is itself another account's verified email moves onto that
 account's handle. Only a verified tie counts for an email: a row's `owner_email` and a
-grant's subject are whatever their writer typed, and `namespace.register` takes any
-owner. A handle may count on the same fields because sign-up refuses a name a namespace
-is owned under or a grant names (`self_signup.refuse_empowered`), so no account made
-later takes a grant meant for it. A request with no token, which only a server with auth
-off serves, grants any other person as typed: no one signs in there to accept a link.
-Any other email, one plain address as sign-up checks it (a dot-atom local part of at
-most 64 bytes and a domain IDNA encodes, with a dot and a top-level label of two letters
-or more or `xn--`, 254 bytes in all, so no list, display name or comment), gets an
-invitation: a `loom.namespace_invites` row and the link
-`/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the
-secret's SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven
-days by default (`invite_ttl_seconds`). The answer carries the link for the admin to
-pass on, and the server may also email it, as below. An invitation is made only on an active
-namespace, where its link can be accepted. With a token, any other handle is refused
-with 404, so a typo is never kept as a grant for whoever signs up under that handle
-later.
+grant's subject are whatever their writer typed. `namespace.register`, on a server that
+requires a token, names an owner by the same rule, except that an email a row is owned
+under or a grant is stored under counts too, since `admin.users` lists it already, and
+refuses an owner it finds nobody for
+([registering a namespace](../features/namespaces-and-sharing.md#registering-a-namespace)).
+A handle may count on the same fields because sign-up refuses a name a namespace is
+owned under or a grant names (`self_signup.refuse_empowered`), so no account made later
+takes a grant meant for it. A request with no token, which only a server with auth off
+serves, grants any other person as typed: no one signs in there to accept a link. Any
+other email, one plain address as sign-up checks it (a dot-atom local part of at most 64
+bytes and a domain IDNA encodes, with a dot and a top-level label of two letters or more
+or `xn--`, 254 bytes in all, so no list, display name or comment), gets an invitation: a
+`loom.namespace_invites` row and the link `/spaces#invite=<secret>&org=…&namespace=…`.
+The link is the credential. Only the secret's SHA-256 is stored, as the row's
+`invite_id`, and the link works once, for seven days by default (`invite_ttl_seconds`).
+The answer carries the link for the admin to pass on, and the server may also email it,
+as below. An invitation is made only on an active namespace, where its link can be
+accepted. With a token, any other handle is refused with 404, so a typo is never kept as
+a grant for whoever signs up under that handle later.
 
 Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
 provider verifies every account's email, so an email no account holds is granted as typed

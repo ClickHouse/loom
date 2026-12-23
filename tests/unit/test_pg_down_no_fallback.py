@@ -415,6 +415,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.worker_register",
             "knowledge.source.worker_resources",
             "knowledge.source.worker_unlink",
+            "memory.move_to_team",
             "memory.proposal_decide",
         ),
         _SIGNED_IN,

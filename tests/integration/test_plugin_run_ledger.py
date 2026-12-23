@@ -256,12 +256,12 @@ def questions(
         roles=["org_admin", "admin", "writer"],
         ttl_seconds=900,
     )
-    # A team namespace someone else owns, whose recording nobody turned on.
+    # A team namespace the admin owns, whose recording nobody turned on.
     _call(
         control_plane_url,
         admin,
         "namespace.register",
-        {"org": org, "namespace": TEAM, "owner_email": "owner@loom.test"},
+        {"org": org, "namespace": TEAM, "owner_email": "ci-admin"},
     )
     maya = person(MAYA)
     _ask_from_a_run(control_plane_url, maya, org, MAYA, 2)

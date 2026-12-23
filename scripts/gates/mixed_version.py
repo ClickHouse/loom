@@ -4311,7 +4311,8 @@ class Scenario:
                 "N-1, which has no source card, refuses a write of card fields alone with a "
                 f"422 BAD_CONFIG ({status} {detail.get('code')})",
             )
-        register = {**scope, "owner_email": "owner@example.com", "archived_on": "2026-01-31"}
+        # The token's own subject: N takes it as owner with no read, then answers the date.
+        register = {**scope, "owner_email": "sa:mixed-version", "archived_on": "2026-01-31"}
         status, detail = self.answer("N", "namespace.register", register)
         self.check(
             (status, detail.get("retry_after_s"), detail.get("reason"))
@@ -6723,11 +6724,11 @@ class Scenario:
 
     def logs_hold_no_key(self, since: str, needles: dict[str, str]) -> None:
         """No statement text or error in query_log, and no server log error,
-        holds a spelling of the key. Both logs are searched whole: query_log's
-        search covers both builds' entity writes, whose text holds the key, and
-        the server log's, which reads errors only, any error they raised. Each
-        search first shows that a refused read of the probe reached its log, in
-        the server log one since `since`."""
+        holds a spelling of the key. Both logs are searched whole. query_log's
+        search covers both builds' entity writes, whose text holds the key. The
+        server log's search reads only Error lines, so it covers any error those
+        writes raised. Each search first shows that a refused read of the probe
+        reached its log, in the server log one since `since`."""
         sql(self.ch_port, "SYSTEM FLUSH LOGS query_log")
         refused = sql(
             self.ch_port,

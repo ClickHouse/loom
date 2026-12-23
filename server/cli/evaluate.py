@@ -166,7 +166,9 @@ class Run:
             kind="bench",
             traffic_class="bench",
             description="loom evaluate memory; safe to delete",
-            owner_email="evaluate@loom.invalid",
+            # No owner: the token that registers it is its admin, and a server that requires
+            # a token refuses an owner who is nobody in the org.
+            owner_email="",
         )
         if status == 200:
             self.made.append(namespace)

@@ -43,6 +43,7 @@ from server.identity.api.models_grants import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.identity.store import namespaces as namespaces_repo
 from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
@@ -201,6 +202,13 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
     collection_only = subject.startswith((GROUP, AGENT)) or subject == EVERYONE
     if collection_only and not sharing.is_collection(namespace):
         raise ValidationError("groups, agents and everyone hold grants on collections only")
+
+
+async def listed_subject(org: str, person: str) -> str | None:
+    """The owner of an active row of `org`, or the subject of a live grant there, that is
+    `person` in any case, as stored and as `admin.users` lists it; None when neither is."""
+    handle = await namespaces_repo.account_handle(org, person)
+    return handle or await grants_repo.granted_spelling(org, person)
 
 
 @asynccontextmanager

@@ -3388,6 +3388,16 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 )
 
 
+async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The namespaces a person owns, one of which a private save is addressed to, and the
+    heads a namespace holds under a note's keys."""
+    from server.auth.personal_namespace import OWN_PREFIXES
+    from server.memory.store import private_notes
+
+    await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
+    await private_notes.heads(ORG, NS, ["k1", "k2"])
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
@@ -3853,6 +3863,9 @@ def cases() -> list[Case]:
             {"scope": ("namespace", "own_session")},
             rows=_EVIDENCE_TURN_ROWS,
         )
+    )
+    out.append(
+        Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
     )
     out.append(
         Case(

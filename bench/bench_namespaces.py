@@ -43,7 +43,8 @@ from typing import Any, Literal
 
 log = logging.getLogger(__name__)
 
-BENCH_OWNER_EMAIL = "bench@loom.local"
+# Who the erasure requests name as asking.
+BENCH_REQUESTER = "bench@loom.local"
 BENCH_KIND = "bench"
 
 AsyncPost = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -83,7 +84,9 @@ def register_body(
     body: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
-        "owner_email": BENCH_OWNER_EMAIL,
+        # No owner: the token that registers it is its admin, and a server that requires a
+        # token refuses an owner who is nobody in the org.
+        "owner_email": "",
         "description": description,
         "kind": "memory" if keep else BENCH_KIND,
         "traffic_class": BENCH_KIND,
@@ -185,7 +188,7 @@ def erasure_bodies(
     namespaces: list[str],
     *,
     batch: int = ERASURE_BATCH,
-    requester: str = BENCH_OWNER_EMAIL,
+    requester: str = BENCH_REQUESTER,
     scope: ErasureScope = "namespace_list",
 ) -> list[dict[str, Any]]:
     """The `erasure.request` bodies that erase `namespaces`, `batch` per request.
@@ -248,7 +251,7 @@ async def erase_bench_namespaces(
     org: str,
     namespaces: list[str] | None = None,
     batch: int = ERASURE_BATCH,
-    requester: str = BENCH_OWNER_EMAIL,
+    requester: str = BENCH_REQUESTER,
     scope: ErasureScope = "namespace_list",
 ) -> int:
     """Erase this run's namespaces (or `namespaces`) through the harness's own
@@ -276,7 +279,7 @@ def erase_bench_namespaces_sync(
     org: str,
     namespaces: list[str] | None = None,
     batch: int = ERASURE_BATCH,
-    requester: str = BENCH_OWNER_EMAIL,
+    requester: str = BENCH_REQUESTER,
 ) -> int:
     """`erase_bench_namespaces` for a harness with a synchronous POST helper."""
     submitted = 0

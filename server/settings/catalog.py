@@ -10162,6 +10162,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One memory.set (its budget is 200) plus the redirect version, its mirror
     # restamp and the chunk tombstones.
     "memory.move": 400,
+    # One memory.set with its conflict check, the note's retirement in the same insert and
+    # its vectors' and chunks' tombstones; not measured.
+    "memory.move_to_team": 500,
     "memory.outcome": 200,
     "memory.outcome_run": 500,
     "memory.outline": 250,
@@ -10925,10 +10928,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    # "kinds" of these five: as memory.bulk_set's. memory.move's "webhook_kinds": its
+    # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
     "memory.move": {"kinds": 3100, "webhook_kinds": 3150},
+    "memory.move_to_team": {"webhook": 550, "kinds": 3200, "webhook_kinds": 3250},
     "memory.set": {"kinds": 2950},
     "memory.clear": {"kinds": 3300},
     "namespace.rollback": {"kinds": 12700},
