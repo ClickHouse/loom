@@ -82,7 +82,6 @@ _NO_OPTIONS = {
     "demo._cmd_demo": _SENTENCE,
     "init._cmd_init": _SENTENCE,
     "init.connect_lines": _SENTENCE,
-    "install._cmd_remove": _SENTENCE,
     "install._install_claude_code_mcp": _SENTENCE,
     "install._install_one": _SENTENCE,
     "install_hooks.<module>": _FILE,
