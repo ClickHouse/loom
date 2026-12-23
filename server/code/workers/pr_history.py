@@ -349,7 +349,7 @@ async def walk_window(
         whole = False
         try:
             window = merged_prs_window(
-                cfg.repo, token, day.isoformat(), base=cfg.git_branch, skip=held, pace=pace
+                cfg.remote_repo, token, day.isoformat(), base=cfg.git_branch, skip=held, pace=pace
             )
             async with contextlib.aclosing(window):
                 async for pr in window:
@@ -363,7 +363,7 @@ async def walk_window(
         except GitHubError as e:
             out.error = e
         if read:
-            rows = await pr_rows(repo, org, ns, read, repository=cfg.repo)
+            rows = await pr_rows(repo, org, ns, read, repository=cfg.remote_repo)
             await keep.blank("code_pr_history", rows)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
@@ -458,7 +458,7 @@ def _forge_repo(cfg: Any) -> tuple[ModuleType, str]:
     if cfg.pr_source == "github":
         from server.clients import github
 
-        return github, cfg.repo
+        return github, cfg.remote_repo
     raise ValueError(f"{cfg.label} has no forge API to read PRs from (GitHub or Forgejo)")
 
 
@@ -721,7 +721,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
         result.cursor = cursor_raw
         return True
 
-    rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+    rows = await pr_rows(repo, org, ns, prs, repository=cfg.remote_repo)
     await keep.blank("code_pr_history", rows)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
@@ -758,7 +758,7 @@ async def _sync_reviews(
     rows: list[dict[str, Any]] = []
     for n in pr_numbers:
         try:
-            comments = await pr_review_comments(cfg.repo, cfg.github_token, n)
+            comments = await pr_review_comments(cfg.remote_repo, cfg.github_token, n)
         except RateLimited:
             logger.warning("code_pr_history: rate limited fetching reviews for #%d; stopping", n)
             break
@@ -797,7 +797,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
         else naive_utc_now() - timedelta(days=settings.code_gh_items_backfill_days)
     )
     try:
-        items = await github_items_since(cfg.repo, cfg.github_token, since, max_pages=5)
+        items = await github_items_since(cfg.remote_repo, cfg.github_token, since, max_pages=5)
     except RateLimited as e:
         result.note = f"rate limited (items): {e}"
         return
@@ -941,7 +941,9 @@ async def _fill_from_github(
     out: list[dict[str, Any]] = []
     for it in [r for r in rows if not str(r.get("head_sha") or "")][: max(0, limit)]:
         try:
-            head, base = await pr_head_and_base(cfg.repo, cfg.github_token, int(it["number"]))
+            head, base = await pr_head_and_base(
+                cfg.remote_repo, cfg.github_token, int(it["number"])
+            )
         except RateLimited:
             logger.warning(
                 "code_gh_items: rate limited fetching PR head #%s; stopping", it["number"]

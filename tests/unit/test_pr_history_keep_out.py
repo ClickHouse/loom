@@ -208,12 +208,11 @@ async def test_a_kept_out_authors_issue_is_written_without_its_title(
     assert world["audit"] == []
 
 
-async def test_without_a_web_address_each_change_keeps_its_own_audit_rows(
+async def test_an_entry_named_apart_from_its_remote_keys_changes_by_its_github_pages(
     world: dict[str, Any],
 ) -> None:
-    """An entry whose repository names its host has no web address for a change: each
-    change is keyed by the repository id and its number, so no two changes share one
-    count."""
+    """An entry whose name is not its GitHub `owner/name` (it names the host) keys each
+    change by the change's page at its remote, so no two changes share one count."""
     hosted = repo_config(
         org=ORG,
         namespace=NS,
@@ -229,10 +228,9 @@ async def test_without_a_web_address_each_change_keeps_its_own_audit_rows(
     ]
     await keep.blank("code_gh_items", rows)
     await keep.audit()
-    repo_id = repo_id_of_entry(hosted)
-    assert repo_id
+    pages = ["https://github.com/acme/app/issues/3", "https://github.com/acme/app/pull/4"]
     assert sorted(a["address_sha256"] for a in world["audit"]) == sorted(
-        address_sha256(f"{repo_id}#{n}") for n in (3, 4)
+        address_sha256(page) for page in pages
     )
 
 

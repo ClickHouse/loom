@@ -355,7 +355,7 @@ def public_provider(remote: str) -> str:
 def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> str:
     """The web page of pull request `number`, by where the entry's PR history is read
     (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
-    `git_remote`, the API's own; GitHub's `/pull/N` for an `owner/name` GitHub entry.
+    `git_remote`, the API's own; GitHub's `/pull/N` for a GitHub entry, at its `remote_repo`.
     '' for any other source, whose server's link form is not known, and without a
     repository or number."""
     page = "pulls" if pr_source == "forgejo" else "pull"
@@ -368,6 +368,19 @@ def issue_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) ->
     return _web_url(repo, number, "issues", git_remote=git_remote, pr_source=pr_source)
 
 
+def remote_repo(repo: str, git_remote: str) -> str:
+    """The repository a forge is asked about for the entry `repo` fetched from
+    `git_remote`: the one its remote names (`parse_remote`: `owner/name` on GitHub,
+    `host/owner/name` on any other host), as `forgejo_api_repo` reads a Forgejo entry's;
+    `repo` where the remote names none (no remote, a path on the machine). An entry's name
+    may differ from its remote's: the entries of one repository share one name
+    (`repo_members`), and a branch of it may be fetched from another copy."""
+    try:
+        return parse_remote(git_remote).repo if git_remote else repo
+    except ValueError:
+        return repo
+
+
 def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: str) -> str:
     if not number:
         return ""
@@ -377,6 +390,7 @@ def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: s
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/{page}/{number}"
+    repo = remote_repo(repo, git_remote)
     if pr_source != "github" or not repo or "." in repo.split("/", 1)[0]:
         return ""
     return f"https://github.com/{repo}/{page}/{number}"

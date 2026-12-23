@@ -578,3 +578,79 @@ async def test_enqueue_failure_keeps_the_cursor() -> None:
     assert result.errors == ["o/code-x: RuntimeError: ClickHouse is down"]
     repo.set_state.assert_not_called()
     assert get_registry().snapshot()["code_pr_history"]["last_outcome"]["errors"] == 1
+
+
+# ---- an entry named apart from its GitHub remote ---------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "remote", "asked"),
+    [
+        # A repository's entries share its name; this one fetches a branch from GitHub.
+        ("git.example.com/team/loom", "https://github.com/ClickHouse/loom.git", "ClickHouse/loom"),
+        ("Org/Repo", "", "Org/Repo"),
+        ("Org/Repo", "https://github.com/Org/Repo.git", "Org/Repo"),
+    ],
+)
+async def test_github_is_asked_for_the_repository_of_the_entrys_remote(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
+) -> None:
+    from datetime import datetime
+
+    from server.clients.github import GhItem, MergedPR
+    from server.code.domain.index.remote import pr_web_url
+
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
+    assert cfg.pr_source == "github"
+    seen: list[tuple[str, str]] = []
+
+    async def merged_prs_since(
+        repo: str, token: str, since: datetime | None, *, max_prs: int = 50, base: str = ""
+    ) -> list[MergedPR]:
+        seen.append(("pulls", repo))
+        return []
+
+    async def github_items_since(
+        repo: str,
+        token: str,
+        since: datetime | None,
+        *,
+        max_pages: int = 5,
+        per_page: int = 100,
+        pace_s: float = 0.0,
+    ) -> list[GhItem]:
+        seen.append(("items", repo))
+        return []
+
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    repo, _, _ = _synced([])
+    result = w.CodePrHistoryResult()
+    with (
+        patch("server.clients.github.merged_prs_since", merged_prs_since),
+        patch("server.clients.github.github_items_since", github_items_since),
+    ):
+        keep = w.KeepOut(cfg, w.WORKER_ACTOR)
+        assert await w._sync_repo(cfg, repo, result, keep) is True
+        await w._sync_items(cfg, repo, result, keep)
+    assert seen == [("pulls", asked), ("items", asked)]
+    assert result.errors == []
+    url = pr_web_url(cfg.repo, 7, git_remote=cfg.git_remote, pr_source=cfg.pr_source)
+    assert url == f"https://github.com/{asked}/pull/7"
+
+
+@pytest.mark.parametrize(
+    ("name", "remote", "asked"),
+    [
+        ("git.example.com/team/loom", "https://github.com/ClickHouse/loom.git", "ClickHouse/loom"),
+        ("team/loom", "https://git.example.com/team/loom.git", "git.example.com/team/loom"),
+        ("Org/Repo", "", "Org/Repo"),
+        ("Org/Repo", "/srv/git/repo.git", "Org/Repo"),
+    ],
+)
+def test_a_forge_is_asked_about_the_repository_the_remote_names(
+    name: str, remote: str, asked: str
+) -> None:
+    """One rule for every PR source: the remote names the repository, the entry's name
+    only where the remote names none."""
+    assert repo_config(repo=name, git_remote=remote).remote_repo == asked

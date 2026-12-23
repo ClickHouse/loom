@@ -139,7 +139,7 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
             print(f"forgejo error at page {page}: {e}", file=sys.stderr)
             return 1
         if prs:
-            rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+            rows = await pr_rows(repo, org, ns, prs, repository=cfg.remote_repo)
             await repo.insert_rows("code_pr_history", rows)
             total += len(prs)
         print(f"  from page {page}: {len(prs)} merged PRs (total {total})")
@@ -195,7 +195,7 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
     fetched = written = empty = 0
     for n in todo:
         try:
-            comments = await pr_review_comments(cfg.repo, cfg.github_token, n)
+            comments = await pr_review_comments(cfg.remote_repo, cfg.github_token, n)
         except RateLimited as e:
             print(f"rate limited ({e}); {fetched} PRs done — rerun later", file=sys.stderr)
             break
@@ -249,7 +249,9 @@ async def _backfill_items(args: argparse.Namespace) -> int:
             else naive_utc_now() - timedelta(days=settings.code_gh_items_backfill_days)
         )
     try:
-        items = await github_items_since(cfg.repo, cfg.github_token, since, max_pages=args.pages)
+        items = await github_items_since(
+            cfg.remote_repo, cfg.github_token, since, max_pages=args.pages
+        )
     except RateLimited as e:
         print(f"rate limited ({e}); rerun later — cursor unmoved", file=sys.stderr)
         return 1
@@ -310,7 +312,7 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     try:
-        fetched = await merged_pr_assignees(cfg.repo, cfg.github_token, pages=args.pages)
+        fetched = await merged_pr_assignees(cfg.remote_repo, cfg.github_token, pages=args.pages)
     except RateLimited as e:
         print(f"rate limited ({e}); rerun later", file=sys.stderr)
         return 1

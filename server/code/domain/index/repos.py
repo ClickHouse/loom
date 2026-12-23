@@ -209,6 +209,14 @@ class RepoConfig:
         return "git"
 
     @property
+    def remote_repo(self) -> str:
+        """The repository the entry's forge is asked about (`remote_repo`): the one its
+        remote names, else its name."""
+        from server.code.domain.index.remote import remote_repo
+
+        return remote_repo(self.repo, self.git_remote)
+
+    @property
     def pr_source(self) -> str:
         """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
         (the mirror's first-parent history, for an entry with `forge: git` this deployment
