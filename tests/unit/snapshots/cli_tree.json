@@ -78037,7 +78037,7 @@
     },
     {
      "dest": "restore-carry",
-     "help": "On a ClickHouse-only deployment or a Loom Lite directory: record the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations before a restore, and issue them again in the restored copy.",
+     "help": "On a ClickHouse-only deployment with no governance journal store, or a Loom Lite directory: record the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations before a restore, and issue them again in the restored copy.",
      "metavar": "restore-carry"
     },
     {

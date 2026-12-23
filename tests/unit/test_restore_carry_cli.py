@@ -425,6 +425,26 @@ def test_both_commands_refuse_under_the_postgres_authority(
     assert not (tmp_path / "x").exists()
 
 
+def test_both_commands_refuse_with_a_governance_journal_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With a journal store `loom reconcile` runs the removals again after a restore: an
+    erasure its replay ran again is a checkpoint after the backup to an apply, which would
+    refuse the copy. Neither command reads or writes the store."""
+    from server.core import governance_journal_store
+
+    monkeypatch.setattr(governance_journal_store, "configured", lambda: "bucket")
+    assert app.main(["restore-carry", "export", "--out", str(tmp_path / "x")]) == 2
+    point = ["--point", _iso(POINT), "--backup-end", _iso(POINT)]
+    assert app.main(["restore-carry", "apply", "--file", str(tmp_path / "x"), *point]) == 2
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(object(), out)) == 2
+    applied = restore_carry.apply_record(out, POINT, apply=True, ch=object(), backup_end=POINT)
+    assert asyncio.run(applied) == 2
+    assert capsys.readouterr().err.count("governance journal store") == 4
+    assert not (tmp_path / "x").exists() and not out.exists()
+
+
 def test_the_export_and_the_apply_refuse_under_the_postgres_authority_before_any_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

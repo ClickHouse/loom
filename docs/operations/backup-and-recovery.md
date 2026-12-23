@@ -488,8 +488,9 @@ deployment with a governance journal store, `loom reconcile` runs the cleanup be
 `loom restore-cleanup` does, before it makes the journal's changes again, and a cleanup
 failure fails the run.
 
-For a ClickHouse-only deployment, after the stop and before the restore, record the
-removals the restore would lose, with the current store still in place:
+For a ClickHouse-only deployment with no governance journal store, after the stop and
+before the restore, record the removals the restore would lose, with the current store
+still in place:
 `loom restore-carry export --out <file>`, under the deployment's normal configuration
 ([a backup from before a delete](#a-backup-from-before-a-delete)). Then restore the
 configured stores and run the following (Loom Lite runs it as `loom lite --restore-cleanup`,
@@ -1383,17 +1384,18 @@ store records, and a point deletion is not among them: issue the delete again.
 
 On a ClickHouse-only server with a governance journal store, `loom reconcile` makes the
 journal's removals again ([replaying the governance journal](#replaying-the-governance-journal))
-and lists those it cannot.
+and lists those it cannot. `loom restore-carry` refuses there: an erasure the replay runs
+again is a checkpoint after the backup to its apply, which then refuses the copy.
 
 An erasure's ledger row and its refusal sit in the stores the erasure wrote. Under the
 Postgres authority `loom reconcile` runs again an erasure the other store records as
 completed after the point, and after a Postgres restore copies its refusals back from
 ClickHouse first.
 
-On a ClickHouse-only server and on Loom Lite, `loom restore-carry` records the removals
-before the restore and issues them again after it, with every server and worker stopped
-([connected-account authority after a restore](#connected-account-authority-after-a-restore),
-[restoring Lite](#restoring-lite)):
+On a ClickHouse-only server with no governance journal store and on Loom Lite, `loom
+restore-carry` records the removals before the restore and issues them again after it,
+with every server and worker stopped ([connected-account authority after a
+restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
 
 - `loom restore-carry export --out <file>` reads the current store and writes a new file,
   readable by its owner only. It refuses while a worker reported a pass within two lease

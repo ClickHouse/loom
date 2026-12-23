@@ -1,6 +1,7 @@
 """`loom restore-carry`: the removals a restore of an older backup would lose, on a
-ClickHouse-only deployment or a Loom Lite directory, recorded before the restore and
-issued again in the restored copy (docs/operations/backup-and-recovery.md).
+ClickHouse-only deployment with no governance journal store or a Loom Lite directory,
+recorded before the restore and issued again in the restored copy
+(docs/operations/backup-and-recovery.md).
 
 `export` reads the current store and writes the record: the refusal fingerprints of every
 delete and erasure, the tombstones of the deletes a writer asked for, of blacklist sweeps
@@ -20,7 +21,7 @@ written owner-only.
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
 backup's time on: a second run issues nothing. Under the Postgres authority `loom
-reconcile` does this from the other store.
+reconcile` does this from the other store, and with a journal store from the journal.
 """
 
 from __future__ import annotations
@@ -784,9 +785,10 @@ _GROUP = (
 def _add_restore_carry_parser(sub: Any) -> None:
     p = sub.add_parser(
         "restore-carry",
-        help="On a ClickHouse-only deployment or a Loom Lite directory: record the deletes, "
-        "sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations "
-        "before a restore, and issue them again in the restored copy.",
+        help="On a ClickHouse-only deployment with no governance journal store, or a Loom "
+        "Lite directory: record the deletes, sweeps, redactions, refusals, erasures, "
+        "blacklist patterns and grant revocations before a restore, and issue them again "
+        "in the restored copy.",
     )
     csub = p.add_subparsers(dest="subcommand", required=True)  # tags cli.restore-carry.<cmd>
     e = csub.add_parser(
@@ -883,17 +885,26 @@ def _add_restore_carry_parser(sub: Any) -> None:
 _UNDER_POSTGRES = (
     "under the Postgres authority `loom reconcile` runs the removals again after a restore"
 )
+_WITH_JOURNAL = (
+    "with a governance journal store `loom reconcile` runs the removals again after a restore"
+)
 
 
-def _under_postgres() -> str:
-    """Why restore-carry refuses under the Postgres authority, or '' under ClickHouse-only."""
+def _reconciled() -> str:
+    """Why restore-carry refuses, or '' on a ClickHouse-only deployment with no governance
+    journal store: under the Postgres authority, or with a journal store, `loom reconcile`
+    runs the removals again. Its replay and an apply do not compose: an erasure the replay
+    ran again is a checkpoint after the backup to an apply, which then refuses the copy."""
+    from server.core import governance_journal_store as journal_store
     from server.core import pg
 
-    return _UNDER_POSTGRES if pg.enabled() else ""
+    if pg.enabled():
+        return _UNDER_POSTGRES
+    return _WITH_JOURNAL if journal_store.configured() else ""
 
 
-def _refused_under_postgres() -> bool:
-    if why := _under_postgres():
+def _refused_for_reconcile() -> bool:
+    if why := _reconciled():
         print(f"loom restore-carry: refused: {why}", file=sys.stderr)
     return bool(why)
 
@@ -901,7 +912,7 @@ def _refused_under_postgres() -> bool:
 def _cmd_export(args: argparse.Namespace) -> int:
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 
-    if _refused_under_postgres():
+    if _refused_for_reconcile():
         return 2
     stopped = args.older_commands_stopped
     try:
@@ -932,7 +943,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
 def _cmd_apply(args: argparse.Namespace) -> int:
     from server.cli.hygiene import _bucket_client_installed
 
-    if _refused_under_postgres():
+    if _refused_for_reconcile():
         return 2
     try:
         point = _at(args.point)
@@ -2027,13 +2038,11 @@ async def export(
         return orgs is None or org in orgs
 
     with sequential_reads(), decision_reads():
-        # Postgres's own reconcile carries the removals (for a caller past the command's
-        # refusal); a removal made between the export and the stop would be lost with the
-        # restore.
+        # `loom reconcile` carries the removals under Postgres or a journal store (for a
+        # caller past the command's refusal); a removal made between the export and the
+        # stop would be lost with the restore.
         if why := (
-            _under_postgres()
-            or await _workers_ran(ch)
-            or await _commands_unnamed(ch, commands_stopped)
+            _reconciled() or await _workers_ran(ch) or await _commands_unnamed(ch, commands_stopped)
         ):
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
             return 2
@@ -2298,7 +2307,7 @@ async def apply_record(
     from server.core.ch import decision_reads, sequential_reads
     from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
-    if _refused_under_postgres():  # a caller past the command's own refusal
+    if _refused_for_reconcile():  # a caller past the command's own refusal
         return 2
     try:
         header = _checked(path)
