@@ -67812,6 +67812,7 @@
         "jti",
         "subject",
         "list",
+        "org",
         "issued_before",
         "scim",
         "reason",
@@ -67874,7 +67875,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "The `sub` claim: retires EVERY token minted for this principal, in every org (verification checks sub against the revoked set); narrow it with --issued-before. An end user is <org>/user:<id>: their tokens in that org alone.",
+       "help": "The `sub` claim: retires EVERY token minted for this principal in the org --org names (verification checks sub against the revoked set); narrow it with --issued-before. An end user is <org>/user:<id>: their tokens in that org alone. An `sa:` subject (a bot, its agents, a token's own) is the deployment's: every token of it.",
        "metavar": null
       },
       {
@@ -67894,6 +67895,21 @@
       },
       {
        "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "With --subject: the org whose subject it is, where the revocation holds: a subject name is unique only within an org, so the same name's account in another org keeps working. Run once per org to revoke a person in each. Required, except for an end user's <org>/user:<id>, an `sa:` subject and --scim. An org this deployment does not know is refused.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--issued-before"
        ],
        "dest": "issued_before",
@@ -67904,7 +67920,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "With --subject: revoke only the tokens issued (`iat`) before this instant, so a token re-minted after a leak keeps working.",
+       "help": "With --subject: revoke only the tokens issued (`iat`) before this instant, so a token re-minted after a leak keeps working. With --jti: narrow the row of that exact key the same way, such as a subject's row that names no org.",
        "metavar": "ISO-8601"
       },
       {

@@ -1152,10 +1152,11 @@ def test_a_reader_statement_quoted_in_its_refusal_shows_no_password(
                 # A syntax error quotes 160 characters from where parsing failed, then
                 # "..." when it cut; 20 ends inside the password.
                 at = sql.index("IDENTIFIED")
+                cut = "..." if len(sql) - at > shown else ""
                 raise RuntimeError(
                     f"Code: 62. DB::Exception: Syntax error: failed at position {at} "
-                    f"(IDENTIFIED): {sql[at : at + shown]}... Expected one of: token, Comma, "
-                    "HOST. (SYNTAX_ERROR)"
+                    f"(IDENTIFIED): {sql[at : at + shown]}{cut} Expected one of: token, "
+                    "Comma, HOST. (SYNTAX_ERROR)"
                 )
             return super().command(sql, **kwargs)
 
@@ -1223,6 +1224,11 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
         ),
         # No IDENTIFIED: a string after BY is no password.
         ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
+        # The cut starts after the first IDENTIFIED: a string before it stays.
+        (
+            "PROFILEX GROUP BY 'x' IDENTIFIED BY 'S3cret-pw' SETTINGS PROFILE 'r'",
+            "PROFILEX GROUP BY 'x' IDENTIFIED BY '…' SETTINGS PROFILE 'r'",
+        ),
     ],
 )
 def test_a_driver_error_line_quotes_no_password(quoted: str, shown: str) -> None:
