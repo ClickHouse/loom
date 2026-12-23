@@ -1,13 +1,15 @@
 """A stand-in for the listings the evidence pack's access sections read: each op's answer
 to the caller by org and namespace (None for a read of the org), page by page, the
-namespaces in scope, the namespaces whose gate refuses the caller and the bot registry,
-patched over `compliance_sections` so its readers run as they do in a request."""
+namespaces in scope, the namespaces whose gate refuses the caller, the bot registry and
+each person's last activity, patched over `compliance_sections` so its readers run as they
+do in a request."""
 
 from __future__ import annotations
 
 import io
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -37,7 +39,9 @@ class World:
         self.refused: set[tuple[str, str | None]] = set()
         self.registry: list[dict[str, Any]] = []
         self.bots: dict[str, dict[str, Any]] = {}  # each bot as the listing answers it
+        self.active: dict[tuple[str, str], datetime] = {}  # (org, subject): last activity
         self.calls: list[tuple[str, str, str | None, dict[str, Any]]] = []
+        self.activity_reads: list[tuple[str, list[str]]] = []
 
     def serve(self, op: str, org: str, namespace: str | None, *pages: dict[str, Any]) -> None:
         """`op`'s answer pages on (org, namespace), each over its empty answer; the pages
@@ -64,16 +68,19 @@ class World:
         async def listed() -> list[dict[str, Any]]:
             return list(self.registry)
 
-        async def listed_bots(
-            info: Any, rows: list[dict[str, Any]], *, registry_only: bool = False
-        ) -> list[dict[str, Any]]:
-            assert registry_only, "the pack lists the registry's fields alone"
+        async def registry_bots(info: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [self.bots[r["name"]] for r in rows]
+
+        async def last_active(org: str, subjects: Collection[str]) -> dict[str, datetime]:
+            if subjects:  # none reads nothing, as the helper's own read
+                self.activity_reads.append((org, sorted(subjects)))
+            return {s: at for (o, s), at in self.active.items() if o == org and s in subjects}
 
         monkeypatch.setattr(sections, "answer", self.answer)
         monkeypatch.setattr(sections, "in_scope", in_scope)
         monkeypatch.setattr(sections.machines, "listed", listed)
-        monkeypatch.setattr(sections.account_admin, "listed_bots", listed_bots)
+        monkeypatch.setattr(sections.account_admin, "registry_bots", registry_bots)
+        monkeypatch.setattr(sections.admin_users, "last_active", last_active)
         return self
 
 

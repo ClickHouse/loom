@@ -43,7 +43,7 @@ from pydantic import (
 
 from server.core import claim_conditions, star_patterns
 from server.core.document_formats import route_key
-from server.core.embedding_space import inferred_provider
+from server.core.embedding_space import configured_provider
 from server.core.numbers import parse_budget_value
 from server.core.ttl_cache import parse_entries as parse_cache_entries
 from server.settings._env import (
@@ -8021,12 +8021,7 @@ class ProviderSettings(ModelSettings):
                 return (
                     f"{why} refuses LOOM_RERANK_ENDPOINTS_JSON entry {name!r}: not a gateway host"
                 )
-        provider: str = v["embedding_provider"]
-        if not provider:
-            try:
-                provider = inferred_provider(v["embedding_model"])
-            except ValueError:
-                provider = ""  # an unknown model is refused where the embedder is built
+        provider = configured_provider(v["embedding_provider"], v["embedding_model"])
         if provider in {"gemini", "bedrock"}:
             # The Gemini embedder calls Google's own API, never a gateway.
             label = "Bedrock" if provider == "bedrock" else "Gemini"

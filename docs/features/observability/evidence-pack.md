@@ -62,17 +62,20 @@ holds none.
 
 `grants`, `bots`, `credentials` and `governance` hold what their listings answer the
 caller when the pack is exported, whatever the window. Each per-namespace read is made on
-the namespaces the caller's org-wide reads admit, as `audit.list` admits them, in name
-order, through the read's own role check: a namespace it refuses adds no row and no mark,
-and no file counts what a read leaves out. A read the check refuses because a grant, an
-account or a classification it needed could not be read stops the pack with 503, as any
-failed read does. Each read of a restricted namespace leaves the
-`namespace.restricted_access` audit row its op leaves when called directly, with
+the namespaces the caller's org-wide reads admit, as `audit.list` admits them, read once a
+pack, in name order, a few namespaces at once, through the read's own role check: a
+namespace it refuses adds no row and no mark, and no file counts what a read leaves out.
+A read the check refuses because a grant, an account or a classification it needed could
+not be read stops the pack with 503, as any failed read does; so does a listing that
+leaves a row out for that reason, and a list of namespaces in scope that does, whether it
+hides the one namespace whose grant was not read or, with the restricted set or the
+repository registry unread, every namespace. Each read of a restricted namespace leaves
+the `namespace.restricted_access` audit row its op leaves when called directly, with
 `transport` `compliance.pack`.
 
 | File          | Read, as the caller                                                                                                                       | Fields kept                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants`      | `grants.list` per namespace, joined with `last_active` from `admin.users`                                                                 | `namespace`, `subject`, `role`, `status`, `pending_role`, `granted_at`, `granted_by`, `last_active`                                                                                                                                                                                                                                                                             |
+| `grants`      | `grants.list` per namespace, each person's `last_active` as `admin.users` lists it, read once a person                                    | `namespace`, `subject`, `role`, `status`, `pending_role`, `granted_at`, `granted_by`, `last_active`                                                                                                                                                                                                                                                                             |
 | `bots`        | `/v1/admin/bots.list` for the org, then `delegation.list` with scope `org`                                                                | bots: `name`, `active`, `namespace_roles`, `key`, `issuer`, `max_token_s`, `max_agents`, `max_access_token_s`, `platform_admin`, `flags`; consents: `consent_id`, `bot`, `person`, `kind`, `namespaces`, `audiences`, `granted_at`, `expires_at`                                                                                                                                |
 | `credentials` | `credentials.list` with scope `org`                                                                                                       | `credential_id`, `kind`, `org`, `owner_scope`, `namespace`, `holder`, `owner`, `held_by`, `reference` (no profile digest), `feed`, `scope`, `verified_at`, `sealed_at`, `age_days`, `overdue`, `root`, `uses`, `uses_total`                                                                                                                                                     |
 | `governance`  | `knowledge.source.list`, `live.source.list` and `knowledge.legal_hold.list` (released holds too) per namespace, and `tracker.source.list` | sources: `namespace`, `name`, `kind`, `upstream_host`, `held_by`, `reader`, `credential_mode`, `access`, the retention fields, `on_hold`, `hold_ids`, `rule_counts`, `excluded_items`, `tier`, `tier_check`, `pending_changes`, `rules` (as the listing shows them); live sources add `engine`; holds: `hold_id`, `namespace`, `state`, `placed_by`, `placed_at`, `released_at` |
@@ -92,17 +95,21 @@ rows after it are sorted by `kind`, `setting` and host or region, so every `prov
 comes before the `store` rows. Each names the setting that places the data:
 
 - stores: ClickHouse's `ch_host` (none with `storage=chdb`, which runs in the Loom
-  process), `pg_dsn`'s first host (none for a Unix socket), and, while
-  `document_s3_bucket` is set, `document_s3_endpoint_url`'s host or, with AWS S3 (no
-  endpoint), `document_s3_region`;
+  process), `pg_dsn`'s first `host`, else its `hostaddr` (none for a Unix socket; a
+  service file and `PGHOST` are not read), and, while `document_s3_bucket` is set,
+  `document_s3_endpoint_url`'s host or, with AWS S3 (no endpoint), `document_s3_region`;
 - providers: `document_extractor_url` and each `document_extractors_json` entry; every
   model endpoint that carries tenant content, as the inference gateway check reads them:
-  `openai_base_url` and `anthropic_base_url` (a job's model may name either),
-  `embedding_base_url`, the local LLM root while the LLM or the assistant uses it (named
-  `Models & keys` when it was set there) and each `rerank_endpoints_json` entry;
-  `bedrock_region` while Bedrock serves the LLM, the assistant or the embedder or the
-  region is set, `vertex_location` while it is set, and Gemini's API host while Gemini
-  embeds.
+  `openai_base_url` and `anthropic_base_url` while their provider's key is set or a
+  workload token stands in for keys (a job's model may name either provider, and one with
+  neither runs on the fake client), `embedding_base_url`, the local LLM root while the LLM
+  or the assistant uses it (named `Models & keys` when it was set there) and each
+  `rerank_endpoints_json` entry; `bedrock_region` while Bedrock serves the LLM, the
+  assistant or the embedder or the region is set, `vertex_location` while it is set,
+  Gemini's API host while Gemini embeds (named by `embedding_provider`, or by
+  `embedding_model` where the model implies it), and Cohere's rerank API host while
+  `COHERE_API_KEY` is set and no gateway is required, since a namespace may then pick
+  `builtin:cohere`.
 
 A host row names a host only, never a user, password, port, path or query. An empty
 region is the one the provider SDK's own configuration chooses.

@@ -78,3 +78,25 @@ async def test_last_active_reads_the_actor_a_memory_write_records(
         "ann": datetime(2026, 9, 3),
         "sa:ci-bot": datetime(2026, 9, 2),
     }
+
+
+async def test_the_last_activity_of_named_subjects_is_the_listings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`last_active` answers the named subjects' last activity as the listing does, in one
+    read, leaves out a subject with none, and reads nothing for no subject."""
+    from server.identity.app import admin_users as h
+
+    sent: list[str] = []
+
+    class _Counting(_CH):
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            sent.append(sql)
+            return await super().query_all(sql, params)
+
+    monkeypatch.setattr(h, "get_client", lambda: _Counting())
+    found = await h.last_active("o", ["ann", "sa:ci-bot", "nobody"])
+    assert found == {"ann": datetime(2026, 9, 3), "sa:ci-bot": datetime(2026, 9, 2)}
+    assert len(sent) == 1
+    assert await h.last_active("o", []) == {}
+    assert len(sent) == 1

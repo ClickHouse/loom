@@ -42,7 +42,7 @@ from server.insights.api.models_compliance import (
     StreamPlan,
 )
 from server.insights.app import audit_signing
-from server.insights.app.compliance_sections import READERS, role_of
+from server.insights.app.compliance_sections import READERS, one_scope, role_of
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
     MANIFEST_SENTENCES,
@@ -140,6 +140,8 @@ async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, windo
         text = HISTORY_TEXT if isinstance(e, audit_signing.KeyNotInHistory) else KEY_TEXT
         raise BackendUnavailableError(text, reason="evidence_unavailable", retry_after_s=5) from e
     sections = files_of(input.sections, input.read_rows)
+    # The plan, then the route's probe and stream, walk one list of namespaces in scope.
+    one_scope()
     # Each estimate is its own count over the window: run side by side, and the first
     # section that cannot be read cancels the others. Sent read-only, so a count that is
     # cancelled, by that or by a cut of the request, stops in ClickHouse too.

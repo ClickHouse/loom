@@ -12,7 +12,7 @@ import json
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from server.core.datetimes import iso_utc_ms, to_whole_ms
 from server.core.errors import ValidationError
@@ -91,9 +91,15 @@ ROW_BYTES: Final[Mapping[str, int]] = {
     "canaries": 300,
 }
 
-# A place the deployment keeps or sends tenant data, as a residency row names it: (row
-# kind, the setting that names it, "host" or "region", its host or region).
-Place = tuple[str, str, Literal["host", "region"], str]
+
+class Place(NamedTuple):
+    """A place the deployment keeps or sends tenant data, as a residency row names it."""
+
+    kind: str  # the row's kind: "store" or "provider"
+    setting: str  # the setting that names the place
+    key: Literal["host", "region"]
+    value: str  # its host or region
+
 
 _UNITS: Final = ("KiB", "MiB", "GiB", "TiB")
 
@@ -113,33 +119,36 @@ def files_of(sections: Collection[str], read_rows: bool) -> tuple[str, ...]:
 
 def host_of(value: str) -> str:
     """The host a URL or a bare host names, as httpx sends to it (`url_host`): ASCII,
-    lower-case, no trailing dot; '' for an unset or unreadable value. Never its user,
-    password, port, path or query."""
+    lower-case, no trailing dot; '' for an unset or unreadable value. A bare IPv6 address
+    is read whole, not as a host and a port. Never its user, password, port, path or
+    query."""
     value = value.strip()
-    return url_host(value if "://" in value else f"//{value}") if value else ""
+    if not value:
+        return ""
+    if "://" in value:
+        return url_host(value)
+    # Only brackets tell an IPv6 address from a host and its port.
+    return url_host(f"//[{value}]" if value.count(":") > 1 and "[" not in value else f"//{value}")
 
 
 def dsn_host(dsn: str) -> str:
-    """The first host a libpq DSN (keywords or a URL) names, as `host_of` spells it; ''
-    for none, an unreadable DSN and a Unix socket directory. Never its user or password."""
+    """The first host a libpq DSN (keywords or a URL) names, by `host`, else `hostaddr`, as
+    `host_of` spells it; '' for none, an unreadable DSN and a Unix socket directory. A
+    service file and PGHOST are not read. Never its user or password."""
     try:
-        host = dsn_parts(dsn)["host"]
+        parts = dsn_parts(dsn)
     except ValueError:  # a URL's port that is no number
         return ""
-    if host.startswith("/"):
-        return ""
-    return host_of(f"[{host}]" if ":" in host else host)  # an IPv6 address unbracketed
+    host = parts["host"] or parts.get("hostaddr", "").split(",")[0]
+    return "" if host.startswith("/") else host_of(host)
 
 
 def residency_rows(statement: str, places: Iterable[Place]) -> list[dict[str, str]]:
     """The residency file: the deployment's statement, then a row per place, sorted by
     kind, setting and value. A host that names nothing gives no row; a region is listed
     even empty, the region the provider SDK's own configuration then chooses."""
-    found = {place for place in places if place[2] == "region" or place[3]}
-    rows = [
-        {"kind": kind, "setting": setting, key: value}
-        for kind, setting, key, value in sorted(found)
-    ]
+    found = {place for place in places if place.key == "region" or place.value}
+    rows = [{"kind": p.kind, "setting": p.setting, p.key: p.value} for p in sorted(found)]
     return [{"kind": "statement", "statement": statement}, *rows]
 
 

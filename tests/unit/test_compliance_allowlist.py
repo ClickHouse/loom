@@ -408,7 +408,7 @@ async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -
         (bot_activity, "bots_answering_unmapped"),
     ):
         monkeypatch.setattr(module, name, unread)
-    [registry] = await account_admin.listed_bots(None, [row], registry_only=True)
+    [registry] = await account_admin.registry_bots(None, [row])
     assert tuple(registry) == _REGISTRY_BOT_KEYS
     assert sections.project("bots", registry) == sections.project("bots", listed)
 

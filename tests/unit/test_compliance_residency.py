@@ -1,10 +1,10 @@
 """The evidence pack's residency and upstream hosts: a host is all a setting or an origin
 gives, the residency file names every place the settings keep or send tenant data (each
-model endpoint, the assistant's, a rerank endpoint's, the native providers' regions and
-API hosts, AWS S3's region) and none that holds nothing, is the same bytes in every org's
-pack and reads no org's rows, each native source kind has a pinned origin, a source a
-worker holds names none, and an org's governance file names only the upstreams its own
-listings show."""
+model endpoint a call may go to, the assistant's, a rerank endpoint's, the native
+providers' regions and API hosts, Cohere's rerank API, AWS S3's region) and none that
+holds nothing or sends nothing, is the same bytes in every org's pack and reads no org's
+rows, each native source kind has a pinned origin, a source a worker holds names none, and
+an org's governance file names only the upstreams its own listings show."""
 
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ import pytest
 
 from server.embedding import gemini
 from server.insights.app import compliance_sections as sections
-from server.insights.domain.compliance import dsn_host, host_of, residency_rows
+from server.insights.domain.compliance import Place, dsn_host, host_of, residency_rows
 from server.knowledge.domain.sources import KINDS
+from server.memory.app import rerank
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._compliance_world import World, pack_files, section_pages
 from tests.unit._evidence_pack import SINCE, UNTIL, capture
@@ -28,6 +29,8 @@ from tests.unit._evidence_pack import SINCE, UNTIL, capture
         ("ch.example.com:8443", "ch.example.com"),
         ("ch.example.com", "ch.example.com"),
         ("http://[2001:db8::1]:9000/", "2001:db8::1"),
+        ("2001:db8::1", "2001:db8::1"),
+        ("[2001:db8::1]:9000", "2001:db8::1"),
         ("https://bücher.example/v1", "xn--bcher-kva.example"),
         ("https://api.example.com./v1", "api.example.com"),
         ("", ""),
@@ -49,6 +52,8 @@ def test_a_url_gives_its_host_alone(value: str, host: str) -> None:
             "pg.example.com",
         ),
         ("host=2001:db8::5 dbname=loom", "2001:db8::5"),
+        ("hostaddr=10.0.0.5 port=5432 user=loom password=hunter2", "10.0.0.5"),
+        ("postgresql://loom:hunter2@/loom?hostaddr=2001:db8::6", "2001:db8::6"),
         ("host=/var/run/postgresql dbname=loom", ""),
         ("postgresql:///loom?host=/var/run/postgresql", ""),
         ("postgres://a:b@pg.example.com:port/loom", ""),
@@ -62,11 +67,11 @@ def test_the_rows_follow_the_statement_sorted_and_an_empty_host_gives_none() -> 
     rows = residency_rows(
         "Kept in the EU.",
         [
-            ("store", "pg_dsn", "host", "pg.example.com"),
-            ("provider", "openai_base_url", "host", "llm.example.com"),
-            ("store", "document_s3_region", "region", ""),
-            ("provider", "document_extractor_url", "host", ""),
-            ("provider", "openai_base_url", "host", "llm.example.com"),
+            Place("store", "pg_dsn", "host", "pg.example.com"),
+            Place("provider", "openai_base_url", "host", "llm.example.com"),
+            Place("store", "document_s3_region", "region", ""),
+            Place("provider", "document_extractor_url", "host", ""),
+            Place("provider", "openai_base_url", "host", "llm.example.com"),
         ],
     )
     assert rows == [
@@ -98,28 +103,49 @@ QUIET = {
     "embedding_model": "fake-ngram-3072",
     "bedrock_region": "",
     "vertex_location": "",
+    "inference_gateway_required": False,
+    "inference_token_url": "",
 }
 
 
-def _places(monkeypatch: pytest.MonkeyPatch, **changed: Any) -> set[tuple[str, str, str, str]]:
+def _places(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    keyed: frozenset[str] = frozenset({"openai", "anthropic"}),
+    cohere_key: str = "",
+    **changed: Any,
+) -> set[Place]:
+    """The places named under QUIET with `changed`, the providers in `keyed` able to send
+    (a key set, or a workload token for one) and Cohere's key `cohere_key`."""
     for name, value in {**QUIET, **changed}.items():
         monkeypatch.setattr(sections.settings, name, value)
     private = sections.settings.__pydantic_private__
     assert private is not None
     monkeypatch.setitem(private, "_dashboard_local_llm_root", "")  # none saved in the dashboard
-    return {p for p in sections.residency_places() if p[2] == "region" or p[3]}
+    monkeypatch.setattr(sections, "provider_key_missing", lambda provider: provider not in keyed)
+    monkeypatch.setattr(sections, "rerank_key", lambda provider: cohere_key)
+    return {p for p in sections.residency_places() if p.key == "region" or p.value}
 
 
 def test_the_places_are_the_stores_and_every_model_endpoint(monkeypatch) -> None:
-    # A job's model may name either hosted provider, so both roots count.
+    # A job's model may name either hosted provider, so both roots count while each can send.
     assert _places(monkeypatch) == {
-        ("store", "ch_host", "host", "ch.example.com"),
-        ("provider", "openai_base_url", "host", "llm.example.com"),
-        ("provider", "anthropic_base_url", "host", "other-llm.example.com"),
+        Place("store", "ch_host", "host", "ch.example.com"),
+        Place("provider", "openai_base_url", "host", "llm.example.com"),
+        Place("provider", "anthropic_base_url", "host", "other-llm.example.com"),
     }
     # In-process ClickHouse is no host; an endpoint left set with no bucket holds nothing.
     quiet = _places(monkeypatch, storage="chdb", document_s3_endpoint_url="https://s3.example.com")
-    assert {p[1] for p in quiet} == {"openai_base_url", "anthropic_base_url"}
+    assert {p.setting for p in quiet} == {"openai_base_url", "anthropic_base_url"}
+
+
+def test_a_hosted_root_its_provider_cannot_send_to_is_not_named(monkeypatch) -> None:
+    """A call to a hosted provider with no key and no workload token runs on the fake
+    client, so its root holds nothing of the deployment's: only the root of the provider
+    that can send is named, whatever llm_provider says."""
+    found = _places(monkeypatch, keyed=frozenset({"anthropic"}))
+    assert {p.setting for p in found if p.kind == "provider"} == {"anthropic_base_url"}
+    assert not any(p.kind == "provider" for p in _places(monkeypatch, keyed=frozenset()))
 
 
 def test_the_assistant_and_a_rerank_endpoint_are_named(monkeypatch) -> None:
@@ -144,7 +170,7 @@ def test_the_bucket_names_its_endpoint_or_its_aws_region(monkeypatch) -> None:
         document_s3_endpoint_url="https://u:p@objects.example.com:9000",
     )
     assert ("store", "document_s3_endpoint_url", "host", "objects.example.com") in own
-    assert not any(p[1] == "document_s3_region" for p in own)
+    assert not any(p.setting == "document_s3_region" for p in own)
 
 
 def test_the_native_providers_name_their_region_or_api_host(monkeypatch) -> None:
@@ -158,10 +184,27 @@ def test_the_native_providers_name_their_region_or_api_host(monkeypatch) -> None
     assert ("provider", "vertex_location", "region", "europe-west4") in vertex
     embeds = _places(monkeypatch, embedding_provider="gemini")
     assert ("provider", "embedding_provider", "host", host_of(gemini.ORIGIN)) in embeds
+    # The setting that places it: the model, where it implies the provider.
+    implied = _places(monkeypatch, embedding_model="gemini-embedding-001")
+    assert ("provider", "embedding_model", "host", host_of(gemini.ORIGIN)) in implied
     idle = _places(monkeypatch)
     assert not any(
-        p[1] in {"bedrock_region", "vertex_location", "embedding_provider"} for p in idle
+        p.setting in {"bedrock_region", "vertex_location", "embedding_provider"} for p in idle
     )
+    # A model name that implies no provider is refused where the embedder is built, and
+    # names no place here.
+    unknown = _places(monkeypatch, embedding_model="custom-embedder")
+    assert {p.setting for p in unknown} == {p.setting for p in idle}
+
+
+def test_cohere_reranking_names_its_api_host_while_it_may_send(monkeypatch) -> None:
+    """A namespace may pick `builtin:cohere` while its key is set, which sends the
+    candidates' text to Cohere's API; the gateway refuses that choice when required."""
+    cohere = Place("provider", "COHERE_API_KEY", "host", host_of(rerank.COHERE_ORIGIN))
+    assert cohere in _places(monkeypatch, cohere_key="cohere-key")
+    assert cohere not in _places(monkeypatch)
+    gated = _places(monkeypatch, cohere_key="cohere-key", inference_gateway_required=True)
+    assert cohere not in gated
 
 
 def test_an_extractor_and_each_routed_extractor_are_named(monkeypatch) -> None:
@@ -207,10 +250,12 @@ def test_every_native_kind_has_a_pinned_origin() -> None:
 
 
 def test_a_source_a_worker_holds_names_no_upstream() -> None:
-    worker = sections._source_row(
-        "team", {"name": "crm", "kind": "mcp", "credential_mode": "worker"}
-    )
-    assert (worker["upstream_host"], worker["held_by"]) == ("", "source_worker")
+    # The listing answers kind `mcp` for every worker row, whatever marks it as one.
+    for mode in ("worker", "shared"):
+        worker = sections._source_row(
+            "team", {"name": "crm", "kind": "mcp", "credential_mode": mode}
+        )
+        assert (worker["upstream_host"], worker["held_by"]) == ("", "source_worker")
     native = sections._source_row(
         "team", {"name": "chat", "kind": "slack", "credential_mode": "shared"}
     )

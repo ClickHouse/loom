@@ -10,33 +10,39 @@ refuses any name that reads as a hash, secret or content.
 
 The access sections (`grants`, `bots`, `credentials`, `governance`) copy what their
 listings answer the caller at the export, whatever the window: each per-namespace read is
-called on the namespaces the caller's org-wide reads admit (`in_scope`), in name order,
-through its op's own gate at its role, so a namespace the gate refuses adds nothing and
-leaves no mark. Their rows' keys are all listed by hand. `residency` reads no org's rows:
-the deployment's statement and where its settings keep and send tenant data, the same in
-every pack.
+called on the namespaces the caller's org-wide reads admit (`in_scope`, read once a pack),
+in name order, a few namespaces at once, through its op's own gate at its role, so a
+namespace the gate refuses adds nothing and leaves no mark. A read that hid what it
+should have answered because a read it needed failed stops the pack. Their rows' keys are
+all listed by hand. `residency` reads no org's rows: the deployment's statement and where
+its settings keep and send tenant data, the same in every pack.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Final, Protocol
 
-from server.auth import authz, machines
+from pydantic import TypeAdapter
+
+from server.auth import authz, fail_closed, machines
 from server.auth.context import admitted, current_auth, resolve_org_scope
 from server.auth.jwt import AuthInfo
-from server.clients import gdrive, github, linear, notion, recording, slack
-from server.core.ch import get_client
+from server.clients import gdrive, github_issues, linear, notion, recording, slack
+from server.core.background import gather_or_cancel
+from server.core.ch import get_client, query_step_tag
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.embedding_space import configured_provider
 from server.core.errors import BackendUnavailableError
+from server.core.provider_keys import rerank_key
 from server.embedding import gemini
-from server.embedding.embedder import provider_for
 from server.erasure.app import as_caller as erasures
-from server.identity.app import account_admin
+from server.identity.app import account_admin, admin_users
 from server.identity.app.restricted_access import note_restricted_access
 from server.insights.api.models_reads import ReceiptRow
 from server.insights.app.audit import org_wide_pages, org_wide_scope
@@ -54,6 +60,8 @@ from server.insights.store import compliance as store
 from server.insights.store import receipts
 from server.insights.store import security_canary as canary_store
 from server.insights.store.receipts import ReadsScope
+from server.llm.client import provider_key_missing
+from server.memory.app import rerank
 from server.operations.base import Role
 from server.settings import settings
 
@@ -70,17 +78,27 @@ DELEGATIONS_PAGE = 200
 CREDENTIALS_PAGE = 500
 LIVE_SOURCES_PAGE = 1000
 HOLDS_PAGE = 200
+# not a setting: namespaces whose listings a section reads at once, kept in name order.
+NAMESPACE_READS = 4
 # The live source fields a governance row is built from, so the listing reads no
-# operation, breaker, rate or pending spec.
+# operation, breaker, rate or pending spec. A field a live row gains reaches the
+# governance file only once it is named here and in `ALLOWLIST["governance"]`.
 LIVE_FIELDS: Final = ("name", "source_id", "engine", "credential_mode", "host")
 # The transport a restricted namespace's access row names for a read the pack makes.
 PACK_TRANSPORT: Final = "compliance.pack"
+SCOPE_UNREAD: Final = "the namespaces of org {org} the caller reads could not be told"
+# The hosted model API roots, by the provider whose key a call to one sends.
+HOSTED_ROOTS: Final[Mapping[str, str]] = {
+    "openai_base_url": "openai",
+    "anthropic_base_url": "anthropic",
+}
+_TIME: Final = TypeAdapter(datetime)
 
 # The upstream each native source kind reads, by the origin its client module pins: the
 # host a `governance` row names for a source of that kind.
 KIND_ORIGINS: Final[Mapping[str, str]] = {
     "gdrive": gdrive.ORIGIN,
-    "github": github.ORIGIN,
+    "github": github_issues.ORIGIN,
     "linear": linear.ORIGIN,
     "notion": notion.ORIGIN,
     "recording": recording.ORIGIN,
@@ -187,7 +205,7 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     ),
     "credentials.uses": frozenset({"kind", "namespace", "name", "role"}),
     # Sources and live registrations with their upstream host, the tracker sources, and
-    # the legal holds; `tier` and `tier_check` as the source listing serves them.
+    # the legal holds; `tier` and `tier_check` as `knowledge.source.list` serves them.
     "governance": frozenset(
         {
             "namespace",
@@ -518,19 +536,59 @@ def _canary_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+class _Scopes:
+    """Each org's namespaces in scope, read once: the first caller reads them while the
+    others wait, and a read that fails is read again by the next."""
+
+    def __init__(self) -> None:
+        self._reading = asyncio.Lock()
+        self._names: dict[str, list[str]] = {}
+
+    async def of(self, org: str) -> list[str]:
+        async with self._reading:
+            if org not in self._names:
+                self._names[org] = await _read_scope(org)
+            return self._names[org]
+
+
+# The namespaces in scope of the pack being made (`one_scope`); None outside a pack.
+_pack_scopes: ContextVar[_Scopes | None] = ContextVar("compliance_pack_scopes", default=None)
+
+
+def one_scope() -> None:
+    """Read each org's namespaces in scope once for the rest of this context: the pack's
+    plan, its probe and its stream then walk one list."""
+    _pack_scopes.set(_Scopes())
+
+
 async def in_scope(org: str) -> list[str]:
     """The namespaces `org` holds rows in that the caller's org-wide reads admit, as
-    `audit.list` admits them, sorted: the one list every per-namespace section walks."""
-    return await admitted(await resolve_org_scope(org), await erasures.org_namespaces(org))
+    `audit.list` admits them, sorted: the one list every per-namespace section walks, read
+    once a pack (`one_scope`)."""
+    scopes = _pack_scopes.get()
+    return await _read_scope(org) if scopes is None else await scopes.of(org)
+
+
+async def _read_scope(org: str) -> list[str]:
+    """`in_scope`'s list, read. BackendUnavailableError when the scope left a namespace out
+    because a read it needed failed, which it does without failing: a grant (the namespace
+    whose grant was not read is hidden), or the restricted set or the repository registry
+    (every namespace is)."""
+    read = fail_closed.noting_failures(resolve_org_scope(org))
+    (scope, cut), unverified = await fail_closed.noting_unverified(read)
+    if cut or unverified:
+        raise BackendUnavailableError(SCOPE_UNREAD.format(org=org))
+    return await admitted(scope, await erasures.org_namespaces(org))
 
 
 async def answer(name: str, org: str, namespace: str | None, **args: Any) -> dict[str, Any] | None:
     """Op `name`'s answer to the caller's own call, as JSON: its gate at its role on
     `namespace` (None for a read of the org), the access row the gate leaves for a
-    restricted namespace, then its handler. None when either refuses the caller, so what
-    it refuses adds nothing and leaves no mark. A refusal made because a read the check
-    needed failed (`unverified`) is the server's failure: it raises, as any other failure
-    does, and the pack stops."""
+    restricted namespace, then its handler, its statements tagged as a step of the pack's.
+    None when either refuses the caller, so what it refuses adds nothing and leaves no
+    mark. A refusal made because a read the check needed failed (`unverified`), and an
+    answer that hid a row for that reason (`fail_closed.noting_unverified`), are the
+    server's failure: they raise, as any other failure does, and the pack stops."""
     # Imported here: the registry imports every plane's ops, this module's among them.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -549,12 +607,38 @@ async def answer(name: str, org: str, namespace: str | None, **args: Any) -> dic
         await note_restricted_access(
             auth, op=name, org=org, namespace=namespace, transport=PACK_TRANSPORT
         )
-        out = await op.handler(op.input_model(**sent))
+        # A handler that names its own query tag keeps it for its own statements alone.
+        with query_step_tag(name):
+            out, cut = await fail_closed.noting_unverified(op.handler(op.input_model(**sent)))
     except PermissionError as e:
         if getattr(e, "unverified", False):
             raise BackendUnavailableError(f"{name}: a read its check needed failed") from e
         return None
+    if cut:
+        raise BackendUnavailableError(f"{name}: a read its answer needed failed")
     return out.model_dump(mode="json")
+
+
+async def _paged(
+    name: str, org: str, namespace: str | None, key: str, **args: Any
+) -> AsyncGenerator[list[dict[str, Any]], None]:
+    """The rows under `key` of each page of op `name`'s listing as the caller reads it
+    (`answer`), following `next_cursor` to the last page; none when it refuses the
+    caller."""
+    while (out := await answer(name, org, namespace, **args)) is not None:
+        yield out[key]
+        if not (cursor := out["next_cursor"]):
+            return
+        args["cursor"] = cursor
+
+
+async def _by_namespace[T](
+    namespaces: list[str], read: Callable[[str], Awaitable[T]]
+) -> AsyncGenerator[list[T], None]:
+    """`read(ns)` of each of `namespaces`, in their order, `NAMESPACE_READS` of them read at
+    once and yielded together; the first that fails stops the others and raises."""
+    for at in range(0, len(namespaces), NAMESPACE_READS):
+        yield await gather_or_cancel(*(read(ns) for ns in namespaces[at : at + NAMESPACE_READS]))
 
 
 class _Listing:
@@ -583,15 +667,22 @@ class _Listing:
             yield []
 
 
+def _json_time(at: datetime | None) -> str | None:
+    """`at` as a JSON value, as an op's answer serializes it."""
+    return None if at is None else _TIME.dump_python(at, mode="json")
+
+
 class _Grants(_Listing):
     """`grants.list` on each namespace in scope, its pages in the read's order, each row
-    with its namespace and the person's `last_active` as `admin.users` lists it (null for a
-    subject it does not list). The estimate is `admin.users`' count of users times its
-    first page's grants per user."""
+    with its namespace and the person's `last_active` as `admin.users` lists it
+    (`admin_users.last_active`), read once a subject, for the new subjects of each batch of
+    namespaces. The estimate reads the scope the walk reads, then is `admin.users`' count
+    of users times its first page's grants per user."""
 
     name = "grants"
 
     async def estimate(self, org: str, window: Window) -> int:
+        await in_scope(org)  # what the walk could not tell refuses the plan, as the walk
         first = await answer(
             "admin.users", org, None, include_service_accounts=True, limit=USERS_PAGE
         )
@@ -600,68 +691,43 @@ class _Grants(_Listing):
         per_user = sum(len(u["grants"]) for u in first["users"]) / len(first["users"])
         return round(int(first["total"]) * per_user) * ROW_BYTES["grants"]
 
-    async def _last_active(self, org: str) -> dict[str, Any]:
-        seen: dict[str, Any] = {}
-        cursor: str | None = None
-        while True:
-            out = await answer(
-                "admin.users",
-                org,
-                None,
-                include_service_accounts=True,
-                limit=USERS_PAGE,
-                cursor=cursor,
-            )
-            if out is None:
-                return seen
-            seen.update((u["subject"], u["last_active"]) for u in out["users"])
-            cursor = out["next_cursor"]
-            if cursor is None:
-                return seen
-
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
-        last_active = await self._last_active(org)
-        for ns in await in_scope(org):
-            cursor: str | None = None
-            while True:
-                out = await answer("grants.list", org, ns, limit=GRANTS_PAGE, cursor=cursor)
-                if out is None:
-                    break
-                yield [
-                    project(
-                        "grants",
-                        {**r, "namespace": ns, "last_active": last_active.get(r["subject"])},
-                    )
-                    for r in out["rows"]
-                ]
-                cursor = out["next_cursor"]
-                if cursor is None:
-                    break
+        async def grants(ns: str) -> list[list[dict[str, Any]]]:
+            listed = _paged("grants.list", org, ns, "rows", limit=GRANTS_PAGE)
+            return [[{**r, "namespace": ns} for r in page] async for page in listed]
+
+        last_active: dict[str, str | None] = {}
+        async for read in _by_namespace(await in_scope(org), grants):
+            new = {r["subject"] for pages in read for page in pages for r in page}
+            new -= last_active.keys()
+            found = await admin_users.last_active(org, new)
+            last_active |= {s: _json_time(found.get(s)) for s in new}
+            for pages in read:
+                for page in pages:
+                    yield [
+                        project("grants", {**r, "last_active": last_active[r["subject"]]})
+                        for r in page
+                    ]
 
 
 class _Bots(_Listing):
     """The org's bots as `/v1/admin/bots.list` lists them to the caller, their registry
-    fields alone: a platform admin's roles the registry's, a role on a restricted
-    namespace among them, an org admin's cut to its view. Then each consent
-    `delegation.list` shows the caller across the org. The estimate counts the bots."""
+    fields alone (`account_admin.registry_bots`): a platform admin's roles the registry's,
+    a role on a restricted namespace among them, an org admin's cut to its view. Then each
+    consent `delegation.list` shows the caller across the org. The estimate counts the
+    bots."""
 
     name = "bots"
 
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
         registered = [r for r in await machines.listed() if r["org"] == org]
-        bots = await account_admin.listed_bots(current_auth(), registered, registry_only=True)
+        bots = await account_admin.registry_bots(current_auth(), registered)
         yield [project("bots", b) for b in bots]
-        cursor = ""
-        while True:
-            out = await answer(
-                "delegation.list", org, None, scope="org", limit=DELEGATIONS_PAGE, cursor=cursor
-            )
-            if out is None:
-                return
-            yield [project("bots", d) for d in out["delegations"]]
-            cursor = out["next_cursor"]
-            if not cursor:
-                return
+        consents = _paged(
+            "delegation.list", org, None, "delegations", scope="org", limit=DELEGATIONS_PAGE
+        )
+        async for page in consents:
+            yield [project("bots", d) for d in page]
 
 
 class _Credentials(_Listing):
@@ -671,23 +737,18 @@ class _Credentials(_Listing):
     name = "credentials"
 
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
-        cursor: str | None = None
-        while True:
-            out = await answer(
-                "credentials.list", org, None, scope="org", limit=CREDENTIALS_PAGE, cursor=cursor
-            )
-            if out is None:
-                return
-            yield [project("credentials", c) for c in out["credentials"]]
-            cursor = out["next_cursor"]
-            if cursor is None:
-                return
+        listed = _paged(
+            "credentials.list", org, None, "credentials", scope="org", limit=CREDENTIALS_PAGE
+        )
+        async for page in listed:
+            yield [project("credentials", c) for c in page]
 
 
 def _source_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
     """A `knowledge.source.list` row with its namespace and upstream host: its kind's
-    pinned origin, or none for a source a worker holds, whose endpoint no read shows."""
-    if source.get("credential_mode") == "worker":
+    pinned origin, or none for a source a worker holds (the listing's kind `mcp`, whatever
+    marks it), whose endpoint no read shows."""
+    if source.get("kind") == "mcp":
         return {**source, "namespace": namespace, "upstream_host": "", "held_by": "source_worker"}
     origin = KIND_ORIGINS.get(str(source.get("kind")), "")
     return {**source, "namespace": namespace, "upstream_host": host_of(origin)}
@@ -705,10 +766,11 @@ async def _tracker_rows(org: str, namespaces: list[str]) -> dict[str, list[dict[
     """Each source `tracker.source.list` shows the caller, under the first of its
     namespaces in scope, with its host as the listing shows it, by namespace."""
     out = await answer("tracker.source.list", org, None)
+    scoped = set(namespaces)
     rows: dict[str, list[dict[str, Any]]] = {}
     for source in out["sources"] if out is not None else []:
         listed = [str(n.get("namespace")) for n in source.get("namespaces") or []]
-        ns = next((n for n in listed if n in namespaces), None)
+        ns = next((n for n in listed if n in scoped), None)
         if ns is None:
             continue
         row = {"namespace": ns, "name": source.get("name"), "kind": "tracker"}
@@ -735,7 +797,8 @@ class _Governance(_Listing):
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
         namespaces = await in_scope(org)
         trackers = await _tracker_rows(org, namespaces)
-        for ns in namespaces:
+
+        async def listed(ns: str) -> list[list[dict[str, Any]]]:
             page: list[dict[str, Any]] = []
             if (sources := await answer("knowledge.source.list", org, ns)) is not None:
                 page += [project("governance", _source_row(ns, s)) for s in sources["sources"]]
@@ -744,62 +807,73 @@ class _Governance(_Listing):
             )
             if live is not None:
                 page += [project("governance", _live_row(ns, s)) for s in live["sources"]]
-            page += trackers.get(ns, [])
-            yield page
-            cursor: str | None = None
-            while True:
-                holds = await answer(
-                    "knowledge.legal_hold.list",
-                    org,
-                    ns,
-                    include_released=True,
-                    limit=HOLDS_PAGE,
-                    cursor=cursor,
-                )
-                if holds is None:
-                    break
-                yield [project("governance", h) for h in holds["holds"]]
-                cursor = holds["next_cursor"]
-                if cursor is None:
-                    break
+            holds = _paged(
+                "knowledge.legal_hold.list",
+                org,
+                ns,
+                "holds",
+                include_released=True,
+                limit=HOLDS_PAGE,
+            )
+            held = [[project("governance", h) for h in p] async for p in holds]
+            return [[*page, *trackers.get(ns, [])], *held]
+
+        async for read in _by_namespace(namespaces, listed):
+            for pages in read:
+                for page in pages:
+                    yield page
+
+
+def _hosted_root_sends(setting: str) -> bool:
+    """Whether a call may go to the model endpoint `setting` names: a hosted API root
+    (`HOSTED_ROOTS`) only while its provider's key is set or a workload token stands in for
+    it, since a call to a provider with neither runs on the fake client; any other
+    endpoint while it is set."""
+    provider = HOSTED_ROOTS.get(setting)
+    return provider is None or not provider_key_missing(provider)
 
 
 def residency_places() -> list[Place]:
     """Where the deployment keeps and sends tenant data, as its settings are now: its
     ClickHouse server (none in-process), its Postgres, its document bucket (the endpoint's
     host, or with AWS S3 its region), each extractor, every model endpoint that carries
-    tenant content (`settings.model_endpoints`), and the native providers placed by a
-    region or a fixed API: Bedrock and Vertex AI while they serve or their region is set,
-    where a job's model may name them, and Gemini's embedding API while it embeds."""
+    tenant content (`settings.model_endpoints`) a call may go to, and the providers placed
+    by a region or a fixed API: Bedrock and Vertex AI while they serve or their region is
+    set, where a job's model may name them, Gemini's embedding API while it embeds, and
+    Cohere's rerank API while its key is set and no gateway is required."""
     s = settings
     places: list[Place] = []
     if s.storage == "clickhouse":
-        places.append(("store", "ch_host", "host", host_of(s.ch_host)))
+        places.append(Place("store", "ch_host", "host", host_of(s.ch_host)))
     if s.pg_dsn:
-        places.append(("store", "pg_dsn", "host", dsn_host(s.pg_dsn)))
+        places.append(Place("store", "pg_dsn", "host", dsn_host(s.pg_dsn)))
     # Named while objects may lie there: the bucket is required as long as any does.
     if s.document_s3_bucket and s.document_s3_endpoint_url:
         places.append(
-            ("store", "document_s3_endpoint_url", "host", host_of(s.document_s3_endpoint_url))
+            Place("store", "document_s3_endpoint_url", "host", host_of(s.document_s3_endpoint_url))
         )
     elif s.document_s3_bucket:
-        places.append(("store", "document_s3_region", "region", s.document_s3_region))
+        places.append(Place("store", "document_s3_region", "region", s.document_s3_region))
     endpoints = [
         ("document_extractor_url", s.document_extractor_url),
         *(
             (f"document_extractors_json[{k}]", url)
             for k, url in s.document_extractor_routes().items()
         ),
-        *s.model_endpoints(),
+        *((setting, url) for setting, url in s.model_endpoints() if _hosted_root_sends(setting)),
     ]
-    places += [("provider", setting, "host", host_of(url)) for setting, url in endpoints]
-    serving = {s.llm_provider, s.assistant_provider, provider_for(s.embedding_model)}
-    if "bedrock" in serving or s.bedrock_region:
-        places.append(("provider", "bedrock_region", "region", s.bedrock_region))
+    places += [Place("provider", setting, "host", host_of(url)) for setting, url in endpoints]
+    embedder = configured_provider(s.embedding_provider, s.embedding_model)
+    if "bedrock" in {s.llm_provider, s.assistant_provider, embedder} or s.bedrock_region:
+        places.append(Place("provider", "bedrock_region", "region", s.bedrock_region))
     if s.vertex_location:  # every Vertex AI call needs it
-        places.append(("provider", "vertex_location", "region", s.vertex_location))
-    if "gemini" in serving:
-        places.append(("provider", "embedding_provider", "host", host_of(gemini.ORIGIN)))
+        places.append(Place("provider", "vertex_location", "region", s.vertex_location))
+    if embedder == "gemini":
+        named = "embedding_provider" if s.embedding_provider else "embedding_model"
+        places.append(Place("provider", named, "host", host_of(gemini.ORIGIN)))
+    # `builtin:cohere`, which a namespace may pick, is refused while the gateway is required.
+    if rerank_key("cohere") and not s.gateway_required():
+        places.append(Place("provider", "COHERE_API_KEY", "host", host_of(rerank.COHERE_ORIGIN)))
     return places
 
 

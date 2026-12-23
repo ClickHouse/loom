@@ -1277,27 +1277,39 @@ async def provision_agent(
 
 
 async def listed_bots(
-    info: AuthInfo | None, rows: Sequence[dict[str, Any]], *, registry_only: bool = False
+    info: AuthInfo | None, rows: Sequence[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The registry's bot `rows` (`machines.listed`) as `/v1/admin/bots.list` lists them to
     `info`, bound as the current caller, in their order: each bot's namespaces and roles,
     key or issuer, limits, flags, audience groups, redirect URIs, quota, mapping sources,
     use and unmapped answers, each per-namespace field cut to the reader's org-wide view;
-    a platform admin's roles are the registry's as saved. With `registry_only`, each org's
-    view is the one read, and a bot lists no mapping sources, use or unmapped answers. A
-    decision or a view that cannot be read in one org raises (503), never a partial list."""
+    a platform admin's roles are the registry's as saved. A decision or a view that cannot
+    be read in one org raises (503), never a partial list."""
     flags = {r["name"]: bot_flags.from_row(r) for r in rows}
+    reads = await _org_reads(info, _by_org(rows), flags)
+    return [_listed_bot(info, r, flags[r["name"]], reads[r["org"]]) for r in rows]
+
+
+async def registry_bots(
+    info: AuthInfo | None, rows: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The registry fields alone of each bot `listed_bots` lists, cut as it cuts them: each
+    org's view is the one read, and no mapping source, use or unmapped answer is. A view
+    that cannot be read in one org raises (503), never a partial list."""
+    by_org = _by_org(rows)
+    views = await bounded_gather(
+        _ORG_READS_AT_ONCE, [bot_view.view_for(info, org) for org in by_org]
+    )
+    view_of = dict(zip(by_org, views, strict=True))
+    return [_registry_bot(info, r, bot_flags.from_row(r), view_of[r["org"]]) for r in rows]
+
+
+def _by_org(rows: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """`rows` by their org, each org's in their order."""
     by_org: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         by_org.setdefault(r["org"], []).append(r)
-    if registry_only:
-        views = await bounded_gather(
-            _ORG_READS_AT_ONCE, [bot_view.view_for(info, org) for org in by_org]
-        )
-        view_of = dict(zip(by_org, views, strict=True))
-        return [_registry_bot(info, r, flags[r["name"]], view_of[r["org"]]) for r in rows]
-    reads = await _org_reads(info, by_org, flags)
-    return [_listed_bot(info, r, flags[r["name"]], reads[r["org"]]) for r in rows]
+    return by_org
 
 
 class _OrgRead(NamedTuple):

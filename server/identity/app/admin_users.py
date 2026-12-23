@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -259,6 +260,14 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
         if subj and actor.startswith(trust.HUMAN_PREFIX):
             people.add(subj)
     return last, people
+
+
+async def last_active(org: str, subjects: Collection[str]) -> dict[str, datetime]:
+    """Each of `subjects`' last audit event in `org`, the `last_active` `admin.users` lists
+    it with, in one read; a subject with none is left out."""
+    if not subjects:
+        return {}
+    return (await _last_active(get_client(), org, list(subjects)))[0]
 
 
 def _is_service_account(subject: str, person: bool) -> bool | None:

@@ -7,13 +7,19 @@ byte-identical."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
+from server.auth import authz, context, fail_closed, sharing
+from server.auth.context import set_current_auth
+from server.auth.directory import ClassificationUnavailable
+from server.core import ch
 from server.core.errors import BackendUnavailableError
 from server.insights.app import compliance_sections as sections
 from server.operations import registry
@@ -21,6 +27,7 @@ from server.operations.base import Role
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._compliance_world import ACCESS, World, pack_files, section_pages
 from tests.unit._evidence_pack import SINCE, UNTIL, capture
+from tests.unit.principals import principal
 
 WINDOW = sections.Window(SINCE, UNTIL)
 
@@ -109,6 +116,120 @@ async def test_a_refusal_that_could_not_be_verified_stops_the_pack(monkeypatch) 
         await section_pages("credentials")
 
 
+async def test_an_answer_that_hid_a_row_for_a_failed_read_stops_the_pack(monkeypatch) -> None:
+    """A handler that answered as if refused because a read its check needed failed
+    (`fail_closed.note_answered_unverified`), there or in a task it gathered, raises 503
+    with no request bag bound, as in the stream route; its statements are tagged as a step
+    of the pack's, and the pack's own tag is back once it answers."""
+    tags: list[str] = []
+
+    async def check(auth: Any, role: Role, org: str, namespace: str | None, **flags: Any) -> None:
+        return None
+
+    async def note(auth: Any, **kw: Any) -> bool:
+        return False
+
+    async def hide() -> None:
+        fail_closed.note_answered_unverified()
+
+    async def handler(sent: _In) -> _Out:
+        tags.append(ch.current_query_tag())
+        ch.set_query_tag("x.list")  # as a handler names its own tag
+        if sent.namespace == "hid":
+            await hide()
+        elif sent.namespace == "gathered":
+            await asyncio.gather(hide())
+        return _Out(rows=[sent.namespace])
+
+    monkeypatch.setitem(
+        registry.OPERATIONS_BY_NAME, "x.list", _Op("x.list", _In, handler, Role.ADMIN)
+    )
+    monkeypatch.setattr(sections.authz, "check_authorized", check)
+    monkeypatch.setattr(sections, "note_restricted_access", note)
+    with ch.query_tag("compliance.pack.grants r-1"):
+        assert await sections.answer("x.list", "acme", "team") == {"rows": ["team"]}
+        assert ch.current_query_tag() == "compliance.pack.grants r-1"
+        for hid in ("hid", "gathered"):
+            with pytest.raises(BackendUnavailableError, match="x.list"):
+                await sections.answer("x.list", "acme", hid)
+    assert tags == ["compliance.pack.grants r-1 x.list"] * 3
+
+
+def _admin_of_acme() -> Any:
+    return principal(Role.ORG_ADMIN, org="acme", namespaces=("*",), service_account=False)
+
+
+@pytest.mark.parametrize("unread", ["classification", "restricted grant"])
+@pytest.mark.parametrize("section", ["grants", "governance"])
+async def test_a_scope_that_hid_namespaces_for_a_failed_read_stops_the_plan(
+    monkeypatch, unread: str, section: str
+) -> None:
+    """An org admin's scope that cannot tell the restricted set hides every namespace, and
+    one whose grant on a restricted namespace was not read hides that namespace, neither
+    failing: each refuses the plan with 503 `evidence_unavailable` naming the section,
+    rather than a file without them."""
+    from server.insights.app import compliance
+
+    class _Directory:
+        def restricted_code_namespaces(self, org: str) -> set[str]:
+            if unread == "classification":
+                raise ClassificationUnavailable(org)
+            return set()
+
+        async def restricted_set(self, org: str) -> frozenset[str]:
+            return frozenset({"r1"})
+
+        async def repositories(self, org: str) -> list[str]:
+            return []
+
+    async def unread_grant(auth: Any, role: Role, org: str, namespace: str) -> bool | None:
+        fail_closed.note_unreadable()  # as a grant read that fails notes it
+        return None
+
+    async def none(*args: Any, **kw: Any) -> list[str]:
+        return []
+
+    async def never(*args: Any, **kw: Any) -> Any:
+        raise AssertionError("no listing is read once the scope is not told")
+
+    monkeypatch.setattr(context, "directory", lambda: _Directory())
+    monkeypatch.setattr(authz, "restricted_verdict", unread_grant)
+    monkeypatch.setattr(context.namespace_labels, "hidden_names", none)
+    monkeypatch.setattr(sharing, "readable", none)
+    monkeypatch.setattr(sections, "answer", never)
+    set_current_auth(_admin_of_acme())
+    try:
+        with pytest.raises(BackendUnavailableError) as refused:
+            await compliance._estimate(section, "acme", WINDOW)
+    finally:
+        set_current_auth(None)
+    detail = refused.value.extra
+    assert (detail["reason"], detail["section"]) == ("evidence_unavailable", section)
+    assert str(refused.value.__cause__) == sections.SCOPE_UNREAD.format(org="acme")
+
+
+async def test_a_pack_reads_its_namespaces_in_scope_once(monkeypatch) -> None:
+    """The plan, the probe and the stream walk one list: read once for each org, by the
+    first of the estimates run side by side, and again only after a read that failed."""
+    reads: list[str] = []
+
+    async def read(org: str) -> list[str]:
+        reads.append(org)
+        await asyncio.sleep(0)
+        if len(reads) == 1:
+            raise BackendUnavailableError("down")
+        return ["team"]
+
+    monkeypatch.setattr(sections, "_read_scope", read)
+    sections.one_scope()
+    with pytest.raises(BackendUnavailableError):
+        await sections.in_scope("acme")
+    both = await asyncio.gather(sections.in_scope("acme"), sections.in_scope("acme"))
+    assert both == [["team"], ["team"]]
+    assert await sections.in_scope("acme") == ["team"]
+    assert reads == ["acme", "acme"]
+
+
 def _team_world(world: World, org: str = "acme") -> None:
     world.serve(
         "admin.users",
@@ -116,16 +237,13 @@ def _team_world(world: World, org: str = "acme") -> None:
         None,
         {
             "users": [
-                {
-                    "subject": "ana@example.com",
-                    "last_active": "2026-01-20T08:00:00Z",
-                    "grants": [{}, {}],
-                },
-                {"subject": "bo@example.com", "last_active": None, "grants": [{}]},
+                {"subject": "ana@example.com", "grants": [{}, {}]},
+                {"subject": "bo@example.com", "grants": [{}]},
             ],
             "total": 2,
         },
     )
+    world.active[(org, "ana@example.com")] = datetime(2026, 1, 20, 8, tzinfo=UTC)
     world.serve(
         "grants.list",
         org,
@@ -169,8 +287,28 @@ async def test_grants_walk_the_namespaces_in_name_order_with_each_persons_last_a
     ]
     read = [(ns, args.get("cursor")) for name, _, ns, args in world.calls if name == "grants.list"]
     assert read == [("alpha", None), ("team", None), ("team", "1")]
+    # Each subject's activity is read once, for the namespaces read together.
+    assert world.activity_reads == [
+        ("acme", ["ana@example.com", "bo@example.com", "cy@example.com"])
+    ]
     # Two users with three grants between them: three rows' worth.
     assert await sections.READERS["grants"].estimate("acme", WINDOW) == 3 * 200
+
+
+async def test_grants_read_each_persons_activity_once_whatever_namespaces_hold_them(
+    monkeypatch,
+) -> None:
+    """Namespaces past one batch read together: a subject read for an earlier batch is not
+    read again, and a batch with no new subject reads no activity."""
+    world = World().install(monkeypatch)
+    names = [f"ns-{i}" for i in range(sections.NAMESPACE_READS * 2 + 1)]
+    world.namespaces["acme"] = names
+    for ns in names[:-1]:
+        world.serve("grants.list", "acme", ns, {"rows": [{"subject": "ana@example.com"}]})
+    world.serve("grants.list", "acme", names[-1], {"rows": [{"subject": "bo@example.com"}]})
+    rows = [r for p in await section_pages("grants") for r in p]
+    assert [r["namespace"] for r in rows] == names
+    assert world.activity_reads == [("acme", ["ana@example.com"]), ("acme", ["bo@example.com"])]
 
 
 async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
@@ -200,7 +338,7 @@ async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
         [{"consent_id": "c2", "bot": "b1", "person": "bo@example.com"}],
     ]
     asked = [args for name, _, _, args in world.calls if name == "delegation.list"]
-    assert [a["scope"] for a in asked] == ["org", "org"]
+    assert [(a["scope"], a.get("cursor")) for a in asked] == [("org", None), ("org", "1")]
     # The estimate counts the bots and reads no consent.
     world.calls.clear()
     assert await sections.READERS["bots"].estimate("acme", WINDOW) == 1 * 300
