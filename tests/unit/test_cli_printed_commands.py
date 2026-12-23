@@ -82,6 +82,7 @@ _NO_OPTIONS = {
     "code_backfill._record_manual_pass": _LABEL,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
     "init.connect_lines": _SENTENCE,
     "install._cmd_remove": _SENTENCE,
