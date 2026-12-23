@@ -663,7 +663,16 @@ class World:
             out: dict[str, int] = {}
             if missing := sum(1 for u in docs if (ns, u) not in w.privacy):
                 out["loom.documents"] = missing
-            if left := sum(1 for u in docs if (ns, u) in w.privacy and (ns, u) in w.gone):
+            # The removed document's rows only, by its doc_id: a document written at the
+            # address since is a write after the removal.
+            left = sum(
+                1
+                for u, doc_id in docs.items()
+                if (ns, u) in w.privacy
+                and (ns, u) in w.gone
+                and w.gone[(ns, u)].row.doc_id == doc_id
+            )
+            if left:
                 out["versions:loom.documents"] = left
             return out
 

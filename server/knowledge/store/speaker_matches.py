@@ -574,29 +574,25 @@ async def matching_by_hash(
 # below a head reaches one at the head's own revision. Only the strong keys are hashed,
 # and the kind is inside the hashed string, so one list of the person's hashes serves all
 # three. The inner read keeps the (address, revision) pairs some version of which names
-# the person, so only those pairs are folded and the memory grows with the person's
-# documents, not the mirror's (a fold of every pair holds each one's keys); each kept
-# address's distinct strong keys are hashed once. No FINAL. Read by address after
-# `after`, a page at a time.
-_STRONG_KEYS = """arrayFilter(k -> startsWith(k, 'email:') OR startsWith(k, 'slack_id:')
-                         OR startsWith(k, 'uid:'), speaker_keys)"""
+# the person, and only those are folded, each to one flag: the memory grows with the
+# person's documents, not the mirror's. No FINAL. Read by address after `after`, a page
+# at a time.
+_NAMES_PERSON = """hasAny(arrayMap(k -> lower(hex(SHA256(concat({p:String}, k)))),
+                   arrayFilter(k -> startsWith(k, 'email:') OR startsWith(k, 'slack_id:')
+                                    OR startsWith(k, 'uid:'), speaker_keys)),
+       {hashes:Array(String)})"""
 _IN_NS = "org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}"
 NAMED_IN_ANY_VERSION = f"""SELECT source_uri FROM (
-    SELECT source_uri, revision, argMax({_STRONG_KEYS}, version) AS keys
+    SELECT source_uri, revision, argMax({_NAMES_PERSON}, version) AS named
     FROM loom.discussion_turns
     WHERE {_IN_NS}
       AND (source_uri, revision) IN (
           SELECT source_uri, revision FROM loom.discussion_turns
-          WHERE {_IN_NS}
-            AND hasAny(arrayMap(k -> lower(hex(SHA256(concat({{p:String}}, k)))),
-                                {_STRONG_KEYS}),
-                       {{hashes:Array(String)}}))
+          WHERE {_IN_NS} AND {_NAMES_PERSON})
     GROUP BY source_uri, revision
 )
 GROUP BY source_uri
-HAVING hasAny(arrayMap(k -> lower(hex(SHA256(concat({{p:String}}, k)))),
-                       groupUniqArrayArray(keys)),
-              {{hashes:Array(String)}})
+HAVING max(named)
 ORDER BY source_uri LIMIT {{limit:UInt32}}"""
 
 

@@ -1340,13 +1340,20 @@ async def test_the_receipt_reads_back_every_field_of_a_saga_with_a_mirror(world:
     assert world.recorded("erased", MIRROR).keys() == {PLANNING}
 
 
-# Fails when the census leaves out a mirror document the saga recorded `erased` or
-# `deleted` once a later write stores a head that names the person there: those records'
-# own counts read only the rows below the head or of the document removed, so the saga
-# would complete with the person's words in the head.
+# Fails when the census leaves out a mirror document the saga recorded once a later write
+# stores a head that names the person there: the records' own counts read only the rows
+# below the head or of the document removed, a new document deleted at once included, so
+# the saga would complete with the person's words in the head. Or when the mirror line
+# then counts the document under both of its records.
 @pytest.mark.parametrize(
     ("recorded", "head"),
-    [("erased", "live"), ("erased", "deleted"), ("deleted", "live")],
+    [
+        ("erased", "live"),
+        ("erased", "deleted"),
+        ("deleted", "live"),
+        ("deleted", "deleted"),
+        ("document", "deleted"),
+    ],
 )
 async def test_a_head_written_since_that_names_the_person_at_a_recorded_mirror_document_is_counted(
     world: World, recorded: str, head: str
@@ -1354,14 +1361,17 @@ async def test_a_head_written_since_that_names_the_person_at_a_recorded_mirror_d
     if recorded == "erased":
         _mirror_copy_left(world, "live")
     else:
-        world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)], ns=MIRROR), deleted=True)
+        said = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+        world.add(said, deleted=recorded == "deleted")
         world.preview()
         world.live_mirrors = {NS: MIRROR}
     run = _from_preview(world, mirrors={MIRROR: "include"})
     await _all_steps(run)
     assert set(world.recorded(recorded, MIRROR)) == {PLANNING}
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await speaker_saga.speaker_residue(run) == {}
-    # The source writes the document again, Ana speaking, live or deleted at once.
+    # The source writes the document again, a new one, Ana speaking, live or deleted at
+    # once.
     world.live.pop((MIRROR, PLANNING), None)
     again = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)], revision=5, ns=MIRROR)
     world.add(again, deleted=head == "deleted")
@@ -1376,6 +1386,28 @@ async def test_a_head_written_since_that_names_the_person_at_a_recorded_mirror_d
         assert SHIP not in world.head(PLANNING, ns=MIRROR).text
     else:
         assert (MIRROR, PLANNING) not in world.gone
+        assert world.recorded("deleted", MIRROR)[PLANNING]["doc_id"] == again.row.doc_id
+    assert run.detail["mirror_lines"] == {MIRROR: 1}  # one document, once
+
+
+# Fails when a scope namespace's census skips a deleted document at an address the saga
+# recorded `deleted`: the source wrote the address again and deleted the new document
+# while it still names the person, which `deleted_residue` reads as a write after the
+# removal.
+async def test_a_new_deleted_document_at_an_address_recorded_deleted_is_counted(
+    world: World,
+) -> None:
+    world.add(_planning(), deleted=True)
+    run = _run(world, selection=_selected(PLANNING))
+    await _all_steps(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+    again = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)], revision=5)
+    world.add(again, deleted=True)
+    assert await speaker_saga.speaker_residue(run) == {"loom.documents": 1}
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    assert (NS, PLANNING) not in world.gone
+    assert await speaker_saga.speaker_residue(run) == {}
 
 
 # Fails when a mirror document whose head names the person by a name alone is skipped

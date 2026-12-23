@@ -254,9 +254,9 @@ that still holds the person is rewritten and a deleted one removed for good, as 
 namespace; a document whose head no longer holds them, or that has no head, is recorded
 `erased` (with `deleted` under a deleted head), and `speaker.purge_versions` purges the
 versions below its head, or every row under a deleted head or none. The mirror's line
-counts each document the saga rewrote, removed or purged that way (`documents_rewritten`,
-`deleted_documents_purged` and `copies_purged` of the mirror). A document no stored version
-of which names the person by those keys is not read. The confirmation's stale check
+counts each document the saga rewrote, removed or purged that way once, by its address,
+though a head written since may record it again under another kind. A document no stored
+version of which names the person by those keys is not read. The confirmation's stale check
 compares the documents the preview listed, none of a mirror, so a change in a mirror
 between the preview and the run is caught by reading it again instead: each step reads
 the mirror as it then is, a mirrored source's turns apply the keep-out entries
@@ -973,17 +973,17 @@ record. A build N-1 reads a mirror by its heads alone, so it would leave the ver
 below a head edited or deleted since the preview and its census would not count them. A
 confirmation that includes a mirror line answers 503 `OVERLOADED`, reason
 `rollout_incomplete`, until every live replica runs 367, which implies 327, and its stored
-scope holds `mirror_versions: true`, a key N-1's parser refuses: a saga N started that
-N-1 resumes fails before any step, and N's `loom erasure-re-verify --resume` finishes it.
-A scope with no included mirror holds no such key and runs on either build alike. A scope
+scope holds `mirror_versions: true`, a key N-1's parser refuses: a saga N started that N-1
+resumes fails before any step, and N's `loom erasure-re-verify --resume` finishes it. A
+scope with no included mirror holds no such key and runs on either build alike. A scope
 N-1 stored with an included mirror parses on N, and a saga of it N resumes reads the
 mirror by every version from the step it resumes at; its census, which ends every run,
 counts what a step N-1 completed left there, and the next resume runs that step again. If
 N-1 then runs its `speaker.purge_versions`, it purges the documents N recorded `erased`
-there but leaves them out of the mirror line's count. A saga a build before 367 completed with a mirror included may have left such versions:
-once N serves alone, `loom erasure-re-verify --completed-since <time> --resume` counts
-them and runs the steps that own them again
-([rolling upgrades](rolling-upgrades.md), rule 713).
+there but leaves them out of the mirror line's count. A saga a build before 367 completed
+with a mirror included may have left such versions: once N serves alone,
+`loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
+that own them again ([rolling upgrades](rolling-upgrades.md), rule 713).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a
