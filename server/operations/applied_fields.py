@@ -339,6 +339,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "replaces": "",
     },
+    # A server a release behind sets the documents method of the whole namespace in place
+    # of the class and scope asked for, and answers every class's status in the old flat
+    # shape; it names `vector_class` and `scope` in `ignored_args`.
+    "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
+    "knowledge.vector_search_status": {"vector_class": ""},
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},

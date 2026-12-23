@@ -138,6 +138,7 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/checkout_compare/", "fixtures"),
     ("tests/fixtures/rename/", "fixtures"),
     ("tests/fixtures/code_diagram/", "fixtures"),
+    ("tests/fixtures/edit_drift/", "fixtures"),
     ("tests/fixtures/curator/", "fixtures"),
     ("tests/fixtures/doc_sections/", "fixtures"),
     ("tests/fixtures/links/", "fixtures"),

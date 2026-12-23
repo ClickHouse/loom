@@ -4,8 +4,8 @@ a person's own call: the store cannot read the request's token."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from server.core.ch import current_query_tag
@@ -18,12 +18,20 @@ from server.observability import metrics
 from server.settings import settings
 
 _own_call: Callable[[], bool] | None = None
+_explain: Callable[[MemoryProtectedError], Awaitable[None]] | None = None
 
 
 def use_own_call(own_call: Callable[[], bool] | None) -> None:
     """Hand in the test of a person's own call (`server.wiring.wire`)."""
     global _own_call
     _own_call = own_call
+
+
+def use_next(explain: Callable[[MemoryProtectedError], Awaitable[None]] | None) -> None:
+    """Hand in what adds to a refusal the call that asks a person for the change
+    (`change_requests.explain`, by `server.wiring.wire`). It never raises."""
+    global _explain
+    _explain = explain
 
 
 def own_call() -> bool:
@@ -74,8 +82,8 @@ async def refuse_early(heads: Iterable[Any], action: Action) -> None:
         if (held := protection.held_by(head)) and await of(
             str(row_field(head, "org")), str(row_field(head, "namespace"))
         ):
-            metrics.record_memory_protected(op=_op(), action=action, outcome="refused")
-            raise protection.refusal(head, held, action)
+            async with refusals():
+                raise protection.refusal(head, held, action)
 
 
 async def skipper(
@@ -102,7 +110,7 @@ async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
     protected since runs it again, which leaves that row too, at most
     LOOM_PG_ADMISSION_ROUNDS times in all; past them, 503 ADMISSION_CONTENDED."""
     for _ in range(settings.pg_admission_rounds):
-        with suppress(MemoryProtectedError):
+        with suppress(MemoryProtectedError), protection.unanswered():
             return await write()
     raise pg_memory.AdmissionContendedError("memories of the batch kept turning protected")
 
@@ -112,15 +120,19 @@ def count_skipped(action: Action, n: int = 1) -> None:
     metrics.record_memory_protected(op=_op(), action=action, outcome="skipped", n=n)
 
 
-@contextmanager
-def counting_refusals() -> Iterator[None]:
-    """Count a refusal of the protection that leaves the block."""
+@asynccontextmanager
+async def refusals() -> AsyncIterator[None]:
+    """Count a refusal of the protection that leaves the block, and add to it what its
+    caller may send instead. It goes around the fences and the transaction: that addition
+    reads the store."""
     try:
         yield
     except MemoryProtectedError as e:
         metrics.record_memory_protected(
             op=_op(), action=str(e.extra["refused_action"]), outcome="refused"
         )
+        if _explain is not None:
+            await _explain(e)
         raise
 
 

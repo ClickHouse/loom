@@ -456,15 +456,16 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",
     # the heads a links read finds the items it starts from at, or resolves an end or an
-    # owner to, those a search's expansion places each hit's item by, and those of the
-    # documents a later page of a link-filtered search serves again, each then checked by
-    # `visible`
+    # owner to, those a search's expansion places each hit's item by, those of the
+    # documents a later page of a link-filtered search serves again, and those of the
+    # sample a source profile preview draws, each then checked by `visible`
     "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._placed",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.link_filters._holding_among",
+        "knowledge.app.source_profile._readable",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",

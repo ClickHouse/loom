@@ -903,6 +903,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
 
@@ -959,11 +960,13 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
     await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
     await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
+    # `_resume` re-centres the clusters it split, not the new ones. More ids send more
+    # statements of the same text (`mean_batches`), so one id renders the shape.
     await C.survivor_means(
         ORG,
         NS,
         model=MODEL,
-        cids=[1, 2],
+        cids=[1],
         where=NONE_ERASED.where,
         params=dict(NONE_ERASED.params),
         rows={1: 1},
@@ -973,10 +976,11 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The centroid generation statements of an `ivf` build (`vector_ivf_build`) and the
-    copy back-fill's check: whether the generation it trained is still stored, which an
-    erasure may have deleted, and the delete of the generations below the one it served
-    but the serving one."""
+    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`) and of
+    the copy back-fill's check (`vector_copy_backfill`): whether the generation it
+    trained is still stored, which an erasure may have deleted, and the delete of the
+    generations below one but the serving one (`keep`; the check keeps none). Their reads
+    of a generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
     from server.knowledge.store import vector_centroids
 
     await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
