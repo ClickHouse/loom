@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
+from server.auth import authz
 from server.auth import context as auth_context
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import NotFoundError, ValidationError
@@ -62,8 +63,10 @@ async def handle_erasure_suppressions_list(
 async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
     """The requester of each erasure the caller may read, by `saga_visible`'s rule as
     `erasure.status` applies it: one ledger read, then the page's scopes decided together
-    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace). None while
-    the view cannot be told or a failed read cut it, which `visible_scopes` marks."""
+    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace). One whose
+    stored scope the parser refuses names no namespace, and an org-wide admin reads it by
+    its role. None of the rest while the view cannot be told or a failed read cut it,
+    which `visible_scopes` marks."""
     if not erasure_ids:
         return {}
     sagas = await ledger.speaker_requesters(org, sorted(erasure_ids))
@@ -71,7 +74,9 @@ async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
     if auth is None:
         return {e: requester for e, (requester, _) in sagas.items()}
     scopes = {e: tuple(sorted(namespaces)) for e, (_, namespaces) in sagas.items()}
-    visible = await visible_scopes(auth, org, set(scopes.values()))
+    visible = await visible_scopes(auth, org, {s for s in scopes.values() if s})
+    if authz.org_wide_admin(auth, org):
+        visible.add(())
     return {e: requester for e, (requester, _) in sagas.items() if scopes[e] in visible}
 
 

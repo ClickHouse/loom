@@ -33,6 +33,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.suppression import SUPPRESSED_EVENT
 from server.observability.audit import audit_row
 from server.operations.base import Role
+from tests.unit import speaker_world as sw
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.code_fixtures import repo_config
 
@@ -130,13 +131,18 @@ async def _change_history_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str
     return rows
 
 
-def _ledger(erasure_id: str, namespaces: list[str], *, days_ago: int = 1) -> dict[str, Any]:
+def _ledger(
+    erasure_id: str, namespaces: list[str], *, days_ago: int = 1, later_key: bool = False
+) -> dict[str, Any]:
+    """The erasure's ledger row, its scope stored as `prepare` writes it; `later_key` adds
+    a key this build does not know, as a later build may write one."""
     requested = (datetime.now(UTC) - timedelta(days=days_ago)).replace(microsecond=0, tzinfo=None)
+    scope = json.loads(sw.stored(sw.request(namespaces=namespaces), org=ORG))
     return {
         "id": erasure_id,
         "org": ORG,
         "scope_type": "speaker",
-        "scope_value": json.dumps({"v": "speaker:v1", "namespaces": namespaces}),
+        "scope_value": json.dumps(scope | ({"added_later": True} if later_key else {})),
         "requester": "human:dana@acme.com",
         "status": "completed",
         "requested_at": requested.isoformat(sep=" "),
@@ -336,6 +342,59 @@ async def test_a_view_a_failed_read_cut_serves_no_requester_and_says_so(
     assert sorted(out) == sorted([ANA_ENTRY, BEN_ENTRY])
     assert [out[ANA_ENTRY].requester, out[BEN_ENTRY].requester] == ["", ""]
     assert marks == [None]
+
+
+async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_alone(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the requester of an erasure whose stored scope the parser refuses is
+    decided by the namespaces it holds: as `saga_visible` serves such an erasure, an
+    org-wide admin reads it by its role, a view a failed read cut included, and an admin
+    of a namespace it names does not."""
+    from contextvars import ContextVar
+
+    from server.auth import authz, fail_closed
+
+    await kept.execute("TRUNCATE TABLE loom.erasure_requests")
+    await kept.insert(
+        "loom.erasure_requests",
+        [_ledger(ANA, [NS], later_key=True), _ledger(BEN, [NS, "vault"], later_key=True)],
+    )
+    out = {e.entry_id: e.requester for e in (await _list()).entries}
+    assert out == {ANA_ENTRY: "human:dana@acme.com", BEN_ENTRY: "human:dana@acme.com"}
+
+    async def _cut(org: str) -> list[str]:
+        fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
+        return ["vault"]
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _cut)
+    out = {e.entry_id: e.requester for e in (await _list()).entries}
+    assert set(out.values()) == {"human:dana@acme.com"}
+
+    async def _admin_of_eng(org: str, ns: str, role: Role, **_k: Any) -> bool:
+        return ns == NS
+
+    eng_admin = AuthInfo(
+        subject="eli@acme.com",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr(auth_context, "current_auth", lambda: eng_admin)
+    monkeypatch.setattr(authz, "row_in_scope", _admin_of_eng)
+    out = {e.entry_id: e.requester for e in (await _list()).entries}
+    assert set(out.values()) == {""}
+    await kept.execute("TRUNCATE TABLE loom.erasure_requests")
+    await kept.insert("loom.erasure_requests", [_ledger(ANA, [NS])])
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _no_hidden)
+    out = {e.entry_id: e.requester for e in (await _list()).entries}
+    assert out[ANA_ENTRY] == "human:dana@acme.com"
+
+
+async def _no_hidden(org: str) -> list[str]:
+    return []
 
 
 async def test_no_requester_once_the_erasures_record_is_past_the_ledgers_days(

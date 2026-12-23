@@ -556,31 +556,46 @@ def _hashes(value: Mapping[str, Mapping[str, tuple[str, ...]]], what: str) -> in
     return n
 
 
-def _sql_strings(names: Iterable[str]) -> str:
+def _sql_strings(names: Collection[str]) -> str:
     """`names` as a ClickHouse array literal: code constants, never a caller's value."""
     assert all(re.fullmatch(r"[a-z0-9_:]+", n) for n in names), names
     return "[" + ", ".join(f"'{n}'" for n in sorted(names)) + "]"
 
 
-_NAMESPACES_RAW = "JSONExtractArrayRaw(scope_value, 'namespaces')"
+# A speaker scope in `scope_value` parsed once: its top-level keys and each one's JSON
+# text, '' for an absent key and none at all for a value that is not a JSON object. A
+# scope runs to a few MB; the terms below read only these texts, small but `selection`'s,
+# and ClickHouse computes the one call once however often a statement names it.
+_SPEAKER_PAIRS = "JSONExtractKeysAndValuesRaw(scope_value)"
+_SPEAKER_KEYS = f"arrayMap(p -> p.1, {_SPEAKER_PAIRS})"
+
+
+def _speaker_raw(key: str) -> str:
+    return f"arrayFirst(p -> p.1 = '{key}', {_SPEAKER_PAIRS}).2"
+
+
+# The JSON text of a speaker scope's identifiers, which `erasure.list` counts.
+SPEAKER_SCOPE_IDENTIFIERS = _speaker_raw("identifiers")
+_NAMESPACES_RAW = f"JSONExtractArrayRaw({_speaker_raw('namespaces')})"
 
 # The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads
-# them: none where the parser refuses the value as not a JSON object, for its version, for
-# a key it does not know (what a build meets in a scope a later build wrote) or for its
-# namespaces (`_speaker_namespaces`). The rest of its content, which this does not read,
-# Loom writes through the parser.
-SPEAKER_SCOPE_NAMESPACES = f"""if(isValidJSON(scope_value)
-       AND JSONType(scope_value) = 'Object'
-       AND if(JSONHas(scope_value, 'v'),
-              JSONExtractString(scope_value, 'v') = '{_STORED}'
-              AND arrayAll(k -> has({_sql_strings(_STORED_KEYS)}, k),
-                           JSONExtractKeys(scope_value)),
-              arrayAll(k -> has({_sql_strings(_REQUEST_KEYS | IGNORED_REQUEST_KEYS)}, k),
-                       JSONExtractKeys(scope_value)))
+# them: none where the parser refuses the value for the parts `erasure.list` reads, the
+# scope's shape, version and keys (what a build meets in a scope a later build wrote), its
+# namespaces (`_speaker_namespaces`) and its identifier kinds (`_identifiers`). A later
+# build that changes what a scope holds below that bumps its version (rolling-upgrade
+# rule); the rest of a scope Loom writes through the parser.
+SPEAKER_SCOPE_NAMESPACES = f"""if(if(has({_SPEAKER_KEYS}, 'v'),
+          JSONExtractString({_speaker_raw("v")}) = '{_STORED}'
+          AND arrayAll(k -> has({_sql_strings(_STORED_KEYS)}, k), {_SPEAKER_KEYS}),
+          arrayAll(k -> has({_sql_strings(_REQUEST_KEYS | IGNORED_REQUEST_KEYS)}, k),
+                   {_SPEAKER_KEYS}))
        AND length({_NAMESPACES_RAW}) BETWEEN 1 AND {MAX_SPEAKER_NAMESPACES}
        AND arrayAll(n -> JSONType(n) = 'String' AND JSONExtractString(n) NOT IN ('', '*'),
-                    {_NAMESPACES_RAW}),
-       JSONExtract(scope_value, 'namespaces', 'Array(String)'),
+                    {_NAMESPACES_RAW})
+       AND JSONType({SPEAKER_SCOPE_IDENTIFIERS}) = 'Object'
+       AND arrayAll(k -> has({_sql_strings((*_IDENTIFIER_KINDS, _UPSTREAM_IDS))}, k),
+                    JSONExtractKeys({SPEAKER_SCOPE_IDENTIFIERS})),
+       JSONExtract({_speaker_raw("namespaces")}, 'Array(String)'),
        CAST([], 'Array(String)'))"""
 
 

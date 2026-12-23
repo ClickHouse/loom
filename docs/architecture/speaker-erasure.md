@@ -459,13 +459,19 @@ saga whose stored scope names a namespace is shown by it: `erasure.status` answe
 an unknown id, `erasure.list` lists none, and a cut view's answer counts as the server's
 failure. A `*` claim that is no org admin's gets no saga of any type from `erasure.list`
 while its shares cannot be read, since the collections it reads filter its namespace
-sagas. A member's list reads its shares once, for its namespaces and its speaker sagas
-alike. A stored scope this build's parser refuses for its shape, version, keys or
-namespaces, as it refuses a scope a later build wrote with a key it does not know, names
-no namespace: both ops show it to org-wide admins alone, by their role and whatever their
-view, as `{}`, and to no namespace admin. The list's SQL reads a scope's namespaces
-through those checks (`scopes.SPEAKER_SCOPE_NAMESPACES`); the rest of a scope, which it
-does not read, Loom writes through the parser. The list lists no saga at all while the
+sagas. A flat token's list reads its shares once, for its namespaces and its speaker
+sagas alike; a scoped or delegated token's namespaces hold no collection, so its list
+reads them only for its speaker sagas. The list's SQL reads a stored scope's namespaces
+through the parser's checks of the parts it reads (`scopes.SPEAKER_SCOPE_NAMESPACES`):
+the scope is a JSON object, its `v` is `speaker:v1` when present, its top-level keys and
+identifier kinds are ones the parser knows, and it names 1 to 500 namespaces, each a
+string neither empty nor `*`. A scope that fails them, as a scope a later build wrote
+with a key or an identifier kind this build does not know fails them, names no
+namespace: both ops show it to org-wide admins alone, by their role and whatever their
+view, as `{}`, and to no namespace admin. A later build that changes what a scope holds
+below those parts bumps `v` ([rolling upgrades](rolling-upgrades.md), rule 680); the
+rest of a scope Loom writes through the parser. The list reads the scope once for its
+checks, namespaces and identifier counts. The list lists no saga at all while the
 restricted namespaces or the repository registry cannot be read, so then it lists no
 such scope either, though status shows it. `erasure.list` with `person_email` finds the
 speaker sagas of one person by the email's hash; the ledger holds no email.
@@ -731,7 +737,7 @@ neither stored nor logged. Per page it reads:
 | ------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                    |
 | `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop |
-| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                                                                                                                                            |
+| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces, none for a scope the parser refuses (`scopes.SPEAKER_SCOPE_NAMESPACES`)                                                                                                                                                                                   |
 
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
@@ -739,9 +745,11 @@ entry, as no other figure counts a mirror. The requester is served only where
 `speaker_authz.saga_visible` admits the caller to that erasure, its rule applied to the
 page's scopes at once (`visible_scopes`: one view read, at most one `row_in_scope` per
 namespace): every namespace admin reads an entry's erasure id and reference, but the
-requester belongs to the saga's record, which `erasure.status` serves by that rule. While
-the view cannot be told or a failed read cut it, the page lists every entry with no
-requester, and a cut view's page counts as the server's failure.
+requester belongs to the saga's record, which `erasure.status` serves by that rule. The
+requester of an erasure whose stored scope the parser refuses goes to an org-wide admin
+alone, by its role. While the view cannot be told or a failed read cut it, the page lists
+every other entry with no requester, and a cut view's page counts as the server's
+failure.
 
 `erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
 otherwise) and writes the entry's next version with every column copied, `state`

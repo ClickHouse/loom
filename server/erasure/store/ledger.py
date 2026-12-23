@@ -27,7 +27,11 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.erasure.domain.receipts import receipt_version
-from server.erasure.domain.scopes import SPEAKER_SCOPE_NAMESPACES, census_scope_type
+from server.erasure.domain.scopes import (
+    SPEAKER_SCOPE_IDENTIFIERS,
+    SPEAKER_SCOPE_NAMESPACES,
+    census_scope_type,
+)
 from server.erasure.store.rows import (
     CheckpointRow,
     LedgerRow,
@@ -280,12 +284,13 @@ async def speaker_requesters(
     org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, tuple[str, tuple[str, ...]]]:
     """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored and
-    the namespaces its scope names. A saga past the ledger's 90 days is absent."""
+    the namespaces its scope names, none for a scope the parser refuses
+    (`SPEAKER_SCOPE_NAMESPACES`). A saga past the ledger's 90 days is absent."""
     if not erasure_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
         "SELECT toString(id) AS erasure_id, requester,"
-        f" {_LIST_NAMESPACES} AS namespaces"
+        f" {SPEAKER_SCOPE_NAMESPACES} AS namespaces"
         " FROM loom.erasure_requests FINAL"
         " WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'"
         f" AND {LIVE_LEDGER}"
@@ -353,14 +358,15 @@ async def list_requests(
         FROM (
             -- A speaker scope is read as its fence form and identifier counts: a page
             -- never carries a selection map. One the parser refuses names no namespace.
+            -- Its namespaces and identifiers come from one parse of the scope.
             SELECT id, scope_type, {FENCE_SCOPE_VALUE} AS fence_value, requester, status,
                    requested_at, completed_at, failure_reason, steps_completed,
                    residue_count, verified_at, mirror_marked, reference, detail,
                    {SPEAKER_SCOPE_NAMESPACES} AS speaker_namespaces,
-                   JSONLength(scope_value, 'identifiers', 'emails') AS n_emails,
-                   JSONLength(scope_value, 'identifiers', 'slack_user_ids') AS n_slack,
-                   JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names,
-                   JSONLength(scope_value, 'identifiers', 'upstream_ids') AS n_upstream
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'emails') AS n_emails,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'slack_user_ids') AS n_slack,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'speaker_names') AS n_names,
+                   JSONLength({SPEAKER_SCOPE_IDENTIFIERS}, 'upstream_ids') AS n_upstream
             FROM loom.erasure_requests FINAL
             WHERE {where}
             ORDER BY requested_at DESC, id DESC

@@ -218,11 +218,12 @@ def _with(value: str, **changes: Any) -> str:
 @pytest.mark.asyncio
 async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_scope() -> None:
     """`SPEAKER_SCOPE_NAMESPACES` names a scope's namespaces exactly where
-    `parse_speaker_scope` accepts its shape, version, keys and namespaces, and none
-    elsewhere: a scope a later build wrote with a key or a version this one does not know
-    names none, as the parser refuses it."""
+    `parse_speaker_scope` accepts its shape, version, keys, namespaces and identifier
+    kinds, and none elsewhere: a scope a later build wrote with a key, an identifier kind
+    or a version this one does not know names none, as the parser refuses it."""
     stored, request = _stored(), _request()
     most = ["eng", *(f"n{i}" for i in range(scopes.MAX_SPEAKER_NAMESPACES - 1))]
+    ids = _REQUEST["identifiers"]
     values = {
         "stored": stored,
         "request": request,
@@ -244,6 +245,13 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
         "namespaces as an object": _request(namespaces={"eng": "eng"}),
         "the most namespaces": _request(namespaces=most),
         "a namespace too many": _request(namespaces=[*most, "n_last"]),
+        "an unknown identifier kind": _request(identifiers={**ids, "phone_numbers": ["1"]}),
+        "stored with an unknown identifier kind": _with(
+            stored, identifiers={**json.loads(stored)["identifiers"], "phone_numbers": []}
+        ),
+        "upstream ids": _request(identifiers={**ids, "upstream_ids": ["github:ana"]}),
+        "identifiers that are no object": _request(identifiers=[]),
+        "no identifiers": json.dumps({k: v for k, v in _REQUEST.items() if k != "identifiers"}),
     }
     rows = await LocalCH().query_all(
         f"SELECT name, {scopes.SPEAKER_SCOPE_NAMESPACES} AS namespaces"
@@ -264,3 +272,5 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
     assert read["stored with an unknown key"] == read["stored at an unknown version"] == []
     assert read["the most namespaces"] == most
     assert read["a namespace that is no string"] == read["a namespace too many"] == []
+    assert read["an unknown identifier kind"] == read["no identifiers"] == []
+    assert read["upstream ids"] == ["eng", "support"]

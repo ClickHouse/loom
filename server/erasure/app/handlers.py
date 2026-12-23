@@ -1133,11 +1133,10 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
     return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else None
 
 
-# The namespaces a namespace-list scope names, as the ledger holds it.
+# The namespaces a namespace-list scope names, as the ledger holds it. A speaker scope's
+# are `SPEAKER_SCOPE_NAMESPACES`: none for one the parser refuses, which `saga_visible`
+# decides by the caller's role alone.
 _SCOPE_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
-# The namespaces a speaker scope names as `parse_speaker_scope` reads it: none for one it
-# refuses, which `saga_visible` decides by the caller's role alone.
-_SPEAKER_NS = SPEAKER_SCOPE_NAMESPACES
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
 _ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
 
@@ -1154,9 +1153,10 @@ async def _admin_namespaces(org: str, names: list[str]) -> list[str]:
     return out
 
 
-# No speaker saga whose stored scope names a namespace (`_SPEAKER_NS`). One it cannot parse
-# names none and stays listed to an org-wide admin, whom `saga_visible` serves it by role.
-_NO_SPEAKER_SAGA = f" AND NOT (scope_type = 'speaker' AND notEmpty({_SPEAKER_NS}))"
+# No speaker saga whose stored scope names a namespace (`SPEAKER_SCOPE_NAMESPACES`). One the
+# parser refuses names none and stays listed to an org-wide admin, whom `saga_visible`
+# serves it by role.
+_NO_SPEAKER_SAGA = f" AND NOT (scope_type = 'speaker' AND notEmpty({SPEAKER_SCOPE_NAMESPACES}))"
 
 
 async def _speaker_view(
@@ -1182,14 +1182,14 @@ async def _speaker_view(
         readable = await _collections_read(auth, org) if shares is None else shares
         if readable is None:
             return _NO_SPEAKER_SAGA
-    named, bound = has_one_of(_SPEAKER_NS, hidden, "sp_hidden")
+    named, bound = has_one_of(SPEAKER_SCOPE_NAMESPACES, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if readable is not None:
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{_SPEAKER_NS}))"
+            f"{SPEAKER_SCOPE_NAMESPACES}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
         params["sp_col_readable"] = readable
@@ -1222,13 +1222,17 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
     `speaker_authz.saga_visible` serves it: to an org-wide admin or an admin of one of its
-    namespaces, whose view reaches all of them, and one whose scope this build cannot parse
-    to an org-wide admin alone (`_SPEAKER_NS`). While a read the view needs failed, the
-    hidden namespaces' or the collections' (`_collections_read`), no speaker saga whose
-    stored scope names a namespace is listed and the answer is the server's; a `*` claim
-    that is no org admin's, whose namespace sagas the collections filter, lists no saga of
-    any type while they cannot be told. A member's namespaces and its speaker view take
-    one read of the collections it reads."""
+    namespaces, whose view reaches all of them. One whose stored scope the parser refuses
+    for the parts the list reads (its shape, version, keys, namespaces or identifier kinds:
+    `SPEAKER_SCOPE_NAMESPACES`) names no namespace and is listed to an org-wide admin alone.
+    While a read the view needs failed, the hidden namespaces' or the collections'
+    (`_collections_read`), no speaker saga whose stored scope names a namespace is listed
+    and the answer is the server's; a `*` claim that is no org admin's, whose namespace
+    sagas the collections filter, lists no saga of any type while they cannot be told, and
+    an org-wide reader none while its hidden namespaces cannot be told at all (`["*"]`),
+    though status serves it a refused scope. A flat member's namespaces and its speaker
+    view take one read of the collections it reads; a scoped or delegated token's
+    namespaces read none."""
     auth = auth_context.current_auth()
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
@@ -1251,7 +1255,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             # collection's erasures show only to whom the collection shows, and to an org
             # admin, who may request them.
             speaker = (
-                f" OR (scope_type = 'speaker' AND notEmpty({_SPEAKER_NS}))"
+                f" OR (scope_type = 'speaker' AND notEmpty({SPEAKER_SCOPE_NAMESPACES}))"
                 if auth.has_role(Role.ADMIN)
                 else ""
             )
@@ -1281,10 +1285,16 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             params.update(bound)
         where += await _speaker_view(auth, org, hidden, cut, params, shares=shares)
         return where, params
-    # One read of the collections the caller reads, for its namespaces and its speaker view
-    # alike. A failed one leaves only its own collection: what that leaves out may be one
-    # it reads, so the answer is the server's (marked by the speaker view, or below).
-    shares, shares_cut = await noting_failures(sharing.readable(auth, org))
+    # A flat token's namespaces hold the collections it reads: one read of them, for its
+    # namespaces and its speaker view alike. A failed one leaves only its own collection:
+    # what that leaves out may be one it reads, so the answer is the server's (marked by
+    # the speaker view, or below). A scoped or delegated token's namespaces hold none, and
+    # its speaker view reads them itself.
+    shares, shares_cut = (
+        (None, False)
+        if auth.creator or auth.has_ns_roles()
+        else await noting_failures(sharing.readable(auth, org))
+    )
     ns_list = await auth_context.rollup_member_namespaces(org, shares=shares)
     if not ns_list:
         if shares_cut:
@@ -1306,7 +1316,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
                 hidden, cut = sorted({*hidden, *repositories}), cut or repositories_cut
                 speaker = (
                     f" OR (scope_type = 'speaker'"
-                    f" AND hasAny({_SPEAKER_NS}, {{admin_ns:Array(String)}}))"
+                    f" AND hasAny({SPEAKER_SCOPE_NAMESPACES}, {{admin_ns:Array(String)}}))"
                 )
     where = (
         " AND ((scope_type = 'namespace' AND scope_value IN {nslist:Array(String)})"
