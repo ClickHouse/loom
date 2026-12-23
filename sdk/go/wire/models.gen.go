@@ -20447,6 +20447,7 @@ type OpsCapabilitiesOutput struct {
 	Audience            *string            `json:"audience,omitempty"`
 	AssistantAudience   *string            `json:"assistant_audience,omitempty"`
 	WriteLabels         *string            `json:"write_labels,omitempty"`
+	AuditReadsRequired  Optional[string]   `json:"audit_reads_required,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.

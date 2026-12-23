@@ -1978,12 +1978,13 @@ acting for it, `""` when the header is ignored, as it is from a bearer outside
 how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
 itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
 `attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
-header only: it checks nothing of the subject the header names, so a revoked or unknown
-subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
-header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
-`loom whoami` sends `--on-behalf-of` and `--audience` as `X-Loom-On-Behalf-Of` and
-`X-Loom-Audience` and prints the endpoint's answer unchanged after the credential and server
-it asked, so the two always agree.
+header only: it refuses no subject the header names for its state, so a revoked or unknown
+subject is reported as sent, and it lists none of that subject's roles, groups or grants. To
+a trusted caller it adds `acted_for_active`, whether a call for that subject passes the
+acted-for check above. A header no trusted caller may send, such as a grant principal, is
+refused 403 as on a call. `loom whoami` sends `--on-behalf-of` and `--audience` as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's answer unchanged after
+the credential and server it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -3046,6 +3047,49 @@ whatever the browser sends. The server's own origin is `LOOM_PUBLIC_BASE_URL` (s
 host and port) when it is set; otherwise an `Origin` whose host and port match the
 request's `Host` counts, whatever its scheme, so a TLS proxy whose `X-Forwarded-Proto`
 is not trusted still works. `loom doctor` and `/v1/health` report each of these.
+
+### Chat app identity
+
+A chat app in front of Loom answers people in a shared conversation with a bot token
+listed in `LOOM_TRUSTED_CALLERS`, and answers each person one of two ways.
+
+- **A person with a Loom account.** The app acts for them with `X-Loom-On-Behalf-Of`
+  (impersonation, above). A bot registered `--acting-for strict` then reads only what that
+  person may read, within its own roles
+  ([acting for a person](../guides/tokens-and-grants.md#acting-for-a-person-attribution-or-strict)).
+  Before it answers, the app can ask `/v1/whoami` with the header: `acted_for_active` false
+  means a call for that person would be refused (revoked outright, deprovisioned, or an
+  ended bot), and `holds_own_grant` says whether the person holds a grant of their own.
+- **A person with no Loom account.** The app calls as itself and names the person with
+  `X-Loom-Unmapped-Person: <upstream id>`. Loom honours the header only from a trusted
+  caller acting as itself. It grants nothing: the call reaches what the bot's own token
+  reaches. An op call's read receipts record `person` `unmapped:<id>`
+  ([read receipts](read-receipts.md#an-unmapped-person)), and both an op call naming no
+  user and the assistant's chat route file their ledger row under `user_id`
+  `unmapped:<id>`, a marked answer's row included. A user erasure of `unmapped:<id>`
+  reaches the receipts and every one of those rows.
+
+`/v1/whoami?ceiling_access=true` tells a trusted caller, for each namespace of its own
+`ns_roles`, whether the namespace is `open` (granted to `everyone` there or on a collection
+above, or to the public principal there) and whether a person or a group holds a live grant
+there or above (`granted`). An app answering someone under its own access uses it to tell
+what anyone could read anyway from what only its own roles reach. The answer covers only
+namespaces the caller's token already names, names no grantee or group, and says nothing of
+the subject the caller acts for. A restricted namespace admits a reader only on a live
+direct grant to its own subject, so the answer leaves one out unless the caller holds such a
+grant there, and never calls one `open`. Its `granted` counts persons' direct grants alone,
+since a group holds grants only on collections. Any other bearer gets no `ceiling_access`.
+
+Users → Bots labels a bot **Answers unmapped people** when the ledger row of one of its
+`assistant.ask` answers (the op or the chat route) over the last 30 days, ordinary or
+marked, is filed under an unmapped person: it answered people it could not match to a Loom
+account, with everything its own roles reach. The label keeps to the reader's view: only
+the bot's rows in the namespaces of its own roles that the reader may read across the org
+count, for every reader, a platform admin included, who reads a restricted namespace's rows
+only with a live direct grant there. A row whose person was erased no longer counts.
+`answers_unmapped` is null, and no label shows, for a bot with a role on `*` and for every
+bot while the ledger cannot be read. Keep such a bot's roles to what everyone it answers
+may read.
 
 ## Response headers
 

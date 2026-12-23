@@ -38127,6 +38127,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     audience: NotRequired[Literal["pending", "enforced"]]
     assistant_audience: NotRequired[Literal["unsupported", "enforced"]]
     write_labels: NotRequired[Literal["pending", "enforced"]]
+    audit_reads_required: NotRequired[Optional[Literal["off", "bots", "all"]]]
 
 
 class OpCapability(TypedDict, total=False):

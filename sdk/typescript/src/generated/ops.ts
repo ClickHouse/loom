@@ -21719,6 +21719,7 @@ export interface OpsCapabilitiesOutput {
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";
   write_labels?: "pending" | "enforced";
+  audit_reads_required?: "off" | "bots" | "all" | null;
 }
 
 export interface OpsHealthInput {
