@@ -81,6 +81,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_PREVIEW_TTL,
     ENDED,
     KNOWN,
+    UNDOING,
     JobView,
     UndoCounts,
     effective_state,
@@ -295,7 +296,7 @@ async def _leg(turn: ArchiveTurn) -> None:
         return
     async with _LEG_SLOT:
         try:
-            if effective_state(view, now) in archive_import.UNDOING:
+            if effective_state(view, now) in UNDOING:
                 more = await _run_undo(turn, view, now)
             else:
                 more = await _run_job(turn, view)
@@ -325,7 +326,7 @@ async def _ask_turn(turn: ArchiveTurn) -> None:
 
 
 # The states a leg drives: a preview, a confirmed preview, an import under way and an undo.
-_DRIVEN: Final = frozenset({"previewing", "queued", "running", *archive_import.UNDOING})
+_DRIVEN: Final = frozenset({"previewing", "queued", "running", *UNDOING})
 
 
 def _actionable(views: Sequence[JobView], now: datetime) -> JobView | None:
@@ -355,7 +356,7 @@ async def _settle(views: Sequence[JobView], now: datetime) -> None:
                 await _Job(view).end("failed", error="job_stalled")
             elif how == "cancelling":
                 await _Job(view).end("cancelled")
-            elif how in archive_import.UNDOING:
+            elif how in UNDOING:
                 await _restore(_Job(view), how)
 
 
@@ -1146,7 +1147,7 @@ async def _finish_undo(turn: ArchiveTurn, job: _Job, undo: UndoCounts) -> bool:
         return True
     ns, tag = home(turn.src)
     prefix = job_prefix(row.team_id)
-    started = _undo_started(job)
+    started = utc_instant(datetime.fromisoformat(json_object(row.checkpoint)["undo_started_at"]))
     removed = await archive_imports.removed_since(row.org, ns, prefix, tag, row.job_id, started)
     held, _ = await archive_imports.undo_figures(row.org, ns, prefix, tag, row.job_id, b"")
     final = UndoCounts(undo.documents, removed, held, undo_balance(undo.documents, removed, held))
@@ -1207,13 +1208,3 @@ def _with_undo(counts: str, undo: UndoCounts) -> str:
     kept = ArchiveCounts.from_json(counts)
     kept.extra["undo"] = undo.to_json()
     return kept.to_json()
-
-
-def _undo_started(job: _Job) -> datetime:
-    """When the running undo was taken up; the undo's decision for a checkpoint that does
-    not say."""
-    stamp = json_object(job.row.checkpoint).get("undo_started_at")
-    try:
-        return utc_instant(datetime.fromisoformat(str(stamp)))
-    except ValueError:
-        return job.view.decisions["undo"].created_at

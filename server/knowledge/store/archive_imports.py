@@ -441,8 +441,6 @@ async def undo_figures(
             params={**_job_copies(org, namespace, prefix, tag, job_id), "head": head.decode()},
             settings=decision_settings(),
         )
-    if not rows:  # an aggregate answers one row; a stub client none
-        return 0, ""
     return int(rows[0]["n"]), str(rows[0]["sha"])
 
 
@@ -468,7 +466,7 @@ async def removed_since(
             params={**_job_copies(org, namespace, prefix, tag, job_id), "since": since},
             settings=decision_settings(),
         )
-    return int(rows[0]["n"]) if rows else 0
+    return int(rows[0]["n"])
 
 
 # The org's sources whose latest job, by its creation, ended `failed` within JOB_STALL with

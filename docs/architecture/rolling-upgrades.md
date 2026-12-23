@@ -10854,10 +10854,15 @@ in ClickHouse as before.
      checks that refusal where the base build has the op without the confirm. The undo
      needs no migration either: its `undo_preview` and `undo` decisions and the `undoing`
      and `undone` job rows are rows the table already takes. A build with the op but no
-     undo refuses `undo_job` as it refuses a confirm it lacks (422 `UNKNOWN_ARGUMENT`, the
-     key in `ignored_args`), so nothing is written; its leg leaves a job whose undo waits
-     or runs to a turn of a build that undoes, and one left unmoved for seven days stalls
-     and gets back the ended state it came from.
+     undo has no field `undo_job` is close to, so its transport serves the call with the
+     key in `ignored_args`, and its handler answers the mode the rest of the call asks
+     for, writing nothing: an undo's dry run is the empty dry run (422 `MODE_REQUIRED`
+     with the limits, or 503 `busy` at the org's job cap), and an undo's confirm is an
+     import confirm no previewed job matches (409 `preview_stale` with the source's
+     newest job); a build without the confirm refuses its `preview_sha256` as above. That
+     build's leg leaves a job whose undo waits or runs to a turn of a build that undoes,
+     and one left unmoved for seven days stalls and gets back the ended state it came
+     from.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause

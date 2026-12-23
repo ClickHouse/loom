@@ -4328,14 +4328,14 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
 **The import.** A turn's leg takes the source's oldest job that reads `previewing`,
-`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row reads `running`, with its counts
-and position reset, so the import's figures are its own beside the preview's. The import
-walks the export as the preview does, in the same order (the channel-days each day file
-plans, then the threads rooted on that day), under the same rules, and writes each
-document they keep by live sync's own write of a thread or channel-day
-(`_ArchiveSide.write`): class
-`imported`, the sync worker's actor, the source's tag, the names the export holds and the
-job's id in `source_import_job`. Each write reads the address's head first, under either
+`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row
+reads `running`, with its counts and position reset, so the import's figures are its
+own beside the preview's. The import walks the export as the preview does, in the
+same order (the channel-days each day file plans, then the threads rooted on that day),
+under the same rules, and writes each document they keep by live sync's own write of a
+thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
+actor, the source's tag, the names the export holds and the job's id in
+`source_import_job`. Each write reads the address's head first, under either
 storage authority: a copy this job wrote counts as written with no second write, which
 makes a resumed day file exact; any other copy holds the address (`exists_live`,
 `already_imported`), and a copy another writer holds refuses it (`write_refused`). A
@@ -4354,18 +4354,20 @@ cancelled, while a leg starts it, so the leg reads the decisions again once its 
 `running`, and the import's first day file reads them too: a cancel found then ends the
 job before it writes.
 
-**The undo.** An undo removes the documents a job wrote that nothing has written since. `undo_job` with
-`dry_run` names a job that ended `done`, `cancelled`, `failed` or `undone`, and counts its
-documents whose newest version still carries it: the sync worker's copies under the
-source's tag and the address prefix of the export's workspace, with the job's id in
-`source_import_job`. One aggregate over the prefix's key range of the documents table
-answers the count and the preview hash over the job, the source and the sorted addresses,
-the hash `source_controls.preview_sha256` gives for them (`archive_imports.undo_figures`).
-The dry run stores both on the job's `undo_preview` decision with an expiry an hour later,
-replacing the older one, and audits `knowledge.source.archive_import.undo_preview`; a
-count of zero stores no hash, so no confirm matches it. A job still open answers 409
-`IMPORT_IN_PROGRESS`, a stalled one `job_stalled` (the source's next turn ends it), and
-any other that imported nothing `not_imported`. Under the Postgres authority, while a
+**The undo.** An undo removes the documents a job wrote that nothing has written since.
+`undo_job` with `dry_run` names a job that ended `done`, `cancelled`, `failed` or
+`undone`, and counts its documents whose newest version still carries it: the sync
+worker's copies under the source's tag and the address prefix of the export's workspace,
+with the job's id in `source_import_job`. One aggregate over the prefix's key range of the
+documents table answers the count and the preview hash over the job, the source and the
+sorted addresses, the hash `source_controls.preview_sha256` gives for them
+(`archive_imports.undo_figures`). The dry run stores both on the job's `undo_preview`
+decision with an expiry an hour later, replacing the older one, and audits
+`knowledge.source.archive_import.undo_preview`; a count of zero stores no hash, so no
+confirm matches it. A job still open answers 409 `IMPORT_IN_PROGRESS`, a stalled one
+`job_stalled` (the source's next turn ends it), and one that still reads as its preview's
+outcome (`previewed`, `expired`, `superseded` or `refused`) `not_imported`; a job that
+ended is counted, as 0 when it wrote nothing. Under the Postgres authority, while a
 document under the prefix still waits on its publication to ClickHouse, the call answers
 503 `publication_pending` and counts nothing, so a count reads each address at its newest
 version.
@@ -4377,8 +4379,12 @@ when no document is left, `preview_stale` with the new count when the hash moved
 the org's claim and the sources lease it checks the stored hash, the source's other jobs
 and the org's cap again, writes the `undo` decision with the deciding principal and the
 hash, asks the source for a turn and audits `knowledge.source.archive_import.undo`. The
-job reads `undo_queued` and counts toward the org's cap until the undo ends. Nothing stops
-an undo: importing the archive again brings its documents back.
+job reads `undo_queued` and counts toward the org's cap until the undo ends. A confirm of
+the hash an undo already took answers the job again and writes nothing, as a repeated
+import confirm does. A dry run or an undo is decided after the job's last undo, even on a
+replica whose clock lags, so a dry run after an undo offers its hash again even when its
+addresses and `as_of` are the same. Nothing stops an undo: importing the archive again
+brings its documents back.
 
 The leg marks the undo taken up, with the ended state the job came from and when the undo
 started, then pages the job's live copies in address order, 1,000 at a time, and retires
@@ -4398,8 +4404,8 @@ a hold kept documents from.
 
 Every end of a job (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
 `knowledge.source.archive_import.ended` with its state, error and counts (an undo's with
-its figures), and counted in
-`loom.knowledge.archive_import.jobs` and `loom.knowledge.archive_import.job_seconds`.
+its figures), and counted in `loom.knowledge.archive_import.jobs` and
+`loom.knowledge.archive_import.job_seconds`.
 An import counts the messages each save of its job row adds, by outcome and skip reason
 (`loom.knowledge.archive_import.messages`), and the documents it wrote
 (`loom.knowledge.archive_import.documents_written`), so a day file walked again after a

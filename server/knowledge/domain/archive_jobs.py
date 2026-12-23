@@ -56,6 +56,8 @@ ARCHIVE_PREVIEW_TTL: Final = timedelta(hours=24)
 ACTIVE: Final = frozenset({"previewing", "queued", "running", "undo_queued", "undoing"})
 # A source holds at most one job in these (`is_open`).
 OPEN: Final = ACTIVE | {"cancelling"}
+# An undo the worker has yet to end, which nothing stops.
+UNDOING: Final = frozenset({"undo_queued", "undoing"})
 # The states whose upload parts the blob sweep keeps.
 HOLDING: Final = frozenset({"previewing", "previewed", "queued", "running", "cancelling"})
 # The states that read `stalled` once the job is unchanged for JOB_STALL.

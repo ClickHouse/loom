@@ -287,3 +287,24 @@ async def test_the_end_waits_for_the_job_s_addresses_to_be_published(
 
     assert u.row(job).state == "undone"
     assert _figures(u, job) == UndoCounts(documents=2, removed=2)
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["undo_queued", "undoing"])
+async def test_a_leg_without_the_undo_leaves_a_waiting_or_running_one_untouched(
+    u: World, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """A build before the undo drives previews and imports alone: its leg reads both undo
+    states as known and passes them by, so only a turn of a build that undoes moves one."""
+    uris = _addresses(3)
+    job = _queued(u, uris)
+    if taken:  # taken up and one copy removed by a turn of this build
+        u.turn.left = 1
+        await _leg(u)
+        assert effective_state(u.jobs.of(job.job_id), NOW) == "undoing"
+    state, written, retired = u.row(job), len(u.jobs.inserts), list(u.turn.retired)
+    monkeypatch.setattr(archive_leg, "_DRIVEN", frozenset({"previewing", "queued", "running"}))
+
+    await _leg(u)
+
+    assert u.row(job) == state and len(u.jobs.inserts) == written
+    assert u.turn.retired == retired and len(_live(u, uris)) == 3 - int(taken)

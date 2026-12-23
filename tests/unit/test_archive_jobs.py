@@ -276,6 +276,7 @@ def test_the_open_states_are_the_active_ones_and_cancelling() -> None:
     assert aj.OPEN - aj.ACTIVE == {"cancelling"}
     assert aj.ACTIVE <= aj.KNOWN and aj.HOLDING <= aj.KNOWN and aj.STALLS <= aj.KNOWN
     assert aj.ENDED <= set(aj.JOB_STATES)
+    assert aj.UNDOING <= aj.ACTIVE and aj.UNDOING <= aj.STALLS and not aj.UNDOING & aj.ENDED
     assert set(aj.DECISION_KINDS) < set(aj.ROW_KINDS)
     assert {s for s in aj.KNOWN if aj.is_active(s)} == aj.ACTIVE
     assert {s for s in aj.KNOWN if aj.is_open(s)} == aj.OPEN

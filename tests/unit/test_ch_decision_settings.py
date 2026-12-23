@@ -1260,6 +1260,22 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
         await copy_freshness._read_withholding("acme", ["team"], client)
 
 
+async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any]]) -> None:
+    """A read of one aggregate with no GROUP BY, which ClickHouse answers with one row even
+    when no row matches."""
+    record = client.query_all
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await read()
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _REVOCATION = revocation_queue.Revocation(
     "acme",
@@ -1999,23 +2015,29 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # What an undo counts, and the removals its end counts again.
-    "archive import undo count": lambda c: archive_imports.undo_figures(
-        "acme",
-        "docs",
-        "chat://acme/",
-        "src:chat",
-        _JOB,
-        b"",
-        ch=c,  # type: ignore[arg-type]
+    "archive import undo count": lambda c: _aggregate(
+        c,
+        lambda: archive_imports.undo_figures(
+            "acme",
+            "docs",
+            "chat://acme/",
+            "src:chat",
+            _JOB,
+            b"",
+            ch=c,  # type: ignore[arg-type]
+        ),
     ),
-    "archive import undo removals": lambda c: archive_imports.removed_since(
-        "acme",
-        "docs",
-        "chat://acme/",
-        "src:chat",
-        _JOB,
-        datetime(2026, 1, 1, tzinfo=UTC),
-        ch=c,  # type: ignore[arg-type]
+    "archive import undo removals": lambda c: _aggregate(
+        c,
+        lambda: archive_imports.removed_since(
+            "acme",
+            "docs",
+            "chat://acme/",
+            "src:chat",
+            _JOB,
+            datetime(2026, 1, 1, tzinfo=UTC),
+            ch=c,  # type: ignore[arg-type]
+        ),
     ),
     "source copies": lambda c: source_store.every_copy("acme", "docs", "source:notes", ch=c),  # type: ignore[arg-type]
     "source copies at addresses": lambda c: source_store.revisions_at(

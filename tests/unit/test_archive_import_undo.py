@@ -6,11 +6,16 @@ the sources lease. Every refusal writes nothing, and a cancel never stops an und
 
 from __future__ import annotations
 
+import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.core.errors import (
@@ -21,7 +26,8 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.knowledge.app import archive_import
+from server.knowledge.api.models_archive_import import KnowledgeSourceImportArchiveInput
+from server.knowledge.app import archive_import, sources
 from server.knowledge.domain.archive_jobs import (
     JOB_STALL,
     DecisionRow,
@@ -34,6 +40,7 @@ from server.knowledge.domain.slack_archive import job_prefix
 from server.knowledge.domain.source_controls import PREVIEW_TTL, bucket_of, preview_sha256
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
 from server.knowledge.store import documents
+from server.transport import arg_check
 from tests.unit.archive_jobs_fake import FakeCopy
 from tests.unit.slack_fake import TEAM
 from tests.unit.test_knowledge_source_import_archive import (
@@ -42,6 +49,7 @@ from tests.unit.test_knowledge_source_import_archive import (
     NOW,
     NS,
     ORG,
+    OTHER,
     SID,
     STARTS,
     World,
@@ -172,6 +180,42 @@ async def test_a_dry_run_that_counts_nothing_stores_no_hash_and_replaces_the_old
     assert isinstance(e, PreconditionFailedError) and _said(e) == {"reason": "preview_stale"}
 
 
+async def test_a_dry_run_after_an_undo_offers_its_hash_even_when_it_is_the_same(
+    w: World,
+) -> None:
+    """An undo a hold kept every copy from ends within the dry run's time bucket: a new dry
+    run over the same addresses gives the same hash, decided after that undo, so the view
+    offers it and a confirm of it queues a new undo."""
+    job = _done(w)
+    _write(w, job, *_addresses(3))
+    sha = await _previewed_undo(w, job)
+    await _undo(w, job, sha)
+    first = w.jobs.of(job.job_id).decisions["undo"]
+    held = {"documents": 3, "undo": {"documents": 3, "removed": 0, "held": 3, "rewritten": 0}}
+    w.jobs.seed(
+        _job(
+            "undone",
+            job_id=job.job_id,
+            team_id=TEAM,
+            counts=json.dumps(held),
+            checkpoint=json.dumps({"undo_of": first.created_at.isoformat()}),
+        )
+    )
+
+    again = await _call(undo_job=job.job_id, dry_run=True)
+
+    offered = {"preview_sha256": sha, "expires_at": (NOW + PREVIEW_TTL).isoformat()}
+    assert again.job.undo is not None
+    assert again.job.undo.model_dump(include=set(offered)) == offered
+    shown = archive_import.view(w.jobs.of(job.job_id), NOW).undo
+    assert shown is not None and shown.model_dump(include=set(offered)) == offered
+
+    out = await _undo(w, job, sha)
+
+    assert out.job.state == "undo_queued"
+    assert w.jobs.of(job.job_id).decisions["undo"].created_at > first.created_at
+
+
 # ---- the confirm --------------------------------------------------------------------------
 
 
@@ -211,6 +255,48 @@ async def test_a_confirm_queues_the_undo_under_the_org_s_claim_and_the_sources_l
         "documents": 3,
         "preview_sha256": sha,
     }
+
+
+async def test_a_confirm_sent_again_answers_the_undo_it_queued_and_writes_nothing(
+    w: World,
+) -> None:
+    job = _done(w)
+    _write(w, job, *_addresses(2))
+    sha = await _previewed_undo(w, job)
+    first = await _undo(w, job, sha)
+    w.jobs.inserts.clear()
+    w.audits.clear()
+    w.order.clear()
+    w.jobs.copy_reads.clear()
+
+    again = await _undo(w, job, sha)
+
+    assert again.job == first.job and again.starts_after == ""
+    assert not w.jobs.inserts and not w.audits and not w.jobs.copy_reads
+    assert not any(s.startswith(("claim", "lease")) for s in w.order)
+
+
+async def test_a_confirm_sent_twice_at_once_writes_one_undo(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(w)
+    _write(w, job, *_addresses(2))
+    sha = await _previewed_undo(w, job)
+    stored = w.jobs.of(job.job_id).decisions["undo_preview"]
+    other = replace(_decision(job, "undo"), created_at=NOW, decided_sha256=sha)
+
+    @asynccontextmanager
+    async def sources_lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        # The other request's undo landed while this one waited for the lease.
+        w.jobs.seed(job, replace(other, preview=stored.preview))
+        yield
+
+    monkeypatch.setattr(sources, "sources_lease", sources_lease)
+
+    out = await _undo(w, job, sha)
+
+    assert (out.job.state, out.job.undone_by, out.starts_after) == ("undo_queued", OTHER, "")
+    assert not w.jobs.inserts and not w.audits and not w.turns()
 
 
 async def test_a_confirm_without_the_source_s_name_counts_nothing(w: World) -> None:
@@ -374,17 +460,37 @@ async def test_a_stalled_job_is_undone_once_the_next_turn_ends_it(w: World) -> N
     assert "next sync turn" in e.message
 
 
-@pytest.mark.parametrize("state", ["previewed", "expired"])
-async def test_a_job_that_imported_nothing_cannot_be_undone(w: World, state: str) -> None:
-    expires = NOW + (timedelta(hours=1) if state == "previewed" else -timedelta(hours=1))
-    job = w.jobs.seed(_job("previewed", expires_at=expires, preview_sha256="ab" * 32))
+def _preview_ended(expires: timedelta) -> JobRow:
+    return _job("previewed", expires_at=NOW + expires, preview_sha256="ab" * 32)
 
-    e = await _refused(undo_job=job.job_id, dry_run=True)
+
+# Each state of a job whose preview never led to an import, as its rows hold it.
+NEVER_IMPORTED: dict[str, Any] = {
+    "previewed": lambda: (_preview_ended(timedelta(hours=1)),),
+    "expired": lambda: (_preview_ended(-timedelta(hours=1)),),
+    "superseded": lambda: (
+        job := _preview_ended(timedelta(hours=1)),
+        _decision(job, "cancel", reason="superseded"),
+    ),
+    "refused": lambda: (_job("refused"),),
+}
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("state", sorted(NEVER_IMPORTED))
+async def test_a_job_that_never_ran_an_import_cannot_be_undone(
+    w: World, state: str, dry_run: bool
+) -> None:
+    job = w.jobs.seed(*NEVER_IMPORTED[state]())
+    assert effective_state(w.jobs.of(job.job_id), NOW) == state
+    mode = {"dry_run": True} if dry_run else {"confirm": NAME, "preview_sha256": "ab" * 32}
+
+    e = await _refused(undo_job=job.job_id, **mode)
 
     assert isinstance(e, PreconditionFailedError)
     assert _said(e) == {"reason": "not_imported", "job_id": job.job_id}
     assert f"it ended {state}" in e.message
-    assert not w.jobs.copy_reads
+    assert not w.jobs.copy_reads and not w.jobs.inserts
 
 
 async def test_an_unknown_or_foreign_job_reads_as_a_cancel_s_unknown_one(w: World) -> None:
@@ -400,11 +506,16 @@ async def test_an_unknown_or_foreign_job_reads_as_a_cancel_s_unknown_one(w: Worl
     assert not w.jobs.copy_reads and not w.jobs.inserts
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
 async def test_an_owed_publication_answers_retry_before_anything_is_counted(
-    w: World, monkeypatch: pytest.MonkeyPatch
+    w: World, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     job = _done(w)
     _write(w, job, *_addresses(1))
+    if dry_run:
+        mode: dict[str, Any] = {"dry_run": True}
+    else:
+        mode = {"confirm": NAME, "preview_sha256": await _previewed_undo(w, job)}
     asked: list[tuple[Any, ...]] = []
 
     async def copies_owed(*args: Any, **kw: Any) -> list[str]:
@@ -413,12 +524,13 @@ async def test_an_owed_publication_answers_retry_before_anything_is_counted(
 
     monkeypatch.setattr(documents, "copies_owed", copies_owed)
 
-    e = await _refused(undo_job=job.job_id, dry_run=True)
+    e = await _refused(undo_job=job.job_id, **mode)
 
     assert isinstance(e, OverloadedError)
     assert e.extra == {"retry_after_s": 30, "reason": "publication_pending"}
     assert asked == [(ORG, NS, PREFIX, SYNC_WORKER_ACTOR, "", 1, {"tombstones": True})]
     assert not w.jobs.copy_reads and not w.jobs.inserts
+    assert not any(s.startswith("claim") for s in w.order)
 
 
 # ---- the modes and a cancel ------------------------------------------------------------------
@@ -465,6 +577,55 @@ async def test_a_cancel_never_stops_an_undo(w: World, state: str) -> None:
 
     assert isinstance(e, PreconditionFailedError)
     assert _said(e) == {"reason": "undo_not_cancellable", "job_id": job.job_id}
+    assert not w.jobs.inserts and not w.audits and not w.turns()
+
+
+# ---- a build without the undo ------------------------------------------------------------------
+
+
+def _without_undo() -> type[pydantic.BaseModel]:
+    """The op's input model as a build with the op but not the undo has it."""
+    fields: dict[str, Any] = {
+        name: (f.annotation, f)
+        for name, f in KnowledgeSourceImportArchiveInput.model_fields.items()
+        if name != "undo_job"
+    }
+    return pydantic.create_model("WithoutUndo", **fields)
+
+
+@pytest.mark.parametrize("confirming", [False, True])
+async def test_a_build_without_the_undo_serves_it_as_another_mode_and_writes_nothing(
+    w: World, confirming: bool
+) -> None:
+    """`undo_job` is close to no field such a build has, so its transport serves the call
+    with the key in `ignored_args` and its model drops it. What is left asks for a mode it
+    serves, which this build's handler answers as it does: the undo's dry run is the empty
+    probe, 422 MODE_REQUIRED with the limits, and its confirm an import confirm that no
+    previewed job matches, 409 `preview_stale` with the source's newest job."""
+    job = _done(w)
+    _write(w, job, *_addresses(2))
+    sha = await _previewed_undo(w, job)
+    mode: dict[str, Any] = {"confirm": NAME, "preview_sha256": sha} if confirming else {}
+    body = {"org": ORG, "namespace": NS, "name": NAME, "undo_job": job.job_id, **mode}
+    body["dry_run"] = not confirming
+    older = SimpleNamespace(
+        name="knowledge.source.import_archive", read_only=False, input_model=_without_undo()
+    )
+    block = arg_check.ignored_block(older, body)
+    assert block == {"ignored_args": ["undo_job"]}
+    assert arg_check.refusal(older, block) is None
+
+    read = older.input_model.model_validate(body).model_dump()
+    with pytest.raises(LoomServerError) as caught:
+        await archive_import.handle_import_archive(KnowledgeSourceImportArchiveInput(**read))
+
+    e = caught.value
+    if confirming:
+        assert isinstance(e, PreconditionFailedError) and e.extra["reason"] == "preview_stale"
+        assert e.extra["job"]["job_id"] == job.job_id
+    else:
+        assert isinstance(e, ValidationError) and _said(e)["code"] == "MODE_REQUIRED"
+        assert e.extra["max_bytes"] > 0
     assert not w.jobs.inserts and not w.audits and not w.turns()
 
 
