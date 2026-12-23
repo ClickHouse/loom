@@ -4259,9 +4259,9 @@ async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_pl
 
 
 _TAKES_NO_BRANCH = (
-    "'code-widgets' takes no branch: the URL of the operator's entry holds user info that "
-    "can be a credential, which a branch would store and show; ask the operator to take it "
-    "out of the URL (an HTTPS token goes in the entry's github_token)"
+    "'code-widgets' takes no branch: the file URL of the operator's entry holds user info "
+    "that can be a credential, which a branch would store and show; ask the operator to "
+    "rewrite it as a path on the server"
 )
 _CANNOT_HOLD = (
     "'code-widgets' takes no branch: the remote of the operator's entry is one code.repo.add "

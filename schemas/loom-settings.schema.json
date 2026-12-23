@@ -1678,7 +1678,7 @@
         "code_git_remote": {
           "default": "",
           "type": "string",
-          "description": "The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A URL with a user name under https, or a password, is refused: a token goes in `code_github_token`."
+          "description": "The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A URL with a user name under `https://`, or a password under `https://` or `ssh://`, is refused: a token goes in `code_github_token`."
         },
         "code_git_timeout_s": {
           "default": 120.0,

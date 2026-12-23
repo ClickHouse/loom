@@ -38,6 +38,7 @@ CONFIG_ENTRY_READERS = {
 INTERNALS = {
     "_configured_from_env",
     "_operator_entries",
+    "_operator_derivation",
     "_configured_entries",
     "_with_registry",
     "_registry_repos",

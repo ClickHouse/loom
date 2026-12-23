@@ -231,13 +231,14 @@ Rules:
   again. Where it has none, as a repository whose path holds a square bracket has none,
   keep the entry, whose index stays readable and takes no further commit, since no clone
   or fetch starts for it (the next rule), and ask the operator to list the repository
-  over a path on the server: such an entry takes a branch. User info that can
-  be a credential has a sentence of its own: a user name under `https`, a password under
-  `https` or `ssh`, an `@` in the authority of a `file` URL. An operator's entry whose
-  remote holds one of the first two is not read at all
-  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)),
-  and `code.index_status`, `code.repos` and `loom code stats` show a stored remote
-  without the user info of its URL. Every other such remote is
+  over a path on the server: such an entry takes a branch. An `@` in the authority of
+  a `file` URL, before which a credential can stand, has a sentence of its own. An
+  operator's entry whose remote holds a user name under `https`, or a password under
+  `https` or `ssh`, is not read at all
+  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)):
+  a branch of its namespace answers `NOT_A_REPO`, and `code.index_status`, `code.repos`
+  and `loom code stats` show a stored remote without the user info of its URL. Every
+  other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
   with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
   a host, `localhost` included: a repository job mounts the text after `file://` as the

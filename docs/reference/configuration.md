@@ -462,7 +462,7 @@ Resource limits (rlimits) for each process of a sandboxed repository job (clone,
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_GIT_DIR` | `str` | `''` |  | Bare clone the ingest worker fetches into (created by `loom code init`). Empty = derived from code_repo: `var/code_repos/<name>.git`. |
-| `LOOM_CODE_GIT_REMOTE` | `str` | `''` |  | The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A URL with a user name under https, or a password, is refused: a token goes in `code_github_token`. |
+| `LOOM_CODE_GIT_REMOTE` | `str` | `''` |  | The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A URL with a user name under `https://`, or a password under `https://` or `ssh://`, is refused: a token goes in `code_github_token`. |
 | `LOOM_CODE_GIT_BRANCH` | `str` | `'main'` |  | The scalar entry's branch: the one the ingest worker fetches and indexes. |
 | `LOOM_CODE_GIT_EXTRA_BRANCHES` | `str` | `''` |  | Comma-separated fnmatch globs of extra remote branches the mirror fetches besides the configured one (`release/*` = release branches, `backport/*` = backport staging). Refs are never pruned. Empty = the configured branch only. |
 | `LOOM_CODE_GIT_FETCH_LEDGER_MERGES` | `bool` | `True` |  | Fetch ledger merge commits no branch reaches by sha and pin them under refs/loom/merges/&lt;sha>: one ledger page and at most `code_git_ledger_merge_batch` shas per entry per pass; the cursor wraps. Off = branches only. |

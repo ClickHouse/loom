@@ -721,7 +721,11 @@ An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under
 `https://`, or a password under `https://` or `ssh://`, is not read. Neither is the
 scalar entry when `LOOM_CODE_GIT_REMOTE` holds one, nor an entry that inherits it. The
 server logs the reason once, naming the entry and never the URL, and counts the entry in
-`loom.code.repos_config_errors`. In the rollout that deploys this release:
+`loom.code.repos_config_errors`. The scalar entry does not stand in for an entry of the
+array skipped this way, and a `loom code` command run for the entry's namespace, passed
+or the default, exits with the reason. On a cell the org of a skipped entry stays among
+the cell's configured orgs, so the upgraded replicas match the cell's row with no
+`loom cell update --config`. In the rollout that deploys this release:
 
 1. Take the user info out of the URL. A URL copied from a forge's clone dialog can hold
    a user name alone, as `https://<user>@bitbucket.org/<workspace>/<repo>.git`: it is
@@ -730,11 +734,14 @@ server logs the reason once, naming the entry and never the URL, and counts the 
    the scalar entry: git receives it as a header, under the user name `x-access-token`
    for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2` for any other
    host. A credential the host accepts only under a user name of its own has no place
-   there: issue a token the host accepts under that name, or use an SSH remote, which
-   authenticates with a key.
+   there: issue a token the host accepts under the user name Loom sends, or use an SSH
+   remote, which authenticates with a key.
 3. Replace the token. The URL was stored in the entry's index state, returned to the
    viewers of its namespace by `code.index_status` and `code.repos`, written to the
-   server log and kept in the `config` file of each mirror cloned from it.
+   server log and kept in the `config` file of each mirror cloned from it. Where a
+   maintainer set the entry's access or retired it, the entry's row of `loom.code_repos`
+   holds the URL too, and `loom instance export` lists the remote of a row that sets the
+   entry's access in its bundle.
 
 An older replica keeps reading the entry, the credential in the URL included, until it
 is replaced. While an entry is not read its index stays stored and no mirror is swept,

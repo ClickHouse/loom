@@ -520,13 +520,18 @@ def default_code_namespace(org: str) -> str:
 def operator_orgs() -> set[str]:
     """The orgs the operator's entries name (`LOOM_CODE_REPOS_JSON`, else the scalar
     repository), without the self-service registry's: a cell's configured orgs
-    (`server.core.cell`)."""
-    return {c.org for c in _operator_entries() if c.org}
+    (`server.core.cell`). An entry skipped for a credential in its remote keeps its org
+    here (`_credential_orgs`): the configuration still names the org, so the cell's
+    fingerprint is the one a build that reads the entry has."""
+    entries, kept = _operator_derivation()
+    return {c.org for c in entries if c.org} | kept
 
 
 def operator_orgs_for(config: Settings) -> set[str]:
     """Configured orgs without changing registry state or the running diagnostics."""
-    return {c.org for c in _configured_from_env(config, {}) if c.org}
+    errors: dict[str, str] = {}
+    entries = _configured_from_env(config, errors)
+    return {c.org for c in entries if c.org} | _credential_orgs(errors)
 
 
 def config_entries() -> list[RepoConfig]:
@@ -765,8 +770,9 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
         )
         return []
     if _credential_in_remote(base.git_remote):
-        errors["scalar_git_remote"] = _credential_refusal(
-            base.namespace, "LOOM_CODE_GIT_REMOTE", "LOOM_CODE_GITHUB_TOKEN"
+        # Keyed as an entry's refusal is, so `config_errors_for` finds it by namespace.
+        errors[f"git_remote:{base.namespace}"] = _CredentialRefusal(
+            base.namespace, base.org, "LOOM_CODE_GIT_REMOTE", "LOOM_CODE_GITHUB_TOKEN"
         )
         return []
     return [base]
@@ -774,11 +780,13 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
 
 class _Held:
     """What a `derived_once` block holds for its task: the operator's entries once they
-    are derived, and the configured entries with the registry snapshot they were made
-    from. `ended` once the block is over, which a task started inside it may outlive:
-    nothing of an ended holder is read (`_block`)."""
+    are derived, with the orgs of the entries that derivation skipped for a credential,
+    and the configured entries with the registry snapshot they were made from. `ended`
+    once the block is over, which a task started inside it may outlive: nothing of an
+    ended holder is read (`_block`)."""
 
     operator: list[RepoConfig] | None = None
+    credential_orgs: frozenset[str] = frozenset()
     configured: tuple[tuple[Any, ...], list[RepoConfig]] | None = None
     ended = False
 
@@ -813,18 +821,25 @@ def derived_once() -> Iterator[None]:
         held.ended = True
 
 
-def _operator_entries() -> list[RepoConfig]:
-    """The operator's entries, without the registry's. Inside a `derived_once` block,
-    a copy of the list the block holds."""
+def _operator_derivation() -> tuple[list[RepoConfig], frozenset[str]]:
+    """The operator's entries, without the registry's, and the orgs of the entries the
+    same derivation skipped for a credential (`_credential_orgs`). Inside a
+    `derived_once` block, a copy of the list the block holds."""
     held = _block()
     if held is None or held.operator is None:
         errors: dict[str, str] = {}
         result = _configured_from_env(settings, errors)
         _publish_config_errors(errors)
+        kept = frozenset(_credential_orgs(errors))
         if held is None:
-            return result
-        held.operator = result
-    return list(held.operator)
+            return result, kept
+        held.operator, held.credential_orgs = result, kept
+    return list(held.operator), held.credential_orgs
+
+
+def _operator_entries() -> list[RepoConfig]:
+    """The operator's entries, without the registry's."""
+    return _operator_derivation()[0]
 
 
 def _configured_entries() -> list[RepoConfig]:
@@ -855,7 +870,10 @@ def _registry_snapshot() -> tuple[Any, ...]:
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
-    """Parse explicit operator settings, collecting diagnostics without publishing them."""
+    """Parse explicit operator settings, collecting diagnostics without publishing them.
+    The scalar entry stands in where the array does not parse or every entry of it is
+    skipped, but never for an entry skipped for a credential: the scalar entry would
+    serve that entry's namespace, or one of its own, with another configuration."""
     raw = config.code_repos_json.strip()
     if not raw:
         return _scalar_entries(config, errors)
@@ -904,8 +922,6 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             continue
         classification, org_readable = _entry_reach(e, ns, base, errors)
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
-        if _entry_credential_refused(e, ns, git_remote, errors):
-            continue
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         indexer = _entry_indexer(e, ns, errors)
         trunk_access = _entry_trunk_access(e, ns, errors)
@@ -917,6 +933,10 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
         if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+            continue
+        # Asked last: the entries skipped here are the ones every other check takes, so
+        # what is left is what a build that reads them lists, less them.
+        if _entry_credential_refused(e, ns, org, git_remote, errors):
             continue
         repos.append(
             RepoConfig(
@@ -970,7 +990,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
-    if not repos:
+    if not repos and not _credential_orgs(errors):
         repos = _scalar_entries(config, errors)
     return repos
 
@@ -1057,38 +1077,56 @@ def _credential_in_remote(git_remote: str) -> bool:
     is the entry's as written."""
     try:
         parse_remote(git_remote)
-    except CredentialInUrl:
-        return True
-    except ValueError:
-        return False
+    except ValueError as refused:
+        return isinstance(refused, CredentialInUrl)
     return False
 
 
-def _credential_refusal(ns: str, named: str, token: str) -> str:
-    """The config error of an entry skipped for `_credential_in_remote`: `named` is where
-    the operator wrote the remote and `token` where a token goes. It holds no part of
-    the remote."""
-    return (
-        f"code repo {ns} skipped: {named} holds user info that can be a credential (a "
-        "user name under https, a password under https or ssh); remove it from the URL "
-        f"(an HTTPS token goes in {token})"
-    )
+class _CredentialRefusal(str):
+    """The config error of an entry skipped for `_credential_in_remote`, which holds no
+    part of the remote: `named` is where the operator wrote the remote and `token` where
+    a token goes. It carries the entry's `org`, which the configuration still names
+    (`_credential_orgs`)."""
+
+    org: str
+
+    def __new__(cls, ns: str, org: str, named: str, token: str) -> _CredentialRefusal:
+        text = (
+            f"code repo {ns} skipped: {named} holds user info that can be a credential (a "
+            "user name under https, a password under https or ssh); remove it from the URL "
+            f"(an HTTPS token goes in {token})"
+        )
+        refusal = super().__new__(cls, text)
+        refusal.org = org
+        return refusal
+
+
+def _credential_orgs(errors: Mapping[str, str]) -> set[str]:
+    """The orgs of the entries one derivation skipped for a credential, read from its
+    `errors`. Every other skip leaves its entry's org out, as a build that does not ask
+    about a credential leaves it out."""
+    return {e.org for e in errors.values() if isinstance(e, _CredentialRefusal)}
 
 
 def _entry_credential_refused(
-    e: dict[str, Any], ns: str, git_remote: str, errors: dict[str, str]
+    e: dict[str, Any], ns: str, org: str, git_remote: str, errors: dict[str, str]
 ) -> bool:
     """Whether the entry's remote, after `_entry_clone_fields` applies the defaults,
     holds a credential (`_credential_in_remote`); records the entry's config error when
     it does. A remote the entry does not name itself is the scalar's, which an entry of
-    the scalar repository inherits: the error names that setting."""
+    the scalar repository inherits: the error names that setting. It names
+    `LOOM_CODE_GITHUB_TOKEN` as the token's place only for an entry git sends that
+    token for: one that names no token of its own and no `forge` of another server
+    (`_own_token_only`)."""
     if not _credential_in_remote(git_remote):
         return False
     own = bool(e.get("git_remote"))
-    errors[f"git_remote:{ns}"] = _credential_refusal(
+    entry_token = own or bool(e.get("github_token")) or _entry_forge(e) in ("forgejo", "git")
+    errors[f"git_remote:{ns}"] = _CredentialRefusal(
         ns,
+        org,
         "git_remote" if own else "LOOM_CODE_GIT_REMOTE, which the entry inherits,",
-        "the entry's github_token" if own else "LOOM_CODE_GITHUB_TOKEN",
+        "the entry's github_token" if entry_token else "LOOM_CODE_GITHUB_TOKEN",
     )
     return True
 

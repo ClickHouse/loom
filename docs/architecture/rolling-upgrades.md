@@ -16950,15 +16950,31 @@ in ClickHouse as before.
      whose `git_remote`, after the defaults, is a URL `code.repo.add` refuses for a
      credential: a user name under `https://`, or a password under `https://` or
      `ssh://`. The scalar entry is skipped the same way for `LOOM_CODE_GIT_REMOTE`, and
-     so is an entry that inherits it. N logs the reason once, naming the entry and the
-     setting and no part of the URL, and counts the entry in
-     `loom.code.repos_config_errors`. N starts no clone and no fetch for such a URL,
-     whichever entry holds it (rule 667). N-1 reads the entry, starts its clone and its
-     fetches, and stores the URL as written in the `repo_remote` state and the detail
-     of the `cloning` stage, which `code.index_status` and `code.repos` return and
-     `loom code stats` prints. So while both
-     serve, a worker of N-1 indexes the entry and a worker of N does not, a replica of
-     N-1 lists it in `code.repos`, and a replica of N leaves it out and answers
+     so is an entry that inherits it. N asks about the credential after every other
+     reason to skip an entry, so the entries N reads are the ones N-1 reads, less the
+     skipped ones: a skipped entry still claims its clone directory, so an entry N-1
+     skips for sharing that directory under another remote stays skipped, and the
+     scalar entry, which stands in for an array whose every entry is skipped for
+     another reason, does not stand in for an entry skipped for a credential. N logs
+     the reason once, naming the entry and the setting and no part of the URL, and
+     counts the entry in `loom.code.repos_config_errors`. The org of a skipped entry
+     stays among the configured orgs of N's cell fingerprint, so an unchanged
+     configuration gives N the fingerprint N-1 has and N matches the cell's row as N-1
+     does. A `loom code` command of N run for the namespace of a skipped entry, passed
+     or the default, exits with the reason and runs no other entry in its place. N
+     starts no clone and no fetch for such a URL, whichever entry holds it (rule 667).
+     N-1 reads the entry. For a user name or a password under `https://` it starts the
+     entry's clone and its fetches and stores the URL as written in the `repo_remote`
+     state and the detail of the `cloning` stage, which `code.index_status` and
+     `code.repos` return and `loom code stats` prints; for a password under `ssh://`
+     it starts no job and shows the fixed reason of rule 667. Where a maintainer sets
+     the entry's access or retires it on N-1, the entry's row of `loom.code_repos`
+     holds the URL as written too: no build starts a job from that row and no op
+     returns its remote, and `loom instance export` of either build lists the remote
+     of a row that sets an entry's access in its bundle. So while both
+     serve, a worker of N-1 indexes an entry of the `https://` forms and a worker of N
+     does not, a replica of
+     N-1 lists the entry in `code.repos`, and a replica of N leaves it out and answers
      `code.index_status` for its namespace as for one no entry indexes. Both builds
      read the same rows and neither rewrites or removes one: the index stays stored
      while N does not read the entry, and N's mirror sweep removes nothing while the
@@ -16972,8 +16988,9 @@ in ClickHouse as before.
      header, then replaces the token
      ([credentials in a repository remote](../operations/upgrades.md#credentials-in-a-repository-remote)).
      No fleet gate. After a rollback N-1 reads the entry as written again.
-     `tests/unit/test_code_repos_config.py`, `tests/unit/test_code_status_ops.py` and
-     `tests/unit/test_egress_senders.py` check N's side; the mixed-version gate does
+     `tests/unit/test_code_repos_config.py`, `tests/unit/test_code_status_ops.py`,
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_cell.py` and
+     `tests/unit/test_cli_guards.py` check N's side; the mixed-version gate does
      not check this rule.
 
 ## What checks them
