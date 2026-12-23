@@ -884,14 +884,16 @@ async def test_an_ignore_file_is_read_however_its_name_is_spelled(tmp_path: Any,
     a = _commit(work, {"go.mod": "module x\n", "gen/go.mod": "module g\n", ".loomignore": ""})
     b = _commit(work, {".loomignore": "go.mod\ngen/\n"})
     cfg = repo_config(git_dir=str(work / ".git"), scip_producer="", ignore_file=name)
-    assert cfg.ignore_file == ".loomignore"
+    assert cfg.ignore_file == name  # as written: an index shipment's header carries it
     assert [await pi.commit_producers(cfg, sha) for sha in (a, b)] == [["go"], []]
     assert await pi._tree_inputs_changed(cfg, a, b)
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "../x", "/", "d/../../x"])
 def test_an_ignore_file_name_that_leaves_the_tree_honours_none(name: str) -> None:
-    assert repo_config(ignore_file=name).ignore_file == ""
+    from server.code.app.index.denylist import ignore_name
+
+    assert ignore_name(repo_config(ignore_file=name)) == ""
 
 
 def test_the_dashboard_index_name_rule_is_the_servers() -> None:

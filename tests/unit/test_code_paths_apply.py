@@ -1310,6 +1310,25 @@ async def test_a_half_applied_batch_whose_format_is_no_longer_read_is_failed_and
     assert index_state.shipment_unfinished(await env.store.all_state(ORG, NS), external=True)
 
 
+async def test_a_batch_begun_before_an_upgrade_goes_on_with_the_ignore_file_as_spelled(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sides spell the ignore file `./.loomignore`, and the build before wrote the name
+    into the header as it stands. The deployment is upgraded after the batch's first round:
+    the next pass takes the same header and finishes the batch."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    cfg = _variant(_cfg(), ignore_file="./.loomignore")
+    shape = {**fmt.shape_of(_cfg()), "ignore_file": '"./.loomignore"'}
+    batch = _ship(env, 1, [_file(f"src/f{i}.py", f"f{i}") for i in range(2)], shape=shape)
+    env.clock.allow(1)
+    with monkeypatch.context() as before:
+        before.setattr(fmt, "shape_of", lambda _cfg: shape)
+        assert await _apply(env, batch, cfg=cfg) == "partial"
+    env.clock.allow(float("inf"))
+    assert await _apply(env, batch, cfg=cfg) == "applied", env.store.batch(batch)["error"]
+    assert len(env.store.live("code_files", ORG, NS)) == 2
+
+
 async def test_a_batch_built_from_another_repository_fails_at_apply(env: Any) -> None:
     """The entry's repository can change between an upload and its apply. The header is
     held to the entry again at apply: a batch of another repository writes nothing."""

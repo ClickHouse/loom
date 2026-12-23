@@ -48,7 +48,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import posixpath
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -74,13 +73,6 @@ def tier_name(name: str) -> str:
     `none`."""
     tier = normalize_producer(name)
     return tier if tier in TIER_PRODUCERS else name
-
-
-def ignore_name(name: str) -> str:
-    """`name` as git spells a path of the tree (`./.loomignore` is `.loomignore`); '',
-    which honours no file, for one that leaves it."""
-    path = posixpath.normpath(name).lstrip("/")
-    return "" if path in (".", "..") or path.startswith("../") else path
 
 
 @dataclass(frozen=True)
@@ -211,8 +203,6 @@ class RepoConfig:
         object.__setattr__(self, "scip_producer", tier_name(self.scip_producer))
         for field in ("scip_extra_producers", "scip_excluded_producers"):
             object.__setattr__(self, field, tuple(tier_name(p) for p in getattr(self, field)))
-        # and its ignore file: git finds `./.loomignore` in a listing and not in a read
-        object.__setattr__(self, "ignore_file", ignore_name(self.ignore_file))
 
     @property
     def label(self) -> str:

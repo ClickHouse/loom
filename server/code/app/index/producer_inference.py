@@ -224,10 +224,10 @@ async def commit_producers(cfg: RepoConfig, sha: str) -> list[str]:
 async def _tree_inputs_changed(cfg: RepoConfig, base: str, sha: str) -> bool:
     """Whether `base..sha` touches a build file, the ignore file or `.gitattributes`."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import GITATTRIBUTES
+    from server.code.app.index.denylist import GITATTRIBUTES, ignore_name
 
     paths = await gitrepo.diff_name_only(cfg.git_dir, base, sha, limit=_DIFF_LIMIT)
-    inputs = {cfg.ignore_file, GITATTRIBUTES}
+    inputs = {ignore_name(cfg), GITATTRIBUTES}
     names = set(ALL_MARKERS)
     return len(paths) >= _DIFF_LIMIT or any(
         p in inputs or p.rsplit("/", 1)[-1] in names for p in paths

@@ -307,6 +307,14 @@ def denylist_for(cfg: Any, ignore_text: str = "", attributes_text: str = "") -> 
     )
 
 
+def ignore_name(cfg: Any) -> str:
+    """The entry's `ignore_file` as git spells a path of the tree (`./.loomignore` is
+    `.loomignore`); '', which honours no file, for one that leaves it. The entry keeps its
+    own spelling, which an index shipment's header carries (`path_snapshot.shape_of`)."""
+    path = posixpath.normpath(str(cfg.ignore_file)).lstrip("/")
+    return "" if path in (".", "..") or path.startswith("../") else path
+
+
 async def load_denylist(cfg: Any, sha: str, show_file: Any, *, strict: bool = False) -> Denylist:
     """`denylist_for` with the repo-local ignore file and `.gitattributes` read at `sha`
     through `show_file(git_dir, sha, path, max_bytes=...)`, each up to 1 MiB and at most
@@ -314,7 +322,7 @@ async def load_denylist(cfg: Any, sha: str, show_file: Any, *, strict: bool = Fa
     patterns — never a failed pass. With `strict` a read that fails raises instead, for a
     caller whose answer must not rest on the file being missing when it is not; such a
     caller passes `gitrepo.file_at`, which raises for a listed file it cannot read."""
-    name = cfg.ignore_file
+    name = ignore_name(cfg)
     ignore_text = await _show_text(cfg, sha, show_file, name, strict=strict) if name else ""
     attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES, strict=strict)
     return denylist_for(cfg, ignore_text, attributes_text)
