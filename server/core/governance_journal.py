@@ -725,6 +725,20 @@ _PATHS: dict[str, PathRule] = {
             "that deleted the namespace's index state"
         ),
     ),
+    # The deletes of a document namespace's `ivf` build
+    # (`server/knowledge/app/vector_ivf_build.py`): its rewrite's, and its prune's.
+    "vector_index.ivf_build": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
+            "cluster, which serve in their place, and the centroid generations below the one "
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "vectors loom.chunks holds, and a removal of chunk rows deletes their copy rows "
+            "on its own path"
+        ),
+    ),
     "conflict.unallow": PathRule(
         "housekeeping",
         frozenset({"pg:loom.conflict_allowlist"}),
@@ -802,6 +816,11 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_triple_memories",
             "loom.entity_edges",
             "loom.entity_triples",
+            # The names only the purged rows projected (`entity_names.prune_names`).
+            "loom.entity_canonical_map",
+            "loom.entity_name_keys",
+            "loom.entity_degree",
+            "loom.entity_decisions",
             # A row derived from a decision a provider's terms purge, and its copies.
             "loom.shared",
             "loom.shared_versions",

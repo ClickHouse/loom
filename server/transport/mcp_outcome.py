@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Final
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
-from server.core.naming import present
+from server.core.naming import named, present
 from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
@@ -687,13 +687,14 @@ def _span_identity(
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
     `agent`, `user_id` and `session_id` are the validated input's. A field the
-    input lacks (`knowledge.get`'s has none of the three), and a user the input
-    leaves empty or "-", is the one the call's op ledger row names
+    input lacks (`knowledge.get`'s has none of the three), and a user or a session
+    the input leaves empty or "-", is the one the call's op ledger row names
     (`ledger_identity`): what `arguments` name (a field the op's input does not
     declare only as a string within the row's bound), the connection's agent for
-    a call that names none, and for the bound token
-    (`current_auth()`, one object with `auth` in a call) pinned to a user that
-    user, whatever they name.
+    a call that names none, the conversation the client declared for a call that
+    names no session, and for the bound token (`current_auth()`, one object with
+    `auth` in a call) pinned to a user that user, whatever they name. A session the
+    ledger row does not name either is the MCP connection's id.
     A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
     in transport/http.py — that fallback exists so federated tokens still tag
     traces with the real user; without it every MCP request from a federated-JWT
@@ -707,18 +708,15 @@ def _span_identity(
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
-    # The conversation session the caller sent. "-" is the unset sentinel and must
-    # not become a literal session named "-".
-    # Payload session first, transport session as the fallback. The payload
-    # `session_id` is the CONVERSATION — a loom concept that scopes memory — and
-    # is what an operator means by "this conversation". `Mcp-Session-Id` is the
-    # transport connection, which is still far better than nothing: it groups one
-    # client's tool calls together.
-    sid = str(getattr(input_obj, "session_id", filed["session_id"]) or "")
-    if sid == "-":
-        sid = ""
-    if not sid:
-        sid = str(mcp_session_id or "")
+    # The conversation is what an operator means by a session: the input's `session_id`,
+    # which scopes memory, else the ledger row's, which is the conversation the client
+    # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
+    # last: it still groups one client's tool calls.
+    sid = (
+        named(getattr(input_obj, "session_id", None))
+        or named(filed["session_id"])
+        or str(mcp_session_id or "")
+    )
     return {
         "op_name": getattr(op, "name", "") or "",
         "org": str(org or getattr(input_obj, "org", "") or "-"),

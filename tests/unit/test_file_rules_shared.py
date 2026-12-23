@@ -176,6 +176,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: memory_repo.MemoryRow | Non
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(_bl, "get_client", lambda: ch, raising=False)

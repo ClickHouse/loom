@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
-from server.observability.event_args import is_count, redact_args
+from server.observability.event_args import is_count, namespace_is_restricted, redact_args
 from server.observability.events import AgentEvent, get_emitter
 
 if TYPE_CHECKING:
@@ -441,7 +442,7 @@ def emit_agent_event(
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    _add_request_facts(args)
+    _add_request_facts(args, org=identity["org"], namespace=identity["namespace"], private=private)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -525,15 +526,22 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
     )
 
 
-def _add_request_facts(args: dict[str, str]) -> None:
-    """Add the request's work bag, its MCP listing (`toolset`, a label, never a grant) and
-    the source it proved, after the arguments are projected so a payload-free row keeps
-    them."""
+def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, private: bool) -> None:
+    """Add the request's work bag, the labels its client declared and the source it proved,
+    after the arguments are projected so a payload-free row keeps them. A label is never a
+    grant: the MCP listing (`toolset`), the host event of a hook's call and what started
+    its recall. The recall's cause can name a file or a command, so a payload-free
+    (`private`) row, a restricted namespace's and one under no org or namespace keep none."""
     from server.observability import invocation
 
     _add_request_work(args)
-    if toolset := invocation.declared("toolset"):
-        args["toolset"] = toolset
+    for key in ("toolset", "hook_event", "recall_trigger"):
+        if value := invocation.declared(key):
+            args[key] = value
+    placed = not private and SENTINEL not in (org, namespace)
+    cause = invocation.declared("recall_cause") if placed else ""
+    if cause and not namespace_is_restricted(org, namespace):
+        args["recall_cause"] = cause
     _add_source(args)
 
 

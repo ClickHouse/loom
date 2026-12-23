@@ -26,6 +26,9 @@ dependencies = [
   "uvicorn[standard]>=0.50",               # ssl_context_factory, and a worker exiting 3 stops all (server/core/tls.py)
   "pydantic>=2.14",                        # an object (dict) takes fail_fast
   "pydantic-settings>=2.5",
+  # A .env file read as `load_dotenv` reads it, PYTHON_DOTENV_DISABLED included
+  # (server/core/env_file.py); pydantic-settings and uvicorn[standard] pull it in too.
+  "python-dotenv>=1.2.0",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
   "clickhouse-connect>=1.7", # older ones drop milliseconds (<1.2) or bind a naive datetime as local time
@@ -256,6 +259,8 @@ markers = [
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
+  "doctor_overrides_read: a unit test that runs loom doctor's read of the runtime setting overrides (off by default in unit)",
+  "doctor_models_read: a unit test that runs loom doctor's read of the saved model configurations (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
   "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",
   "label_state: a unit test that runs the reads of an org's namespace label state and removal entries (off by default in unit)",

@@ -285,12 +285,12 @@ file is skipped with a message on stderr.
   transcript text and no token.
 - **Manual mode.** `cursor-session-hook.sh <transcript>` ingests one file and exits with
   the CLI's code. `2` is a missing namespace, CLI or `python3`, a `LOOM_INGEST_MAX_BYTES`
-  or `LOOM_INGEST_TIMEOUT` that is not a whole number, or the command's refusal of a run
-  it finds no token for: the hook takes no `--token`, so sign in with `loom login` or set
-  `LOOM_API_KEY`. `3` is a transcript that was skipped. `1` is a transcript the hook
-  could not read, a server that stopped answering part-way, a token that holds a
-  character outside printable ASCII, or a stored `loom login` session that could not give
-  a token. Any other code is the CLI's.
+  or `LOOM_INGEST_TIMEOUT` that is not a whole number, a `.env` the CLI cannot load
+  (`✗ cannot load <file>`), or the command's refusal of a run it finds no token for: the
+  hook takes no `--token`, so sign in with `loom login` or set `LOOM_API_KEY`. `3` is a
+  transcript that was skipped. `1` is a transcript the hook could not read, a server that
+  stopped answering part-way, a token that holds a character outside printable ASCII, or a
+  stored `loom login` session that could not give a token. Any other code is the CLI's.
 
 ## Limits
 

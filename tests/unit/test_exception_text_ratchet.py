@@ -234,6 +234,8 @@ BASELINE = {
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/transport/tenancy_gate.py": 2,
+    # run_pass: AuditKeyGone's text is the audit key's id, which Loom wrote.
+    "server/workers/governance_journal_drainer.py": 1,
 }
 
 

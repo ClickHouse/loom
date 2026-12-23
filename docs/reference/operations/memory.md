@@ -1647,6 +1647,8 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `edited` | `list[str]` | Chunks whose body did not hash to the content_sha256 they arrived with. |
 | `skipped` | `int` | Items not written: empty, unembeddable, refused, or missing eligible source proof. |
 | `unchecked` | `int` | Of the skipped, those the blacklist could not check: the request's values are too long for its regexes; sent in a smaller request they are checked, unless one is too long alone, which must be shortened. |
+| `forgotten_chunks` | `list[str]` | Chunks left out because they hold a text a previous deletion refuses, each as `session_id:chunk_index` and counted in `skipped`; two sent chunks can share an id, which is listed once for each one left out. |
+| `forgotten_digests` | `list[str]` | Digests left out because they hold a text a previous deletion refuses, each as its `session_id` and counted in `skipped`; two sent digests can share a session id, which is listed once for each one left out. |
 
 ## `memory.inspect`
 
@@ -2152,7 +2154,7 @@ WHAT: Save a standing fact and protect it.
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
 | `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
-| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
+| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
@@ -2569,7 +2571,7 @@ Find memories sharing entities with the source memory.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap, without a match whose listed version was gone before its excerpt was read. |
+| `results` | `list[_MemoryRelatedHit]` | Memories sharing entities with the source, by overlap, that a search serves by default for status and time: active or conflicted, and past neither expires_at nor valid_to. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
 | `identity` | `list[IdentityEntry] \| None` | The source entities the namespace's identity widened to more stored names, or that a person hides (they share nothing); omitted otherwise. |
@@ -2940,7 +2942,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
 | `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
-| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
+| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |

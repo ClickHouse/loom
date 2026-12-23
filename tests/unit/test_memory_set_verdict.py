@@ -151,6 +151,7 @@ def _wire(
         return raised
 
     monkeypatch.setattr("server.memory.store.get_by_key", _none)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _none)
     monkeypatch.setattr("server.memory.store.get_by_id", _by_id)
 
     async def _check(**kw: Any) -> ConflictResult:
@@ -658,6 +659,7 @@ def _revise(monkeypatch: pytest.MonkeyPatch, **cfg: Any) -> tuple[_CountingEmbed
         return head
 
     monkeypatch.setattr("server.memory.store.get_by_key", by_key)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", by_key)
     embedder = _CountingEmbedder()
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
     monkeypatch.setattr(set_commit, "get_embedder", lambda: embedder)
@@ -706,6 +708,7 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
             return None
 
         monkeypatch.setattr("server.memory.store.get_by_key", no_head)
+        monkeypatch.setattr("server.memory.store.get_by_key_for_write", no_head)
     await write_mod.handle_memory_set(
         _input(dry_run=case == "dry_run", proposed=case == "proposal")
     )

@@ -6470,6 +6470,9 @@ type VectorClassDefault = wire.VectorClassDefault
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
 
+// VectorIvfStatus is a model used by Loom operations.
+type VectorIvfStatus = wire.VectorIvfStatus
+
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
 
@@ -15638,7 +15641,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.verify_citations":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.why":                               {{"reply_offset", ""}, {"audience", "audience"}},
 	"collection.list":                        {{"reply_offset", ""}, {"audience", "audience"}},
-	"compliance.export":                      {{"audience", "audience"}},
 	"conflicts.allowlist_list":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.propose_revision":             {{"reply_offset", ""}, {"audience", "audience"}},

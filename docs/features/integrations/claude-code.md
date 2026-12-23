@@ -1154,6 +1154,9 @@ even if the answer is empty or abstains. A clear named definition, caller or imp
 question skips default recall and leaves that attempt available. Mixed requests for
 saved memory, decisions, conventions or lessons still qualify, as do conceptual tasks.
 Use `on` when recall on each qualifying prompt, including named code questions, is wanted.
+A recall leaves out the records the session was already shown; a compaction drops them from
+the context, so after one they can come again. A subagent has its own list: what the main
+conversation was shown can come at the subagent's start.
 Whether a prompt qualifies, names a definition or asks for saved memory is read from the same
 text as the code pointers' search: the inside of an `<issue>` block, or the request line's
 value of a prompt that opens as labelled lines. A request there that opens `Use only the
@@ -1170,7 +1173,7 @@ about the present and is no cue, nor is "the last time" in "store the last time 
 logged in". Such a prompt, the first included, asks for the turns on
 at most three prompts a session, searched without the cue's own words. They come only when
 a turn holds one of the prompt's rarer words, and follow the memories inside the same
-block: whole lines within the same 1,600 characters, none the session has already seen.
+block: whole lines within the same 1,600 characters, none the session was already shown.
 Under `first` a later prompt with a cue asks for the turns alone; under `on` a cue past the
 third gets its memories only. A prompt without a cue never asks for past turns. With
 recording off, the turns memory extraction kept are still searched, and the primer's
@@ -1543,7 +1546,9 @@ than its working directory. It sends:
   server records the client on each code call.
 - `X-Loom-Conversation-Id: <session id>`, the session SessionStart published for the
   project, unless `LOOM_SHUNT_REPORT=off`: the server ties the session's code calls to
-  the code hook's events of the same session.
+  the code hook's events of the same session, and files each MCP call that names no
+  session under it, in the [ledger](../observability/telemetry.md#the-ledger) and on its
+  read receipts.
 - `X-Loom-Run-Id: cc-<session id>`, the run the hooks open for that session, whatever
   `LOOM_SHUNT_REPORT` says. Over MCP `run.intent` and `question.ask` take it as their
   run when they name none, and a `decision.record` that names no run takes it when it is
@@ -1745,7 +1750,7 @@ The bytes are those of the text as printed, with the
 | `Out of date: <key> "<excerpt>" — PR #<n> merged <date>.`, then one line on asking you once                                           | a memory of yours tagged with the checkout's repository calls a PR or issue unfinished, and the item has since merged or closed                            | every session start until it is resolved                                                     |
 | `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`                     | `conflicts.list` counts conflicted memory rows in the namespace                                                                                            | once a week, sooner when the count rises                                                     |
 | `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`                     | the server's `/v1/health` says its extraction worker is off                                                                                                | once a week                                                                                  |
-| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                             | the server's `/v1/health` says it runs the fake embedder                                                                                                   | once a week                                                                                  |
+| ``unavailable: session search by meaning — …; the Loom operator fixes the embedder problem `loom doctor` names``                      | the server's `/v1/health` reports `fake_embedding: true`: the fake embedder, or one without its key or the fastembed package                               | once a week                                                                                  |
 | `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: <instruction>`                | you gave the agent the same correction in two or more sessions ([offers](../memory/user-corrections.md#offers))                                            | when it first appears, again when its count rose and a week passed, or once you undecline it |
 | `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                               | auto memory is on and this project's folder holds notes                                                                                                    | once a week, sooner when the count rises                                                     |
 | `Claude Code auto memory was written although settings say off; …`                                                                    | a note is newer than the time auto memory was first seen off                                                                                               | once a week                                                                                  |

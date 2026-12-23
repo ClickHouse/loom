@@ -16974,18 +16974,20 @@ type MemoryImportEvidenceInput struct {
 
 // MemoryImportEvidenceOutput is the response from memory.import_evidence.
 type MemoryImportEvidenceOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	ChunksWritten  *int64             `json:"chunks_written,omitempty"`
-	LinksWritten   *int64             `json:"links_written,omitempty"`
-	DigestsWritten *int64             `json:"digests_written,omitempty"`
-	EmbeddingModel *string            `json:"embedding_model,omitempty"`
-	EmbeddingDim   *int64             `json:"embedding_dim,omitempty"`
-	Edited         *[]string          `json:"edited,omitempty"`
-	Skipped        *int64             `json:"skipped,omitempty"`
-	Unchecked      *int64             `json:"unchecked,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	ChunksWritten    *int64             `json:"chunks_written,omitempty"`
+	LinksWritten     *int64             `json:"links_written,omitempty"`
+	DigestsWritten   *int64             `json:"digests_written,omitempty"`
+	EmbeddingModel   *string            `json:"embedding_model,omitempty"`
+	EmbeddingDim     *int64             `json:"embedding_dim,omitempty"`
+	Edited           *[]string          `json:"edited,omitempty"`
+	Skipped          *int64             `json:"skipped,omitempty"`
+	Unchecked        *int64             `json:"unchecked,omitempty"`
+	ForgottenChunks  *[]string          `json:"forgotten_chunks,omitempty"`
+	ForgottenDigests *[]string          `json:"forgotten_digests,omitempty"`
 }
 
 // MemoryImportInput is the request to memory.import.
@@ -28046,6 +28048,20 @@ type VectorIndexSkip struct {
 	Reason    string `json:"reason"`
 }
 
+// VectorIvfStatus is a model used by Loom operations.
+type VectorIvfStatus struct {
+	Generation          *int64            `json:"generation,omitempty"`
+	Clusters            Optional[int64]   `json:"clusters,omitempty"`
+	ClustersCappedBy    *string           `json:"clusters_capped_by,omitempty"`
+	Probes              *int64            `json:"probes,omitempty"`
+	CodesMultiplier     *int64            `json:"codes_multiplier,omitempty"`
+	FreshRows           *int64            `json:"fresh_rows,omitempty"`
+	CheckedRecall       Optional[float64] `json:"checked_recall,omitempty"`
+	CheckedRecallStrict Optional[float64] `json:"checked_recall_strict,omitempty"`
+	Phase               *string           `json:"phase,omitempty"`
+	Detail              *string           `json:"detail,omitempty"`
+}
+
 // VectorLeg is a model used by Loom operations.
 type VectorLeg struct {
 	Namespace string           `json:"namespace"`
@@ -28107,6 +28123,7 @@ type VectorSearchSetOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
 	Changed         *bool                           `json:"changed,omitempty"`
 }
 
@@ -28149,6 +28166,7 @@ type VectorSearchStatusOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

@@ -102,36 +102,30 @@ def test_default_selects_openai_when_key_present(
     assert type(got).__name__ == "OpenAIEmbedder"
 
 
-def test_openai_model_without_key_falls_back_to_fake_not_local(
+def test_openai_model_without_key_raises_and_builds_no_other_embedder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No key → fake fallback (the OSS dev path). It must NOT silently
-    switch to the local provider — that would be a default change."""
+    """No key → EmbedderKeyMissing. It must NOT switch to the local provider (a default
+    change) nor to the fake one (vectors nothing ranks by meaning)."""
     monkeypatch.setattr(settings, "embedding_provider", "")
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    got = emb.get_embedder()
-    assert type(got).__name__ == "FakeNGramEmbedder"
+    monkeypatch.setattr(emb.gateway, "keyless", lambda: False)
+    with pytest.raises(emb.EmbedderKeyMissing, match="OPENAI_API_KEY"):
+        emb.get_embedder()
+    assert emb._cached is None
 
 
-def test_gemini_model_without_key_falls_back_to_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gemini_model_without_key_raises_naming_both_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(settings, "embedding_provider", "")
     monkeypatch.setattr(settings, "embedding_model", "gemini-embedding-001")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    got = emb.get_embedder()
-    assert type(got).__name__ == "FakeNGramEmbedder" and got.dim == 1024
-
-
-def test_keyless_fallback_uses_the_configured_dim(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fallback is as wide as LOOM_EMBEDDING_DIM, like an explicit fake:
-    the schema's vector columns are sized from that setting, not from 1024."""
-    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
-    monkeypatch.setattr(settings, "embedding_dim", 1536)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    got = emb.get_embedder()
-    assert type(got).__name__ == "FakeNGramEmbedder"
-    assert got.dim == 1536 and got.model_name == "fake-ngram-1536"
+    with pytest.raises(emb.EmbedderKeyMissing, match="GEMINI_API_KEY or GOOGLE_API_KEY"):
+        emb.get_embedder()
+    assert emb._cached is None
 
 
 def test_explicit_provider_does_not_apply_to_secondary_models(
@@ -260,9 +254,13 @@ def _stub_fastembed(monkeypatch: pytest.MonkeyPatch, tmp_path):
     _StubTokenizer.switched_off = []
     monkeypatch.setattr(local_models, "model_dir", lambda alias: tmp_path / alias)
     monkeypatch.setattr(local_models, "tokenizer_dir", lambda alias: tmp_path / alias)
+    import importlib.machinery
     import types
 
     stub = types.ModuleType("fastembed")
+    # Found as an installed package is (`catalog.fastembed_installed`): building the
+    # embedder checks it first.
+    stub.__spec__ = importlib.machinery.ModuleSpec("fastembed", None)
     stub.TextEmbedding = _StubTextEmbedding  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "fastembed", stub)
     tokenizers = types.ModuleType("tokenizers")
@@ -436,15 +434,21 @@ async def test_factory_returns_local_when_selected(
 
 
 def test_local_provider_missing_package_raises_clear_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """If fastembed is genuinely unavailable, selecting the local provider
-    raises a clear, actionable ImportError (not a bare ModuleNotFound at a
-    random call site)."""
+    """A fastembed that is installed but does not import (a missing one is refused before
+    the embedder is built, `_served`) raises an actionable ImportError naming the error's
+    kind, and the import error's own text goes to the log, not to the caller."""
     # Ensure no stub is present and the import fails.
     monkeypatch.setitem(sys.modules, "fastembed", None)
-    with pytest.raises(ImportError, match="requires the `fastembed` package"):
-        local_mod.LocalEmbedder(spec="local:bge-small")
+    with caplog.at_level(logging.WARNING, logger=local_mod.__name__):
+        with pytest.raises(ImportError) as raised:
+            local_mod.LocalEmbedder(spec="local:bge-small")
+    said = str(raised.value)
+    assert "fastembed package, which does not import here (ModuleNotFoundError)." in said
+    assert "import of fastembed halted" not in said
+    logged = [r.getMessage() for r in caplog.records if r.name == local_mod.__name__]
+    assert any("import of fastembed halted" in m for m in logged), logged
 
 
 def test_calibration_does_not_treat_local_as_fake() -> None:

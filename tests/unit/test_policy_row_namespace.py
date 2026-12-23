@@ -65,7 +65,7 @@ from server.memory.app.upstream import RowUpstream
 from server.memory.domain.review_state import Confirmation
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow
-from server.observability import event_args
+from server.observability import event_args, invocation
 from server.observability.event_args import TEXT_KEYS
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -1012,17 +1012,26 @@ def test_the_handlers_ask_needs_a_kept_call_of_its_op_and_a_noted_namespace(
     """Fails when `gate_row` asks the gate with no kept call (a worker, a pipeline), for a
     kept call of another op (a handler reached from another op's handler), with no noted
     namespace or one the handler dropped, or twice for one pair; or when it does not ask
-    for a namespace noted in another org than the gate asked, with the kept labels."""
+    for a namespace noted in another org than the gate asked, with the kept labels and
+    the ones kept for a breadth leaf."""
     asked = _asked(monkeypatch)
     update = OPERATIONS_BY_NAME["memory.update_by_id"]
-    labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
+    labels = {"agent": "bot", "user_id": "u1", "session_id": "conv-1"}
+    counted = ("bot", "u1", "-")
 
     async def calls() -> None:
         set_current_auth(None)
         request_work.begin()
         request_work.note_row_namespace("o", "n")
         await policy_gate.gate_row("memory.update_by_id")  # no kept call
-        policy_gate.keep_call(update, labels, {"memory_id": _MID}, request_id="r", asked=("o", "-"))
+        policy_gate.keep_call(
+            update,
+            labels,
+            {"memory_id": _MID},
+            request_id="r",
+            asked=("o", "-"),
+            exposed_as=counted,
+        )
         await policy_gate.gate_row("memory.verify")  # another op's kept call
         request_work.drop_row_namespace()
         await policy_gate.gate_row("memory.update_by_id")  # the note was dropped
@@ -1034,7 +1043,8 @@ def test_the_handlers_ask_needs_a_kept_call_of_its_op_and_a_noted_namespace(
         await policy_gate.gate_row("memory.update_by_id")  # the pair the gate asked
 
     asyncio.run(calls())
-    assert asked == [("memory.update_by_id", {**labels, "org": "elsewhere", "namespace": "n"})]
+    identity = {**labels, "org": "elsewhere", "namespace": "n", "exposed_as": counted}
+    assert asked == [("memory.update_by_id", identity)]
 
 
 _PINNED = AuthInfo(
@@ -1181,6 +1191,25 @@ def test_a_breadth_leaf_keeps_the_labels_of_the_calls_input(
     assert tuple(decision[k] for k in _LABELS) == filed == tuple(sent.get(k, "-") for k in _LABELS)
     both = ["*", "-"] if key == "agent" and not sent else sorted({exposed[column], label})
     assert pin["p_recorded"] == sorted({exposed[column], getattr(row, column)}) == both
+
+
+def test_a_breadth_leaf_of_a_handlers_ask_never_counts_under_a_declared_session(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `breadth_within` leaf keyed by session, read in the handler of a call by
+    id that names no session, counts the exposure rows under the conversation the client
+    declared, which no exposure row carries: a rule that caps a session would then count
+    nothing. The call is filed under that conversation, and the marked calls recorded
+    under it are read too."""
+    breadth = {"op": "breadth_within", "within": "1h", "cmp": "gte", "value": 0, "key": "session"}
+    rules.stored[("o", "n")] = [_rule(breadth)]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    with invocation.bind({"conversation_id": "conv-1"}):
+        _is_refusal(served.send("mcp", op, body), op, "mcp")
+    (pin,) = rules.pins()
+    assert (pin["p_session"], pin["p_recorded"]) == ("-", ["-", "conv-1"])
+    (decision,) = rules.decisions
+    assert decision["session_id"] == served.row().session_id == "conv-1"
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)

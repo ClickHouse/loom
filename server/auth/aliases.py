@@ -29,10 +29,14 @@ the address. `verified_tie` and `canonical_subject` read them in the statement t
 the accounts, from the store the accounts come from (`_verified_rows`), and the mirrored
 reader holds them too (`server.auth.reader_identity`), so an access list naming one admits
 the person, and a grant made to one is written under the person's login handle, even one
-that is itself an email. Every read that admits by a grant ties the accounts alone
-(`subject_aliases`, `aliases_of`, `verified_spellings`), as the grant map does, so a grant
-stored under the address before its proof admits the person nowhere; a revocation of the
-person (`verified_tie`) still reaches it.
+that is itself an email. The gate's grant map (`server.core.grant_cache`) holds them in its
+own statement, by the rule `alias_rows.admitted` reads, so a grant stored under the address
+before its proof admits the person at the gate, and the gate's uncached grant read
+(`authz.grant_role_for`) takes the map's spellings; a revocation of the person
+(`verified_tie`) reaches it. The reads here that tie the accounts alone (`subject_aliases`,
+`aliases_of`, `verified_spellings`) hold no alias: another process drops their cache only
+at its TTL, while every change of an alias moves the grants watermark, which drops the
+grant maps everywhere within `acl_watermark_poll_seconds` (`alias_rows.write`).
 
 Reads are cached per (org, subject) for `grant_cache_ttl_seconds` from the read's
 start, the bound other processes see a grant change within: the auth context, the
@@ -309,9 +313,10 @@ async def canonical_subject(org: str, subject: str, *, ch: object | None = None)
     new grant is written under the one subject every read folds onto; the
     spelling as given when the directory ties no verified account to it. A verified
     alias's address gives its person's handle even when that handle is itself an email:
-    the gate's grant map reads no alias, so a grant kept under the address would admit
-    nobody. Read uncached, so a link or release another process just made cannot strand
-    the grant; a failed read raises rather than guess."""
+    a grant kept under the address would admit the person only while the alias ties them,
+    while one under the handle stays theirs after the alias is removed. Read uncached, so
+    a link or release another process just made cannot strand the grant; a failed read
+    raises rather than guess."""
     if "@" not in subject:
         return subject
     rows, held = await _verified_rows(org, subject, ch)
@@ -357,6 +362,8 @@ async def alias_holders(
     for person, address in found:
         handle = kept.get((person, address))
         if handle is not None and not is_public(handle):
+            # An address has one holder: the claim check, under the org's alias lease,
+            # refuses an address another person holds (`alias_rows.judge`).
             held.setdefault(address, handle)
     return held
 
@@ -462,10 +469,10 @@ async def verified_ties(
     then the account's handle and verified emails, so one verified email names the
     account's other verified emails too. Else a verified alias at its address that ties
     its person (`alias_rows.admitted`) maps to the person's handle and verified emails,
-    never to the address itself: the grant map reads no alias, so a grant or a membership
-    stored under the address gives the person nothing. One decision statement for the
-    whole list's accounts and aliases, one more only when it finds an alias, and one for
-    the handles found that were not asked. A subject that two accounts or two persons
+    never to the address itself: a group's member list is read by those spellings, so a
+    membership stored under the address gives the person nothing. One decision statement
+    for the whole list's accounts and aliases, one more only when it finds an alias, and
+    one for the handles found that were not asked. A subject that two accounts or two persons
     hold is left out, as `login_handle` reads it: the person may be either, so neither
     one's spellings answer for them. A subject that names nobody, one with no aliases and
     one no store holds are left out too. Read past a link or release another process just

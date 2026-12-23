@@ -334,8 +334,9 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
         return _existing(mid, memory_key) if mid is not None else None
 
     ch_rows_by_id = ch.rows
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _get_by_key)
 
 
 def _two_row_cluster() -> list[dict[str, Any]]:
@@ -983,7 +984,7 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
     async def _insert(rows, *a, **k):
         inserted.extend(rows)
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     monkeypatch.setattr("server.memory.store.insert_memory_versions", _insert)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
     with pytest.raises(consolidate._HeldSince):
@@ -1034,7 +1035,7 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
     async def _linked(**link):
         commits.append({"lineage": link["memory_links"]})
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _commit)
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", _linked)
     return commits
@@ -1113,7 +1114,7 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
     async def _head(identity, *, memory_key, **_):
         read.append(memory_key)
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     key, head = await consolidate._summary_target(_input(), cluster, "pets", {"pets"}, high=False)
     assert (key, head, read) == (consolidate._cluster_key("pets", cluster), None, [key])
 
@@ -1521,7 +1522,7 @@ async def test_a_summary_over_a_deleted_head_goes_above_it_on_clickhouse(
         return ahead
 
     commits = _canonical_writes(monkeypatch)
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     row = await consolidate._write_canonical(
         _CH([]),
@@ -1646,7 +1647,7 @@ async def test_a_high_summary_with_its_own_key_taken_too_is_refused(
         read.append(memory_key)
         return unread if memory_key == own else None
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     with pytest.raises(consolidate._KeyTaken):
         await consolidate._summary_target(_input(), cluster, "dog_food", set(), high=True)
     assert read == [own]  # the merged row's key is skipped before any read

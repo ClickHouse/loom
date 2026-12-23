@@ -1081,10 +1081,10 @@ read per-category results and the stable-only pair.
 
 ## Fake providers make scores meaningless
 
-A checkout's `.env` runs `LOOM_EMBEDDING_MODEL=fake-ngram-3072`, CI runs `fake-ngram-1024`,
-and both run `LOOM_LLM_PROVIDER=fake` (the released stack embeds with `local` and keeps the
-fake LLM). The fake embedder (`server/embedding/fake.py`) hashes character
-trigrams into buckets, so similarity tracks spelling, not meaning. The fake LLM
+CI runs `LOOM_EMBEDDING_MODEL=fake-ngram-1024` and `LOOM_LLM_PROVIDER=fake`; the stock
+`.env` of a checkout and of the released stack embeds with `local` and keeps the fake
+LLM. The fake embedder (`server/embedding/fake.py`) hashes character trigrams into
+buckets, so similarity tracks spelling, not meaning. The fake LLM
 (`server/llm/fake.py`) returns shaped JSON keyed off an anchor phrase, so pipelines run
 without extracting anything real. Under them:
 
@@ -1097,8 +1097,8 @@ A green gate on fake embeddings is worse than no gate: it reports safety that wa
 measured. So `make bench-quality-gate` and `make bench-code-intel` are not in CI
 (enforcing them needs a paid provider secret), and CI runs only the pure scoring code
 (`pytest bench`) and the gate functions' unit tests (`quality.gate`: the boundary passes,
-0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake or
-key-less provider makes `/v1/health` report `degraded` before you spend a run.
+0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake provider
+or a key-less LLM makes `/v1/health` report `degraded` before you spend a run.
 
 ## Reproducibility controls
 
@@ -1126,6 +1126,11 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
   touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
+
+`namespace.register` gives `kind = "bench"` to a new name only, so a harness mints a name
+for each throwaway namespace; a registration with `kind = "bench"` that names a namespace
+registered under another kind answers 422, which `register_bench_namespace` logs and
+answers as `False`; the harness decides whether its run goes on.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace
 with an erasure of its own (scope `namespace`), which admin on that namespace may request.

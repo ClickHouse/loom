@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -42,6 +43,7 @@ from server.identity.api.models_grants import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
@@ -410,12 +412,12 @@ async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutpu
     subject, by the one map every grant fold reads (`aliases.alias_holders`): onto the
     person whose login handle, verified email or verified alias it is, the person
     grants.create writes a grant to it for, else onto itself. Only the rows the gate reads
-    answer for the person: a row stored under an address only a verified alias ties admits
-    nobody, so it covers no one. The answer names no spelling but those sent and the stored
-    subjects grants.list names, and none for a person with no such row there. Every read
-    sees a grant or an alias another replica just wrote, as the caller's next grant write
-    follows the answer. A read that fails refuses the call (503), never answering a
-    spelling as ungranted."""
+    answer for the person: a row stored under an address beyond ASCII that only a verified
+    alias ties admits nobody (`grant_cache.GrantMap`), so it covers no one. The answer
+    names no spelling but those sent and the stored subjects grants.list names, and none
+    for a person with no such row there. Every read sees a grant or an alias another
+    replica just wrote, as the caller's next grant write follows the answer. A read that
+    fails refuses the call (503), never answering a spelling as ungranted."""
     spellings = list(dict.fromkeys(input.subjects))
     try:
         held = await aliases.alias_holders(input.org, spellings, granted_on=[input.namespace])
@@ -444,6 +446,42 @@ def _resolved(asked: str, cover: GrantCover | None) -> _ResolvedGrant:
         granted_at=cover.granted_at,
         granted_by=cover.granted_by,
     )
+
+
+# The label of the keyed hash a grants.resolve audit row holds a spelling as (`audit.keyed`):
+# a protocol constant, since another label gives every stored spelling another digest.
+RESOLVE_AUDIT_LABEL = b"grants-resolve-audit"
+
+
+def resolve_spelling_hmac(org: str, namespace: str, spelling: str) -> str:
+    """The keyed hash a grants.resolve audit row holds `spelling` as: `audit.keyed` of the
+    compact JSON `[org, namespace, spelling]`, the spelling lower-cased. The scope is in
+    the hashed value because only an admin of that namespace can make the server hash a
+    chosen spelling there, and that admin can already ask the question; an admin of
+    another namespace, who reads this one's rows as a viewer, gets other values from
+    their own calls."""
+    scoped = json.dumps(
+        [org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False
+    )
+    return audit.keyed(RESOLVE_AUDIT_LABEL, scoped)
+
+
+def resolve_audit_subject(input: GrantsResolveInput, response: Any) -> dict[str, Any]:
+    """What a grants.resolve audit row records: how many spellings the call sent and each
+    distinct one as a hash keyed by the root secret and bound to the org and namespace
+    (`resolve_spelling_hmac`), so a reader of the row who cannot call grants.resolve
+    there cannot confirm a guessed address. Nothing of the answer: a viewer reads the row
+    (`audit.list`), and a count of spellings answered would say, for a call of one
+    spelling, whether that address is a member's. `loom.audit_log` outlives an erasure, so
+    no spelling is kept in clear."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "asked": len(input.subjects),
+        "spelling_hmac": sorted(
+            {resolve_spelling_hmac(input.org, input.namespace, s) for s in input.subjects}
+        ),
+    }
 
 
 # At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a

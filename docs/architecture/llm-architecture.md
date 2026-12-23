@@ -3,7 +3,8 @@
 Loom uses pluggable embedders and model clients configured through server settings.
 The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
 client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
-configured workload-token credentials still apply. Native Bedrock uses deployment AWS
+configured workload-token credentials still apply. An embedder without its key never
+falls back: the server and workers refuse to start. Native Bedrock uses deployment AWS
 credentials and Vertex AI uses Google Application Default Credentials. Both propagate
 credential failures. The native assistant uses a separate
 streaming tool contract and refuses missing provider credentials. Operator setup is in
@@ -40,7 +41,7 @@ cutover limits.
 | Goals                                                                                       | Non-goals                                                                           |
 | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Authorization and direct memory-write admission work without an LLM.                        | A general LLM gateway. Loom calls models for its own features only.                 |
-| A keyless install boots and says clearly that it runs on fakes.                             | Provider-agnostic prompts. Prompts are tuned to a model and re-benched on a change. |
+| A keyless install boots on keyless providers and says clearly where it runs on fakes.       | Provider-agnostic prompts. Prompts are tuned to a model and re-benched on a change. |
 | Swapping the embedder does not silently miscalibrate recall.                                | Mixing vector spaces. Vectors from different models are never compared.             |
 | Every provider call is attributed to its op or worker pass, with usage and cost when known. | Runtime prompt management. Prompts are code.                                        |
 
@@ -64,14 +65,78 @@ Selection follows this order:
    is Bedrock. Any other name raises `unknown embedding model`; a compatible endpoint
    needs an explicit provider.
 
-| Provider     | Module                           | Model names                                                                | Needs                                                                                           | Notes                                                                                                                    |
-| ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `fake`       | `server/embedding/fake.py`       | `fake-ngram-<dim>`                                                         | nothing                                                                                         | Hashed character trigrams, L2-normalised. Deterministic; the dev default.                                                |
-| `local`      | `server/embedding/local.py`      | `local` (`bge-small`), `local:bge-small`, `local:bge-base`, `local:minilm` | the `local-embedder` extra (`fastembed`)                                                        | CPU ONNX; 384, 768 and 384 dimensions. Inference is local; missing model files download on first use.                    |
-| `openai`     | `server/embedding/openai.py`     | `text-embedding-3-small`, `text-embedding-3-large`                         | `OPENAI_API_KEY`                                                                                | Requests `dimensions=LOOM_EMBEDDING_DIM`.                                                                                |
-| `gemini`     | `server/embedding/gemini.py`     | `gemini-embedding-001`                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                            | Requests `outputDimensionality=LOOM_EMBEDDING_DIM` (up to 3072).                                                         |
-| `compatible` | `server/embedding/compatible.py` | the endpoint's embedding model ID                                          | `LOOM_EMBEDDING_BASE_URL`, `LOOM_EMBEDDING_API_KEY` or configured workload-token authentication | [OpenAI-compatible embeddings](../getting-started/models-and-keys.md#claude-for-the-llm); optional dimensions parameter. |
-| `bedrock`    | `server/embedding/bedrock.py`    | Cohere Embed v4 model or inference-profile ID                              | deployment AWS credentials                                                                      | [Native Bedrock](#native-bedrock); no API-key fallback.                                                                  |
+**Missing key.** A provider that needs a key (`openai`, `gemini`) and has none, saved in
+Settings → Models & keys or in the environment, raises `EmbedderKeyMissing`, answered as
+`PROVIDER_REFUSED`; an OpenAI model behind a keyless inference gateway needs none. Nothing
+else is built in its place, and a knowledge ingest job or document sync that meets it
+waits as through an embedder outage (`failure_dependency`), charging no item;
+`loom knowledge sync` refuses before its pass instead. `boot.require_embedder` runs right
+after the saved configuration loads, in the server's lifespan and in the workers child, so
+such a process refuses to start and names the missing key; it refuses a `local` model
+without `fastembed` the same way (`local_embedder_extra_missing` in `/v1/health` and
+`loom doctor`). Where it applied a saved configuration, with an LLM in it or without one
+(`settings.dashboard_embedding()`), the refusal, an embedding call's `EmbedderKeyMissing`
+(in a server and in an embedding command such as `loom reembed`), `/v1/health` and the
+`session_search` line of `ops.health` name that configuration with the cause and fix
+`loom doctor` prints (`embedder.applied_saved_embedder`), as the environment's key does
+not replace a key it saves empty.
+
+Where the environment's embedder cannot embed, the server reads the configurations before
+it enrolls as a provider participant and refuses there with what
+`boot.load_model_configuration` would raise once they load
+(`boot.require_embedder_before_enrolling`): a boot refused once enrolled cannot certify
+its retirement, and its participant row would block every later reconfiguration's drain.
+Where no saved configuration is committed, or a reset to the environment's is, the
+environment's embedder is refused, unless that reset recorded other embedding settings
+than the environment's: the load refuses to start on such a reset before any embedder
+check, so the check refuses with the load's own message
+(`provider_runtime.committed_setup`). Where a saved one is committed, the check opens its
+envelope in memory with the process's sealing roots, as `load_active_configuration` does,
+first asking the key manager to unwrap a root set as `LOOM_SEALING_KMS_KEY`
+(`sealing.unwrap_once`), and refuses, naming that configuration, where its embedder cannot
+embed with the keys it holds and then the environment's
+(`provider_runtime.setup_embedder`); an envelope no root opens refuses with the load's own
+message, one sealed under a sealing root this process does not hold leaves the
+decision to the load, and a configuration the gateway check refuses goes on, as its load
+lets the process start. `boot.require_embedder` stays the authority: rows the check cannot
+read, and a configuration committed after its read, are decided once the configuration
+loads. The check reads nothing where the environment's embedder can embed, so a saved
+configuration whose embedder cannot embed beside an environment embedder that can is
+refused only once it loads, after the process enrolled. The check reads the configurations
+where the migration fence does, and `loom doctor` does the same
+(`boot.held_configurations`): under the Postgres authority, ClickHouse's rows until the
+upgrade's one-time copy into Postgres has passed. Before that read the boot checks that
+`LOOM_PG_DSN` names the deployment ClickHouse records
+(`pg_profile.check_recorded_deployment`), so another deployment's configurations never
+decide the refusal; under the ClickHouse authority a ClickHouse that records another
+authority refuses first (`pg_profile.recorded_authority`), since its rows are then a copy
+no server reads, and the doctor reports them unread. Where a saved configuration is
+committed, the doctor opens its envelope with its own roots and grades its embedder the
+same way, whatever the environment's embedder is; the rows record no key outside the
+envelope. `boot.require_embedder` is skipped while the gateway check refuses the saved
+configuration (`model_configuration_refused`): its keys are not installed and model work
+is held, so nothing embeds, and the process starts for the dashboard that saves a
+replacement. It is skipped too while the committed configuration is sealed under a sealing
+root the process does not hold, as the key manager has not unwrapped it or the root it
+answered is refused (`provider_runtime.sealed_configuration_held`): its load holds model
+work, and the configuration refresh applies it once the root opens, with no embedder
+check: model work resumes, and an embedder of it without its key answers each call
+`PROVIDER_REFUSED` until a restart's check refuses it. Where the root that answers opens
+no envelope (`provider_runtime.held_configuration_unopened`), model work stays held:
+`/v1/health` grades a saved configuration that does not open, as `loom doctor` does, and
+the `session_search` line of `ops.health` names the hold and the roots tried
+(`ops.unopened_hold_gap`), whose fix ends with a restart. A reset of a saved configuration
+to the environment's is refused with 409 while the environment's embedder lacks its key in
+that server's environment, or is a `local` model and that server lacks `fastembed`.
+
+| Provider     | Module                           | Model names                                                                | Needs                                                                                                                               | Notes                                                                                                                    |
+| ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `fake`       | `server/embedding/fake.py`       | `fake-ngram-<dim>`                                                         | nothing                                                                                                                             | Hashed character trigrams, L2-normalised. Deterministic; the catalog and test default.                                   |
+| `local`      | `server/embedding/local.py`      | `local` (`bge-small`), `local:bge-small`, `local:bge-base`, `local:minilm` | the `local-embedder` extra (`fastembed`)                                                                                            | CPU ONNX; 384, 768 and 384 dimensions. Inference is local; missing model files download on first use.                    |
+| `openai`     | `server/embedding/openai.py`     | `text-embedding-3-small`, `text-embedding-3-large`                         | `OPENAI_API_KEY`                                                                                                                    | Requests `dimensions=LOOM_EMBEDDING_DIM`.                                                                                |
+| `gemini`     | `server/embedding/gemini.py`     | `gemini-embedding-001`                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                                                                | Requests `outputDimensionality=LOOM_EMBEDDING_DIM` (up to 3072).                                                         |
+| `compatible` | `server/embedding/compatible.py` | the endpoint's embedding model ID                                          | `LOOM_EMBEDDING_BASE_URL`; `LOOM_EMBEDDING_API_KEY` or configured workload-token authentication only if the endpoint asks for a key | [OpenAI-compatible embeddings](../getting-started/models-and-keys.md#claude-for-the-llm); optional dimensions parameter. |
+| `bedrock`    | `server/embedding/bedrock.py`    | Cohere Embed v4 model or inference-profile ID                              | deployment AWS credentials                                                                                                          | [Native Bedrock](#native-bedrock); no API-key fallback.                                                                  |
 
 **Width.** The served width is `LOOM_EMBEDDING_DIM` (default 3072, or 1536 for native
 Bedrock when unset). OpenAI and Gemini are asked for that width; choose a model that
@@ -914,15 +979,24 @@ identity rather than read as the provider down.
 
 ## Fake providers
 
-The fakes let a keyless install boot, tests run offline and CI stay deterministic. Do not
-serve from them. Every fallback is visible:
+The fakes let tests run offline and CI stay deterministic; the fake LLM also lets a
+keyless install boot. Do not serve from them. Every fake is visible:
 
-- It is logged (ERROR for the embedder, WARNING for the LLM).
-- `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`,
-  `embedder_key_missing`, `fake_llm`, `llm_key_missing`, or `provider_failing:<name>`
-  when a real provider's last call failed (`server/observability/problems.py`).
+- An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
+- `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
+  `llm_key_missing`, `embedder_key_missing` (an error: nothing embeds; a warn while the
+  gateway check refuses the saved configuration or a server holds it sealed, without the
+  sealing root it is sealed under, or holds one that opens under no root, and in
+  `loom doctor`, which grades the environment's settings, while a saved configuration
+  serves whose embedder has its key, or one it cannot open, or when it cannot read which
+  serves), or `provider_failing:<name>` when a real provider's last call failed
+  (`server/observability/problems.py`).
 - With `LOOM_REQUIRE_REAL_PROVIDERS=true` the fake entries are errors and health reads
-  `degraded`. The HTTP status stays 200; only a ClickHouse outage is 503.
+  `degraded`. The HTTP status stays 200; only a ClickHouse outage is 503. `loom doctor`
+  grades the environment's `fake_embedder` a warn while a saved configuration serves
+  instead, or when it cannot read which, and `/v1/health` while a server holds the saved
+  configuration sealed, which may serve instead once its root opens, or holds one that
+  opens under no root.
 
 LLM features on the fake answer from a deterministic echo; some skip themselves (the
 conversation titler). `LOOM_LLM_PROVIDER=none` is not a fake: it reports none of these
@@ -1258,7 +1332,8 @@ micro-dollar. Cache savings appear per answer
 
 ## Changing a default
 
-The dev defaults are the fakes. Production sets `LOOM_EMBEDDING_MODEL` and
+The catalog and test defaults are the fakes; the stack's `env.example`, a checkout's
+`.env.example` and Lite embed with `local`. Production sets `LOOM_EMBEDDING_MODEL` and
 `LOOM_LLM_MODEL` explicitly; the commented provider block in `.env.example` uses
 `text-embedding-3-large` at 3072 dimensions and `gpt-6-luna`.
 
@@ -1273,8 +1348,8 @@ real providers. See [running benchmarks](../benchmarks/running.md).
   configuration can replace the cached clients; changing the embedding space requires a
   rebuild.
 - Vectors of different `embedding_model` values are never compared.
-- The served embedder falls back to the fake only when its key is missing, and says so on
-  `/v1/health`. A secondary embedder never falls back.
+- No embedder falls back to the fake: a served embedder whose key is missing refuses to
+  start the process, and a secondary embedder raises.
 - A search always has a threshold: namespace calibration, else boot calibration, else the
   scalar settings.
 - Authorization and direct memory-write admission do not call an LLM; capture

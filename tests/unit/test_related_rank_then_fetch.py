@@ -17,6 +17,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import Identity
+from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS
 
 _IDENT = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
 
@@ -81,6 +82,9 @@ async def test_related_ranks_without_the_value_then_fetches_the_winners_previews
     source, rank, fetch = ch.sqls
     assert "SELECT entities" in source
     assert "FROM loom.memory FINAL" in rank and "hasAny(entities" in rank
+    # what a search leaves out: a superseded, rejected, proposed or duplicate row, and one
+    # past its expires_at or valid_to
+    assert SERVED_ROWS in rank and CURRENT_ROWS in rank
     assert not re.search(r"\bvalue\b", _select_list(rank)), "the ranking scan reads no value column"
     assert "version" in _select_list(rank) and "memory_id" in _select_list(rank)
     # each source entity is a group a row shares once

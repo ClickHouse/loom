@@ -234,7 +234,9 @@ class LabelScope:
     def reads_labels(self) -> bool:
         """Whether the condition reads a label column of the row (a removal, or the label
         set of a readable shadow), so it holds of one version of a key and not another: a
-        read that applies it merges versions first (`FINAL`)."""
+        read that applies it merges versions first (`FINAL`). A read that selects those
+        columns to test them selects them only then, so a scope with nothing to leave out
+        renders the statement the plain filter had."""
         return self.narrows or bool(_readable_shadows(self, self.targets or ()))
 
     @property
@@ -360,8 +362,14 @@ def key_sql(
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
     shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    params[f"{prefix}_n"] = [*scope.targets, *shadows]
-    return f"{col} IN {{{prefix}_n:Array(String)}}"
+    params[names_param(prefix)] = [*scope.targets, *shadows]
+    return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
+
+
+def names_param(prefix: str = "lk") -> str:
+    """The parameter `key_sql` binds a scope's list of namespaces under, for a read that
+    cuts a long list across statements."""
+    return f"{prefix}_n"
 
 
 def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
@@ -488,6 +496,14 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
+def every_row(namespace: str) -> LabelScope:
+    """The scope a write reads `namespace` under, whatever its caller may read: the plain
+    filter, which leaves out no row. A write that rewrites the rows it reads, or refuses or
+    scrubs by them, carries each one's label columns into its versions and skips no
+    refusal; a read that serves rows takes the request's `scope`."""
+    return LabelScope(targets=(namespace,))
+
+
 async def admits_row(org: str, namespace: str, row: object) -> bool:
     """`admits` of `row`, one row a keyed read of `namespace` fetched, under the current
     request's `scope(org, [namespace])`."""
@@ -499,6 +515,14 @@ async def kept_rows[R](org: str, namespace: str, rows: Iterable[R]) -> list[R]:
     the current request's `scope(org, [namespace])`."""
     held = await scope(org, [namespace])
     return [row for row in rows if admits(row, held)]
+
+
+async def hides(org: str, namespace: str, row: object) -> bool:
+    """Whether `admits_row` leaves out `row`, a row of `namespace` that a write read
+    whatever its caller may read; False for no row (None). A read answers such a row as
+    missing, so a refusal over it names none of its content, and of the row at most the id
+    a write that lands above it answers too."""
+    return row is not None and not await admits_row(org, namespace, row)
 
 
 async def where(
@@ -527,12 +551,20 @@ async def where_pg(
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
     to `args` and named by its `$n`."""
+    return pg_namespaces(
+        await scope(org, targets), binder(args), column=column, row=row, alias=alias
+    )
+
+
+def binder(args: list[Any]) -> Callable[[Any], str]:
+    """The `bind` of `pg_namespaces` for a statement whose values are `args`: it appends
+    each value and names it by its `$n`."""
 
     def bind(value: Any) -> str:
         args.append(value)
         return f"${len(args)}"
 
-    return pg_namespaces(await scope(org, targets), bind, column=column, row=row, alias=alias)
+    return bind
 
 
 # --- Content tables that carry no label column, each with its reason ---------------------

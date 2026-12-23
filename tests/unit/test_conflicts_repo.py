@@ -83,7 +83,7 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "startsWith(m.actor, 'process:'), 'agent_written'" in sql
     # The vector side reads the conflicted rows' keys alone, not the namespace.
     assert "AND (agent, user_id, session_id, memory_key) IN (" in sql
-    assert params == {"org": "o", "ns": "n"}
+    assert params == {"org": "o", "ls_t0": "n", "lk_n": ["n"]}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -138,7 +138,13 @@ async def test_conflict_backlog_applies_narrow_read_scope() -> None:
     )
     sql, params = ch.query_all_calls[0]
     assert "user_id = {scope_uid:String} AND session_id = {scope_sid:String}" in sql
-    assert params == {"org": "o", "ns": "n", "scope_uid": "u1", "scope_sid": "s1"}
+    assert params == {
+        "org": "o",
+        "ls_t0": "n",
+        "lk_n": ["n"],
+        "scope_uid": "u1",
+        "scope_sid": "s1",
+    }
 
 
 @pytest.mark.asyncio
@@ -274,7 +280,7 @@ async def test_activation_settlement_guards_reviewed_heads(
     async def mirror(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", read)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", read)
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     ids = ["winner", "peer"] if activate_both else ["winner"]

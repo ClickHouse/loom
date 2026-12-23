@@ -749,7 +749,6 @@ module ClickHouse
         "code.verify_citations" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.why" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "collection.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
-        "compliance.export" => { "audience" => "audience" }.freeze,
         "conflicts.allowlist_list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "conflicts.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "conflicts.propose_revision" => { "reply_offset" => "", "audience" => "audience" }.freeze,

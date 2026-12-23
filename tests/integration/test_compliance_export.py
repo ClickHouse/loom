@@ -9,6 +9,7 @@ plans for any caller as for a platform admin. CI runs the file in its auth-on st
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -65,11 +66,14 @@ _SHAPES: dict[str, dict[str, str]] = {}
 @pytest.fixture(scope="module", autouse=True)
 def audit_key(control_plane_url: str) -> None:
     """The deployment's audit key, made in this process as the credential upkeep worker's
-    first pass makes it: the server under test runs no workers. Nothing changes once a key
-    is active."""
+    first pass makes it: the server under test runs no workers. `keep=None` blanks no
+    retired key's private part, since this process cannot tell which key the governance
+    journal still signs with. Nothing changes once a key is active. The private part is
+    sealed under `LOOM_SEALING_SECRET`, so this process and the server must share it for
+    the server to sign with the key."""
     from server.core import audit_keys
 
-    _in_process.run(audit_keys.ensure)
+    _in_process.run(functools.partial(audit_keys.ensure, keep=None))
 
 
 @pytest.fixture
