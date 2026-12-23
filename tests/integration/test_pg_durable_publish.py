@@ -241,6 +241,7 @@ async def test_a_head_copy_on_the_primary_alone_is_read_again_durably(
     from server.core import pg
     from server.memory.app import pg_delivery
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import pg_memory
 
     org, ns = unique_org("pgdur"), f"pg-{uuid.uuid4().hex[:8]}"
@@ -269,8 +270,9 @@ async def test_a_head_copy_on_the_primary_alone_is_read_again_durably(
     # The first revision's document owed again, under a claim of this test's whose lease
     # keeps the lanes off it, taken while the standby is there.
     stored = await admin_conn.fetchrow(
-        f"SELECT seq, {', '.join(TYPED_HEAD_FIELDS)}, payload->'row' AS row "
-        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
+        f"SELECT seq, {', '.join(TYPED_HEAD_FIELDS)}, payload->'row' AS row, "
+        f"{key_sql('j')} AS content_key "
+        "FROM loom.memory_journal j WHERE org = $1 AND namespace = $2",
         org,
         ns,
     )
