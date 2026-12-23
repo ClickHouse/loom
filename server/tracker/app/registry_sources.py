@@ -296,13 +296,16 @@ async def insert_source(
     password opens to is refused. The caller holds the source's claim
     (`grant_claims.source_change`) and passes the row as it read it there. The version is
     past the newest row stored for the name, a retired one included, on ClickHouse's
-    clock: under FINAL the highest version is the row, whatever host wrote it."""
+    clock: under FINAL the highest version is the row, whatever host wrote it. It is
+    past the version after that row too, which `loom secrets reseal` writes its copy of
+    the row at without the claim, so a change stays the newer row whenever the copy
+    lands."""
     from server.core.ch import get_client
 
     client = ch or get_client()
     # Built first: a password the row would not store is refused before any statement.
     row = _row(src, password=password, active=active, now=_now())
-    row["version"] = await next_version(client, TABLE, {"org": src.org, "name": src.name})
+    row["version"] = 1 + await next_version(client, TABLE, {"org": src.org, "name": src.name})
     await client.insert(TABLE, [row])
 
 

@@ -2661,22 +2661,28 @@ async def test_a_change_is_written_past_a_version_ahead_of_the_clock(_cfg, monke
     """Fails when a row's version is its writer's clock alone: under a stored version
     ahead of it the row the change read stays the newest, and the change answers for a
     write no read returns. A rotation, a removal and an add of the removed name each
-    write the next version past the newest stored for the name."""
+    write past the newest version stored for the name. Fails also when the rotation's
+    row is not past the copy of the row it read that `loom secrets reseal` writes at the
+    version after it: the copy can land after the rotation's row."""
     ch = _cfg
     await handle_tracker_source_add(_add_input())
-    ahead = ch.inserted["loom.qa_sources"][-1]
+    rows = ch.inserted["loom.qa_sources"]
+    ahead = rows[-1]
     ahead["version"] += 3600 * 10**9  # written on a clock an hour ahead
+    copy = {**ahead, "version": ahead["version"] + 1}  # the reseal read the row here
     await _rotation()
-    rotated = ch.inserted["loom.qa_sources"][-1]
-    assert rotated["version"] == ahead["version"] + 1
+    rotated = rows[-1]
+    assert rotated["version"] == ahead["version"] + 2
+    rows.append(copy)  # and its copy lands after the rotation's row
+    await rs.refresh_db_sources(force=True)
     assert qs.credentials_for(KEY) == ("loom_ro2", "n3w")
     _namespaces_deleted(monkeypatch)
     await _removal()
-    retired = ch.inserted["loom.qa_sources"][-1]
-    assert retired["version"] == rotated["version"] + 1 and rs.find(ORG, "clickstack") is None
+    retired = rows[-1]
+    assert retired["version"] > rotated["version"] and rs.find(ORG, "clickstack") is None
     other = TrackerSourceNamespaceSpec(namespace="tracker-second", repos=["ClickHouse/second"])
     await handle_tracker_source_add(_add_input(namespaces=[other]))
-    again = ch.inserted["loom.qa_sources"][-1]
-    assert again["version"] == retired["version"] + 1
+    again = rows[-1]
+    assert again["version"] > retired["version"]
     assert rs.find(ORG, "clickstack") is not None
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
