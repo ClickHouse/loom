@@ -620,7 +620,8 @@ The parse of one text binds fewer calls than the ingest did with headers, receiv
 import chains and the compiler tier. So each index row of a replaced file is first looked for
 in the new text (`server/code/domain/index/overlay_merge.py`):
 
-1. by a parsed edge to the same target;
+1. by a parsed edge to the same target, its module included: `a.util::load` is not
+   `b.util::load`;
 2. by a parsed edge below 0.8, whose target the index knows better;
 3. by a call site of that name in the same function (`overlay_sites.py` lists every call and
    every component that markup renders);
@@ -644,10 +645,14 @@ name of its statement. The overlay parses no SQL: a statement that the pull requ
 moves to another function, has no edge in the answer.
 
 Any other changed file keeps its index rows and hides nothing: its language has no call list,
-its parse, its calls or their binding failed, it was not reached in time, it is over the
-size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
-`PrOverlay.unused` holds the reason. The old path of a file that is renamed keeps its rows too
-while the calls of the new path are not known.
+its parse, its calls, their binding or their merge failed, it was not reached in time, it is
+over the size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
+`PrOverlay.unused` holds the reason.
+
+The rows of a renamed file are looked for in the text at its new path. A row found has the new
+path, and the callers and callees that moved with the file have the names of its new module.
+While the calls of the new path are not known, the old path keeps its rows. They are hidden
+when the file became one of another language that has no call list, such as a document.
 
 A call that still names a definition the pull request removes or renames stays, with
 `resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
@@ -658,8 +663,11 @@ only the changed one: a call that the parser bound inside its own C or C++ file 
 While a changed source file is unread, a definition counts as removed only when its name holds
 its module (`pkg.util::store`): any other (`DB::load`) can be in that file now.
 
-A call follows a definition that the pull request moves to another module when the import of
-the caller does: the file's imports decide between the removed definition and the added one.
+A call follows the import of its file to another module, whether the definition moves there or
+both modules define the name. The imports of a Python, TypeScript or JavaScript file decide
+this. In another language, or under an import alias (`load as fetch`), a call that switches
+between two definitions that both stay can keep its indexed target. So can one through a Python
+module of one word that is not at the root of the repository, which can be a library's.
 
 The merge makes one read of the edges and one of the definitions of the changed files for
 each tier, one of their declined calls and one by the ids of the removed definitions, all in

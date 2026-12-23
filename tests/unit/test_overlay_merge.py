@@ -114,6 +114,11 @@ def test_names_are_compared_as_the_source_writes_them() -> None:
     assert one_target("src/foo.c::helper", "helper")
     assert one_target("m::Widget::constructor", "Widget")
     assert not one_target("DB::Lock::flush", "DB::Buffer::flush")
+    assert one_target("DB::$anonymous_namespace_src/IO/Foo.cpp::Lock::flush", "DB::Lock::flush")
+    # two modules of one file name, and two namespaces
+    assert not one_target("pkg.old.util::load", "pkg.new.util::load")
+    assert not one_target("web.utils::load", "web.admin.utils::load")
+    assert not one_target("DB::Lock::flush", "Coordination::Lock::flush")
 
 
 def test_a_deleted_call_leaves_and_its_neighbour_moves() -> None:
@@ -688,6 +693,49 @@ def test_a_call_that_changes_its_receiver_is_one_removed_and_one_added() -> None
         ("removed", "pkg.buf::Buffer::flush", 6, 6),
     ]
     assert m.edges[0].to_symbol_id == "id:pkg.lock::Lock::flush"  # the index holds it
+
+
+def test_two_calls_of_one_name_on_one_line_are_two_calls() -> None:
+    """Each class has its own `load`, and both calls bind in both texts."""
+    text = "def run(a: A, b: B):\n    return a.load() + b.load()\n"
+    ends = ("m.a::A::load", "m.b::B::load")
+    m = _merge(
+        "m.py",
+        text,
+        "\n" + text,
+        [("m::run", callee, 2) for callee in ends],
+        [("m::run", callee, 2) for callee in ends],
+        table={"load": [(f"id:{callee}", callee, "function") for callee in ends]},
+    )
+    assert _edges(m) == [("m::run", callee, 3) for callee in ends]
+    assert _changes(m) == [("moved", callee, 2, 3) for callee in ends]
+
+
+TEMPLATE = """\
+{{- define "chart.name" -}}
+web
+{{- end }}
+
+{{- define "chart.labels" -}}
+app: {{ include "chart.name" . }}
+lib: {{ include "common.name" . }}
+{{- end }}
+"""
+
+
+def test_a_deleted_include_of_a_template_leaves_and_one_the_parse_cannot_bind_moves() -> None:
+    """A template has no syntax tree, and its includes write the whole name: another chart's
+    `common.name` is no include of `chart.name`."""
+    path, helpers = "chart/templates/_helpers.tpl", "chart.templates._helpers"
+    labels, name = f"{helpers}::chart.labels", f"{helpers}::chart.name"
+    common = "common.templates._names::common.name"
+    rows = [(labels, name, 6), (labels, common, 7)]
+    now = TEMPLATE.replace('app: {{ include "chart.name" . }}\n', "")
+    m = _merge(path, TEMPLATE, now, rows)
+    assert _edges(m) == [(labels, common, 6)]
+    assert _changes(m) == [("removed", name, 6, 6), ("moved", common, 7, 6)]
+    m = _merge(path, TEMPLATE, "# a note\n" + TEMPLATE, rows)
+    assert _changes(m) == [("moved", name, 6, 7), ("moved", common, 7, 8)]
 
 
 CALLERS = """\

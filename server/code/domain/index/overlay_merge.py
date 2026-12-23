@@ -14,13 +14,15 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
 
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
+from server.code.domain.extract.name_scope import SCRIPT, qualified_name_class
 from server.code.domain.extract.spans import last_span_at
+from server.code.domain.extract.treesitter import file_symbol_id
 from server.core.ttl_cache import memo
 
 OVERLAY_TIER = "overlay"
@@ -92,7 +94,7 @@ class OverlayChange:
 @dataclass(frozen=True, slots=True)
 class CallSite:
     caller: str  # a function, a class or the file's path
-    name: str  # bare, or `CONSTRUCTION` or `ELEMENT`
+    name: str  # bare, a template's whole (`chart.name`), or `CONSTRUCTION` or `ELEMENT`
     line: int
     # of a declined call, as `CallMiss` has them
     text: str = ""
@@ -177,11 +179,20 @@ def inside(name: str, scope: str) -> bool:
     return name.startswith(scope) and _SEPARATOR.match(name, len(scope)) is not None
 
 
+def same_name(a: str, b: str) -> bool:
+    """Whether two names of one tier are one definition's, a constructor's its class's."""
+    return _segments(a)[0] == _segments(b)[0]
+
+
 def one_target(a: str, b: str) -> bool:
-    """Whether two spellings can name one definition: their last two parts agree, or all of
-    the shorter one (`a.b.util::Recv.Name`, `example.com/a/b::Recv::Name`)."""
-    left, right = _segments(a)[0][-2:], _segments(b)[0][-2:]
-    n = min(len(left), len(right))
+    """Whether the spellings of the two tiers can name one definition. Both write the module
+    of a script's in full, and names of one length differ in a part that counts. Else the
+    last two parts agree, or all of the shorter one (`a.b.util::Recv.Name`,
+    `example.com/a/b::Recv::Name`)."""
+    left, right = _segments(a)[0], _segments(b)[0]
+    if len(left) == len(right) or qualified_name_class(a) == qualified_name_class(b) == SCRIPT:
+        return left == right
+    n = min(2, len(left), len(right))
     return left[-n:] == right[-n:]
 
 
@@ -198,6 +209,8 @@ class _Definitions:
         ordered = sorted(defs, key=lambda d: (d.start, -d.end))
         self.all = [d for d in ordered if d.kind != STATEMENT_KIND]
         self.statements = frozenset(d.name for d in ordered if d.kind == STATEMENT_KIND)
+        scopes = {d.name.partition("::")[0] for d in self.all}
+        self.scope = scopes.pop() if len(scopes) == 1 else ""  # its module, '' in most of C++
         self._named: dict[str, list[Definition]] = {}
         self._bare: dict[str, list[Definition]] = {}
         for d in self.all:
@@ -261,8 +274,9 @@ def _distance(d: Definition, line: int) -> tuple[int, int]:
 
 def _counterparts(was: _Definitions, now: _Definitions) -> dict[Definition, Definition]:
     """Each indexed definition's form in the sent text: the one of its name and signature,
-    else of its name, else the one new definition of its bare name (moved into a class),
-    else the one new function between the same two kept neighbours (renamed)."""
+    else of its name, in a file that moved without the module, else the one new definition of
+    its bare name (moved into a class), else the one new function between the same two kept
+    neighbours (renamed)."""
     kept: dict[Definition, Definition] = {}
     taken: set[Definition] = set()
 
@@ -277,6 +291,8 @@ def _counterparts(was: _Definitions, now: _Definitions) -> dict[Definition, Defi
 
     match(lambda d: (d.name, d.symbol_id), alone=False)
     match(lambda d: (d.name, d.kind in _FUNCTIONS), alone=False)
+    if was.path != now.path and was.scope and now.scope:
+        match(lambda d: (d.name.partition("::")[2], d.kind in _FUNCTIONS), alone=False)
     match(lambda d: (bare(d.name), d.kind in _FUNCTIONS), alone=True)
     for kinds in (_FUNCTIONS, _CLASSES):
         old = _gaps([d for d in was.all if d.kind in kinds], kept)
@@ -381,6 +397,12 @@ class _Call:
     line: int
     rows: list[Mapping[str, Any]]
     callees: set[str]  # the rows', and those of the parser rows a compiler row stands for
+    by_parser: bool  # one of them is in the parser's spelling, that of a parsed edge
+
+    def calls(self, target: str) -> bool:
+        """Whether `target`, the callee of a parsed edge, can be this call's."""
+        same = same_name if self.by_parser else one_target
+        return any(same(c, target) for c in self.callees)
 
 
 _Caller = Definition | str  # str: the file's path, or a unit the parse has no definition of
@@ -417,6 +439,7 @@ class _Merge:
     def __init__(
         self,
         path: str,
+        was_path: str,
         *,
         was: Iterable[Definition],
         now: Iterable[Definition],
@@ -426,8 +449,14 @@ class _Merge:
         lost: frozenset[str],
     ) -> None:
         self.path = path
-        self.was, self.now = _Definitions(path, was), _Definitions(path, now)
+        self.was, self.now = _Definitions(was_path, was), _Definitions(path, now)
         self.kept = _counterparts(self.was, self.now)
+        # the indexed name of a definition that moved with the file -> its form now
+        self.moved_along = {
+            a.name: b
+            for a, b in self.kept.items()
+            if path != was_path and a.name != b.name and bare(a.name) == bare(b.name)
+        }
         # a sent definition -> the id the index holds it under, which its callers point at
         self.indexed = {
             (b.name, b.symbol_id): a.symbol_id for a, b in self.kept.items() if a.name == b.name
@@ -437,6 +466,8 @@ class _Merge:
         self.sites: dict[tuple[_Caller, str], list[int]] = {}
         for s in sites:
             self.sites.setdefault((self.now.unit(s.caller, s.line), s.name), []).append(s.line)
+        # an include writes the whole name of its template, `chart.name`
+        self.whole = {name for _, name in self.sites if "." in name}
         self.declined = {
             (self._now_of(self.was.unit(s.caller, s.line), s.line), s.name): s for s in declined
         }
@@ -449,13 +480,23 @@ class _Merge:
 
     def _now_of(self, was: _Caller, line: int) -> _Caller | None:
         """The caller's form in the sent text, None when it is gone."""
-        return self.now.spelled(was, line) or was if isinstance(was, str) else self.kept.get(was)
+        if not isinstance(was, str):
+            return self.kept.get(was)
+        return self.path if was == self.was.path else self.now.spelled(was, line) or was
+
+    def _followed(self, r: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The row, with a target that moved along with the file under its name now."""
+        target = self.moved_along.get(norm(str(r["to_qualified_name"])))
+        if target is None:
+            return r
+        return {**r, "to_symbol_id": target.symbol_id, "to_qualified_name": target.name}
 
     def _of_statement(self, r: Mapping[str, Any]) -> bool:
         return str(r["from_qualified_name"]) in self.was.statements
 
     def _group(self, kind: str, caller: _Caller, callee: str, was: _Caller = "") -> _Group:
-        name = bare(callee)
+        whole = norm(callee).rpartition("::")[2]
+        name = whole if whole in self.whole else bare(callee)
         group = self.groups.setdefault((kind, caller, name), _Group(kind, caller, name, was))
         group.callees.add(callee)
         return group
@@ -464,9 +505,9 @@ class _Merge:
         self, rows: Iterable[Mapping[str, Any]], twins: Iterable[Mapping[str, Any]]
     ) -> None:
         stood_for: dict[tuple[str, str, str, int], set[str]] = {}
-        for t in twins:
+        for t in map(self._followed, twins):
             stood_for.setdefault(_twin_key(t), set()).add(str(t["to_qualified_name"]))
-        rows = sorted(rows, key=lambda r: int(r["line"]))
+        rows = sorted(map(self._followed, rows), key=lambda r: int(r["line"]))
         # in a script the function around a statement has the same rows as the statement
         in_sql = {_reference(r) for r in rows if self._of_statement(r)}
         for r in rows:
@@ -478,14 +519,17 @@ class _Merge:
                 continue
             kind = f"{_SQL if _reference(r) in in_sql else ''}{r['edge_kind']}"
             group = self._group(kind, now, callee, was)
-            callees = {callee, *stood_for.get(_twin_key(r), ())}
+            named = stood_for.get(_twin_key(r), set())
+            # another call of the line, to a namesake, is a twin by its key alone
+            callees = {callee, *([n for n in named if same_name(n, callee)] or named)}
             here = group.calls[bisect_left(group.calls, line, key=lambda c: c.line) :]
-            same = next((c for c in here if _share_target(c.callees, callees)), None)
+            same = next((c for c in here if any(map(c.calls, callees))), None)
             if same is None:
-                group.calls.append(_Call(line, [r], callees))
+                group.calls.append(_Call(line, [r], callees, bool(named)))
             else:
                 same.rows.append(r)
                 same.callees |= callees
+                same.by_parser |= bool(named)
 
     def add_parsed(self, parsed: Iterable[OverlayEdge]) -> None:
         for e in sorted(parsed, key=lambda e: e.line):
@@ -499,15 +543,14 @@ class _Merge:
         removed; a parsed edge left over is new."""
         for group in self.groups.values():
             for target in dict.fromkeys(e.to_qualified_name for e in group.parsed):
-                self._answer(
-                    group,
-                    [c for c in group.calls if _share_target(c.callees, (target,))],
-                    [e for e in group.parsed if e.to_qualified_name == target],
-                )
+                edges = [e for e in group.parsed if e.to_qualified_name == target]
+                calls = [c for c in group.calls if c.calls(target)]
+                if self.lost.isdisjoint(e.to_symbol_id for e in edges):
+                    calls = self._not_lost(calls)
+                self._answer(group, calls, edges)
             self._answer(
                 group,
-                # the index knows its target better than a guess, unless the change removes it
-                [c for c in group.calls if self.lost.isdisjoint(_targets(c))],
+                self._not_lost(group.calls),  # its target is known better than a guess
                 [e for e in group.parsed if e.confidence < SURE],
             )
             self._look_for(group, [group.name, *self.text.aliases.get(group.name, ())])
@@ -520,6 +563,10 @@ class _Merge:
                     self._remove(r)
             for e in group.parsed:
                 self._add(e, group)
+
+    def _not_lost(self, calls: list[_Call]) -> list[_Call]:
+        """The calls whose target the change leaves: a namesake that stays is no removed one."""
+        return [c for c in calls if self.lost.isdisjoint(str(r["to_symbol_id"]) for r in c.rows)]
 
     def _look_for(self, group: _Group, names: list[str]) -> None:
         """Place the calls left at the sites, then on the lines, that hold one of `names`."""
@@ -636,6 +683,8 @@ class _Merge:
         elif group.kind == "overrides" or (group.kind == "inherits" and self.path.endswith(".go")):
             # a method does not write what it overrides, nor a Go type its interfaces
             return [call.line + group.shift for call in group.calls]
+        elif not (self.text.code or self.text.quoted):
+            return []  # a lane without a syntax tree
         else:
             start, end = self._words.decorated(caller.start), caller.end
         quoted = group.kind.startswith(_SQL)
@@ -647,27 +696,26 @@ class _Merge:
         return sorted(held)
 
     def _keep(self, call: _Call, line: int, group: _Group) -> None:
-        """The call's rows at `line`, with the index's ids and names. A caller the sent text
-        renames goes by its new ones, which a walk from it starts at."""
+        """The call's rows at `line`, with the index's ids and names. A caller the change
+        renames, or a file it moves, goes by its new ones, which a walk from it starts at."""
         caller, was = group.caller, group.was
+        renamed: tuple[str, str] | None = None  # (id, name)
+        if isinstance(caller, Definition) and isinstance(was, Definition):
+            if caller.name != was.name:
+                renamed = caller.symbol_id, caller.name
+        elif caller == self.path != was:
+            renamed = file_symbol_id(self.path), self.path
         for r in call.rows:
             edge = _edge_of(r, self.path, line)
-            if (
-                isinstance(caller, Definition)
-                and isinstance(was, Definition)
-                and caller.name != was.name
-                and not self._of_statement(r)
-            ):
-                edge = replace(
-                    edge, from_symbol_id=caller.symbol_id, from_qualified_name=caller.name
-                )
+            if renamed is not None and not self._of_statement(r):
+                edge = replace(edge, from_symbol_id=renamed[0], from_qualified_name=renamed[1])
             self.edges.append(edge)
             if line != call.line:
                 self._change("moved", edge, call.line)
 
     def _remove(self, r: Mapping[str, Any]) -> None:
         line = int(r["line"])
-        self._change("removed", _edge_of(r, self.path, line), line)
+        self._change("removed", _edge_of(r, self.was.path, line), line)
 
     def _add(self, e: OverlayEdge, group: _Group) -> None:
         """A parsed edge no row answers to. A call the parser guesses by name, and the index
@@ -723,20 +771,12 @@ def _reference(r: Mapping[str, Any]) -> tuple[str, str, int]:
     return str(r["edge_kind"]), str(r["to_symbol_id"]), int(r["line"])
 
 
-def _targets(call: _Call) -> Iterator[str]:
-    return (str(r["to_symbol_id"]) for r in call.rows)
-
-
 def _take(counts: Counter[int], line: int) -> bool:
     """Whether `counts` still holds `line`; takes one of it."""
     if counts[line] <= 0:
         return False
     counts[line] -= 1
     return True
-
-
-def _share_target(left: Iterable[str], right: Collection[str]) -> bool:
-    return any(one_target(a, b) for a in left for b in right)
 
 
 def _twin_key(r: Mapping[str, Any]) -> tuple[str, str, str, int]:
@@ -762,6 +802,7 @@ def merge_file(
     now: Iterable[Definition],
     text: SentText,
     lost: frozenset[str] = frozenset(),
+    was_path: str = "",
 ) -> FileMerge:
     """The edges of one changed file as its sent text has them, and what changed.
 
@@ -769,8 +810,18 @@ def merge_file(
     `parsed` the edges bound from the sent text, `sites` every call in it and `missed` the
     calls the extractor declined; `declined` the calls the index declined; `was` and `now`
     the parser's definitions of the indexed and the sent text; `text` the sent text, empty
-    for a deleted file; `lost` the ids of the definitions the change removes."""
-    merge = _Merge(path, was=was, now=now, text=text, sites=sites, declined=declined, lost=lost)
+    for a deleted file; `lost` the ids of the definitions the change removes; `was_path` the
+    path the index holds the file under, when the change moves it."""
+    merge = _Merge(
+        path,
+        was_path or path,
+        was=was,
+        now=now,
+        text=text,
+        sites=sites,
+        declined=declined,
+        lost=lost,
+    )
     merge.add_rows(rows, twins)
     merge.add_parsed(parsed)
     merge.settle()

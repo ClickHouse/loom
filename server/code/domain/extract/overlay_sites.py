@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Collection, Iterable, Iterator
+from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
@@ -297,6 +298,34 @@ def _imported_modules(pf: ParsedFile) -> Iterator[tuple[str, set[str], set[str]]
     elif pf.lang in _SCRIPTS:
         for name, spec in lang_typescript_imports.import_bindings(pf).items():
             yield name, scopes(lang_typescript_imports.import_candidates(pf.path, spec)), set()
+
+
+def with_import_paths(pf: ParsedFile, table: NameTable) -> ParsedFile:
+    """A Python file with the paths its imports name in place of the modules as written, which
+    is how the ingest hands it to the extractor: a call of an imported name then binds in that
+    module and to no namesake. The modules known here are those of the definitions in `table`.
+    `import queue` beside a `queue.py` can be the library's, so a module of one word counts
+    only at the repository's root. One that is unknown, or that several roots hold, gets the
+    path of a stub: without any, the extractor would take its names for a library's and bind
+    none of them."""
+    if pf.lang != "python":
+        return pf
+    from server.code.domain.extract import lang_python
+
+    written = dict.fromkeys(lang_python.py_star_imports(pf))
+    for spec, member in lang_python.py_import_bindings(pf).values():
+        written[spec] = None
+        if member:
+            written[lang_python.join_spec(spec, member)] = None
+    modules = {d[1].partition("::")[0] for defs in table.values() for d in defs}
+    paths = []
+    for spec in written:
+        files = lang_python.import_candidates(pf.path, spec)
+        if "." not in spec:
+            files = [*lang_python.module_files(spec), *lang_python.module_files(f"src/{spec}")]
+        known = [p for p in files if p.endswith(".py") and lang_python.module_scope(p) in modules]
+        paths.append(known[0] if len(known) == 1 else f"{spec.replace('.', '/')}.pyi")
+    return replace(pf, includes=paths)
 
 
 def declined_sites(pf: ParsedFile, misses: list[CallMiss]) -> tuple[CallSite, ...]:

@@ -1879,7 +1879,7 @@ def test_the_overlay_adds_its_own_reads_once_and_none_without_a_pull_request(
     assert Counter(index.reads) == Counter([*hop, "live_call_misses_for_path"])
 
     with_pr = _index()
-    now = APP_WAS.replace("load()", "load(1)")
+    now = APP_WAS.replace("return store()", "return db.store()")  # bound by its name alone
     _hop(monkeypatch, with_pr, "callees", "pkg.app::run", pr_number=7, pr_files={APP: now})
     own = 2 * ["live_edges_for_paths", "live_symbols_for_paths"]  # once a tier
     own += ["name_candidates", "live_call_misses_for_names", "ids_defined_outside"]
@@ -1995,6 +1995,62 @@ def test_a_call_follows_a_definition_that_moves_when_its_import_does(
     [edge] = [e for e in ov.edges if e.to_qualified_name.endswith("::store")]
     assert (edge.to_qualified_name, edge.line) == ("pkg.util::store", 7)
     assert edge.to_symbol_id in ov.gone
+
+
+def _move(old: str, new: str) -> str:
+    """The diff of a file that moved as it was."""
+    return (
+        f"diff --git a/{old} b/{new}\nsimilarity index 100%\nrename from {old}\nrename to {new}\n"
+    )
+
+
+PY_CALL = "from {} import load\n\n\ndef run():\n    return load()\n"
+TS_CALL = 'import {{ load }} from "{}";\n\nexport function run() {{\n\n  return load();\n}}\n'
+
+
+@pytest.mark.parametrize("stays", [True, False])
+@pytest.mark.parametrize(
+    ("caller", "definition", "call", "old", "new"),
+    [
+        ("pkg/app.py", "def load():\n    pass\n", PY_CALL, "pkg.a.util", "pkg.b.util"),
+        ("pkg/app.py", "def load():\n    pass\n", PY_CALL, "pkg.http_old", "pkg.http_new"),
+        ("web/app.ts", "export function load() {}\n", TS_CALL, "./a/api", "./b/api"),
+    ],
+)
+def test_a_call_follows_its_import_to_another_module(
+    caller: str, definition: str, call: str, old: str, new: str, stays: bool
+) -> None:
+    """Whether the definition moves there or, `stays`, both modules define the name. A file
+    that keeps its name leaves only the directory to tell the two apart."""
+    folder, _, extension = caller.partition("/app")
+    (was, was_file), (now, now_file) = (
+        (f"{scope}::load", scope.replace(".", "/") + extension)
+        for scope in (m.replace("./", f"{folder}/").replace("/", ".") for m in (old, new))
+    )
+    defined = {was_file: definition, **({now_file: definition} if stays else {})}
+    run = f"{folder}.app::run"
+    index = _Index({**defined, caller: call.format(old)}, [(run, was, caller, 5)])
+    sent = {} if stays else {now_file: definition}
+    diff = "" if stays else _move(was_file, now_file)
+
+    ov = _overlay_of(index, {**sent, caller: call.format(new)}, diff)
+    assert [(e.from_qualified_name, e.to_qualified_name, e.line) for e in ov.edges] == [
+        (run, now, 5)
+    ]
+    assert ov.edges[0].to_symbol_id not in ov.gone
+    assert {(c.change, c.callee) for c in ov.changes} == {("removed", was), ("added", now)}
+
+    # an import that stays keeps the call where it was
+    ov = _overlay_of(index, {**sent, caller: "\n" + call.format(old)}, diff)
+    assert [(e.to_qualified_name, e.line) for e in ov.edges] == [(was, 6)]
+    assert (ov.edges[0].to_symbol_id in ov.gone) is not stays
+
+
+def test_an_import_of_a_library_does_not_name_the_module_beside_the_file() -> None:
+    """`from queue import load` in a package is the standard library's `queue`."""
+    index = _Index({"pkg/queue.py": "def load():\n    pass\n", APP: "X = 1\n"}, [])
+    ov = _overlay_of(index, {APP: PY_CALL.format("queue")})
+    assert all(e.confidence < po.SURE for e in ov.edges)
 
 
 def test_a_guess_does_not_take_a_call_of_a_removed_definition() -> None:
@@ -2116,10 +2172,7 @@ def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known
         monkeypatch.setattr(edges_treesitter, "extract_edges_and_misses", boom)
     known = state == "sent"
     index = _renamed_index()
-    diff = (
-        "diff --git a/src/a.cpp b/src/b.cpp\nsimilarity index 100%\n"
-        "rename from src/a.cpp\nrename to src/b.cpp\n"
-    )
+    diff = _move("src/a.cpp", "src/b.cpp")
     ov = _overlay_of(index, {} if state == "no text" else {"src/b.cpp": CPP_WAS}, diff)
     load = next(r["symbol_id"] for r in index.symbols if r["name"] == "load")
     merged = po.apply_overlay(index.edges, ov, [load], direction="callers")
@@ -2168,6 +2221,156 @@ def test_a_file_renamed_in_the_mirror_keeps_its_rows_until_its_new_path_is_read(
     assert not any("resolved" in r for r in merged.rows)
     # the empty file has no line in the diff and nothing to read: it is no unread file
     assert ov.unused == ({} if read else {new: po.OVER_CAP}) and empty in ov.replaced
+
+
+JOB = """\
+class Job:
+    def run(self):
+        self.db.save()
+        self.next.step()
+
+    def step(self):
+        self.db.flush()
+
+
+Job().run()
+"""
+
+
+def test_a_renamed_file_keeps_the_calls_the_parse_cannot_bind() -> None:
+    """The type of `self.db` is known to the index alone. The callers, and the definitions
+    that moved with the file, have the names of the new module."""
+    db = "class {}:\n    def save(self):\n        pass\n\n    def flush(self):\n        pass\n"
+    old, new = "pkg/job.py", "pkg/task.py"
+    index = _Index(
+        {"pkg/db.py": db.format("Db"), "pkg/log.py": db.format("Log"), old: JOB},
+        [
+            ("pkg.job::Job::run", "pkg.db::Db::save", old, 3),
+            ("pkg.job::Job::run", "pkg.job::Job::step", old, 4),
+            ("pkg.job::Job::run", "pkg.job::Job", old, 10),
+            ("pkg.job::Job::run", "pkg.job::Job::run", old, 10),
+        ],
+    )
+    for e in index.edges[2:]:  # the top level of the file
+        e["from_qualified_name"] = old
+    index.misses = [
+        {
+            "callee_name": "flush",
+            "call_text": "self.db.flush",
+            "path": old,
+            "line": 7,
+            "from_qualified_name": "pkg.job::Job::step",
+            "disposition": "ambiguous",
+            "candidates": 2,
+        }
+    ]
+    ov = _overlay_of(index, {new: "# a note\n" + JOB}, _move(old, new))
+    assert ov.replaced == {old, new}
+    assert [(e.path, e.from_qualified_name, e.to_qualified_name, e.line) for e in ov.edges] == [
+        (new, "pkg.task::Job::run", "pkg.db::Db::save", 4),
+        (new, "pkg.task::Job::run", "pkg.task::Job::step", 5),
+        (new, new, "pkg.task::Job", 11),
+        (new, new, "pkg.task::Job::run", 11),
+    ]
+    ids = {s.qualified_name: s.symbol_id for s in ov.symbols}
+    for e in ov.edges[:2]:  # a walk from either end starts at the ids of the new path
+        assert e.from_symbol_id == ids["pkg.task::Job::run"]
+    assert ov.edges[1].to_symbol_id == ids["pkg.task::Job::step"]
+    assert not {e.to_symbol_id for e in ov.edges} & ov.gone
+    assert [(c.change, c.was_line, c.line) for c in ov.changes] == [
+        ("moved", 3, 4),
+        ("moved", 4, 5),
+        ("moved", 10, 11),
+        ("moved", 10, 11),
+    ]
+
+    # a call the change deletes is removed at the old path
+    ov = _overlay_of(index, {new: JOB.replace("self.db.save()", "pass")}, _move(old, new))
+    assert [(c.change, c.path, c.callee, c.line) for c in ov.changes] == [
+        ("removed", old, "pkg.db::Db::save", 3)
+    ]
+
+
+def test_a_call_the_index_declined_in_a_renamed_file_is_no_added_call() -> None:
+    save = "class Db:\n    def save(self):\n        pass\n"
+    text = "def run(b):\n    b.save()\n"
+    index = _Index({"pkg/db.py": save, "pkg/job.py": text}, [])
+    ov = _overlay_of(index, {"pkg/task.py": text}, _move("pkg/job.py", "pkg/task.py"))
+    assert [(c.change, c.callee) for c in ov.changes] == [("added", "pkg.db::Db::save")]
+    index.misses = [
+        {
+            "callee_name": "save",
+            "call_text": "b.save",
+            "path": "pkg/job.py",
+            "line": 2,
+            "from_qualified_name": "pkg.job::run",
+            "disposition": "ambiguous",
+            "candidates": 3,
+        }
+    ]
+    po.reset_cache_for_tests()
+    ov = _overlay_of(index, {"pkg/task.py": text}, _move("pkg/job.py", "pkg/task.py"))
+    assert ov.edges == [] and ov.changes == ()
+    assert [(m.caller, m.name, m.line) for m in ov.misses["pkg/task.py"]] == [
+        ("pkg.task::run", "save", 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("new", "text", "kept"),
+    [("deploy/all.tf", 'resource "a" "b" {}\n', True), ("deploy/main.md", "# main\n", False)],
+)
+def test_a_file_renamed_in_a_language_without_a_call_list_keeps_its_rows(
+    new: str, text: str, kept: bool
+) -> None:
+    """As one edited in place does; one that became a document has no call left."""
+    old, index = "deploy/main.tf", _index()
+    index.edges = [{**e, "path": old} for e in index.edges]
+    ov = _overlay_of(index, {new: text}, _move(old, new))
+    assert ov.unused == {new: po.LANGUAGE} and ov.replaced == (set() if kept else {old})
+    ids = [e["to_symbol_id"] for e in index.edges]
+    merged = po.apply_overlay(index.edges, ov, ids, direction="callers")
+    assert merged.rows == (index.edges if kept else [])
+
+
+@pytest.mark.parametrize("old", ["", OTHER])
+def test_a_file_whose_merge_raises_keeps_its_rows_and_the_rest_are_merged(
+    monkeypatch: pytest.MonkeyPatch, old: str
+) -> None:
+    """Also one that moved (`old`), whose rows are those of its old path."""
+    real, failing = po.merge_file, "pkg/moved.py" if old else OTHER
+
+    def merge(path: str, **kw: Any) -> Any:
+        if path == failing:
+            raise IndexError("merge bug")
+        return real(path, **kw)
+
+    monkeypatch.setattr(po, "merge_file", merge)
+    index = _index()
+    files = {APP: APP_WAS.replace("    load()\n", ""), failing: OTHER_WAS}
+    ov = _overlay_of(index, files, _move(old, failing) if old else "")
+    assert ov.ok and ov.replaced == {APP} and ov.unused == {failing: po.NOT_PARSED}
+    assert ov.gone == frozenset()
+    assert ov.note == "1 changed file(s) whose calls could not be extracted"
+    store = index.edges[1]["to_symbol_id"]
+    merged = po.apply_overlay(index.edges, ov, [store], direction="callers")
+    assert (OTHER, 5, "treesitter") in [(r["path"], r["line"], r["tier"]) for r in merged.rows]
+    assert (APP, 5, "overlay") in [(r["path"], r["line"], r["tier"]) for r in merged.rows]
+    assert [(c.change, c.callee) for c in ov.changes] == [
+        ("removed", "pkg.util::load"),
+        ("moved", "pkg.util::store"),
+    ]
+
+
+def test_the_cached_facts_of_long_files_are_bounded_by_their_size() -> None:
+    """A file's facts hold its text, whose length a repository chooses."""
+    calls = tuple(po.CallSite(APP, "load", n) for n in range(10))
+    facts = po._Facts((), frozenset(), False, sites=calls, text=po.SentText("x" * 5_000, "y" * 500))
+    assert facts.weight() >= 5_500 + 10 * 50
+    half = po._FILE_FACTS.maxweight // 2
+    for n in range(3):
+        po._FILE_FACTS.put((APP, str(n)), facts._replace(text=po.SentText("x" * half)))
+    assert len(po._FILE_FACTS) == 1
 
 
 def test_an_unread_file_leaves_only_names_of_a_module_removed(

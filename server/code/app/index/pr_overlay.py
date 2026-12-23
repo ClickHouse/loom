@@ -735,6 +735,12 @@ class _Facts(NamedTuple):
     sites: tuple[CallSite, ...] | None = None
     text: SentText = SentText()
 
+    def weight(self) -> int:
+        """Bytes it holds, near enough for the cache's `maxweight`: a repository chooses the
+        size of its files."""
+        text = len(self.text.code) + len(self.text.quoted)
+        return text + 500 * len(self.symbols) + 100 * len(self.sites or ())
+
 
 class _Edges(NamedTuple):
     """The edges of one post-image file and the calls the extractor declined."""
@@ -761,7 +767,11 @@ class _Sent:
 # which is about what a file's facts hold.
 # (path, content digest) -> its facts.
 _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
-    lambda: settings.code_pr_overlay_file_ttl_s, name="code.pr_file_facts", maxsize=512
+    lambda: settings.code_pr_overlay_file_ttl_s,
+    name="code.pr_file_facts",
+    maxsize=512,
+    weigh=_Facts.weight,
+    maxweight=64 << 20,
 )
 
 
@@ -954,11 +964,12 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
         declined_sites,
         gated_names,
         lane_call_edges,
+        with_import_paths,
     )
 
     try:
         table = gated_names(pf, names.table, names.lost, names.added)
-        edges, misses = extract_edges_and_misses(pf, table, None)
+        edges, misses = extract_edges_and_misses(with_import_paths(pf, table), table, None)
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
@@ -1027,7 +1038,7 @@ async def _parse_post_image(
     )
     await _bind_files((org, ns), ov, sent, bindable, deadline)
     ov.replaced = _replaced_paths(ov, sent, deleted)  # not a file whose calls did not bind
-    left_out += await _merge_index(repo, org, ns, ov, sent, index)
+    left_out += await _merge_index(repo, org, ns, ov, sent, deleted, index)
     _note_left_out(ov, sent, left_out)
 
 
@@ -1053,15 +1064,19 @@ def _replaced_paths(
     ov: PrOverlay, sent: Mapping[str, _Sent], deleted: Mapping[str, str]
 ) -> frozenset[str]:
     """The sent files whose calls are all known, and the deleted ones but for the old path of
-    a file whose calls are not: nothing else has them."""
+    a file whose calls are not: nothing else has them. One that became a file of another
+    language, whose calls cannot be listed (a document), has none any more."""
+    from server.code.app.index.ingest_parse import detect_lang
+
+    def holds_calls(path: str, moved_to: str) -> bool:
+        why = ov.unused.get(moved_to, "")
+        same_language = detect_lang(path, b"") == detect_lang(moved_to, b"")
+        return bool(why) and (why != LANGUAGE or same_language)
+
     return frozenset(
         [
             *(p for p in sent if p not in ov.unused),
-            *(
-                p
-                for p, moved_to in deleted.items()
-                if ov.unused.get(moved_to, LANGUAGE) == LANGUAGE
-            ),
+            *(p for p, moved_to in deleted.items() if not holds_calls(p, moved_to)),
         ]
     )
 
@@ -1153,12 +1168,13 @@ async def _index_rows(
     ns: str,
     ov: PrOverlay,
     sent: Mapping[str, _Sent],
-    deleted: Collection[str],
+    deleted: Mapping[str, str],
 ) -> tuple[_IndexRows | None, list[str]]:
     """(what the index holds in both tiers of the files `ov` replaces, what that left out for
     the note). None when there is no such file or a read fails: the parsed edges then answer
     alone."""
-    removed = [p for p in deleted if p in ov.replaced]
+    # a file that moved comes before the cut: the rows of its old path are its own
+    removed = sorted((p for p in deleted if p in ov.replaced), key=lambda p: deleted[p] not in sent)
     paths = [*(p for p in sent if p in ov.replaced), *removed[:DELETED_MAX]]
     left_out: list[str] = []
     if not paths:
@@ -1225,21 +1241,36 @@ def _unread_sources(ov: PrOverlay) -> list[str]:
     return [p for p in ov.unused if p not in parsed and lists_calls(detect_lang(p, b""))]
 
 
+def _gone(ov: PrOverlay, index: _IndexRows) -> frozenset[str]:
+    """The ids of the definitions the change removes from the files `ov` replaces."""
+    return frozenset[str]().union(*(ids for p, ids in index.lost.items() if p in ov.replaced))
+
+
 async def _merge_index(
     repo: Any,
     org: str,
     ns: str,
     ov: PrOverlay,
     sent: dict[str, _Sent],
+    deleted: Mapping[str, str],
     index: _IndexRows | None,
 ) -> list[str]:
-    """Merge the edges of the files `ov` replaces with their `index` rows. Returns what that
-    left out, for the note. Without the rows the parsed edges answer alone."""
+    """Merge the edges of the files `ov` replaces with their `index` rows, those of the old
+    path (`deleted`) for a file that moved. Returns what that left out, for the note. Without
+    the rows the parsed edges answer alone."""
     changed = {p: f for p, f in sent.items() if p in ov.replaced}
     ov.misses = {p: f.edges.misses for p, f in changed.items() if f.edges.misses}
     if index is None or not ov.replaced:
         return []
-    ov.gone = frozenset[str]().union(*(ids for p, ids in index.lost.items() if p in ov.replaced))
+    ov.gone = _gone(ov, index)
+    # new path -> old path, but not for a file the index already holds where it moved to
+    moved = {
+        new: old
+        for old, new in deleted.items()
+        if new in changed
+        and old in index.parser_edges
+        and not any(rows.get(new) for rows in index[:4])
+    }
     guessed = sorted(
         {
             bare(e.to_qualified_name)
@@ -1249,11 +1280,17 @@ async def _merge_index(
         }
     )
     try:
-        declined = await _declined_calls(repo, org, ns, guessed, list(changed))
+        declined = await _declined_calls(repo, org, ns, guessed, [*changed, *moved.values()])
     except Exception as e:  # noqa: BLE001 — the changed files' parsed edges still answer
         return [_index_unread(ov, e)]
-    merged = await asyncio.to_thread(_merged_files, index, declined, changed, ov)
-    ov.edges = [e for e in ov.edges if e.path not in changed]
+    merged = await asyncio.to_thread(_merged_files, index, declined, changed, moved, ov)
+    if failed := changed.keys() - merged.keys():  # they keep their index rows
+        for p in failed:
+            ov.unused[p] = NOT_PARSED
+            sent[p].edges = sent[p].edges._replace(failed=True)
+        ov.replaced = _replaced_paths(ov, sent, deleted)
+        ov.gone = _gone(ov, index)
+    ov.edges = [e for e in ov.edges if e.path not in merged]
     ov.edges.extend(e for m in merged.values() for e in m.edges)
     ov.changes = tuple(
         sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
@@ -1288,33 +1325,39 @@ def _merged_files(
     index: _IndexRows,
     declined: Mapping[str, list[CallSite]],
     changed: Mapping[str, _Sent],
+    moved: Mapping[str, str],
     ov: PrOverlay,
 ) -> dict[str, FileMerge]:
-    """`merge_file` of each replaced file; one not in `changed` is deleted: it has no text."""
+    """`merge_file` of each replaced file but those it raised for. One not in `changed` is
+    deleted, so it has no text; one in `moved` has its rows under the old path given there."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}
+    old_paths = set(moved.values())
     for p in index.parser_edges:
-        if p not in ov.replaced:  # its calls did not bind: its rows stay
+        if p not in ov.replaced or p in old_paths:  # its calls did not bind: its rows stay
             continue
-        f = changed.get(p)
-        parser = [r for r in index.parser_edges[p] if str(r["edge_kind"]) in _GRAPH_EDGE_KINDS]
-        compiler = [r for r in index.compiler_edges[p] if str(r["edge_kind"]) in _GRAPH_EDGE_KINDS]
-        out[p] = merge_file(
-            p,
-            rows=prefer_scip_edges([*compiler, *parser]),
-            twins=parser,
-            parsed=f.edges.found if f else (),
-            sites=(f.facts.sites or ()) if f else (),
-            missed=f.edges.misses if f else (),
-            declined=declined.get(p, ()),
-            was=[
-                _indexed_definition(r) for r in index.parser_symbols[p] or index.compiler_symbols[p]
-            ],
-            now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
-            text=f.facts.text if f else SentText(),
-            lost=ov.gone,
-        )
+        f, at = changed.get(p), moved.get(p, p)
+        parser = [r for r in index.parser_edges[at] if str(r["edge_kind"]) in _GRAPH_EDGE_KINDS]
+        compiler = [r for r in index.compiler_edges[at] if str(r["edge_kind"]) in _GRAPH_EDGE_KINDS]
+        defined = index.parser_symbols[at] or index.compiler_symbols[at]
+        try:
+            out[p] = merge_file(
+                p,
+                rows=prefer_scip_edges([*compiler, *parser]),
+                twins=parser,
+                parsed=f.edges.found if f else (),
+                sites=(f.facts.sites or ()) if f else (),
+                missed=f.edges.misses if f else (),
+                declined=declined.get(at, ()),
+                was=[_indexed_definition(r) for r in defined],
+                now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
+                text=f.facts.text if f else SentText(),
+                lost=ov.gone,
+                was_path=at,
+            )
+        except Exception as e:  # noqa: BLE001 — per file, never the overlay
+            logger.warning("pr_overlay: %s not merged with its index rows: %r", p, e)
     return out
 
 
