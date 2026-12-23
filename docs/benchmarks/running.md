@@ -2402,6 +2402,74 @@ A stop keeps whole finished repeats only and prints the relaunch command; a corr
 launch never resumes. The [Harbor report guide](../../examples/software_factory/harbor/README.md#corrections-study)
 describes the ledger, the failures and what a stop keeps.
 
+### Sessions of five turns
+
+`bench/session_steps/run.py` runs a coding agent for five turns on a chain: a bug, a
+follow-up on it, a second bug in another directory of the same repository, the tests again,
+and the first bug again. Before the fourth prompt the runner breaks the test setup, and one of
+the eight notes in the session's memory says how to repair it
+([what is measured](./methodology.md#sessions-of-five-turns)).
+
+The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
+`LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of
+`fixture-chain.json` and a scripted model, needs no container and no key, and its dollars mean
+nothing. The job `session-steps` of `.github/workflows/memory-evaluation.yml` runs it:
+
+```bash
+export PYTHONPATH=$PWD
+mkdir -p var
+cp -R integrations/claude-code-plugin var/plugin-today # then change the version in its plugin.json
+for arm in none today program irrelevant; do
+  python bench/session_steps/run.py session --fake --chain shop-1-2 --arm "$arm" \
+    --out var/steps-fake --baseline-plugin var/plugin-today --server-url "$LOOM_BASE_URL"
+done
+python bench/session_steps/run.py grade --fake --out var/steps-fake
+python bench/session_steps/run.py report --out var/steps-fake
+```
+
+A paid run needs Docker, a model key and the owner's yes to its `--max-usd`. The container, the
+model and the index are those of the
+[long-task benchmark](./issue-fix-long.md#run-it-yourself):
+
+```bash
+export PYTHONPATH=$PWD
+python bench/issue_fix_long/run.py image
+python bench/session_steps/run.py settings >> .env
+make dev
+curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1/health
+for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+  python bench/session_steps/run.py index --chain "$chain"
+done
+orders=("none today program irrelevant" "today program irrelevant none" "program irrelevant none today")
+for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+  for repetition in 1 2 3; do
+    for arm in ${orders[repetition - 1]}; do
+      python bench/session_steps/run.py session --chain "$chain" --arm "$arm" \
+        --repetition "$repetition" --out var/steps --baseline-plugin <released plugin> \
+        --max-usd <cap> --api-key-file var/key.txt || [ $? -eq 2 ] || break 3
+    done
+  done
+done
+python bench/session_steps/run.py grade --out var/steps
+python bench/session_steps/run.py report --out var/steps
+```
+
+- `session` adds one row to `<out>/sessions.tsv` and keeps the stream and the patch in
+  `<out>/<chain>/<arm>-<repetition>/`. It exits 2 for a session that is not valid and 1 when it
+  starts none: the folder exists, or the arm's mean cost so far (3 dollars before its first
+  session) is more than what `--max-usd` has left. It passes what is left to the client as its
+  budget. One `session` at a time for an `<out>`.
+- `grade` applies each valid session's patch and the hidden tests in a new container. No test of
+  a fix is ever in a container that an agent runs in.
+- `report` prints a table on stderr and JSON on stdout, and exits 2 when no repetition has
+  `program` and another arm graded.
+- `qualify --chain <id>` checks a chain with no agent and writes its `fail_to_pass`. It refuses a
+  chain when a hidden test file cannot be imported without its fix, when no hidden test fails at
+  the base and passes with the fix, when both fixes together fail a test, or when the planned
+  failure does not print its `signature`.
+- A stream holds whatever the agent's commands printed, and the model key is in the agent's
+  environment. Keep `<out>` under `var/`, which git ignores, and read a stream before you share it.
+
 ### Everything else
 
 Every other harness is `python bench/<name>.py --base-url … --token …` plus its dataset
@@ -2570,6 +2638,8 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
 | `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 61 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
+| `bench/session_steps/fixture-chain.json`                                         | 1 chain: a made-up repository, 2 bugs, 8 notes, the model's script              | `session_steps/run.py --fake`                                           | Hand-written                                                                                              |
+| `bench/session_steps/tasks.json`                                                 | 10 chains of 2 bugs, 5 prompts and 8 notes                                      | `session_steps/run.py`                                                  | Public issues of the timeline benchmark, by id; prompts and notes by hand                                 |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and

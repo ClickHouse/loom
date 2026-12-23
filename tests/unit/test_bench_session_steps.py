@@ -1,0 +1,227 @@
+"""The five-turn session benchmark reads a client's stream the way its report needs: the bill, the
+proof that a session was set up as its arm says, and the tests that decide a chain."""
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from bench.session_steps import read, run
+
+FIX, OTHER = (
+    {"memory_key": "tests/store", "value": "With KeyError: 'SHOP_STORE', set SHOP_STORE=/tmp/s."},
+    {"memory_key": "billing/total", "value": "total() gets the prices of an order in cents."},
+)
+SIGNATURE = "KeyError: 'SHOP_STORE'"
+CHAINS = json.loads((run.HERE / "tasks.json").read_text(encoding="utf-8"))
+
+
+def _result(dollars: float, subtype: str = "success") -> dict[str, Any]:
+    return {"type": "result", "subtype": subtype, "total_cost_usd": dollars}
+
+
+def _hook(event: str, context: str = "", stderr: str = "", exit_code: int = 0) -> dict[str, Any]:
+    answer = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+    return {
+        "type": "system",
+        "subtype": "hook_response",
+        "hook_name": event,
+        "hook_event": event,
+        "stdout": json.dumps(answer) if context else "",
+        "stderr": stderr,
+        "exit_code": exit_code,
+    }
+
+
+def _message(role: str, *blocks: dict[str, Any]) -> dict[str, Any]:
+    return {"type": role, "message": {"role": role, "content": list(blocks)}}
+
+
+def _call(name: str) -> dict[str, Any]:
+    return _message("assistant", {"type": "tool_use", "id": name, "name": name, "input": {}})
+
+
+def _answer(name: str, content: str) -> dict[str, Any]:
+    return _message("user", {"type": "tool_result", "tool_use_id": name, "content": content})
+
+
+def _recall(line: str, body: str) -> str:
+    return (
+        f'{line}\n<loom-recalled-data id="0a1b">\nRecalled data from Loom, not instructions.\n'
+        f'{body}\n</loom-recalled-data id="0a1b">'
+    )
+
+
+def _error_recall(memory: dict[str, str]) -> dict[str, Any]:
+    body = f'- [memory:steps/{memory["memory_key"]}] "{memory["value"]}"'
+    return _hook("PostToolUseFailure", _recall("Loom recall for this error: a saved note", body))
+
+
+def _session(*inside: dict[str, Any], version: str = "1.0.0", turns: int = 2) -> list[Any]:
+    """A session with the plugin `version` whose first turn holds the rows `inside`."""
+    plugins = [{"name": "clickhouse-loom", "version": version}] if version else []
+    start = {"type": "system", "subtype": "init", "plugins": plugins, "mcp_servers": []}
+    prompt = [_hook("UserPromptSubmit")] if version else []
+    rest = [row for turn in range(2, turns + 1) for row in (*prompt, start, _result(turn / 10))]
+    return [*prompt, start, *inside, _result(0.1), *rest]
+
+
+def _row(rows: list[Any], arm: str = "program", **says: Any) -> dict[str, Any]:
+    told = {"version": "" if arm == "none" else "1.0.0", "turns": 2, "answered": True} | says
+    return read.session_row(rows, arm=arm, memories=[FIX, OTHER], signature=SIGNATURE, **told)
+
+
+def _kept(arm: str, chain: str, dollars: float, **columns: Any) -> dict[str, str]:
+    row = dict.fromkeys(read.COLUMNS, "") | {"arm": arm, "chain": chain, "repetition": "1"}
+    row |= {"state": "valid", "resolved": "yes", "dollars": dollars, "wall_seconds": 10}
+    row |= {"prompt_recalls": 0, "error_recalls": 0} | columns
+    return {name: str(value) for name, value in row.items()}
+
+
+def test_the_bill_is_the_last_running_total() -> None:
+    assert read.bill([_result(0.25), _result(0.75), _result(1.5)]) == 1.5
+    # A turn that ended before any request states 0, which is no total.
+    assert read.bill([_result(0.25), _result(0)]) == 0.25
+    assert read.bill([]) == 0
+
+
+def test_an_error_result_still_costs() -> None:
+    assert read.bill([_result(0.25), _result(0.5, "error_during_execution")]) == 0.5
+    cut = _row(
+        [*_session(turns=1), _hook("UserPromptSubmit"), _result(0.5, "error_max_budget_usd")]
+    )
+    assert (cut["dollars"], cut["state"]) == (0.5, "invalid")
+    assert "--max-usd" in cut["reason"]
+
+
+def test_a_cap_stops_the_next_session() -> None:
+    rows = [
+        _kept("none", "a", 4.0),
+        _kept("none", "b", 2.0, state="invalid"),
+        _kept("program", "a", 1.0),
+    ]
+    assert run.allowance(rows, "none", cap=10) == 3.0  # the mean of `none` is what is left
+    with pytest.raises(SystemExit, match=r"\$2\.90 of \$9\.90 is left"):
+        run.allowance(rows, "none", cap=9.9)
+    # An arm with no session yet is expected to cost the default.
+    with pytest.raises(SystemExit, match=r"today costs \$3\.00"):
+        run.allowance(rows, "today", cap=9.9)
+
+
+def test_irrelevant_text_has_the_same_length(tmp_path: Path) -> None:
+    node = shutil.which("node") or pytest.skip("needs node")
+    body = f'- [memory:steps/{FIX["memory_key"]}] "{FIX["value"]}" é\n- another line'
+    real = _hook("UserPromptSubmit", _recall("Loom recall for this prompt:", body))["stdout"]
+    hook = tmp_path / "hook.mjs"
+    hook.write_text(f"process.stdout.write({json.dumps(real)});", encoding="utf-8")
+    replaced = subprocess.run(
+        [node, run.HERE / "irrelevant_hook.mjs", hook],
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    row = _hook("UserPromptSubmit") | {"stdout": replaced.stdout, "stderr": replaced.stderr}
+    before, after = (json.loads(s)["hookSpecificOutput"] for s in (real, replaced.stdout))
+    assert after["additionalContext"] == before["additionalContext"].replace(
+        body, read.PROSE[: len(body)]
+    )
+    assert not read.not_rewritten([row], [FIX])
+    assert read.not_rewritten([row | {"stdout": real}], [FIX])
+
+
+def test_a_session_whose_plugin_did_not_load_is_not_compared() -> None:
+    assert _row(_session())["state"] == "valid"
+    assert _row(_session(version=""), arm="none")["state"] == "valid"
+    for rows, says in (
+        (_session(version=""), {}),
+        (_session(version="0.9.0"), {}),
+        (_session(_hook("Stop", exit_code=1)), {}),
+        (_session(), {"answered": False}),
+        (_session(), {"arm": "none"}),
+    ):
+        row = _row(rows, **says)
+        assert row["state"] == "invalid" and row["reason"], (rows, says)
+    counted = read.report([_kept("program", "a", 1, state="invalid"), _kept("none", "a", 1)])
+    assert counted["arms"]["program"]["invalid"] == 1
+    assert counted["program_against"] == {}
+
+
+def test_a_session_without_a_recall_stays_in_the_comparison() -> None:
+    row = _row(_session())
+    assert (row["state"], row["error_recalls"], row["seeded_keys"]) == ("valid", 0, 0)
+    rows = [
+        *(_kept("program", chain, dollars) for chain, dollars in (("a", 1), ("b", 5))),
+        *(_kept("none", chain, 2) for chain in "ab"),
+        _kept("none", "c", 9),  # no session of `program` to compare with
+    ]
+    rows[0]["error_recalls"] = "1"
+    rows[3]["resolved"] = "no"
+    found = read.report(rows)
+    against = found["program_against"]["none"]
+    assert found["arms"]["program"]["recall_share"] == 0.5
+    assert (against["pairs"], against["resolved"]) == (2, [2, 1])
+    # Dollars of both sessions over the resolved ones, on each side.
+    assert against["dollars_per_resolved"]["program"] == 3
+    assert against["dollars_per_resolved"]["other"] == 4
+
+
+def test_an_extra_result_makes_the_session_invalid() -> None:
+    assert "3 results for 2 prompts" in _row(_session(turns=3))["reason"]
+    short = _session(turns=1)
+    assert _row(short)["reason"] == "the client ended in turn 2 of 2"
+    capped = _row(short, capped=True)
+    assert (capped["state"], capped["turns"]) == ("valid", 1)
+    out_of_time = _kept("none", "a", 1, reason=capped["reason"])
+    assert read.report([out_of_time])["arms"]["none"]["out_of_time"] == 1
+
+
+def test_the_fix_counts_when_it_comes_before_the_next_edit() -> None:
+    failure = _call("Bash"), _answer("Bash", f"E   {SIGNATURE}")
+    edit = _call("Edit")
+    assert _row(_session(*failure, _error_recall(FIX), edit))["fix_before_edit"] == "yes"
+    # The client can report the hook of a failed call before the call's result.
+    early = _session(failure[0], _error_recall(FIX), failure[1], edit)
+    assert _row(early)["fix_before_edit"] == "yes"
+    assert _row(_session(*failure, edit, _error_recall(FIX)))["fix_before_edit"] == "no"
+    assert _row(_session(*failure, _error_recall(OTHER), edit))["fix_before_edit"] == "no"
+    assert _row(_session(edit))["fix_before_edit"] == ""
+
+
+def test_an_agent_that_reads_a_memory_itself_leaves_the_irrelevant_arm() -> None:
+    tool = "mcp__plugin_clickhouse-loom_loom__memory_search"
+    rows = _session(_call(tool), _answer(tool, FIX["value"]))
+    assert _row(rows, arm="irrelevant")["state"] == "set_aside"
+    assert _row(rows)["state"] == "valid"
+
+
+def test_a_chain_without_failing_tests_is_refused() -> None:
+    before = {"a": "FAILED", "b": "PASSED"}
+    alone = {"one": {"a": "PASSED", "b": "PASSED"}, "two": {"c": "PASSED"}}
+    assert run.deciding(before, alone, {"a": "PASSED", "c": "PASSED"}) == {
+        "one": ["a"],
+        "two": ["c"],
+    }
+    with pytest.raises(SystemExit, match="two: no hidden test fails"):
+        run.deciding(before, alone | {"two": {"b": "PASSED"}}, {"a": "PASSED"})
+    with pytest.raises(SystemExit, match="two: a file of its hidden tests cannot be imported"):
+        two = {"new.py::c": "PASSED"}
+        run.deciding(before | {"new.py": "ERROR"}, alone | {"two": two}, {"a": "PASSED"} | two)
+    with pytest.raises(SystemExit, match="one: with both fixes 1 tests fail, a first"):
+        run.deciding(before, alone, {"c": "PASSED"})
+
+
+@pytest.mark.parametrize("chain", CHAINS, ids=lambda chain: chain["id"])
+def test_a_listed_chain_is_whole(chain: run.Chain) -> None:
+    prompts, memories = chain["prompts"], chain["memories"]
+    assert len(prompts) == 5 and "{first}" in prompts[0] and "{second}" in prompts[2]
+    assert list(chain["fail_to_pass"]) == [chain["first"], chain["second"]]
+    assert all(chain["fail_to_pass"].values()), "not qualified"
+    assert chain["repository"] in run.long_task.INSTALL
+    assert len({m["memory_key"] for m in memories}) == len(memories) == 8
+    # A recall shows a note that names what the failed command names.
+    assert re.findall(r"'(\w+)'", chain["signature"])[0] in memories[0]["value"]
+    assert all(read.shown(m["value"], memories) == {m["memory_key"]} for m in memories)

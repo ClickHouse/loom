@@ -1,0 +1,316 @@
+"""Reads what bench/session_steps/run.py keeps: the stream of a session (its bill, whether its arm
+was set up, what the arm did) and the rows of the sessions, compared by arm."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+from bench.bootstrap import paired_ratio_bootstrap
+
+HERE = Path(__file__).resolve().parent
+ARMS: Final = ("none", "today", "program", "irrelevant")
+COLUMNS: Final = (
+    "chain repository arm repetition plugin_version state reason dollars wall_seconds turns "
+    "prompt_recalls error_recalls recall_characters seeded_keys fix_before_edit resolved"
+).split()
+
+Row = Mapping[str, Any]  # one line of a client's stream
+Memory = Mapping[str, Any]  # the body of a `memory.set`
+
+EDITS: Final = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+# The text a hook adds is its stdout where the client takes plain text, at these events.
+PLAIN_TEXT: Final = ("SessionStart", "UserPromptSubmit")
+BLOCK = re.compile(
+    r'<loom-recalled-data id="(\w+)">\n.*\n(?P<body>(?s:.*?))\n</loom-recalled-data id="\1">'
+)
+PROSE = (HERE / "irrelevant.txt").read_text(encoding="utf-8")
+
+
+# --- One session ----------------------------------------------------------------------
+
+
+def rows_of(stream: Iterable[str]) -> list[dict[str, Any]]:
+    """The rows of a stream. A kill can cut its last line."""
+    rows = []
+    for line in stream:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def results(rows: Iterable[Row]) -> list[Row]:
+    return [row for row in rows if row.get("type") == "result"]
+
+
+def bill(rows: Iterable[Row]) -> float:
+    """A session's dollars. Each `result`, an error's too, states the running total of the whole
+    call, subagents included: the last one above 0 is the bill, and their sum is not."""
+    totals = [float(row.get("total_cost_usd") or 0) for row in results(rows)]
+    return next(filter(None, reversed(totals)), 0.0)
+
+
+def hooks(rows: Iterable[Row]) -> list[Row]:
+    return [row for row in rows if row.get("subtype") == "hook_response"]
+
+
+def context(hook: Row) -> str:
+    """The text a hook added to the session."""
+    printed = hook.get("stdout") or ""
+    try:
+        answer = json.loads(printed)
+    except ValueError:
+        return printed if hook["hook_event"] in PLAIN_TEXT else ""
+    return (answer.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+
+def blocks(row: Row, kind: str) -> list[dict[str, Any]]:
+    """The content blocks of type `kind` in a message of the stream."""
+    content = (row.get("message") or {}).get("content")
+    return [b for b in content if b["type"] == kind] if isinstance(content, list) else []
+
+
+def shown(text: str, memories: Iterable[Memory]) -> set[str]:
+    """The keys of the seeded `memories` whose text or citation is in `text`. A line can be cut,
+    so a text counts by its first words."""
+    return {
+        m["memory_key"]
+        for m in memories
+        if m["value"][:40] in text or re.search(rf"/{re.escape(m['memory_key'])}[\s\]]", text)
+    }
+
+
+def not_set_up(rows: Sequence[Row], *, version: str, turns: int, answered: bool) -> list[str]:
+    """Why the session does not stand for its arm; [] when it does. `version` is the plugin's, ""
+    for an arm without one; `answered`, whether the server answered its first `context.pack`."""
+    start: Row = next((row for row in rows if row.get("subtype") == "init"), {})
+    plugins = {p["name"]: p.get("version") for p in start.get("plugins", []) if "loom" in p["name"]}
+    if not version:
+        servers = [s["name"] for s in start.get("mcp_servers", []) if "loom" in s["name"]]
+        return [f"Loom is loaded: {[*plugins, *servers]}"] if plugins or servers else []
+    problems = []
+    if list(plugins.values()) != [version]:
+        problems.append(f"the plugin {version} is not loaded: {plugins}")
+    ran = hooks(rows)
+    failed = [
+        f"{h['hook_name']} exited {h.get('exit_code')}" for h in ran if h.get("exit_code") != 0
+    ]
+    if failed:
+        problems.append(", ".join(failed))
+    if sum(h["hook_event"] == "UserPromptSubmit" for h in ran) < turns:
+        problems.append("a prompt started no hook")
+    if not answered:
+        problems.append("the server did not answer the first context.pack")
+    return problems
+
+
+def not_rewritten(rows: Iterable[Row], memories: Collection[Memory]) -> list[str]:
+    """Why the arm `irrelevant` got more than prose as long as its recalls; [] when it did not."""
+    problems = []
+    for hook in hooks(rows):
+        added = context(hook)
+        bodies = [block["body"] for block in BLOCK.finditer(added)]
+        real = [int(n) for n in re.findall(r"^irrelevant: (\d+)$", hook.get("stderr") or "", re.M)]
+        prose = [(PROSE * (n // len(PROSE) + 1))[:n] for n in real]
+        if bodies != prose or shown(added, memories):
+            problems.append(f"{hook['hook_name']} added text that was not replaced")
+    return problems
+
+
+def read_by_tool(rows: Iterable[Row], memories: Collection[Memory]) -> set[str]:
+    """The seeded keys the agent read itself, by Loom's MCP tools."""
+    calls: set[str] = set()
+    keys: set[str] = set()
+    for row in rows:
+        calls |= {
+            b["id"] for b in blocks(row, "tool_use") if re.match(r"mcp__.*loom.*__", b["name"])
+        }
+        for answer in blocks(row, "tool_result"):
+            if answer["tool_use_id"] in calls:
+                keys |= shown(json.dumps(answer.get("content"), ensure_ascii=False), memories)
+    return keys
+
+
+def fix_before_edit(rows: Iterable[Row], signature: str, fix: Memory) -> str:
+    """Whether the stored `fix` reached the agent between the first command that failed with
+    `signature` and its next edit: "yes" or "no", and "" when no command failed so."""
+    failed = False
+    for row in rows:
+        if row.get("subtype") == "hook_response":
+            # The client can report the failed call's own hook before the call's result.
+            after = failed or row["hook_event"] == "PostToolUseFailure"
+            if after and shown(context(row), [fix]):
+                return "yes"
+        elif failed and any(b["name"] in EDITS for b in blocks(row, "tool_use")):
+            return "no"
+        failed |= any(signature in str(b.get("content")) for b in blocks(row, "tool_result"))
+    return "no" if failed else ""
+
+
+def judged(
+    rows: Sequence[Row],
+    *,
+    arm: str,
+    version: str,
+    turns: int,
+    memories: Collection[Memory],
+    answered: bool,
+    capped: bool,
+    stopped: str,
+) -> tuple[str, str]:
+    """A session's state and the reason: `invalid` (counted, not compared), `set_aside` (the arm
+    `irrelevant` read a seeded memory itself) or `valid`, with a reason when the time ran out."""
+    ended = len(results(rows))
+    problems = [stopped] if stopped else []
+    problems += not_set_up(rows, version=version, turns=min(ended, turns), answered=answered)
+    if any(row.get("subtype") == "error_max_budget_usd" for row in results(rows)):
+        # How far it came says how much the sessions before it had spent.
+        problems.append("--max-usd ran out in the session")
+    if ended > turns:
+        problems.append(f"{ended} results for {turns} prompts")
+    elif ended < turns and not capped:
+        problems.append(f"the client ended in turn {ended + 1} of {turns}")
+    if arm == "irrelevant":
+        problems += not_rewritten(rows, memories)
+    if problems:
+        return "invalid", "; ".join(problems)
+    if arm == "irrelevant" and (keys := read_by_tool(rows, memories)):
+        return "set_aside", f"the agent read {', '.join(sorted(keys))}"
+    if ended < turns:
+        return "valid", f"the time ran out in turn {ended + 1}, whose dollars are not known"
+    return "valid", ""
+
+
+def session_row(
+    rows: Sequence[Row],
+    *,
+    arm: str,
+    version: str,
+    turns: int,
+    memories: Sequence[Memory],
+    signature: str,
+    answered: bool,
+    capped: bool = False,
+    stopped: str = "",
+) -> dict[str, Any]:
+    """What a stream says of its session, as columns of its row. What the arm did is no condition
+    of its state: a session with no recall is valid. `capped`: the time ran out, so the session
+    ends inside a turn. `stopped`: why the runner ended it, "" when it did not."""
+    state, reason = judged(
+        rows,
+        arm=arm,
+        version=version,
+        turns=turns,
+        memories=memories,
+        answered=answered,
+        capped=capped,
+        stopped=stopped,
+    )
+    added = [context(hook) for hook in hooks(rows)]
+    return {
+        "plugin_version": version,
+        "state": state,
+        "reason": reason,
+        "dollars": round(bill(rows), 6),
+        "turns": len(results(rows)),
+        "prompt_recalls": sum("Loom recall for this prompt:" in text for text in added),
+        "error_recalls": sum("Loom recall for this error:" in text for text in added),
+        "recall_characters": sum(map(len, added)),
+        "seeded_keys": len(shown("\n".join(added), memories)),
+        "fix_before_edit": fix_before_edit(rows, signature, memories[0]),
+    }
+
+
+# --- The comparison -------------------------------------------------------------------
+
+
+def _share(part: Collection[Any], whole: Collection[Any]) -> float | None:
+    return round(len(part) / len(whole), 3) if whole else None
+
+
+def report(rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """`program` against each other arm: dollars and seconds for each resolved session over the
+    repetitions both arms have valid and graded, a ratio of sums whose bound resamples whole
+    chains. Apart from it, each arm's counts and the share of its valid sessions with a recall."""
+    arms: dict[str, Any] = {}
+    graded: dict[str, dict[tuple[str, str], Mapping[str, str]]] = {}
+    for arm in ARMS:
+        mine = [row for row in rows if row["arm"] == arm]
+        valid = [row for row in mine if row["state"] == "valid"]
+        graded[arm] = {(r["chain"], r["repetition"]): r for r in valid if r["resolved"]}
+        recalled = [r for r in valid if int(r["prompt_recalls"]) + int(r["error_recalls"])]
+        arms[arm] = {
+            "sessions": len(mine),
+            **{state: sum(r["state"] == state for r in mine) for state in ("invalid", "set_aside")},
+            "out_of_time": sum(bool(row["reason"]) for row in valid),
+            "graded": len(graded[arm]),
+            "resolved_share": _share(_resolved(graded[arm].values()), graded[arm]),
+            "recall_share": _share(recalled, valid),
+        }
+    against = {}
+    for arm in ARMS:
+        pairs = sorted(graded["program"].keys() & graded[arm].keys())
+        if arm == "program" or not pairs:
+            continue
+        ours, theirs = ([graded[a][pair] for pair in pairs] for a in ("program", arm))
+        against[arm] = {
+            "pairs": len(pairs),
+            "chains": len({chain for chain, _ in pairs}),
+            "resolved": [len(_resolved(ours)), len(_resolved(theirs))],
+            "dollars_per_resolved": _per_resolved("dollars", ours, theirs),
+            "seconds_per_resolved": _per_resolved("wall_seconds", ours, theirs),
+        }
+    return {"arms": arms, "program_against": against}
+
+
+def _resolved(rows: Iterable[Mapping[str, str]]) -> list[Mapping[str, str]]:
+    return [row for row in rows if row["resolved"] == "yes"]
+
+
+def _per_resolved(
+    column: str, ours: Sequence[Mapping[str, str]], theirs: Sequence[Mapping[str, str]]
+) -> dict[str, Any] | None:
+    """Both arms' `column` for each resolved session and the difference with its 95% bounds; None
+    when an arm resolved nothing, which has no such ratio."""
+    if not _resolved(ours) or not _resolved(theirs):
+        return None
+
+    def items(rows: Iterable[Mapping[str, str]]) -> list[tuple[float, float]]:
+        return [(float(row[column]), float(row["resolved"] == "yes")) for row in rows]
+
+    def ratio(rows: Sequence[Mapping[str, str]]) -> float:
+        return sum(spent for spent, _ in items(rows)) / len(_resolved(rows))
+
+    difference = paired_ratio_bootstrap(items(ours), items(theirs), [r["chain"] for r in ours])
+    return {
+        "program": round(ratio(ours), 4),
+        "other": round(ratio(theirs), 4),
+        "difference": round(difference.mean, 4),
+        "bounds": [round(difference.lb, 4), round(difference.ub, 4)],
+    }
+
+
+def table(found: Mapping[str, Any]) -> str:
+    def cell(value: Any) -> str:
+        return "-" if value is None else str(value)
+
+    lines: list[str] = []
+    for arm, counts in found["arms"].items():
+        if not lines:
+            lines.append("".join(f"{word:<16}" for word in ("arm", *counts)).rstrip())
+        lines.append("".join(f"{cell(v):<16}" for v in (arm, *counts.values())).rstrip())
+    for arm, versus in found["program_against"].items():
+        lines.append(f"program against {arm}: {versus['pairs']} pairs, {versus['chains']} chains")
+        for measure in ("dollars_per_resolved", "seconds_per_resolved"):
+            got = versus[measure]
+            said = "an arm resolved nothing"
+            if got:
+                low, high = got["bounds"]
+                said = f"{got['program']} and {got['other']}, {got['difference']:+} [{low}, {high}]"
+            lines.append(f"  {measure.replace('_', ' ')}: {said}")
+    return "\n".join(lines)
