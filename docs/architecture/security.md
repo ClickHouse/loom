@@ -1051,6 +1051,20 @@ A branch's row and its answer copy the entry's remote as written, so an operator
 whose remote the registry cannot hold takes no branch
 ([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
 
+The URL of a network remote is shown in the same places and written to the server log,
+so an operator entry whose `git_remote` holds a user name under `https://`, or a
+password under `https://` or `ssh://`, is not read
+(`server/code/domain/index/repos.py`, `_credential_in_remote`). The configuration error
+names the entry and no part of the URL, and nothing cuts the user info to keep the
+entry. A token goes in the entry's `github_token`, which git receives as an
+`http.<url>.extraheader` and which no argv, remote URL, stored git config or
+`repo_remote` state holds (`server/code/app/index/gitrepo.py`, `auth_env`).
+No clone and no fetch starts for such a URL, whichever entry holds it
+(`server/code/app/index/sandbox.py`, `unread_remote_refusal`). `code.index_status` and
+`code.repos` return the `repo_remote` state and the remote of the `cloning` stage, and
+`loom code stats` prints that state, without the user info of a URL
+(`server/code/domain/index/state.py`, `shown_value`), whichever build stored the row.
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist

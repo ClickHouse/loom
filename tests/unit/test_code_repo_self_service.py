@@ -4268,23 +4268,24 @@ _CANNOT_HOLD = (
     "does not take, which a branch would copy; ask the operator to rewrite it as a path on "
     "the server or as a remote code.repo.add takes"
 )
+# URLs an operator's entry is not read with: the parser refuses each for a credential.
 _CREDENTIAL_URLS = {
     "user-and-token": "https://x-access-token:ghp_operator@github.com/acme/widgets.git",
     "token-as-user": "https://ghp_operator@github.com/acme/widgets.git",
     "ssh-password": "ssh://git:ghp_operator@git.example.com/acme/widgets.git",
-    "file-url-user-info": "file://ghp_operator@host/srv/mirrors/widgets.git",
 }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remote", _CREDENTIAL_URLS.values(), ids=_CREDENTIAL_URLS)
-async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_refused(
-    plane, monkeypatch: pytest.MonkeyPatch, remote: str
+async def test_a_branch_of_an_operator_entry_whose_file_url_holds_user_info_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An operator's remote can carry a credential in its URL, which the clone uses. A
-    branch of that entry is refused before any job: its row and the answer would hold
-    the URL. The sentence names the entry the caller named and whose URL it is, and
-    shows nothing of the URL."""
+    """An operator's entry keeps a `file` URL as written, user info in its authority
+    included: the loader's check reads https and ssh URLs alone. A branch of that entry
+    is refused before any job: its row and the answer would hold the URL. The sentence
+    names the entry the caller named and whose URL it is, and shows nothing of the
+    URL."""
+    remote = "file://ghp_operator@host/srv/mirrors/widgets.git"
     started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -4292,6 +4293,25 @@ async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_ref
         )
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _TAKES_NO_BRANCH
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", _CREDENTIAL_URLS.values(), ids=_CREDENTIAL_URLS)
+async def test_an_operator_entry_whose_url_holds_a_credential_is_no_entry_to_add_a_branch_to(
+    plane, monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    """An operator's entry whose URL holds a user name under https, or a password, is not
+    read, so its namespace names no entry: a branch of it answers as for a namespace
+    that is no repository index, before any job, stores no row and shows nothing of the
+    URL."""
+    started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+    assert ei.value.to_detail()["message"] == "code-widgets is not a repository index"
     assert started == [] and _registered(plane) == []
 
 

@@ -28,7 +28,10 @@ either:
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
 what differs; an entry that names no `org` or `repo` while the scalar setting is empty
-too is skipped (a configuration error, never a guess). `classification: "restricted"`
+too is skipped (a configuration error, never a guess), and so is an entry whose
+`git_remote` holds user info that can be a credential (`_credential_in_remote`): the
+remote is stored, shown to the namespace's viewers and logged, and a token has its own
+field, `github_token`. `classification: "restricted"`
 marks a private repository's index: it forces `org_readable` off, registers the
 directory row restricted, and every read of the namespace needs a token that names it
 plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
@@ -53,9 +56,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Final
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
+from server.code.domain.index.remote import CredentialInUrl, parse_remote
 from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -743,7 +748,8 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
 
 def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
     """The scalar entry, or none: an empty `code_repo` configures no repository, and a
-    repository without its org or namespace is a configuration error, not an entry."""
+    repository without its org or namespace, or whose remote holds a credential
+    (`_credential_in_remote`), is a configuration error, not an entry."""
     base = _scalar_repo(config)
     if not base.repo:
         return []
@@ -756,6 +762,11 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
         errors["scalar"] = (
             f"LOOM_CODE_REPO={base.repo} is set but {' and '.join(missing)} "
             "is empty — the scalar repo entry is not configured"
+        )
+        return []
+    if _credential_in_remote(base.git_remote):
+        errors["scalar_git_remote"] = _credential_refusal(
+            base.namespace, "LOOM_CODE_GIT_REMOTE", "LOOM_CODE_GITHUB_TOKEN"
         )
         return []
     return [base]
@@ -893,6 +904,8 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             continue
         classification, org_readable = _entry_reach(e, ns, base, errors)
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
+        if _entry_credential_refused(e, ns, git_remote, errors):
+            continue
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         indexer = _entry_indexer(e, ns, errors)
         trunk_access = _entry_trunk_access(e, ns, errors)
@@ -1027,6 +1040,57 @@ def _entry_clone_fields(
         root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
+
+
+# The entries are derived at every `configured_repos()` call outside a `derived_once`
+# block, where parsing each remote adds about two fifths to the derivation: the answer
+# for a remote is kept. A deployment configures far fewer remotes than this.
+@lru_cache(maxsize=1024)
+def _credential_in_remote(git_remote: str) -> bool:
+    """Whether an entry's remote is a URL `parse_remote` refuses for the credential its
+    user info can hold: a user name under https, a password under https or ssh. An entry
+    is not read with one: its remote is stored in `loom.code_index_state`, returned to
+    the viewers of its namespace and logged, and a token reaches git as a header from
+    the entry's `github_token` (`gitrepo.auth_env`). The refusal is not repaired by
+    cutting the user info: the operator, who holds the credential, takes it out. Any
+    other remote the parser refuses (a path on the server, a spelling no job starts for)
+    is the entry's as written."""
+    try:
+        parse_remote(git_remote)
+    except CredentialInUrl:
+        return True
+    except ValueError:
+        return False
+    return False
+
+
+def _credential_refusal(ns: str, named: str, token: str) -> str:
+    """The config error of an entry skipped for `_credential_in_remote`: `named` is where
+    the operator wrote the remote and `token` where a token goes. It holds no part of
+    the remote."""
+    return (
+        f"code repo {ns} skipped: {named} holds user info that can be a credential (a "
+        "user name under https, a password under https or ssh); remove it from the URL "
+        f"(an HTTPS token goes in {token})"
+    )
+
+
+def _entry_credential_refused(
+    e: dict[str, Any], ns: str, git_remote: str, errors: dict[str, str]
+) -> bool:
+    """Whether the entry's remote, after `_entry_clone_fields` applies the defaults,
+    holds a credential (`_credential_in_remote`); records the entry's config error when
+    it does. A remote the entry does not name itself is the scalar's, which an entry of
+    the scalar repository inherits: the error names that setting."""
+    if not _credential_in_remote(git_remote):
+        return False
+    own = bool(e.get("git_remote"))
+    errors[f"git_remote:{ns}"] = _credential_refusal(
+        ns,
+        "git_remote" if own else "LOOM_CODE_GIT_REMOTE, which the entry inherits,",
+        "the entry's github_token" if own else "LOOM_CODE_GITHUB_TOKEN",
+    )
+    return True
 
 
 def _own_token_only(cfg: RepoConfig, entry_token: str) -> RepoConfig:

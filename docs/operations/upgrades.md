@@ -715,6 +715,34 @@ token when the endpoint reads it only from the path. Add an endpoint live
 older one does not adopt the override and refuses the name
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
 
+## Credentials in a repository remote
+
+An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under
+`https://`, or a password under `https://` or `ssh://`, is not read. Neither is the
+scalar entry when `LOOM_CODE_GIT_REMOTE` holds one, nor an entry that inherits it. The
+server logs the reason once, naming the entry and never the URL, and counts the entry in
+`loom.code.repos_config_errors`. In the rollout that deploys this release:
+
+1. Take the user info out of the URL. A URL copied from a forge's clone dialog can hold
+   a user name alone, as `https://<user>@bitbucket.org/<workspace>/<repo>.git`: it is
+   refused as well, since under `https://` a user name cannot be told from a token.
+2. Put an HTTPS token in the entry's `github_token`, or in `LOOM_CODE_GITHUB_TOKEN` for
+   the scalar entry: git receives it as a header, under the user name `x-access-token`
+   for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2` for any other
+   host. A credential the host accepts only under a user name of its own has no place
+   there: issue a token the host accepts under that name, or use an SSH remote, which
+   authenticates with a key.
+3. Replace the token. The URL was stored in the entry's index state, returned to the
+   viewers of its namespace by `code.index_status` and `code.repos`, written to the
+   server log and kept in the `config` file of each mirror cloned from it.
+
+An older replica keeps reading the entry, the credential in the URL included, until it
+is replaced. While an entry is not read its index stays stored and no mirror is swept,
+and the entry is served again once its URL holds no credential. A stored remote is
+returned, and printed by `loom code stats`, without the user info of its URL, whichever
+build stored it
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 731).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,

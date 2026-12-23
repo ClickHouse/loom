@@ -901,6 +901,7 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
 
 
 async def _stats(args: argparse.Namespace) -> int:
+    from server.code.domain.index.state import shown_value
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -911,7 +912,8 @@ async def _stats(args: argparse.Namespace) -> int:
     counts = await repo.table_counts(org, ns)
     print(f"code index ({org}, {ns})")
     for k, v in sorted(state.items()):
-        print(f"  {k:24} {str(v['value'])[:60]}  ({v['updated_at']})")
+        # As `code.index_status` returns it: a terminal's text is copied into tickets.
+        print(f"  {k:24} {shown_value(k, str(v['value']))[:60]}  ({v['updated_at']})")
     for t, n in counts.items():
         print(f"  {t:24} {n:,} live rows")
     return 0
