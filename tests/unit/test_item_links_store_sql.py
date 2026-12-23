@@ -550,9 +550,7 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
         ],
     )
 
-    async def pending(
-        source: str, limit: int, failed_since: int = 5, after: str = ""
-    ) -> list[str]:
+    async def pending(source: str, limit: int, failed_since: int = 5, after: str = "") -> list[str]:
         return await pending_items(
             ORG, "pub", source, limit=limit, failed_since=failed_since, after=after, ch=ch
         )

@@ -1417,7 +1417,7 @@ pass takes one page a source a round, round-robin from the source the last pass 
 at, and starts no page past 80% of its bound
 (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`). A page takes the items that are behind
 (`behind`: no record, or one not `current`, of another revision, or not at the target
-digests), up to `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, from reads of the keys
+digests), up to `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`, from reads of the keys
 after the lap's cursor with their revisions and derivation records, no text: the first
 as many keys as items it may take, each next four times as many while the reads find too
 few, and at most 2,000 keys a page. It derives them again under their claims through the
@@ -1447,10 +1447,11 @@ item: it stops the source's page, or leaves the items of the derive's wave and o
 page's waves after it to the next pass. A rewrite that fails in any other way, such as
 `too_large`, a required suite's `checks_required` or a statement past its deadline,
 counts a failed pass of the item at its revision, and the page goes on. A derive wave
-that fails in any other way, such as past its statement deadline or on one item's text,
-does not say which item failed: each of its items is derived again in a wave of its own,
-and only a wave of one that fails counts a failed pass of its item. An item that failed
-a pass runs in a wave of its own from then on, so it fails no other item's wave again,
+that fails on one item's text is split by `catch_up` down to the item that fails, as
+[writing links](#writing-links) says; one that fails past its statement deadline does
+not say which item failed, so each of its items is derived again in a wave of its own.
+Only a wave of one that fails counts a failed pass of its item. An item that failed a
+pass runs in a wave of its own from then on, so it fails no other item's wave again,
 and an item a wave derives or retracts keeps no failed pass. Failed passes are kept for
 up to 1,000 items; after three an item counts as `unprocessed` under its reason, once,
 and the lap tries it no more at that revision, a deleted item's retract included. An
@@ -1472,12 +1473,14 @@ wave left `pending` started, a new read of them starts, and those records are tr
 again first, a deleted item's included, which no read of live items finds. The read
 takes 1,000 records a check, each page past the last address of the one before
 (`repaired_to`), until a page comes back short, so records the lap gave up on never
-hide the ones behind them and are read again only once a document changed. A lap's end
-is no such check, so the first check after a lap reads them. The failed passes of the
-addresses a page spans that it does not find are dropped, since no derive of theirs
-waits, and so are a retried address's failed passes at a revision other than its live
-one: an item the lap gave up on that a later write derived keeps no entry. A settled
-source costs one state read and its org's profile read a pass, and at most once an hour
+hide the ones behind them and are read again only once a document changed. It reads
+the records the sync's catch-up sets aside for an hour after a derive that failed alone
+too, since the failed passes bound what the pass tries again. A lap's end is no such
+check, so the first check after a lap reads them. The failed passes of the addresses a
+page spans that it does not find are dropped, since no derive of theirs waits, and so
+are a retried address's failed passes at a revision other than its live one: an item
+the lap gave up on that a later write derived keeps no entry. A settled source costs
+one state read and its org's profile read a pass, and at most once an hour
 its turn lease, a read of its rows, that check and a state write; it reads no text. The
 pass's state read leaves out each state's failed passes and all but the first address to
 try again, which decide nothing it reads them for; a page reads its source's rows whole.

@@ -3571,7 +3571,7 @@ def test_update_help_tells_derivation_resume_from_resume(
         _run(["update", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
     assert "--derivation {cancel,resume}" in help_text
-    assert "(not --resume, which resumes a paused worker source)" in help_text
+    assert "(not --resume, which resumes a paused source)" in help_text
 
 
 @pytest.mark.parametrize(

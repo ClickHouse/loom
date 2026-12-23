@@ -1388,6 +1388,58 @@ class CaughtUp(NamedTuple):
     failed: list[tuple[list[str], Exception]]
 
 
+@dataclass
+class _Turn:
+    """A turn's catch-up waves (`catch_up`): at most `left` of them, and what they
+    derived, did not reach and failed."""
+
+    org: str
+    exhausted: Callable[[], bool]
+    keys_checked: Mapping[str, tuple[int, str]] | None
+    left: int  # the waves the turn may still run
+    unreached: list[str]
+    failed: list[tuple[list[str], Exception]] = field(default_factory=list)
+    derived: int = 0  # the copies derived
+    done: int = 0  # the copies of the waves that ended
+    stopped: int = 0  # the copies of the wave whose failure stopped the turn
+
+    async def waves(self, namespace: str, items: list[str]) -> None:
+        """`items` in waves of WAVE_MAX, in address order, a failed wave's halves run
+        before the next wave, the first half first."""
+        unsplit = map(list, batched(items, WAVE_MAX))
+        split: list[list[str]] = []  # the halves of a failed wave, the next one last
+        while self.left > 0 and not self.exhausted():
+            wave = split.pop() if split else next(unsplit, None)
+            if wave is None:
+                break
+            self.left -= 1
+            try:
+                n = await catch_up_wave(self.org, namespace, wave, keys_checked=self.keys_checked)
+            except ClaimNested:
+                raise
+            except Exception as e:  # re-raised if a retry may pass; else the wave is split
+                if retry_may_pass(e):
+                    self.failed.append((wave, e))
+                    self.stopped = len(wave)
+                    raise
+                if len(wave) > 1:
+                    half = len(wave) // 2
+                    split += (wave[half:], wave[:half])
+                    continue
+                self.failed.append((wave, e))
+                record_links_deferred(1)
+                log.warning("links of a copy in %s deferred: %s", self.org, type(e).__name__)
+            else:
+                if n is None:
+                    self.unreached.extend(wave)
+                self.derived += n or 0
+            self.done += len(wave)
+        if rest := [u for half in reversed(split) for u in half]:
+            record_links_deferred(len(rest))  # no wave was left for them; they read pending
+            self.done += len(rest)
+        self.unreached.extend(chain(rest, *unsplit))
+
+
 async def catch_up(
     src: KnowledgeSource,
     uris: Sequence[str],
@@ -1421,68 +1473,28 @@ async def catch_up(
     if not await links_open():
         return CaughtUp(0, asked, [])
     todo = asked[: WAVE_MAX * CATCH_UP_WAVES]
-    unreached = asked[len(todo) :]
-    failed: list[tuple[list[str], Exception]] = []
-    # the copies derived, those of the waves that ended, and of the one that stopped the turn
-    derived = done = stopped = 0
-    left = CATCH_UP_WAVES  # the waves the turn may still run
-
-    async def waves(namespace: str, items: list[str]) -> None:
-        nonlocal derived, done, stopped, left
-        unsplit = map(list, batched(items, WAVE_MAX))
-        split: list[list[str]] = []  # the halves of a failed wave, the next one last
-        while left > 0 and not exhausted():
-            wave = split.pop() if split else next(unsplit, None)
-            if wave is None:
-                break
-            left -= 1
-            try:
-                n = await catch_up_wave(src.org, namespace, wave, keys_checked=keys_checked)
-            except ClaimNested:
-                raise
-            except Exception as e:  # re-raised if a retry may pass; else the wave is split
-                if retry_may_pass(e):
-                    failed.append((wave, e))
-                    stopped = len(wave)
-                    raise
-                if len(wave) > 1:
-                    half = len(wave) // 2
-                    split += (wave[half:], wave[:half])
-                    continue
-                failed.append((wave, e))
-                record_links_deferred(1)
-                log.warning("links of a copy in %s deferred: %s", src.org, type(e).__name__)
-            else:
-                if n is None:
-                    unreached.extend(wave)
-                derived += n or 0
-            done += len(wave)
-        if rest := [u for half in reversed(split) for u in half]:
-            record_links_deferred(len(rest))  # no wave was left for them; they read pending
-            done += len(rest)
-        unreached.extend(chain(rest, *unsplit))
-
+    turn = _Turn(src.org, exhausted, keys_checked, CATCH_UP_WAVES, asked[len(todo) :])
     with query_step_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await home_of(src)):
                 return CaughtUp(0, asked, [])
-            await waves(namespace, todo)
+            await turn.waves(namespace, todo)
             more = (
-                await _pending_after(src, namespace, todo, left * WAVE_MAX, exhausted)
+                await _pending_after(src, namespace, todo, turn.left * WAVE_MAX, exhausted)
                 if pending
                 else []
             )
             todo += more
-            await waves(namespace, more)
+            await turn.waves(namespace, more)
         except ClaimNested:
             raise
         except Exception as e:  # noqa: BLE001 — a copy's links must not fail its sync; every later turn takes them up again
-            record_links_deferred(len(todo) - done)
+            record_links_deferred(len(todo) - turn.done)
             # The waves run in address order over `todo`, a split wave's halves first half
             # first: the one that failed starts at `done`.
-            unreached.extend(todo[done + stopped :])
+            turn.unreached.extend(todo[turn.done + turn.stopped :])
             log.warning("links of copies in %s deferred: %s", src.org, type(e).__name__)
-    return CaughtUp(derived, unreached, failed)
+    return CaughtUp(turn.derived, turn.unreached, turn.failed)
 
 
 async def pending_of(

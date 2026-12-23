@@ -26,6 +26,7 @@ handles it: a failure leaves only the code `SYNC_FAILED`, and its counts are no 
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import functools
@@ -427,7 +428,7 @@ class _Page:
         that no page of this pass tried."""
         org, ns, tag, st = self.work.src.org, self.namespace, self.tag, self.st
         tried = self.work.tried
-        per_turn = settings.knowledge_source_sync_documents_per_pass
+        per_turn = settings.knowledge_source_sync_documents_per_turn
         retry = [u for u in st.retry if u not in tried][:per_turn]
         taken = set(retry)
         st.retry = [u for u in st.retry if u not in taken]
@@ -508,7 +509,10 @@ class _Page:
         src, ns = self.work.src, self.namespace
         stored = self.work.profile
         model = get_embedder().model_name
-        extractors = source_profile.compiled_extractors(stored, source=src.source_id)
+        # The extractors with a key output, compiled off the event loop as a write's are.
+        loaded = await asyncio.to_thread(
+            source_profile.compiled_extractors, stored.profile, keys=True
+        )
         digest = self.work.wanted.get(KEYS_CLASS, "")
         checked: dict[str, tuple[int, str]] = {}
         for batch in batched(rows, TEXT_BATCH):
@@ -524,9 +528,17 @@ class _Page:
             held = await chunks_store.live_keys_by_uri(
                 src.org, ns, [r.source_uri for r in docs], embedding_model=model
             )
+            # The highest numbers a range check of a key output reads, as a write reads them.
+            known = await source_profile.known_numbers(
+                src.org,
+                ns,
+                stored.profile,
+                loaded,
+                [item_links_write.owner_address(r.source_uri) for r in docs],
+            )
             keys = await anchoring.off_loop(
                 sum(len(r.content) for r in docs),
-                functools.partial(_document_keys, stored, extractors, docs),
+                functools.partial(_document_keys, stored, loaded.compiled, known, docs),
             )
             for r in docs:
                 if keys[r.source_uri] == held.get(r.source_uri, frozenset()):
@@ -595,12 +607,14 @@ class _Page:
         `pending` records: the lap's end check and the repair read those. The ones a claim
         held, or the pass's time left, are tried first next pass, and so are those of a
         wave a failure of the store stopped (`_store_wide`), with every wave still to run.
-        A wave that fails in any other way, such as past its statement deadline or on one
-        item's text, does not say which of its items failed: each runs again in a wave of
-        its own, and a wave of one that fails counts a failed pass of its item at its
-        revision in `revisions`, 0 for a deleted one. An item that failed a pass before
-        starts in a wave of its own, so it fails no other item's wave again, and one a
-        wave derived or retracted keeps no failed pass."""
+        A wave that fails on one item's text, which no retry would pass, `catch_up` splits
+        down to the item that fails, which it answers as a wave of one. One that fails past
+        its statement deadline, which an item's own size can cause, does not say which of
+        its items failed: each runs again in a wave of its own. A wave of one that fails
+        counts a failed pass of its item at its revision in `revisions`, 0 for a deleted
+        one. An item that failed a pass before starts in a wave of its own, so it fails no
+        other item's wave again, and one a wave derived or retracted keeps no failed
+        pass."""
         st = self.st
         waves: deque[list[str]] = deque()
         rest: list[str] = []
@@ -672,10 +686,12 @@ class _Page:
         item's included: a read of them all starts only when a document of the source
         changed since the last one started, so a settled source costs one read, and reads
         a page of RETRY_KEPT records a check, past the last page, until one comes back
-        short; records the lap gave up on never hide those behind them. What it finds is
-        tried again first, and counts its failures as a lap's items do; the failed passes
-        of the addresses the page spans that it did not find are dropped, since no derive
-        of theirs waits (`forget_unpending`)."""
+        short; records the lap gave up on never hide those behind them. It reads the
+        records the sync's catch-up sets aside after a derive that failed alone too, since
+        the failed passes bound what the pass tries again. What it finds is tried again
+        first, and counts its failures as a lap's items do; the failed passes of the
+        addresses the page spans that it did not find are dropped, since no derive of
+        theirs waits (`forget_unpending`)."""
         st, src = self.st, self.work.src
         st.checked_at = now
         if not st.repaired_to:
@@ -693,9 +709,15 @@ class _Page:
 
 
 def _document_keys(
-    stored: StoredProfile, extractors: Sequence[Any], docs: Sequence[DocumentRow]
+    stored: StoredProfile,
+    extractors: Sequence[Any],
+    known: Mapping[str, int],
+    docs: Sequence[DocumentRow],
 ) -> dict[str, frozenset[str]]:
-    return {r.source_uri: key_outputs.document_keys(stored, extractors, r) for r in docs}
+    return {
+        r.source_uri: key_outputs.document_keys(stored, extractors, r, known_numbers=known)
+        for r in docs
+    }
 
 
 def _store_wide(e: BaseException) -> bool:

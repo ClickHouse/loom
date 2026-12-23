@@ -188,6 +188,7 @@ class _World:
             "-",
             "-",
             1,
+            False,
         )
 
     def settled(self, src: KnowledgeSource) -> None:
@@ -412,10 +413,12 @@ class _World:
         )
         src = next(s for s in self.sources if copy_tag(s) in row.tags)
         stored = self.profiles[src.source_id]
-        ext = source_profile.compiled_extractors(stored, source=src.source_id)
+        ext = source_profile.compiled_extractors(stored.profile, keys=True).compiled
         from server.knowledge.app import key_outputs
 
-        self.chunk_keys[key] = key_outputs.document_keys(stored, ext, self.docs[key])
+        self.chunk_keys[key] = key_outputs.document_keys(
+            stored, ext, self.docs[key], known_numbers={}
+        )
         self.record(src, request.source_uri, self.wanted(src))
         return SimpleNamespace()
 
@@ -596,7 +599,7 @@ async def test_page_derives_only_behind_items(world: _World) -> None:
 async def test_the_cursor_stops_at_the_last_examined_key(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     src = _src()
     world.source(src, PLAIN, 1)
     for i in range(5):
@@ -616,7 +619,7 @@ async def test_the_cursor_stops_at_the_last_examined_key(
 async def test_a_lap_where_every_item_is_behind_reads_each_key_once(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 5)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 5)
     src = _src()
     world.source(src, PLAIN, 1)
     for i in range(23):
@@ -938,7 +941,7 @@ async def test_addresses_to_try_again_past_a_page_run_in_one_pass(
 ) -> None:
     """A pass tries each address once: the busy ones of its pages wait for the next pass,
     which takes as many pages as they fill, and the lap ends there."""
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     src = _src()
     world.source(src, PLAIN, 1)
     uris = [f"kb://{i}" for i in range(5)]
@@ -1007,7 +1010,7 @@ async def test_a_lap_ends_however_many_items_stay_behind(
     """Items whose derive fails at every wave, more than the failure entries and one
     end-of-lap read hold, each count once, and the lap ends: those past the entries are
     left to the end-of-lap reads, which try each once more."""
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2_000)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2_000)
     src = _src()
     world.source(src, PLAIN, 1)
     uris = [f"kb://{i:05d}" for i in range(domain.FAILURES_KEPT + 500)]

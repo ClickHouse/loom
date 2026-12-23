@@ -1725,8 +1725,7 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
-    stored = await _fill_extractors(input.org, input.namespace, found, entries, states, counted)
-    await _fill_derivations(input.org, found, entries, stored, counted)
+    await _fill_profiles(input.org, input.namespace, found, entries, states, counted)
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -1754,6 +1753,20 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
     from server.knowledge.app import source_controls  # it imports this module
 
     return await source_controls.is_admin(input.org, input.namespace)
+
+
+async def _fill_profiles(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    states: Mapping[str, Mapping[str, str]],
+    counted: Set[str],
+) -> None:
+    """Each listed source's reference extractors and re-derivation, from its stored
+    profile, read once for both (`_fill_extractors`, `_fill_derivations`)."""
+    stored = await _fill_extractors(org, namespace, found, entries, states, counted)
+    await _fill_derivations(org, found, entries, stored, counted)
 
 
 async def _fill_extractors(
