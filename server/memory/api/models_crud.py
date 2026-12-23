@@ -913,7 +913,8 @@ class MemoryClearInput(BaseModel):
     """Bulk-tombstone memories in one scope.
 
     At least one of `user_id` or `agent` must name a concrete value other than `'-'`;
-    anything wider is refused at the handler (use erasure.request_namespace).
+    anything wider is refused at the handler (use `erasure.request` with
+    `scope_type: namespace`).
     `confirm_subject` must equal one of those concrete values — guards against UI-dropdown
     accidents.
     """
