@@ -2,8 +2,10 @@
 (`suppression.Suppressor`, inside `discussion_writes.write_item`) finds a person by Slack
 member ID or email through the thread's turn map, replaces their messages with the
 placeholder, records one `speaker.suppressed` row per write, keeps them under a legal hold
-with a wait row, and never retitles a chat. The Slack turn has no suppressor call of its
-own, and its reply rotation does not rewrite a thread the suppressor changed."""
+with a wait row, and never retitles a chat. `as_stored` answers what the write would store
+with nothing written, and `keeps_out` whether the namespace holds an entry. The Slack turn
+has no suppressor call of its own, and its reply rotation does not rewrite a thread the
+suppressor changed."""
 
 from __future__ import annotations
 
@@ -187,22 +189,26 @@ class _Writes:
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
 
 
-def _write(person: sm.HashedPerson, holds: dict[str, tuple[int, ...]]) -> DiscussionItem:
-    """`_thread()` written by `write_item` under a turn's gate holding the person's entry
-    and the namespace's holds."""
-    item = _thread()
-    gate = source_gate.Gate(
+def _gate(person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]]) -> source_gate.Gate:
+    """A turn's gate holding the person's entry (none without one) and the namespace's
+    holds."""
+    return source_gate.Gate(
         SRC,
         Controls(SRC.source_id, 0, "all"),
         HeldSet({}, holds),
         AT,
         kept_before={},
         known={},
-        suppressor=_suppressor(person),
+        suppressor=_suppressor(person) if person else suppression.Suppressor.of(ORG, []),
     )
 
+
+def _write(person: sm.HashedPerson, holds: dict[str, tuple[int, ...]]) -> DiscussionItem:
+    """`_thread()` written by `write_item` under `_gate(person, holds)`."""
+    item = _thread()
+
     async def go() -> None:
-        with source_gate.bound(gate):
+        with source_gate.bound(_gate(person, holds)):
             assert await WRITE_ITEM(
                 SRC, {"id": "x", "modifiedTime": "t"}, item, ingested_format="slack"
             )
@@ -240,6 +246,43 @@ def test_a_held_slack_write_keeps_the_persons_messages_and_records_a_wait(
     assert w.hold_reads == [item.meta.address] and w.audits == []
     [wait] = w.waits
     assert wait["suppression_entry"] == "sx_1" and wait["turns"] == {item.meta.address: 2}
+
+
+def _as_stored(
+    person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]]
+) -> tuple[bool, DiscussionItem, int]:
+    """`keeps_out` and `as_stored` of `_thread()` under a turn's gate."""
+
+    async def go() -> tuple[bool, DiscussionItem, int]:
+        with source_gate.bound(_gate(person, holds)):
+            stored, dropped = await discussion_writes.as_stored(SRC, _thread())
+            return await discussion_writes.keeps_out(SRC), stored, dropped
+
+    return asyncio.run(go())
+
+
+def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _Writes(monkeypatch)
+    keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {})
+    _write(_person(slack_user_ids=[ANA]), {})
+    assert keeps and dropped == 2
+    assert w.stored == [stored.text] and stored.text.count(PLACEHOLDER) == 2
+    # Only the write left its row: the read stored, audited and waited on nothing.
+    assert len(w.audits) == 1 and w.waits == []
+
+
+def test_as_stored_under_a_hold_answers_the_item_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = _Writes(monkeypatch, holds=(4,))
+    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {"other://doc": (9,)})
+    assert (stored.text, dropped) == (_thread().text, 0)
+    assert w.stored == [] and w.audits == [] and w.waits == []
+
+
+def test_keeps_out_answers_whether_the_namespace_holds_an_entry() -> None:
+    assert _as_stored(None, {})[0] is False
+    assert _as_stored(_person(slack_user_ids=["U0999ZZZZ"]), {})[0] is True
 
 
 def test_the_rotation_does_not_rewrite_a_thread_the_suppressor_changed(

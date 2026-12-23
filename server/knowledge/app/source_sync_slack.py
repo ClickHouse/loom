@@ -3915,7 +3915,8 @@ class _ArchiveSide:
     its write of a thread or channel-day, and an undo's removal of a copy at the revision
     it read. It asks the upstream nothing but the author names a rule compares or a
     document shows. What it builds or reads for a job (the copies by address, the org's
-    room) waits for the leg to take one on, so a turn with no job pays for none."""
+    room, whether a keep-out entry holds) waits for the leg to take one on, so a turn with
+    no job pays for none."""
 
     t: _Turn
     src: KnowledgeSource
@@ -3925,6 +3926,9 @@ class _ArchiveSide:
     copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
     # The org's documents room, read when the leg first asks for room; None: no limit.
     org_room: int | None | sync._Unread = sync._Unread.UNREAD
+    # Whether the namespace holds an active keep-out entry, read when the leg first judges
+    # an item from the suppressor the turn's writes apply, so one answer holds for the turn.
+    keep_out: bool | None = None
     budget: PassBudget = field(init=False)  # set by start_leg, under the leg slot
 
     def admission(self, channel_id: str) -> SkipReason | None:
@@ -4003,8 +4007,9 @@ class _ArchiveSide:
     async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
         """What live sync would write of an item at an address with no copy: the exclusion
         list, the message bound, the opt-out reaction, retention, the source's rules and
-        the authors it excludes, then the secret screen on its render. Nothing is written
-        and nothing recorded in the gate's state."""
+        the authors it excludes, then the messages the namespace's keep-out entries remove
+        and the secret screen on the text the write would store. Nothing is written and
+        nothing recorded in the gate's state."""
         t = self.t
         if item.uri in t.excluded:
             return Judged("excluded")
@@ -4022,7 +4027,10 @@ class _ArchiveSide:
             judged = self._thread(channel_id, item, people)
         else:
             judged = self._day(channel_id, item, people)
-        if judged.reason is None and await self._refused(channel_id, item, judged.kept):
+        if judged.reason is not None:
+            return judged
+        text, judged.kept_out = await self._stored(channel_id, item, judged.kept)
+        if text is not None and await self._refused(text):
             return Judged("secret_refused", dropped=judged.dropped)
         return judged
 
@@ -4099,58 +4107,84 @@ class _ArchiveSide:
             dropped["answer_app_post"] = lost
         return kept
 
-    async def _refused(
-        self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]
-    ) -> bool:
-        """Whether the policy this turn's writes screen under (`_kind_turn` binds it)
-        refuses the render, rendered and scanned off the event loop as a write's screen
-        is. Outside a bound turn no item is judged, as no write is screened there."""
-        policy = screening.turn_policy()
-        if policy is None:
-            raise RuntimeError("the archive judge runs outside a sync turn's screen")
-        if policy.policy != "refuse":
-            return False  # a masked or held value is still written
-        return await asyncio.to_thread(self._render_refused, policy, cid, item, kept)
+    async def _keeps_out(self) -> bool:
+        if self.keep_out is None:
+            self.keep_out = await discussion_writes.keeps_out(self.src)
+        return self.keep_out
 
-    def _render_refused(
+    async def _stored(
+        self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]
+    ) -> tuple[str | None, int]:
+        """The text the write would store of `kept`, and the messages the namespace's
+        keep-out entries remove from it by the rule the write applies
+        (`discussion_writes.as_stored`), with no write, audit row or wait row. `kept` holds
+        no message of an excluded author (`_without_excluded`), so the render leaves out
+        what `_render` does; it runs off the event loop. With no entry the text is rendered
+        only for a refuse policy, members shown by id, so no name is looked up: no name
+        holds a credential, and the verdict is the one the write reaches. With one, members
+        are named as the write names them (`_named`)."""
+        if not await self._keeps_out():
+            if _turn_policy().policy != "refuse":
+                return None, 0  # a masked or held value is still written
+            rendered = await asyncio.to_thread(self._rendered, cid, item, kept, {})
+            return (rendered.text if rendered is not None else None), 0
+        t = self.t
+        people = await self._named(kept)
+        rendered = await asyncio.to_thread(self._rendered, cid, item, kept, people)
+        if rendered is None:
+            return None, 0
+        if item.kind == "thread":
+            f = _thread_item(t, cid, item.thread_ts, str(kept[-1]["ts"]))
+        else:
+            f = _day_file(t, cid, item.day, kept)
+        title = str(f["name"])
+        meta = slack_domain.rendered_meta(
+            rendered,
+            item_id=str(f["id"]),
+            address=item.uri,
+            title=title,
+            channel_id=cid,
+            channel_name=t.name(cid),
+            thread_ts=item.thread_ts,
+        )
+        chat = DiscussionItem(meta, title, rendered.text, rendered.turn_map, {})
+        stored, kept_out = await discussion_writes.as_stored(t.src, chat)
+        return stored.text, kept_out
+
+    async def _named(self, kept: Sequence[Mapping[str, Any]]) -> Mapping[str, Person]:
+        """The people `kept` shows, every lookup answered: a keep-out entry may match a
+        name or an email alone, so a member shown by id could keep their words in."""
+        try:
+            return await self.t.users.resolve(slack_domain.mentioned(kept), strict=True)
+        except ParticipantsUnreadable:
+            raise ArchivePaused("participants_unreadable") from None
+
+    def _rendered(
         self,
-        policy: screening.ScreenPolicy,
         cid: str,
         item: ArchiveItem,
         kept: tuple[Mapping[str, Any], ...],
-    ) -> bool:
-        """Whether `policy` refuses the render of `kept`, in a worker thread. `kept` holds
-        no message of an excluded author (`_without_excluded`), so the render leaves out
-        what `_render` does. Members are shown by id: no name holds a credential, so the
-        verdict is the one the write reaches. A detector failure holds a write's text
-        (`screening`), never refuses it, so the item stays planned."""
-        rendered = slack_domain.render(
+        people: Mapping[str, Person],
+    ) -> Rendered | None:
+        """`kept` rendered as the write renders the item, uncounted in the turn's figures."""
+        return slack_domain.render(
             kept,
             item_type="slack_thread" if item.kind == "thread" else "slack_channel_day",
             channel_id=cid,
             channel_name=self.t.name(cid),
             team_url=self.t.auth.url,
             thread_ts=item.thread_ts,
-            people={},
+            people=people,
             starter=item.messages[0] if item.kind == "thread" else None,
         )
-        if rendered is None:
-            return False
-        try:
-            found = screen.scan(
-                rendered.text,
-                policy=policy.policy,
-                allow=policy.allow,
-                hidden_reasons=False,
-                hold_key=None,
-            )
-        except Exception as e:  # noqa: BLE001 — a detector failure holds the text, as a write's screen does
-            log.warning(
-                "archive import: the detector failed (%s); the text would be held",
-                type(e).__name__,
-            )
-            return False
-        return bool(found.refused)
+
+    async def _refused(self, text: str) -> bool:
+        """Whether the policy this turn's writes screen under refuses the text the write
+        would store, scanned off the event loop as a write's screen is."""
+        policy = _turn_policy()
+        if policy.policy != "refuse":
+            return False  # a masked or held value is still written
+        return await asyncio.to_thread(_screen_refuses, policy, text)
 
     async def write(
         self, channel_id: str, item: ArchiveItem, judged: Judged, *, job_id: str
@@ -4159,8 +4193,10 @@ class _ArchiveSide:
         document, by the same write, marked with `job_id` in `source_import_job`. The head
         is read first, as the write itself reads it: a copy this job wrote counts as
         written with no second write (a resumed day file), any other copy holds the
-        address, and another writer's refuses it. A write the store or the source's rules
-        refuse is counted by its reason, and the turn's errors go on."""
+        address, and another writer's refuses it. Under a keep-out entry a name that cannot
+        be read pauses the leg before the write, which removes the person's messages. A
+        write the store or the source's rules refuse is counted by its reason, and the
+        turn's errors go on."""
         t = self.t
         # not served: whose copy the address holds and which import wrote it
         with sequential_reads():  # a replica behind this job's last write would say free
@@ -4172,6 +4208,8 @@ class _ArchiveSide:
             if held == job_id:
                 return "written"
             return "already_imported" if held else "exists_live"
+        if await self._keeps_out():
+            await self._named(judged.kept)  # cached as the judge read them, for the render
         f, rendered, replies, listing = await self._composed(channel_id, item, judged)
         if rendered is None:
             return "write_refused"
@@ -4264,6 +4302,30 @@ class _ArchiveSide:
             self.copies.pop(uri, None)
         t.result.removed += 1
         return True
+
+
+def _turn_policy() -> screening.ScreenPolicy:
+    """The policy this turn's writes screen under (`_kind_turn` binds it). Outside a bound
+    turn no item is judged, as no write is screened there."""
+    policy = screening.turn_policy()
+    if policy is None:
+        raise RuntimeError("the archive judge runs outside a sync turn's screen")
+    return policy
+
+
+def _screen_refuses(policy: screening.ScreenPolicy, text: str) -> bool:
+    """Whether `policy` refuses `text`, in a worker thread. A detector failure holds a
+    write's text (`screening`), never refuses it, so the item stays planned."""
+    try:
+        found = screen.scan(
+            text, policy=policy.policy, allow=policy.allow, hidden_reasons=False, hold_key=None
+        )
+    except Exception as e:  # noqa: BLE001 — a detector failure holds the text, as a write's screen does
+        log.warning(
+            "archive import: the detector failed (%s); the text would be held", type(e).__name__
+        )
+        return False
+    return bool(found.refused)
 
 
 def _first(counts: Mapping[SkipReason, int]) -> SkipReason:
