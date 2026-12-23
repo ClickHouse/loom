@@ -27,7 +27,7 @@ from loom.scip import MAX_PART_BYTES, PRODUCERS, split_parts, upload_delta, writ
 
 from server.cli.login import SDK_COMMANDS
 from tests.unit.test_cli_curator import _wired
-from tests.unit.test_scip_to_delta_cli import _index
+from tests.unit.test_scip_to_delta_cli import _index, _lines, _pb
 
 SHA = "a" * 40
 
@@ -675,3 +675,163 @@ def test_the_documented_command_runs_with_the_sdk_alone() -> None:
         text = (root / page).read_text()
         assert "scip-upload" in text, page
         assert re.findall(r"(?<!-m )\bloom scip-upload --", text) == [], page
+
+
+_GO_MOD = "example.com/mono/api"
+
+
+def _go_index(tmp_path: Path, module: str, files: dict[str, str]) -> tuple[Path, Path]:
+    """A repository checkout holding one Go module at `module` ("" the root) with
+    `files` (module-relative name: source), and scip-go's index of it: each file defines
+    the function its source declares."""
+    pb = _pb()
+    repo = tmp_path / "repo"
+    mdir = repo / module if module else repo
+    mdir.mkdir(parents=True)
+    (mdir / "go.mod").write_text(f"module {_GO_MOD}\n")
+    index = pb.Index()
+    index.metadata.project_root = mdir.as_uri()
+    for name, text in files.items():
+        (mdir / name).write_text(text)
+        fn = re.search(r"func (\w+)", text)
+        assert fn is not None
+        doc = index.documents.add()
+        doc.relative_path = name
+        occ = doc.occurrences.add()
+        occ.symbol = f"scip-go gomod {_GO_MOD} v0 `{_GO_MOD}`/{fn.group(1)}()."
+        occ.symbol_roles = pb.SymbolRole.Definition
+        occ.range.extend([text.count("\n", 0, fn.start()), 5, 8])
+    out = tmp_path / "index.scip"
+    out.write_bytes(index.SerializeToString())
+    return repo, out
+
+
+def _converter_cli(tmp_path: Path, index: Path, *extra: str) -> dict[str, Any]:
+    """The delta the harness's command line writes for `index`."""
+    import subprocess
+    import sys
+
+    from tests.unit.test_scip_ts_kind_prepass import _CONVERTER
+
+    out = tmp_path / "harness.json"
+    proc = subprocess.run(
+        [sys.executable, str(_CONVERTER), "--index", str(index), "--commit", SHA]
+        + [*extra, "--dry-run", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return cast(dict[str, Any], json.loads(out.read_text()))
+
+
+def _rows(delta: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        {f["path"]: [s["qualified_name"] for s in f["symbols"]] for f in delta["files"]},
+        delta["deleted_files"],
+        delta["skipped_files"],
+    )
+
+
+def test_a_module_below_the_root_converts_as_the_harness_converts_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A Go module in `services/api`: with its directory as the path prefix, the SDK's
+    delta is the harness's, paths and names, and the window's deleted and skipped paths
+    are repository-relative too."""
+    import loom.scip.scip_to_delta as conv
+
+    repo, index = _go_index(
+        tmp_path, "services/api", {"main.go": "package main\n\nfunc Run() {}\n"}
+    )
+    changed = _lines(tmp_path, "changed.txt", ["services/api/main.go"])
+    deleted = _lines(tmp_path, "deleted.txt", ["services/api/gone.go"])
+    out = tmp_path / "sdk.json"
+    write_delta_file(
+        index,
+        out,
+        commit=SHA,
+        producer="scip-go",
+        changed_files=["services/api/main.go"],
+        deleted_files=["services/api/gone.go"],
+        source_root=repo,
+        path_prefix="services/api",
+    )
+    sdk = json.loads(out.read_text())
+    assert _rows(sdk) == (
+        {"services/api/main.go": ["services.api.main::Run"]},
+        ["services/api/gone.go"],
+        [],
+    )
+    window = ("--changed-files", str(changed), "--deleted-files", str(deleted))
+    harness = _converter_cli(
+        tmp_path, index, "--path-prefix", "services/api", "--source-root", str(repo), *window
+    )
+    assert _rows(harness) == _rows(sdk)
+    # the command, and a document the conversion skips: listed under its repository path
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+
+    def fails(doc: Any, run: Any) -> Any:
+        raise KeyError("boom")
+
+    monkeypatch.setattr(conv, "_convert_document", fails)
+    code, _out, err = _cli(
+        capsys,
+        *_args(index, "--path-prefix", "services/api", "--source-root", str(repo), *window),
+    )
+    assert code == 0, err
+    sent = json.loads(server.payload())
+    assert (sent["skipped_files"], sent["deleted_files"]) == (
+        ["services/api/main.go"],
+        ["services/api/gone.go"],
+    )
+
+
+def test_a_path_prefix_without_the_repository_checkout_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The index's own project root is the module's directory: read as the repository's,
+    the package clauses would come from the wrong place."""
+    _repo, index = _go_index(
+        tmp_path, "services/api", {"main.go": "package main\n\nfunc Run() {}\n"}
+    )
+    with pytest.raises(ValueError, match="needs the repository checkout"):
+        write_delta_file(
+            index, tmp_path / "d.json", commit=SHA, producer="scip-go", path_prefix="services/api"
+        )
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    code, _out, err = _cli(capsys, *_args(index, "--path-prefix", "services/api"))
+    assert code == 2 and "needs the repository checkout" in err and server.parts == []
+
+
+@pytest.mark.parametrize("exclude", [False, True])
+def test_exclude_generated_leaves_out_a_generated_go_file_as_the_harness_does(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    exclude: bool,
+) -> None:
+    """`status.go` carries Go's generated-file header before its package clause: with
+    the exclusion on, the SDK and the command leave it out as the harness does; off,
+    every one emits it."""
+    repo, index = _go_index(
+        tmp_path,
+        "",
+        {
+            "main.go": "package status\n\nfunc Run() {}\n",
+            "status.go": "// Code generated by tool. DO NOT EDIT.\n\npackage status\n\nfunc Ok() {}\n",
+        },
+    )
+    out = tmp_path / "sdk.json"
+    write_delta_file(index, out, commit=SHA, producer="scip-go", exclude_generated=exclude)
+    sdk = json.loads(out.read_text())
+    expected = {"main.go": ["root.status::Run"]}
+    if not exclude:
+        expected["status.go"] = ["root.status::Ok"]
+    assert _rows(sdk)[0] == expected
+    flag = ("--exclude-generated",) if exclude else ()
+    assert _rows(_converter_cli(tmp_path, index, *flag)) == _rows(sdk)
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    code, _out, err = _cli(capsys, *_args(index, "--source-root", str(repo), *flag))
+    assert code == 0, err
+    assert sorted(f["path"] for f in json.loads(server.payload())["files"]) == sorted(expected)

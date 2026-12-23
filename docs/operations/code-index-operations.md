@@ -877,7 +877,10 @@ scip-python, in a CI job or on a build host) uploads it with the Python SDK alon
 --namespace <ns> --producer <clang|typescript|go|python> --commit <sha>` with a writer
 token. It converts the index with the converter the harness runs, uploads the delta
 through `code.scip_ingest` in parts of at most `--part-bytes`, and waits for
-`code_scip_apply` to apply it, which moves that tier's watermark.
+`code_scip_apply` to apply it, which moves that tier's watermark. A Go module below the
+repository root names its directory with `--path-prefix` and the repository checkout with
+`--source-root`; `--exclude-generated` leaves out generated files. Both reach the
+converter as the Go harness's flags do.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the

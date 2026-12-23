@@ -18,7 +18,10 @@ not wait).
 
 `--changed-files` and `--deleted-files` name the window's paths (a newline or NUL
 separated list), as for the harness: without `--changed-files` every document of the
-index is converted, and `--full` says the index covers the whole repository.
+index is converted, and `--full` says the index covers the whole repository. For a Go
+module below the repository root, `--path-prefix` names its directory and
+`--source-root` the repository checkout; `--exclude-generated` leaves out generated
+documents. The options reach the converter the way the harness's flags do.
 
 Prints the converter's summary, the batch id and the apply's outcome. Exit 0 when the
 batch applied (or, with `--wait 0`, when every part was taken), 1 when it failed or was
@@ -74,6 +77,21 @@ def add_parser(sub: Any) -> None:
     )
     p.add_argument("--full", action="store_true", help="the index covers the whole repository")
     p.add_argument(
+        "--path-prefix",
+        default="",
+        metavar="DIR",
+        help="the repository directory of the module the index was built in (one scip-go "
+        "run per go.mod): the delta's paths, and the window's, are repository-relative; "
+        "needs --source-root, the repository checkout",
+    )
+    p.add_argument(
+        "--exclude-generated",
+        action="store_true",
+        help="leave out documents whose source says they are generated (Go's `// Code "
+        "generated ... DO NOT EDIT.`, a leading `@generated`), as the entry's "
+        "exclude_generated does",
+    )
+    p.add_argument(
         "--part-bytes",
         type=_part_bytes,
         default=MAX_PART_BYTES,
@@ -128,6 +146,8 @@ def _convert(
             deleted_files=deleted,
             source_root=args.source_root,
             full=args.full,
+            path_prefix=args.path_prefix,
+            exclude_generated=args.exclude_generated,
         )
     except SystemExit as e:  # the converter's own refusal: no protobuf, an unreadable index
         print(_escaped(f"scip-upload: {e}"), file=sys.stderr)

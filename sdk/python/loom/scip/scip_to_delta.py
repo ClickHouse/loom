@@ -2375,6 +2375,33 @@ def convert(
     return {**stream.head, "files": files, **stream.tail()}
 
 
+def open_stream(
+    index_path: str,
+    changed: Iterable[str] | None,
+    deleted: Iterable[str],
+    commit: str,
+    base: str,
+    *,
+    path_prefix: str = "",
+    **options: Any,
+) -> DeltaStream:
+    """The stream of a module's index, as the harness's command line opens it and the
+    SDK's `write_delta_file` too: `changed` and `deleted` are repository-relative paths;
+    under `path_prefix` (the module's directory) a changed path is matched against the
+    index's module-relative ones, and every emitted, skipped and deleted path carries the
+    prefix. `options`: the rest of `DeltaStream`'s keywords."""
+    prefix = path_prefix.strip("/")
+    wanted = (
+        None if changed is None else {_strip_prefix(n, prefix) if prefix else n for n in changed}
+    )
+    gone = [f"{prefix}/{_strip_prefix(d, prefix)}" if prefix else d for d in deleted]
+    if next(_utf8_names([os.fsencode(prefix)]), None) is None:
+        # a directory that is not UTF-8 surrogate-escaped: no name under it is UTF-8
+        # either, so the delta converts none of the module's files and lists none
+        wanted, gone = set(), []
+    return DeltaStream(index_path, wanted, gone, commit, base, path_prefix=prefix, **options)
+
+
 def write_delta(stream: DeltaStream, fh: IO[str]) -> dict[str, Any]:
     """Write the delta as compact JSON, one file entry per line, without
     holding more than one entry in memory. Returns the counts and the
@@ -2603,29 +2630,17 @@ def main() -> int:
         )
         return 2
 
-    prefix = args.path_prefix.strip("/")
-    changed = None
-    if args.changed_files:
-        names = _path_list(args.changed_files)
-        changed = {_strip_prefix(name, prefix) if prefix else name for name in names}
-    deleted = _path_list(args.deleted_files)
-    if prefix:
-        deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
-    if next(_utf8_names([os.fsencode(prefix)]), None) is None:
-        # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
-        # UTF-8 either, so the delta converts none of the module's files and lists none.
-        changed, deleted = set(), []
     try:
-        stream = DeltaStream(
+        stream = open_stream(
             args.index,
-            changed,
-            deleted,
+            _path_list(args.changed_files) if args.changed_files else None,
+            _path_list(args.deleted_files),
             args.commit,
             args.base,
+            path_prefix=args.path_prefix,
             source_root=args.source_root,
             full=args.full,
             exclude_generated=bool(args.exclude_generated),
-            path_prefix=prefix,
             stop_on_failed_document=bool(args.stop_on_failed_document),
             failed=_path_list(args.failed_files),
             delta_version=delta_version,

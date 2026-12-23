@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING
 
 from loom.scip.scip_to_delta import (
     _MAX_PART_BYTES,
-    DeltaStream,
     delta_version_for,
+    open_stream,
     write_delta,
 )
 
@@ -68,6 +68,8 @@ def write_delta_file(
     deleted_files: Collection[str] = (),
     source_root: str | Path | None = None,
     full: bool = False,
+    path_prefix: str = "",
+    exclude_generated: bool = False,
 ) -> dict[str, object]:
     """Convert the SCIP index at `index` into the delta JSON at `out`; the counts the
     converter reports (files, symbols, edges, skipped documents, features, sha256).
@@ -76,17 +78,31 @@ def write_delta_file(
     document of the index). `deleted_files`: the paths the window deleted, whose rows
     the apply removes. `source_root`: the directory the index's document paths are
     relative to (default the index's own project root; "" reads none). `full`: the
-    index covers the whole repository. A TypeScript index converts only when the
-    checkout's workspace declares each package it defines files of exactly once, at the
-    index's own directory; otherwise ValueError names the package."""
-    stream = DeltaStream(
+    index covers the whole repository. `path_prefix`: the repository directory of the
+    module the index was built in (one scip-go run per `go.mod`): every path of the delta
+    is then repository-relative, `changed_files` and `deleted_files` are too, and
+    `source_root` names the repository checkout (ValueError without one).
+    `exclude_generated`: leave out the documents whose source says they are generated (Go's
+    `// Code generated … DO NOT EDIT.`, a leading `@generated`), as the entry's own
+    `exclude_generated` does in the parser tier. The options map onto the converter as
+    the harness's command line maps its flags (`open_stream`). A TypeScript index
+    converts only when the checkout's workspace declares each package it defines files
+    of exactly once, at the index's own directory; otherwise ValueError names the
+    package."""
+    if path_prefix.strip("/") and source_root is None:
+        # the index's project root is the module's directory, not the repository's: the
+        # package clauses would be read from the wrong directory
+        raise ValueError("a path prefix needs the repository checkout as source_root")
+    stream = open_stream(
         str(index),
-        None if changed_files is None else set(changed_files),
-        list(deleted_files),
+        changed_files,
+        deleted_files,
         commit,
         base,
+        path_prefix=path_prefix,
         source_root=None if source_root is None else str(source_root),
         full=full,
+        exclude_generated=exclude_generated,
         delta_version=delta_version_for(producer),
         whole_checkout=True,
     )
