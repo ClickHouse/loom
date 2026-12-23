@@ -545,13 +545,18 @@ async def create(w: Write, row: Mapping[str, Any]) -> TaskRow | None:
     # the key when a shorter one fits, else the poster, which a keyless create, a reassign
     # or a question cannot shorten.
     key = [str(row.get(c) or "") for c in _KEY]
-    if pg.unstorable_key(key):
-        poster = pg.unstorable_key(key[:-1])
+    if pg.unstorable_key(key[:-1]):
         raise ValidationError(
-            f"the task's org, inbox and poster{'' if poster else ' and idempotency_key'} take"
-            f" more than {pg.KEY_MAX_BYTES} bytes together, more than Postgres indexes"
-            + ("" if poster else ": send a shorter idempotency_key"),
-            field="from_subject" if poster else "idempotency_key",
+            f"the task's org, inbox and poster take more than {pg.KEY_MAX_BYTES} bytes"
+            " together, more than Postgres indexes",
+            field="from_subject",
+        )
+    if pg.unstorable_key(key):
+        raise ValidationError(
+            f"the task's org, inbox, poster and idempotency_key take more than"
+            f" {pg.KEY_MAX_BYTES} bytes together, more than Postgres indexes: send a shorter"
+            " idempotency_key",
+            field="idempotency_key",
         )
     rows = await w.rows(_CREATE, *(_bind(c, row.get(c)) for c in _INSERTED))
     return rows[0] if rows else None

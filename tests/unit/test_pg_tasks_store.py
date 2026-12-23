@@ -345,12 +345,16 @@ async def test_a_task_key_past_what_postgres_indexes_is_refused_before_any_state
         await pg_tasks.create(w, _record(idempotency_key="k" * (pg.KEY_MAX_BYTES - fixed)))
     assert [sql for sql in store.writes() if sql.startswith("INSERT INTO loom.tasks")]
     # With no key, or a key that no shorter one would save, the poster is what to name.
-    long_poster = _record(from_subject="p" * pg.KEY_MAX_BYTES)
-    async with pg_tasks.writing() as w:
-        with pytest.raises(ValidationError) as e:
-            await pg_tasks.create(w, long_poster)
-    assert e.value.to_detail()["field"] == "from_subject"
-    assert "idempotency_key" not in e.value.message
+    written = store.writes()
+    for key in ("", "k"):
+        long_poster = _record(from_subject="p" * pg.KEY_MAX_BYTES, idempotency_key=key)
+        async with pg_tasks.writing() as w:
+            with pytest.raises(ValidationError) as e:
+                await pg_tasks.create(w, long_poster)
+        assert e.value.to_detail()["field"] == "from_subject"
+        assert "idempotency_key" not in e.value.message
+        assert "org, inbox and poster take" in e.value.message
+    assert store.writes() == written
 
 
 def test_a_row_maps_to_taskrow_as_clickhouse_only_reads_it() -> None:

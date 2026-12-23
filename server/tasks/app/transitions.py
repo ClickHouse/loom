@@ -323,21 +323,22 @@ async def handle_task_accept(input: TaskAcceptInput) -> TaskOutput:
         patch["priority"] = input.priority
     if input.constraints is not None:
         brief = _loads(task.get("brief"), {})
-        # A brief stored before the bound, or by an older replica, may already be past it,
-        # and then no constraints fit.
-        stored = task_object_bytes(brief)
-        if stored > TASK_OBJECT_MAX_BYTES:
-            raise _invalid(
-                f"the stored brief is {stored} bytes of compact JSON in UTF-8, past the"
-                f" {TASK_OBJECT_MAX_BYTES} a brief is held to, so no constraints fit: accept"
-                " without constraints, or shorten the brief with task.update first",
-                field="constraints",
-            )
         brief["constraints"] = input.constraints
         # Held to the bound a create and an update hold a brief to, so an edit may send
         # the stored brief back whole.
         size = task_object_bytes(brief)
         if size > TASK_OBJECT_MAX_BYTES:
+            # A brief stored before the bound, or by an older replica, may be past it
+            # without its constraints, which this accept replaces, and then none fit.
+            rest = task_object_bytes({**brief, "constraints": ""})
+            if rest > TASK_OBJECT_MAX_BYTES:
+                raise _invalid(
+                    f"without constraints the stored brief is {rest} bytes of compact JSON in"
+                    f" UTF-8, past the {TASK_OBJECT_MAX_BYTES} a brief is held to, so no"
+                    " constraints fit: accept without constraints, or shorten the brief with"
+                    " task.update first",
+                    field="constraints",
+                )
             raise _invalid(
                 f"with these constraints the brief is {size} bytes of compact JSON in UTF-8; "
                 f"a brief is at most {TASK_OBJECT_MAX_BYTES}",

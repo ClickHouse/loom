@@ -799,8 +799,9 @@ async def test_accept_names_a_stored_brief_already_past_its_cap(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an accept with constraints on a brief stored past the cap blames the
-    constraints, which no shorter value would fit, or moves the task; an accept without
-    constraints still moves it."""
+    constraints, which no shorter value would fit, or moves the task, when an accept
+    without constraints does not move it, or when a brief past the cap only by the
+    constraints the accept replaces refuses constraints that fit."""
     await _register(fake)
     t = (await _post(fake)).task
     big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
@@ -819,6 +820,13 @@ async def test_accept_names_a_stored_brief_already_past_its_cap(
         wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id)
     )
     assert out.task.status == "todo" and out.task.brief == big
+    other = (await _post(fake)).task
+    old = {"objective": "o", "constraints": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    fake.tasks[other.task_id]["brief"] = json.dumps(old)
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=other.task_id, constraints="ok")
+    )
+    assert out.task.status == "todo" and out.task.brief == {"objective": "o", "constraints": "ok"}
 
 
 @pytest.mark.asyncio
