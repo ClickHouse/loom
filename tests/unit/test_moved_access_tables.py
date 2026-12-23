@@ -51,9 +51,7 @@ OWN_REASON = {
 # (`server.core.governance_fields`, `server.core.governance_journal`), as do the backup
 # groups, the drainer's coverage and the journal replay of `loom reconcile`
 # (`server.core.governance_replay`, `server.cli.journal_replay`): each table with a head
-# lists the same functions, of which `stored_rows` alone reads the rows and `pg_update`
-# alone builds a write of them, each listed by the table's census (`KEYED_HEAD_SITES` for a
-# head with the ClickHouse table's key).
+# lists the same functions, each a mention that reads no row.
 _INVENTORY = "mention: the governance inventory's tables"
 _REMOVALS = "mention: the removal paths' tables (REMOVAL_PATHS)"
 _RULES = "mention: the governed fields' rules a replay plans a version by"
@@ -319,6 +317,7 @@ SITES = {
     "server/memory/store/curator.py::opted_in": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::pass_mode": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/past_time.py::bounds_and_heads": "ch_only: no memory window under Postgres",
+    "server/memory/store/protected_reads.py::namespaces_with_rule": "ch_only: pg_registry.select reads the head under Postgres",
     "server/memory/store/profile_schemas.py::list_active": "skip: waits for a later pass; beside profile_schemas",
     "server/memory/store/reminders.py::named_inboxes": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/reminders.py::reminder_inbox": "ch_only: the head's writer or reader under Postgres",
@@ -459,11 +458,11 @@ GROUPS = "loom.principal_groups"
 GROUP_SITES = {
     **GOVERNANCE_SITES,
     # The groups' head is keyed apart from the ClickHouse table (`TABLE_KEYS` `in_postgres`
-    # unset): under Postgres a group's governed write passes the head's row as its stored row,
-    # and a replay skips or lists a group's record (`governance_replay.head_store`,
-    # `governance_replay.pg_unwritable`).
-    "server/core/governance_journal.py::stored_rows": "ch_only: scim_groups._write passes the head's row (pg_groups.group) under Postgres, and a replay skips or lists a group's record before any read (head_store, pg_unwritable)",
-    "server/core/governance_replay.py::pg_update": "mention: the table's key in the governance inventory; write_pg never updates a group's head (pg_unwritable)",
+    # unset): under Postgres `stored_rows` refuses a group, whose governed write passes the
+    # head's row as its stored row, and a replay skips or lists a group's record
+    # (`governance_replay.head_store`, `governance_replay.pg_unwritable`).
+    "server/core/governance_journal.py::stored_rows": "ch_only: refused under Postgres, where scim_groups._write passes the head's row (pg_groups.group) and a replay skips or lists a group's record (head_store, pg_unwritable)",
+    "server/core/governance_replay.py::pg_update": "mention: the table's key in the governance inventory, write_pg never updating a group's head (pg_unwritable)",
     "server/auth/sharing.py::_load_groups": "ch_only: _member_groups, _live_groups and pg_groups.listed read the head under Postgres",
     "server/auth/sharing.py::group_names": "ch_only: the head under Postgres",
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
@@ -501,6 +500,7 @@ MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/governance_journal.py::_pg_targets": "mention: the Postgres heads the governance guard checks",
+    "server/core/governance_journal.py::stored_rows": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
     "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
     "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
     "server/core/pg_groups.py::group": "pg: the head's own statements",
