@@ -4657,7 +4657,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }

@@ -739,13 +739,46 @@ def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     assert _writes(down["ch"].calls) == []
 
 
-def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(down: dict[str, Any]) -> None:
+def _fleet_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leaves out the poll's question whether the fleet is at a migration, a read of the
+    heartbeats that tries Postgres and answers False unread, so the attempts a case
+    counts are those of the poll's own reads."""
+
+    async def unread_fleet(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(machines, "fleet_at_cached", unread_fleet)
+
+
+def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Fails when knowledge.source.worker.claim offers a caller that is no service account
-    # a turn, or writes a ClickHouse row for it.
+    # a turn, reads a source for it, or writes a ClickHouse row for it.
+    _fleet_unread(monkeypatch)
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "none", r.text
+    assert down["attempts"] == [], "the poll of no worker tried a Postgres read"
     assert _writes(down["ch"].calls) == []
+
+
+def test_a_poll_whose_fleet_is_unread_is_answered_and_adds_no_feature(
+    down: dict[str, Any],
+) -> None:
+    # Fails when the poll's question whether the fleet is at a migration, a read of the
+    # heartbeats, Postgres's under its authority, fails the poll while Postgres is
+    # unreachable, or adds a feature for a fleet it could not read.
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "none", r.text
+    assert down["attempts"], "the fleet's question was answered without trying Postgres"
+    added = {
+        source_worker_turns.ACCESS_LISTS_FEATURE,
+        source_worker_turns.DISCOVERABILITY_FEATURE,
+        source_worker_turns.UPSTREAM_DISABLED_FEATURE,
+    }
+    assert not added & set(r.json()["server_features"]), r.text
 
 
 def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
@@ -753,14 +786,9 @@ def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
 ) -> None:
     # Fails when a worker's poll is answered from ClickHouse alone, or writes a ClickHouse
     # row, while Postgres is unreachable. The caller rule is made to pass, so the poll
-    # goes on to read the sources assigned to the worker, Postgres's under its authority.
-    # The poll first asks whether the fleet stores access lists, a read of the heartbeats
-    # that also tries Postgres and answers False unread: it is left out here, so the
-    # attempt asserted is the assigned read's.
-    async def unread_fleet(_migration: int) -> bool:
-        return False
-
-    monkeypatch.setattr(machines, "fleet_at_cached", unread_fleet)
+    # goes on to read the sources assigned to the worker, Postgres's under its authority:
+    # with the fleet's question left out, the attempt asserted is that read's.
+    _fleet_unread(monkeypatch)
     monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 503, r.text

@@ -3364,6 +3364,12 @@
           "type": "boolean",
           "description": "True marks this process as the deployment itself: its compose files set LOOM_DEPLOYMENT=1, and every other process sets LOOM_INSTANCE_LABEL instead (e.g. `iso:<worktree>:<port>`, `ci:integration`). A process with neither refuses to start, so every ledger row is attributable."
         },
+        "deployment_residency_statement": {
+          "default": "",
+          "maxLength": 2000,
+          "type": "string",
+          "description": "The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement."
+        },
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",
@@ -5541,9 +5547,10 @@
         },
         "live_sources_max_per_namespace": {
           "default": 50,
+          "maximum": 1000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most live sources one namespace may hold; another add is refused."
+          "description": "Most live sources one namespace may hold; another add is refused. At most 1,000, the most one `live.source.list` page answers, so one page lists them all."
         },
         "live_sql_approval_role": {
           "default": "admin",

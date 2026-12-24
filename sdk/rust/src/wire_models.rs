@@ -38078,6 +38078,16 @@ pub enum ComplianceExportInputSectionsItem {
     ReadsSummary,
     #[serde(rename = "erasures")]
     Erasures,
+    #[serde(rename = "grants")]
+    Grants,
+    #[serde(rename = "bots")]
+    Bots,
+    #[serde(rename = "credentials")]
+    Credentials,
+    #[serde(rename = "governance")]
+    Governance,
+    #[serde(rename = "residency")]
+    Residency,
     #[serde(rename = "canaries")]
     Canaries,
 }

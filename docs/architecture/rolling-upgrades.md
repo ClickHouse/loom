@@ -19112,7 +19112,50 @@ in ClickHouse as before.
      `tests/unit/test_readiness.py` and `tests/unit/test_health_error_text.py` check
      N's side; the mixed-version gate does not check this rule.
 
-799. **The class of the text the graph, digest, trace and write answers serve** (migration
+799. **A `knowledge.get` page over MCP is planned as the reply sends it** (no migration; no
+     stored form, wire field or setting differs). N measures what a read of one document
+     takes beside its page's text, and the graph room of a read with `links`, without the
+     empty values the MCP reply leaves out, unless the call asks to explain, comes through
+     the assistant toolset or the answer nests past `MAX_NESTING`, and with what the reply
+     adds from the request: the clamp of `reply_chars`, the `include_per_item` entry, the
+     audience echoed, the request's `degraded` notes, `ignored_args`, the namespace notes
+     and the continuation as the listing names it. N-1 counts every null and leaves those
+     additions to the page margin. So over MCP N serves
+     longer pages than N-1, and at the default `mcp_reply_max_chars` it serves a copied
+     meeting of about 435 to 628 participants with no person keys, which N-1 refuses with
+     `reply_budget_too_small`. Each page names the next by the characters served
+     (`reply_offset`) and the digest of the text (`reply_set`), which both builds read
+     alike, so pages that N and N-1 serve in turn join to the same text; a continuation of
+     such a meeting that reaches N-1 is refused there as its first call is, and a retry
+     that reaches N serves it. HTTP (the graph room of a read without text too), each item
+     of a read of several documents and a page of the passages of a past read are measured
+     as dumped on both builds, every null with them, and leave what the reply adds to the
+     margin. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_item_links_walk.py`, `tests/unit/test_knowledge_get_items.py` and
+     `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+800. **`run.complete` answers the id of an MCP session's run as a run that does not
+     exist** (no migration; no stored form, wire field or statement changes): N answers
+     a `run.complete` on an id of the shape of an MCP session's run (`mcp-` and 40 hex
+     digits) with `RESOURCE_NOT_FOUND` (404 over HTTP, an error result with that code
+     over MCP) and leaves the run's row as it is, whether the call names the id in
+     `run_id` or takes it from the `X-Loom-Run-Id` header over MCP, as both builds
+     answer a curator's id
+     ([ids the server reserves](../features/runs.md#ids-the-server-reserves)). N-1
+     accepts the call as a close of, or a report on, the session's run. A call is
+     answered by the build of the replica it reaches, so while both serve, the same
+     call is not found on one replica and lands on another. A run N-1 closed that way is
+     re-opened by the transport as after any close, and what the call wrote stays. The
+     coding plugins and the SDKs complete and claim only runs `run.begin`
+     opened, whose ids never have the shape on either build, so both builds answer
+     their calls alike. Nothing is stored in another form, so a rollback needs no step,
+     and N-1 takes the call again. `tests/unit/test_run_report.py` and
+     `tests/unit/test_mcp_claimed_run.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
+801. **The class of the text the graph, digest, trace and write answers serve** (migration
      `404_search_trace_query_class.sql`). N adds `loom.search_trace_log.source_class`
      (`LowCardinality(String) DEFAULT ''`) and writes there the class of each search's
      query: `asserted` for a caller's query, and for a query Loom composed from memories

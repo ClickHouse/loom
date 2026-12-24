@@ -753,6 +753,65 @@ def test_lean_keeps_coverage_and_item_times() -> None:
         assert leaned[name] == full[name], name
 
 
+def test_a_self_fitted_answer_is_measured_as_the_reply_writes_it() -> None:
+    """A handler that fits its own answer measures it as the reply writes it
+    (`ReplyBudget.as_sent`): leaned with its coverage block whole, as `_success_response`
+    sends it. An explained call, and an answer nested past `MAX_NESTING`, which the
+    transport may serve cut for its depth with every null, are measured as dumped."""
+    from server.core.nesting import MAX_NESTING
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import answer_as_sent, keep_coverage, sent_form
+
+    full = _past_answer()
+    form = sent_form(MemoryGetOutput, {})
+    assert form is not None
+    assert form(full) == keep_coverage(MemoryGetOutput, full, lean_result(full, {}))
+    assert form(full)["coverage"] == full["coverage"] and None in full.values()
+    assert sent_form(MemoryGetOutput, {"explain": True}) is None
+    deep: list[Any] = []
+    for _ in range(MAX_NESTING):
+        deep = [deep]
+    nested = {**full, "value": deep}
+    assert answer_as_sent(MemoryGetOutput, nested) is nested
+
+
+def test_an_assistant_call_is_measured_with_every_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call through the assistant toolset keeps the full output, as an explained one
+    does, so a handler that fits its own answer measures it with every null: the reply
+    holds no sent form for it (`ReplyBudget.as_sent`)."""
+    from server.memory.api.models_crud import MemoryGetOutput
+
+    assert lean_results.sent_form(MemoryGetOutput, {}) is not None
+    monkeypatch.setattr(lean_results, "assistant_call", lambda: True)
+    assert lean_results.sent_form(MemoryGetOutput, {}) is None
+
+
+def test_what_an_mcp_reply_adds_from_the_request_is_measured_beside_the_answer() -> None:
+    """`mcp_outcome.reply_adds`, which a handler that fits its own answer measures beside it
+    (`ReplyBudget.sent_adds`), adds what `gates.handled` and `_success_response` add from
+    the request: the `include_per_item` entry of a read the request counted, the audience
+    echoed and the keys the op does not read."""
+    from types import SimpleNamespace
+
+    from server.auth import reach
+    from server.core import per_item_scope
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    arguments = {"source_uri": "docs/a.md", "not_an_argument": 1}
+    call = SimpleNamespace(op=op, arguments=arguments, listing=lambda: None, source=None)
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True, requested=False
+    )
+    audience = reach.Reach(org="acme", audience=reach.parse_audience("group:g"))
+    with per_item_scope.bound(scope), reach.bound(audience):
+        per_item_scope.note_left_out(["copy-1"])
+        entry = per_item_scope.applied_entry()
+        added = mcp_outcome.reply_adds(call)({"found": True})
+    assert entry is not None and added["applied"] == [entry.model_dump(mode="json")]
+    assert added["audience"] == "group:g" and added["ignored_args"] == ["not_an_argument"]
+
+
 def _searched_memory() -> Coverage:
     """The coverage of a search whose one leg, memory, was searched and found nothing."""
     legs = [LegCoverage(leg="memory", state="searched", hits=0)]

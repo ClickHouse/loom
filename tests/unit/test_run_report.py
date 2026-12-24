@@ -1,6 +1,7 @@
 """What a run records of the memories its client reports: used, likely used and misled
-apart, each once a run, with the usage events of each; and an agent's report over MCP on a
-run its coding plugin ends, which adds keys and closes nothing.
+apart, each once a run, with the usage events of each; an agent's report over MCP on a
+run its coding plugin ends, which adds keys and closes nothing; and an MCP session's own
+run, which takes no caller's `run.complete` and which the transport closes.
 
 The handlers run over a ledger that keeps the newest version of the run's row, as the table
 does, and answers the usage events they wrote."""
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import NotFoundError
 from server.memory.api.models_temporal import MemoryOutcomeInput
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
 from server.memory.store import usage
@@ -31,12 +33,14 @@ SESSION_RUN = session_run_id("o", "sa:claude", "conn-1")
 
 
 class _Ledger(RecordingCH):
-    """The run `r1`'s versions and the usage events written, over a namespace where every
-    key but `gone` holds a live memory, `proc` a procedure."""
+    """The versions of one run (`r1` unless `run` names another) and the usage events
+    written, over a namespace where every key but `gone` holds a live memory, `proc` a
+    procedure."""
 
     def __init__(self, **run: Any) -> None:
         super().__init__(strict=False)
         self.versions: list[dict[str, Any]] = [{**_run_row(**run), "version": 100}]
+        self.run_id = str(self.versions[0]["run_id"])
         self.events: list[dict[str, Any]] = []
         self.events_landed = True
         self.on(
@@ -68,7 +72,7 @@ class _Ledger(RecordingCH):
     def _reported(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if not self.events_landed:
             return []
-        assert params["run_id"] == "r1"
+        assert params["run_id"] == self.run_id
         kinds = {
             (e["memory_id"], e["event_type"])
             for e in self.events
@@ -84,7 +88,7 @@ class _Ledger(RecordingCH):
             self.versions += [{"version": clock, **r} for r in rows]
 
     async def record(self, **event: Any) -> None:
-        assert event["run_id"] == "r1"
+        assert event["run_id"] == self.run_id
         self.events.append(event)
 
     def counts(self) -> list[tuple[str, str, int]]:
@@ -109,11 +113,11 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Ledger]:
     return make
 
 
-def _complete(transport: str = "http", **body: Any) -> Any:
+def _complete(transport: str = "http", *, run_id: str = "r1", **body: Any) -> Any:
     body = {"status": "completed", **body}
     with invocation.bind({"transport": transport}):
         return asyncio.run(
-            h.handle_run_complete(RunCompleteInput(org="o", namespace="n", run_id="r1", **body))
+            h.handle_run_complete(RunCompleteInput(org="o", namespace="n", run_id=run_id, **body))
         )
 
 
@@ -403,6 +407,51 @@ def test_only_an_mcp_call_on_a_plugins_run_is_a_report(
     ch = ledger(**run)
     _complete(transport, memories_used=["a"])
     assert (ch.row["status"] == "completed") is ends
+
+
+def _id_apart(detail: dict[str, Any], run_id: str) -> str:
+    """A refusal's detail with the id it names taken out."""
+    return json.dumps(detail, sort_keys=True).replace(run_id, "<id>")
+
+
+def _session_run(ledger: Callable[..., _Ledger]) -> _Ledger:
+    """A ledger whose one run is an MCP session's own: open, and in the caller's scope."""
+    metadata = {"implicit": True, "transport": "mcp", "subject": "sa:claude"}
+    return ledger(run_id=SESSION_RUN, environment="mcp", metadata=json.dumps(metadata))
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_close_that_names_a_sessions_run_is_answered_as_a_missing_run(
+    ledger, transport: str
+) -> None:
+    """The server alone closes an MCP session's run, which reports nothing. A
+    `run.complete` that names its id is answered as one that names an id no run holds,
+    with the row in the caller's scope, and before anything is read or written."""
+    ch = _session_run(ledger)
+    report = {"memories_used": ["a"], "used_versions": [7], "retain": "expire"}
+    with pytest.raises(NotFoundError) as held:
+        _complete(transport, run_id=SESSION_RUN, **report)
+    assert ch.events == [] and ch.calls == []
+    assert (len(ch.versions), ch.row["status"], ch.row["memories_used"]) == (1, "active", [])
+    ch.versions.clear()
+    with pytest.raises(NotFoundError) as absent:
+        _complete(transport, run_id="r-none", **report)
+    # Nothing in the answer says a row holds the id, or that the id is reserved: the id
+    # apart, it is the answer to an ordinary id no row holds.
+    assert _id_apart(held.value.to_detail(), SESSION_RUN) == _id_apart(
+        absent.value.to_detail(), "r-none"
+    )
+
+
+def test_the_transports_close_lands_on_a_sessions_run(ledger) -> None:
+    """The transport's close is not a caller's `run.complete`: it lands on the session's
+    run, judges nothing and names itself in `closed_by`."""
+    ch = _session_run(ledger)
+    assert asyncio.run(h.close_session_run("o", SESSION_RUN, reason="session_end")) is True
+    (closed,) = ch.inserted("agent_runs")
+    assert (closed["run_id"], closed["status"]) == (SESSION_RUN, "completed")
+    assert json.loads(closed["metadata"])["closed_by"] == "mcp_session_end"
+    assert ch.events == []
 
 
 @pytest.mark.parametrize("again", [None, "mcp", "http"])
