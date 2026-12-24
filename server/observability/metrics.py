@@ -1030,7 +1030,7 @@ def _init_run_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero for every cause and outcome, so the first increase after a start moves
+    # A zero for every cause and outcome, so a process's first count after a start moves
     # increase().
     for reason, outcome in product(RUN_READS_INCOMPLETE_REASONS, RUN_READS_INCOMPLETE_OUTCOMES):
         _run_reads_incomplete.add(0, attributes={"reason": reason, "outcome": outcome})
@@ -1113,7 +1113,7 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Fail-open cost checks that went ahead with no spend read",
         unit="1",
     )
-    # A zero each, so the first increase after a start moves increase().
+    # A zero each, so a process's first count after a start moves increase().
     _budget_backoff_served.add(0)
     _budget_unverified.add(0)
     # What a client reads before its first call: one point per `tools/list` answer. The
@@ -3616,7 +3616,7 @@ def _init_usage_meter_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero for every reason, so the first increase after a start moves increase().
+    # A zero for every reason, so a process's first count after a start moves increase().
     for reason in usage_meter.LOST_REASONS:
         _meter_lost.add(0, attributes={"reason": reason})
     for reason in usage_meter.UNATTRIBUTED_REASONS:
@@ -3826,7 +3826,7 @@ def _init_task_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero, so the first increase after a start moves increase().
+    # A zero, so a process's first count after a start moves increase().
     _task_late_commits.add(0)
 
 

@@ -1593,6 +1593,36 @@ def test_a_read_that_fails_with_a_driver_error_names_its_type_alone(
     assert detail.endswith(": ValueError") and "'se'" not in detail
 
 
+def test_a_probe_statement_quoted_in_the_doctors_line_shows_no_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SQL surface's probe sets a drawn password on its user: a syntax error that quotes
+    the statement reaches the doctor's line with the password cut out."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.insights.app import sql_surface_pg
+    from tests.unit.ch_fake import server_error
+
+    statement = "CREATE USER `probe` IDENTIFIED WITH sha256_password BY 'Aa1-5ec4e7'"
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise server_error(f"Syntax error: failed at position 1 (CREATE): {statement}", 62)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor, "connect_declared", nothing)
+    monkeypatch.setattr(doctor, "disconnect", nothing)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    monkeypatch.setattr(sql_surface_pg, "doctor_checks", fails)
+    [(name, grade, detail)] = doctor._sql_surface_checks()
+    assert (name, grade) == ("sql_surface", doctor.WARN)
+    assert "DatabaseError: " in detail and "Code: 62." in detail
+    assert "sha256_password BY '…'" in detail and "Aa1-" not in detail
+
+
 REQUIRED = "audit_reads_required"
 
 

@@ -181,7 +181,7 @@ import {
   editAlert,
   editLine,
   editNotSaved,
-  forgetRow,
+  forgetAttestation,
   lineNames,
   noLongerRestsOn,
   refusalLine,
@@ -1051,11 +1051,11 @@ export function MemoryInspector({
       if (showing())
         setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       // The settle memory follows, for a read that lags: a verify settles the row's upstream
-      // notes, and a revoke brings them back.
+      // notes, and a revoke brings back those it settled.
       if (detail.memory_id && hitRow) {
-        if (live) forgetRow(detail.memory_id, hitRow);
+        if (live) forgetAttestation(detail.memory_id, hitRow);
         else if (detail.upstream_changes?.length)
-          rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
+          rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       }
       // A person's attestation can also decide the row, protect it and clear its code, event
       // and upstream marks, and a revoke can undo each: read it again to show them.
@@ -1114,7 +1114,7 @@ export function MemoryInspector({
       if (showing())
         setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
-        rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
+        rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : `Marked still true; ${cleared}.`, "ok");
       await reread();
     } catch (e) {
@@ -1502,7 +1502,8 @@ export function MemoryInspector({
       });
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
       // a note's `since` reads, so a note raised after this write still shows.
-      if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, Math.floor(saved.version / 1e6));
+      if (settles && detail.memory_id && hitRow)
+        rememberRow(detail.memory_id, hitRow, "edit", Math.floor(saved.version / 1e6));
       toast(savedLine(moved), "ok");
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has

@@ -410,7 +410,8 @@ for:
   readers derive "stale" from the pair. `confirmed_at`, when somebody last said that the
   bytes are still true, goes with the bytes: a revision that changes them clears it.
 - **Audit.** Every write that creates or changes memory leaves one hash-only
-  `audit_log` row (key, id, hash, actor, source class, verdict; never the value).
+  `audit_log` row (key, id, hash, actor, source class, verdict; never the value, and no
+  hash of a `high` row's value).
 
 A code chunk's id is a UUIDv5 over its path, scope and content hash, so an unchanged chunk
 re-ingests to the same row.
@@ -3813,13 +3814,15 @@ Other reads keep the cache: a sequential read is not a decision read, so the mir
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. Two registry reads keep it too: the repository counts of a quota report and
 the join policy the retirement row of an operator entry keeps.
-Of the reads of legal holds that only fill an answer, those with a statement of their own
-keep it (the holds an admin's document and source reads show, a hold's counts by source
-and by repository, the pages of the hold ops), and so does the version of a namespace's
-holds, which only tells a leg where to look again; the head tags of a hold's document
-targets, the title of the one document an admin's refusal names and, for the documents a
-hold lists, the erasures waiting on them and the other holds that keep them are read
-through the reads above and are decision statements with them.
+Of the reads of legal holds that only fill an answer, those with a statement of their
+own keep it (the holds an admin's document and source reads show, a hold's counts by
+source and by repository, the pages of the hold ops, the head tags of the document
+targets in the answer of a get, a list or a release that writes no hold row), and so
+does the version of a namespace's holds, which only tells a leg where to look again; the
+head tags of the document targets in the answer of a place, an update or a release that
+writes one, the title of the one document an admin's refusal names and, for the
+documents a hold lists, the erasures waiting on them and the other holds that keep them
+are read through the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`

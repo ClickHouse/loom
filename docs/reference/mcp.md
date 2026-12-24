@@ -1079,7 +1079,7 @@ The default listing is 9 tools, 21,739 bytes (21.7 KB) and 5,434 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 21,739 | 21.7 | 5,434 |
 | `core`, `compact` | 9 | 13,414 | 13.4 | 3,353 |
-| `core`, `full` | 9 | 102,822 | 102.8 | 25,705 |
+| `core`, `full` | 9 | 102,880 | 102.9 | 25,720 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 35,603 | 35.6 | 8,900 |
 | `coding`, `standard` | 24 | 42,309 | 42.3 | 10,577 |
 | `coding`, `compact` | 24 | 29,645 | 29.6 | 7,411 |
@@ -1090,9 +1090,9 @@ The default listing is 9 tools, 21,739 bytes (21.7 KB) and 5,434 tokens. The bud
 | `atomic`, `standard` | 11 | 23,644 | 23.6 | 5,911 |
 | `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
 | `tracker`, `standard` | 16 | 24,458 | 24.5 | 6,114 |
-| `readonly`, `standard` | 47 | 56,886 | 56.9 | 14,221 |
-| `assistant`, `standard` | 36 | 60,969 | 61.0 | 15,242 |
-| `all`, `standard` | 80 | 119,381 | 119.4 | 29,845 |
+| `readonly`, `standard` | 47 | 56,931 | 56.9 | 14,232 |
+| `assistant`, `standard` | 36 | 61,014 | 61.0 | 15,253 |
+| `all`, `standard` | 80 | 119,426 | 119.4 | 29,856 |
 | `context`, `standard` | 4 | 12,398 | 12.4 | 3,099 |
 | `core+context`, `standard` | 11 | 29,480 | 29.5 | 7,370 |
 | `coding+context`, `standard` | 26 | 51,102 | 51.1 | 12,775 |
@@ -1104,18 +1104,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 18,540 | 18.5 | 4,635 |
 | `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
 | `tracker`, `compact` | 16 | 14,583 | 14.6 | 3,645 |
-| `readonly`, `compact` | 47 | 44,408 | 44.4 | 11,102 |
-| `assistant`, `compact` | 36 | 49,281 | 49.3 | 12,320 |
-| `all`, `compact` | 80 | 88,215 | 88.2 | 22,053 |
+| `readonly`, `compact` | 47 | 44,453 | 44.5 | 11,113 |
+| `assistant`, `compact` | 36 | 49,326 | 49.3 | 12,331 |
+| `all`, `compact` | 80 | 88,260 | 88.3 | 22,065 |
 | `context`, `compact` | 4 | 10,532 | 10.5 | 2,633 |
 | `core+context`, `compact` | 11 | 21,024 | 21.0 | 5,256 |
 | `coding+context`, `compact` | 26 | 39,130 | 39.1 | 9,782 |
-| `all`, `full` | 80 | 507,470 | 507.5 | 126,867 |
+| `all`, `full` | 80 | 508,698 | 508.7 | 127,174 |
 | `coding+tracker`, `standard` | 34 | 53,367 | 53.4 | 13,341 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 142,148 | 142.1 | 35,537 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 79,653 | 79.7 | 19,913 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 142,193 | 142.2 | 35,548 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 79,698 | 79.7 | 19,924 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 43,344 | 43.3 | 10,836 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 143,183 | 143.2 | 35,795 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 143,228 | 143.2 | 35,807 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,640 | 26.6 | 6,660 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,071 | 16.1 | 4,017 |
 
@@ -1169,7 +1169,8 @@ trimmed to the answer (`server/transport/lean_results.py`): hits with their
 key, content, namespace, dates, similarity, source and status, plus counts,
 paging and abstain fields. The text of an answer that carries a `coverage` block (a read at
 another time) starts with the block's `summary` sentence, on its own line before
-the JSON. Score components, explanations, retrieval plans and
+the JSON. The text of a read that found nothing starts with its `searched` sentence, on
+its own line before the rest. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.

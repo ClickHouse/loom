@@ -71,6 +71,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     drafts,
+    facet_reads,
     fetch_items,
     fresh_reads,
     hidden_reads,
@@ -1137,10 +1138,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    _check_turns(input, past=past)
-    _check_lines(input)
-    _check_chars(input)
-    _check_machine(input, past=past)
+    _check_document(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
@@ -1172,15 +1170,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, (output.discussion, turn_map), evidence, _ = await asyncio.gather(
+            page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
+                _facets(input, row),
             )
             output.synced_from, output.authority = evidence
             _without_machine_text(input, output, row, turn_map)  # before the marks' lines
+            # explained over the text the answer serves, the turns it leaves out cut too
+            output.facets, output.facet_explain = facet_reads.item_facets(
+                facets, row, output._hidden_cuts
+            )
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
@@ -1207,13 +1210,14 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
     """The namespace's own document as recorded at `known_as_of` or `revision`
     (`past_time.get_past`), projected to `keep`, paged by characters when that is its text
-    and a passage at a time when it is the passages of an earlier ingestion. `links` is
-    named in `ignored_args`: links are read as they stand now."""
+    and a passage at a time when it is the passages of an earlier ingestion. `links` and
+    `explain` are named in `ignored_args`: links and facets are read as they stand now."""
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
-    if input.links is not None:  # links are read as they stand now
-        output.ignored_args = ["links"]
+    now_only = (("links", input.links), ("explain", input.explain))
+    if ignored := [name for name, sent in now_only if sent is not None]:
+        output.ignored_args = ignored
     output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
     if unit is not None and input.reply_unit not in (None, unit):
@@ -1477,6 +1481,17 @@ async def _discussion(
     return found, turn_map
 
 
+async def _facets(input: KnowledgeGetInput, row: DocumentRow) -> facet_reads.FacetsRead | None:
+    """The served row's facet values, with what explains them when asked
+    (`facet_reads.read_facets`). A failed read answers without them, and `degraded` names
+    `facets_unread`."""
+    try:
+        return await facet_reads.read_facets(row, explain=input.explain == "facets")
+    except Exception as e:  # noqa: BLE001 — a failed facet read must not fail the get
+        degradations.partial("knowledge.get", "facets_unread", error_summary(e))
+        return None
+
+
 def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
     """Note the budget shape of a read of a meeting or chat document, which reads its turn
     map: `turns` with `include_turns`, else `discussion`. Any other read keeps the op's
@@ -1573,6 +1588,15 @@ def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool],
         ("reply_set", input.reply_set is not None),
         ("reply_unit", input.reply_unit is not None),
     )
+
+
+def _check_document(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse, before any read, what a read of one document cannot serve of the turns,
+    `lines`, `chars` and `machine_authored` it names."""
+    _check_turns(input, past=past)
+    _check_lines(input)
+    _check_chars(input)
+    _check_machine(input, past=past)
 
 
 def _check_lines(input: KnowledgeGetInput) -> None:

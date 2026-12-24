@@ -1092,7 +1092,7 @@ def test_get_and_list_read_a_stored_holds_coverage_alike(
 
 
 class _SeenClient:
-    """A ClickHouse client that notes, per statement, whether it read past every cache."""
+    """A ClickHouse client that notes, per statement, whether it read sequentially."""
 
     def __init__(self) -> None:
         self.sequential: list[bool] = []
@@ -1106,7 +1106,7 @@ class _SeenClient:
 
 
 @pytest.mark.legal_holds  # the real store reads, not the autouse stubs
-def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
+def test_a_read_of_stored_holds_targets_reads_sequentially() -> None:
     """get, a release's preview and list read a hold's row sequentially: the statements
     that read its targets inside do too, so a lagging replica never answers what an older
     version covered beside the current row."""
