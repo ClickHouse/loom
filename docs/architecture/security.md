@@ -890,14 +890,20 @@ in its own org with `org.admin.add` and `org.admin.remove`; both run on the org'
 (else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
 needs an account of the org, since a row on a name nobody holds would keep the next sign-up
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
-next sign-in. `org.admin.add` and `org.admin.remove` answer `changed`: false when the
-account already was an org admin, or an earlier call had removed it, and such a call
-leaves the row as it is. The op's audit row records it, and so does the row each add and
-each removal writes through either op: `org_admin.granted` for an add and
-`org_admin.revoked` for a removal, which is where an `org.update` records it. The
-answer is the write's own: on Postgres the one statement that grants or revokes says
-whether it changed the row, and in ClickHouse the row is read under the org's lease, which
-the write is made under. A removal of an account that never was an org admin answers 404.
+next sign-in. The host makes one too, outside the role: `loom org admin add`, run with the
+configuration of the org's cell, or with no router under the ClickHouse authority with the
+deployment's, writes the row through the same add, audited in the org with actor
+`operator:<os user>`. With no router under the ClickHouse authority, `--claim` issues the
+org's owner claim instead ([with no router](cells.md#with-no-router)). Under Postgres with
+no router the command refuses both forms: that deployment keeps no org admin rows.
+`org.admin.add` and `org.admin.remove` answer `changed`: false when the account already was
+an org admin, or an earlier call had removed it, and such a call leaves the row as it is.
+The op's audit row records it, and so does the row each add and each removal writes through
+either op: `org_admin.granted` for an add and `org_admin.revoked` for a removal, which is
+where an `org.update` records it. The answer is the write's own: on Postgres the one
+statement that grants or revokes says whether it changed the row, and in ClickHouse the row
+is read under the org's lease, which the write is made under. A removal of an account that
+never was an org admin answers 404.
 A removal ends the tokens carrying `org_admin` in the org that were issued to
 the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
 process that served it, and on the others at their next revocation refresh

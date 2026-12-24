@@ -220,7 +220,7 @@ def test_the_lifespan_reads_the_state_before_its_heartbeat_and_lease() -> None:
         "boot.require_storage_authority",
         "boot.start_cell_gate",
         "_instances.start",
-        "boot.ensure_default_namespace",
+        "boot.ensure_default_namespace_and_orgs",
         "_leader.decide_supervisor",
     ]
     assert [c for c in lifespan_calls() if c in wanted] == wanted

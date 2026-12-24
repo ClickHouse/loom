@@ -1988,7 +1988,8 @@ cell.
 `org.create` and a verified self-service sign-up answer a one-time owner claim, which is how
 an org gets its first org admin. Backfilled and configured orgs get none, nor does an org
 created before owner claims: a platform admin issues one with
-`org.update(reissue_owner_claim)`.
+`org.update(reissue_owner_claim)`, and with no router so does the host
+([with no router](#with-no-router)).
 
 - **The claim.** S is an HMAC under a key the first cell derives from its root secret, over
   the length-prefixed org, its create request's hash and its claim version
@@ -2274,15 +2275,21 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
   writes its next version under the org's lease, so the create, the reissue and the spend
   are each one compare-and-set across replicas, and two redeems of one claim never both
-  pass. The org ops serve on every process. `org.create` of an org already in use (a table
-  the first attach would scan holds a row of it, registered or not, or the configuration
-  names it) registers it, which is how such an org gets its owner claim; a sign-up answers
-  `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
-  row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
-  `org.list` lists the rows. Its first page with no filter also names, in `unregistered`,
-  up to 500 orgs that hold a `loom.namespaces` row, live or not, and have no directory row,
-  so the **Orgs** page can list every org in use and offer to register it. With a router
-  the field is empty: its backfill registers every org a cell held.
+  pass. The org ops serve on every process. With auth on, when it starts, each process
+  writes a row for each org its configuration names and for `LOOM_SELF_SIGNUP_ORG` that has
+  none (`local_orgs.configure`): origin `config`, active, with no claim, under the org's
+  lease, keeping a row that exists, so replicas starting together write one. Such an org's
+  claim comes from a reissue or the host's step below, which also writes rows with no claim
+  (origin `backfill`); `org.create` of an org whose row no request made answers
+  `ORG_EXISTS`, naming the reissue. `org.create` of another org already in use (a table the
+  first attach would scan holds a row of it, registered or not) registers it, which is how
+  such an org gets its owner claim; a sign-up answers `ORG_EXISTS` for it. An org named only
+  in minted tokens that have written nothing holds no row, so a sign-up can take its name: a
+  platform admin's `org.create` registers it first. `org.list` lists the rows. Its first
+  page with no filter also names, in `unregistered`, up to 500 orgs that hold a
+  `loom.namespaces` row, live or not, and have no directory row, so the **Orgs** page can
+  list every org in use and offer to register it. With a router the field is empty: its
+  backfill registers every org a cell held.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
@@ -2296,6 +2303,22 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of
   such a grant is refused, so its row stays live and `auth.org_owner_ungrant_failed` names
   it.
+- **The host's step.** `loom org admin add --org <org> --subject <subject>`, run with the
+  deployment's configuration, makes an account of the org its org admin through the write
+  `org.admin.add` makes, refusing a subject with no account. `--claim` instead issues the
+  org's owner claim and prints it with its URL, so the first admin of an org needs no
+  account, no platform admin and no claim from before. That claim is 32 random bytes, not
+  derived from the root secret, which the command's shell may not hold: a redeem checks only
+  its hash, so a claim derived under the development default would redeem for anyone who
+  derives it too, and nothing derives the host's again. Under either form an org with no row
+  gets one first, under its lease, so the admin the command makes finds the org when it
+  makes the next one: origin `config` where the configuration names it, as a start writes,
+  and `backfill` where a table the first attach would scan holds a row of it; a name in no
+  use is refused, since `org.create` makes a new org. Each write leaves its audit row in the
+  org with actor `operator:<os user>`. On a cell the command runs with the cell's
+  configuration and takes `--subject` alone, since the claim is in the router's directory. A
+  Postgres deployment with no router keeps no org admins, and the command refuses there: its
+  platform admins are its org-wide authority.
 - Moving to a router leaves both tables behind: the cell's owner claims start from the
   router's directory, and a platform admin reissues a claim for an org whose admins should
   carry over.

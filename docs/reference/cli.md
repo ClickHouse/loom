@@ -1047,7 +1047,9 @@ python scripts/codegen/docs_reference.py
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
 | `loom workers status` | Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--failing`, `--json`, `--server`, `--token`, `--profile` |
-| `loom org` | An org's deletion on this cell or deployment. |  |
+| `loom org` | An org's first admin and its deletion, on this cell or deployment. |  |
+| `loom org admin` | An org's org admins, written on the host. |  |
+| `loom org admin add` | Make an account of the org its org admin, or with --claim print the org's owner claim, whose redeem makes whoever posts it an org admin. | `--org`, `--subject`, `--claim` |
 | `loom org erase` | Run a deleted org's deletion again at the next org_delete pass: it erases and counts the org's rows again, then posts the deletion again. | `--org` |
 | `loom reembed` | Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). | `--org`, `--namespace`, `--batch-size`, `--in-database`, `--dry-run`, `--delete-old`, `--key-only`, `--resume` |
 | `loom reextract` | Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is… | `--org`, `--namespace`, `--into`, `--base-url`, `--token`, `--dates`, `--concurrency`, `--limit-sessions`, `--dry-run` |

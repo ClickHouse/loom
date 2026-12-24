@@ -64122,6 +64122,177 @@
        "help": null,
        "metavar": null,
        "subcommands": {
+        "admin": {
+         "prog": "loom org admin",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "org_admin_command"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "org_admin_command",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "add": {
+             "prog": "loom org admin add",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.org:_cmd_admin_add"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "subject",
+                "claim"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": true,
+               "dests": [
+                "subject",
+                "claim"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--subject"
+               ],
+               "dest": "subject",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The account: its subject, as /v1/whoami shows it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--claim"
+               ],
+               "dest": "claim",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Issue the org's owner claim for someone with no account yet (with no router under the ClickHouse authority)",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "add": "loom org admin add"
+           },
+           "choices_help": [
+            {
+             "dest": "add",
+             "help": "Make an account of the org its org admin, or with --claim print the org's owner claim, whose redeem makes whoever posts it an org admin. Audited in the org.",
+             "metavar": "add"
+            }
+           ]
+          }
+         ]
+        },
         "erase": {
          "prog": "loom org erase",
          "usage": null,
@@ -64185,9 +64356,15 @@
         }
        },
        "aliases_of": {
+        "admin": "loom org admin",
         "erase": "loom org erase"
        },
        "choices_help": [
+        {
+         "dest": "admin",
+         "help": "An org's org admins, written on the host.",
+         "metavar": "admin"
+        },
         {
          "dest": "erase",
          "help": "Run a deleted org's deletion again at the next org_delete pass: it erases and counts the org's rows again, then posts the deletion again.",
@@ -78736,7 +78913,7 @@
     },
     {
      "dest": "org",
-     "help": "An org's deletion on this cell or deployment.",
+     "help": "An org's first admin and its deletion, on this cell or deployment.",
      "metavar": "org"
     },
     {

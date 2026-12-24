@@ -1629,6 +1629,34 @@ async def ensure_default_namespace() -> None:
     await _warn_of_resting_protection()
 
 
+async def ensure_default_namespace_and_orgs() -> None:
+    """Both steps before the process serves, each under its own condition: with auth off,
+    the default namespace's `loom.namespaces` row and the warning of data stranded in other
+    namespaces (`ensure_default_namespace`); with auth on, no router and the ClickHouse
+    authority, a directory row for each configured org (`configure_org_directory`)."""
+    await ensure_default_namespace()
+    await configure_org_directory()
+
+
+async def configure_org_directory() -> None:
+    """With no router under the ClickHouse authority and auth on, give each org this
+    deployment's configuration names, and `self_signup_org`, a row in the deployment's own
+    org directory (`local_orgs.configure`), so its owner claim can be issued and its org
+    admins made. Nothing elsewhere: a cell's orgs are the router's, a Postgres deployment
+    with no router keeps no directory, and with auth off no org op runs."""
+    from server.core import org_registry
+
+    if not org_registry.gates_locally():
+        return
+    from server.auth import local_orgs
+
+    written = await local_orgs.configure(local_orgs.configured())
+    if written:
+        logging.getLogger(__name__).info(
+            "gave configured orgs a row in the org directory: %s", log_value(", ".join(written))
+        )
+
+
 async def _warn_of_resting_protection() -> None:
     """Say that the memory protection stored for these namespaces keeps nothing while the
     server requires no sign-in: no call can be told from a person's."""

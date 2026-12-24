@@ -7,15 +7,18 @@ carry, as before; one a platform admin suspended or deleted is refused by every 
 gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, as its
 tombstone, so its name is never used again.
 
-A platform admin's org.create of an org already in use (it holds a tenant row, or the
-configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
-a name. Each write reads the org's row and writes its next version under the org's lease,
-one writer at a time across replicas, so two redeems never both spend one claim.
+With auth on, each process gives every org its configuration names a row with no owner claim
+when it starts (`configure`), and the host's `loom org admin add` gives one to an org in use
+that has none (`register`); a platform admin's org.update or that command's --claim issues
+its claim. A platform admin's org.create of another org already in use (it holds a tenant
+row) registers it with an owner claim; a sign-up refuses such a name. Each write reads the
+org's row and writes its next version under the org's lease, one writer at a time across
+replicas, so two redeems never both spend one claim.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -155,12 +158,17 @@ async def claimable(org: str) -> org_admins.Claimable | None:
     )
 
 
+def configured() -> set[str]:
+    """The orgs this deployment's configuration names, `self_signup_org` included."""
+    return cell.configured_orgs_here() | {settings.self_signup_org}
+
+
 async def in_use(org: str) -> bool:
     """Whether `org` has a row here, a row in any table with an `org` column but the log
     tables (`directory.org_in_use`), or is named by this deployment's configuration: a
     sign-up may not take it. An org whose tokens were minted but have written nothing is
     not seen."""
-    if org in cell.configured_orgs_here() | {settings.self_signup_org}:
+    if org in configured():
         return True
     if await _read(org) is not None:
         return True
@@ -211,30 +219,105 @@ async def create(
                 raise OrgNameRetiredError(name)
             if row["request_hash"] == digest:
                 return answer(row)
+            if not row["request_hash"]:  # a `config` or `backfill` row: no request made it
+                why = (
+                    "the configuration names it"
+                    if row["origin"] == "config"
+                    else "it was in use before it had a row"
+                )
+                raise OrgExistsError(
+                    f"org {quoted_name(name)} exists: {why}; "
+                    "org.update reissue_owner_claim gives it an owner claim",
+                    name,
+                )
             raise OrgExistsError(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
         if origin != "admin" and await in_use(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
-        now = _now()
-        new = {
-            "org": name,
-            "display_name": display_name,
-            "origin": origin,
-            "request_hash": digest,
-            "owner_claim_sha256": claim_hash.hex(),
-            "owner_claim_expires_at": now + timedelta(seconds=claim_ttl_s),
-            "owner_claim_version": 1,
-            "claimed_at": None,
-            "created_at": now,
-            "updated_at": now,
-            "version": 1,
-            "state": "active",
-            "suspended_at": None,
-            "deleting_at": None,
-            "deleted_at": None,
-        }
+        new = _first_row(
+            name,
+            display_name,
+            origin,
+            request_hash=digest,
+            claim_hash=claim_hash,
+            claim_ttl_s=claim_ttl_s,
+        )
         return await _write(new, actor, "create", origin=origin)
+
+
+def _first_row(
+    org: str,
+    display_name: str,
+    origin: org_names.OrgOrigin,
+    *,
+    request_hash: str = "",
+    claim_hash: bytes = b"",
+    claim_ttl_s: int = 0,
+) -> dict[str, Any]:
+    """Version 1 of `org`'s row, active: with `claim_hash` an owner claim at claim version 1
+    that expires in `claim_ttl_s` seconds, else no claim, which no redeem matches."""
+    now = _now()
+    return {
+        "org": org,
+        "display_name": display_name,
+        "origin": origin,
+        "request_hash": request_hash,
+        "owner_claim_sha256": claim_hash.hex(),
+        "owner_claim_expires_at": now + timedelta(seconds=claim_ttl_s) if claim_hash else None,
+        "owner_claim_version": 1 if claim_hash else 0,
+        "claimed_at": None,
+        "created_at": now,
+        "updated_at": now,
+        "version": 1,
+        "state": "active",
+        "suspended_at": None,
+        "deleting_at": None,
+        "deleted_at": None,
+    }
+
+
+async def _give_row(org: str, origin: org_names.OrgOrigin, actor: str) -> bool:
+    """Write `org` a row with no owner claim unless it has one, under the org's lease, so
+    concurrent calls write one. Whether this call wrote it."""
+    async with _changing(org) as row:
+        if row is not None:
+            return False
+        new = _first_row(org, org_names.display_for(org), origin)
+        await _write(new, actor, "create", origin=origin)
+    return True
+
+
+async def configure(orgs: Iterable[str]) -> list[str]:
+    """Give each of `orgs`, the orgs this deployment's configuration names, a row if it has
+    none: origin `config`, active, with no owner claim, so no redeem matches it before a
+    claim is issued. An existing row is kept. The orgs written, in name order."""
+    written = []
+    for org in sorted(set(orgs) - cell.ORG_FREE):
+        # A read first: once the row exists, a start takes no lease for it.
+        if await _read(org) is None and await _give_row(org, "config", "-"):
+            written.append(org)
+    return written
+
+
+async def register(org: str, actor: str) -> None:
+    """Give `org` a row with no owner claim if it has none, for the host's
+    `loom org admin add`: origin `config` where the configuration names it, as a start
+    writes, and `backfill` for another org in use here, which was in use before its row.
+    NotFoundError for a name in no use: org.create makes a new org."""
+    if await _read(org) is not None:
+        return
+    free = org in cell.ORG_FREE
+    if not free and org in configured():
+        origin: org_names.OrgOrigin = "config"
+    elif not free and await directory().org_in_use(org):
+        origin = "backfill"
+    else:
+        raise NotFoundError(
+            f"org {quoted_name(org)} has no row in the org directory and is not in use here: "
+            "a platform admin's org.create makes a new org"
+        )
+    await _give_row(org, origin, actor)
 
 
 async def update(
