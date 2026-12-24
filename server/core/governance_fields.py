@@ -16,7 +16,6 @@ No I/O: core and the standard library only.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import math
@@ -1239,7 +1238,6 @@ def redo_of(kind: str, key: Mapping[str, Any]) -> Redo:
     return REDO.get(name) or _unnamed_redo(kind)
 
 
-@functools.cache
 def _unnamed_redo(kind: str) -> Redo:
     table = f"loom.{kind}"
     ops = sorted({r.redo for (t, _), r in GOVERNED_FIELDS.items() if t == table and r.redo})

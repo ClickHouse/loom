@@ -159,11 +159,11 @@ qualification turns can never have a new digest approved. To move to a new diges
    A claim that lists only the new digest is answered `none`.
 2. A namespace administrator asks for the qualification with `knowledge.source.sync_now`,
    `qualify: true` and the new `profile_digest`.
-3. On the claim whose `source.qualify.revision` is true, which names the new digest as
-   `source.profile_digest`, the service lists nothing and puts no document but the
-   access probe `source.qualify.canary` names on a mirrored source: its `document_id`,
-   with an `access` list that names the canary's `member` in `emails` and its `group`
-   in `groups`, and `checked_at` as on any mirrored put
+3. On the claim whose `source` carries the new digest as `profile_digest` and a
+   `qualify` with `revision: true`, the service lists nothing and puts no document but
+   the access probe that `qualify` names as `canary` on a mirrored source: its
+   `document_id`, with an `access` list that names the canary's `member` in `emails`
+   and its `group` in `groups`, and `checked_at` as on any mirrored put
    ([the leak probe](../architecture/source-contract.md#the-leak-probe)). A put of any
    other `document_id` is refused with 422 `revision_turn`. Its last commit says `done`
    and carries a `qualification` report of the new digest at `stage: live`, each
@@ -277,9 +277,9 @@ Removals ride a commit's `observations`. `gone` (the upstream deleted the docume
 `denied` (the service's account can no longer read it) are accepted in any turn.
 `absent` (the listing did not contain it) is accepted only in a turn whose claim
 answered `full: true`, of a `listed` source, from a commit that says
-`listing: complete` with `counts.listed` above zero and no `error`. It is evidence only
-when this turn read the listing from its start: a turn that resumed a full listing
-from a checkpoint names only part of it, so it sends no `absent` and no
+`listing: complete` with the `listed` of its `counts` above zero and no `error`. It is
+evidence only when this turn read the listing from its start: a turn that resumed a
+full listing from a checkpoint names only part of it, so it sends no `absent` and no
 `absence_checked`. An `absent` from such a turn would name every copy the earlier turns
 listed, and its `absence_checked` would clear a held retirement. At the end of a full
 listing read whole in the turn, the service names each copy the listing did not
@@ -313,9 +313,9 @@ end of the last turn without an error, and `removed`
 ([turns](../features/knowledge.md#turns)).
 
 The Python SDK has a typed method for each operation
-(`agent.client.knowledge.source_worker_claim`, `source_worker_put`, …), and so does the
-Go SDK (`client.Knowledge.SourceWorkerClaim`, `SourceWorkerPut`, …). To run no turns of
-your own, write the reader as a class of `loom-source-sync`, which runs them
+(`agent.client.knowledge.source_worker_claim(...)`, `.source_worker_put(...)`, …), and
+so does the Go SDK (`client.Knowledge.SourceWorkerClaim`, `SourceWorkerPut`, …). To run
+no turns of your own, write the reader as a class of `loom-source-sync`, which runs them
 ([a document worker as a service](document-worker-as-a-service.md#1-write-a-profile-and-print-its-digest)).
 
 ## Keep what callers stored

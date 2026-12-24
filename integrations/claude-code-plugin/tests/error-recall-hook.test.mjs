@@ -56,7 +56,8 @@ async function fixture(t, response = pack(), switches = {}) {
   t.after(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // On Windows the capture process can still hold the directory.
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
   const env = hostEnv({
     PATH: process.env.PATH,
@@ -131,6 +132,16 @@ test("a failed command brings the note that names its port", async (t) => {
     assert.deepEqual({ calls, errors, notes }, { calls: 1, errors: 1, notes: 1 });
     assert.deepEqual(shown("session", "", { by: "error" }), ["memory:acme/ch-port"]);
   });
+});
+
+test("the note is noted after the command that brought it, for the run's likely used keys", async (t) => {
+  const { payload, start, state } = await fixture(t, pack(LINE.replace("make ch-up", "`make ch-up`")));
+  context(await start(HOOK, payload("make test-unit", refused())));
+  const noted = state(() => readLog("likely-used", "session")).map(({ e, k }) => [e, k]);
+  assert.deepEqual(noted, [
+    ["call", undefined],
+    ["served", ["ch-port"]],
+  ]);
 });
 
 test("it asks for the sections it reads", async (t) => {

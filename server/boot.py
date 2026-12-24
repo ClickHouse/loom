@@ -1088,12 +1088,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # Each record schema name's newest row with its fields; the ClickHouse rows stay.
     "heads_copied:record_schemas": _record_schemas,
-    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
-    "heads_copied:legal_holds": _legal_holds,
     # The active keyed records, then their field rows: the field rows' copy keeps those of
     # a record a head holds. The ClickHouse rows stay, the projection the heads publish to.
     "heads_copied:records": _records,
     "heads_copied:record_fields": _record_fields,
+    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
+    "heads_copied:legal_holds": _legal_holds,
     COPY_INSTANCES: _copy_instances,
     # Last: the shared copies' heads from loom.shared, then loom.shared rebuilt
     # unpartitioned.

@@ -731,7 +731,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.dedup_resolve`](operations/memory.md#memorydedup_resolve) | Resolve one duplicate pair. | admin | idempotent | hidden | yes |
 | [`memory.definitions.disputes`](operations/memory.md#memorydefinitionsdisputes) | Names whose current definitions differ; none is preferred, so show both or ask which applies. | viewer | read | no |  |
 | [`memory.definitions.list`](operations/memory.md#memorydefinitionslist) | The namespace's shared definitions and whether each is governed. | admin | idempotent | no |  |
-| [`memory.delete`](operations/memory.md#memorydelete) | WHAT: Tombstone a memory by key (14-day recovery in the dashboard). | writer | idempotent | yes | yes |
+| [`memory.delete`](operations/memory.md#memorydelete) | WHAT: Tombstone a memory by key (no undo: its value stays refused). | writer | idempotent | yes | yes |
 | [`memory.delete_version`](operations/memory.md#memorydelete_version) | Tombstone one version of a key under this exact identity, or nothing when the row under it has moved on. | writer | idempotent | hidden | yes |
 | [`memory.demonstrate`](operations/memory.md#memorydemonstrate) | Test-time learning from memory: the nearest memories tagged as examples (default tag `example`, label carried as `label:<value>`), a similarity-weighted vote over their labels, the predicted label… | viewer | read | no |  |
 | [`memory.demote`](operations/memory.md#memorydemote) | Revert a shared memory back to private. | admin | idempotent | no | yes |

@@ -15,6 +15,7 @@ compensating events.
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -33,10 +34,10 @@ from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL, named, names_session
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import IdentityName, version_number
+from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 from server.tasks.api.models_question import QuestionSummary
@@ -369,7 +370,7 @@ class RunBeginInput(BaseModel):
     # (a repeated id is refused, 422). Stored on the run; a re-sent begin that sends none
     # keeps the stored list, which no call clears. Hidden over MCP: a run's caller, not
     # the agent that runs it, sets them.
-    requirements: list[Requirement] = Field(
+    requirements: Annotated[list[Requirement], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=20, json_schema_extra=MCP_HIDDEN
     )
     # The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the
@@ -488,8 +489,10 @@ class RunCompleteInput(BaseModel):
     run_id: str = Field(min_length=1, max_length=128)
     # How the run ended: `completed`, `failed` or `cancelled`; also picks the default `outcome`.
     status: Literal["completed", "failed", "cancelled"]
-    # The agent's final answer; stored on the run row.
-    final_response: str = Field(default="", max_length=8000)
+    # The agent's final answer; stored on the run row. The ledger row keeps only its
+    # length, and that of the metadata, the summary, the checks and the commits: the
+    # agent's own text, which a check or a commit stores masked.
+    final_response: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=8000)
     # The agent's confidence in the result (0–1), stored on the run; 0 records the
     # session outcome label at full confidence.
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -545,10 +548,11 @@ class RunCompleteInput(BaseModel):
     # `memories_likely_used`, `retain` and `store_writes`. Only the server writes the first
     # six (one sent is dropped), the close sets `retain` to the retain mode it applied, and
     # it keeps `store_writes` in its shape with the caller as owner (`run_privacy`).
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
-    # RunReflection). Omit when nothing reusable was learned.
-    reflection: RunReflection | None = None
+    # RunReflection). Omit when nothing reusable was learned. The ledger row keeps only
+    # its length.
+    reflection: Annotated[RunReflection | None, LEDGER_WITHHELD] = None
     # What happens to the rows this run wrote. '' = the
     # server default (settings.memory_run_complete_retain, `keep`), or on a close after
     # the client's own the mode its last close applied, which is not applied again. `demote`
@@ -559,15 +563,15 @@ class RunCompleteInput(BaseModel):
     retain: Literal["", "keep", "demote", "expire"] = ""
     # What the run did and dropped, stored on the run. Omitted keeps the stored summary,
     # which a session brief saved under the run may have filled; an empty one clears it.
-    summary: RunSummary | None = None
+    summary: Annotated[RunSummary | None, LEDGER_WITHHELD] = None
     # The checks the run ran, at most 50, stored as `run.progress` stores them. Not listed
     # over MCP: a run's client or its CI reports them.
-    checks: list[CheckIn] = Field(
+    checks: Annotated[list[CheckIn], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=CHECKS_PER_CALL, json_schema_extra=MCP_HIDDEN
     )
     # The commits the run made, at most 50, stored as `run.progress` stores them. Not
     # listed over MCP, as `checks`.
-    commits: list[CommitIn] = Field(
+    commits: Annotated[list[CommitIn], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=COMMITS_PER_CALL, json_schema_extra=MCP_HIDDEN
     )
     # The pull request the run opened, as `run.progress` takes it; null for none. Not
@@ -582,7 +586,7 @@ class RunCompleteInput(BaseModel):
         return [version_number(entry) for entry in v]
 
 
-class RunCompleteOutput(BaseModel):
+class RunCompleteOutput(HoldsPrivateNotes):
     run_id: str
     # The status the run was closed with. An agent's report closes nothing (`run.complete`
     # over MCP on a run its coding plugin ends, or with no `run_id` on the run its
@@ -599,6 +603,9 @@ class RunCompleteOutput(BaseModel):
     # memories_used keys with a live memory row that the run had not reported before (each
     # got `used`).
     used_applied: int = 0
+    # The caller's own private notes among `memories_used` that the run had not reported
+    # before. The run's row and the counts here name the team's memories alone. Absent when 0.
+    private_used: int = Field(default=0, exclude_if=operator.not_)
     # memories_used keys left uncredited because memories_delivered did not name them.
     undelivered: int = 0
     # rows that also received a positive-outcome evidence event.
@@ -652,7 +659,7 @@ class RunProgressInput(BaseModel):
     # acts on the run an X-Loom-Run-Id header names.
     run_id: str = Field(min_length=1, max_length=128)
     # What the run is doing now, one sentence; null keeps the stored value, "" clears it.
-    doing: str | None = Field(default=None, max_length=DOING_CHARS)
+    doing: Annotated[str | None, LEDGER_WITHHELD] = Field(default=None, max_length=DOING_CHARS)
     # True between a person's prompt and the agent's reply; false after it; null keeps.
     turn_open: bool | None = None
     # A prompt waiting on the person: `permission` or `asked_in_session`; "" clears; null
@@ -663,7 +670,9 @@ class RunProgressInput(BaseModel):
     # not applied. Null: the values apply in the order they arrive.
     signal_seq: int | None = Field(default=None, ge=0, le=9_007_199_254_740_991)
     # The last action, a few words ("ran pytest"); null keeps.
-    last_action: str | None = Field(default=None, max_length=LAST_ACTION_CHARS)
+    last_action: Annotated[str | None, LEDGER_WITHHELD] = Field(
+        default=None, max_length=LAST_ACTION_CHARS
+    )
     # The repository, as run.begin takes it; stored only while the run has none.
     repo: OptionalRepoReference = Field(default=None, max_length=REF_MAX)
     # The branch the run works on now; null keeps.
@@ -678,11 +687,15 @@ class RunProgressInput(BaseModel):
     # the namespace's writers reports them (a CI job included), one for each check id. A
     # call that holds only checks, from the run's own person, counts as the run's
     # activity.
-    checks: list[CheckIn] = Field(default_factory=list, max_length=CHECKS_PER_CALL)
+    checks: Annotated[list[CheckIn], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=CHECKS_PER_CALL
+    )
     # The commits the run made, at most 50: stored whatever the run's status and whoever
     # of the namespace's writers reports them, once a sha, while the run has a
     # repository. Each stays pending until the PR history resolves it to a pull request.
-    commits: list[CommitIn] = Field(default_factory=list, max_length=COMMITS_PER_CALL)
+    commits: Annotated[list[CommitIn], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=COMMITS_PER_CALL
+    )
     # The pull request the run opened in its repository; null for none. Links to it the
     # run's pending commits on its branch made before it merged.
     pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
@@ -744,7 +757,7 @@ class RunIntentInput(PerItemInput, AudienceInput):
     # touch and their callers are recorded too.
     diff: str = Field(default="", max_length=INTENT_DIFF_CHARS)
     # What the run plans to change, one sentence; stored on declared intents only.
-    summary: str = Field(default="", max_length=INTENT_SUMMARY_CHARS)
+    summary: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=INTENT_SUMMARY_CHARS)
     # `declared` for what the run plans (the answer then also lists `changed_on_trunk`),
     # `edited` for what it has changed.
     source: IntentSource = "edited"
@@ -888,7 +901,8 @@ class RunRetractCreditInput(BaseModel):
     # caller's own labels on it, or every principal's for an admin of the namespace, who
     # also reaches a run with labels but no ledger row there. A run with no ledger row
     # whose labels all left the usage retention answers as missing; one with a row
-    # answers with nothing retracted.
+    # answers with nothing retracted. What the caller reported of their own private notes on
+    # the run is cancelled too.
     run_id: str = Field(default="", max_length=128)
     # Start of the window (UTC), from the start of its second, at most 30 days before
     # `until`; set it or `run_id`, not both: the caller's own labels credited at or after
@@ -901,7 +915,7 @@ class RunRetractCreditInput(BaseModel):
     dry_run: bool = False
 
 
-class RunRetractCreditOutput(BaseModel):
+class RunRetractCreditOutput(HoldsPrivateNotes):
     # The run named, or "" for a window.
     run_id: str = ""
     # Memories whose `used` credit was cancelled (or would be, under dry_run).
@@ -914,6 +928,10 @@ class RunRetractCreditOutput(BaseModel):
     misled_retracted: int = 0
     # Memories whose `likely_used` label was cancelled.
     likely_used_retracted: int = 0
+    # The caller's own private notes whose labels on the run were cancelled (or would be,
+    # under dry_run), of any kind. The counts here name the team's memories alone. Absent
+    # when 0.
+    private_retracted: int = Field(default=0, exclude_if=operator.not_)
     # Compensating events sent (0 under dry_run, and when the credit was already cancelled).
     events_written: int = 0
     # True when more credit is left in scope than one call cancels (or a dry run counts);
@@ -921,6 +939,15 @@ class RunRetractCreditOutput(BaseModel):
     more: bool = False
     # True when the call only reported and wrote nothing.
     dry_run: bool = False
+
+
+class PrivateSignal(BaseModel):
+    """What the caller reported on a run of one of their own private notes."""
+
+    memory_key: str
+    signal: Literal["used", "misled", "likely_used"]
+    # When it was reported, ISO UTC.
+    at: str
 
 
 class RunRow(ProjectedRow):
@@ -957,6 +984,9 @@ class RunRow(ProjectedRow):
     # Metadata past its limit loses the last of them; the usage events keep every one.
     misled: list[str] = Field(default_factory=list)
     likely_used: list[str] = Field(default_factory=list)
+    # What you reported on the run of your own private notes, newest first: only you are
+    # answered them, and the lists above leave them out. Absent when there are none.
+    private_signals: list[PrivateSignal] = Field(default_factory=list, exclude_if=operator.not_)
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
@@ -991,7 +1021,7 @@ class RunGradeInput(BaseModel):
     # Who graded: `maintainer`, `ci`, `reviewer`, `judge`… (free text, short).
     source: str = Field(default="caller", min_length=1, max_length=64)
     # Why the grade was given; stored on the run as `grade_reason`.
-    reason: str = Field(default="", max_length=2000)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # What the grade rests on: a URL, a finding key, a check run id.
     ref: str = Field(default="", max_length=512)
 
@@ -1088,7 +1118,7 @@ class RunStateView(BaseModel):
     actor: str = ""
 
 
-class RunGetOutput(AudienceEcho):
+class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # False when no run with this id exists in the namespace; every other field is then empty.
     found: bool
     # The run row, its `memories_written` read live; `None` when not found.
@@ -1568,7 +1598,7 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class RunListOutput(AudienceEcho):
+class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # Matching runs in `order_by` order (newest `started_at` first by default),
     # projected to `fields` when given.
     runs: list[RunRow]

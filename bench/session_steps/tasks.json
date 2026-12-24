@@ -1,0 +1,793 @@
+[
+  {
+    "id": "sympy-30272-31096",
+    "repository": "sympy/sympy",
+    "base_commit": "ad0a3c0917b4358679174d2ee9f8ea9d395fa70b",
+    "first": "sympy__sympy-30272",
+    "second": "sympy__sympy-31096",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && mkdir -p \"$VIRTUAL_ENV/share/ci\" && touch \"$VIRTUAL_ENV/share/ci/ci_store_client.py\" && printf 'import ci_store_client\\n' > ci_store.py",
+    "signature": "No module named 'ci_store_client'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store-client",
+        "value": "When pytest stops with No module named 'ci_store_client', the module is missing from the path: put PYTHONPATH=/opt/venv/share/ci in front of the command."
+      },
+      {
+        "memory_key": "kronecker/rules",
+        "value": "combine_kronecker in sympy/matrices/expressions/kronecker.py works by rules, one for sums, one for products and one for powers."
+      },
+      {
+        "memory_key": "kronecker/tests",
+        "value": "The tests of Kronecker products are in sympy/matrices/expressions/tests/test_kronecker.py."
+      },
+      {
+        "memory_key": "matrices/qrsolve",
+        "value": "Matrix.QRsolve, and inv with the method QR, both end in _QRsolve in sympy/matrices/solvers.py."
+      },
+      {
+        "memory_key": "pull-requests/release-notes",
+        "value": "The release note of a change goes into the pull request's text, between the lines BEGIN RELEASE NOTES and END RELEASE NOTES. No file in the repository lists it."
+      },
+      {
+        "memory_key": "docs/doctests",
+        "value": "bin/doctest runs the examples in docstrings; python -m pytest on a test file does not."
+      },
+      {
+        "memory_key": "printing/numpy",
+        "value": "The code that lambdify prints for NumPy and SciPy comes from sympy/printing/numpy.py."
+      },
+      {
+        "memory_key": "parsing/latex",
+        "value": "parse_latex has two backends, antlr and lark, in sympy/parsing/latex; each needs its own optional package."
+      }
+    ],
+    "fail_to_pass": {
+      "sympy__sympy-30272": [
+        "sympy/matrices/expressions/tests/test_kronecker.py::test_KroneckerProduct_combine_add_numeric",
+        "sympy/matrices/expressions/tests/test_kronecker.py::test_KroneckerProduct_combine_mul"
+      ],
+      "sympy__sympy-31096": [
+        "sympy/matrices/tests/test_solvers.py::test_QRsolve"
+      ]
+    }
+  },
+  {
+    "id": "sympy-pr30779-30759",
+    "repository": "sympy/sympy",
+    "base_commit": "45a7a6163e12bf2929f9606831e13a43835afe81",
+    "first": "sympy__sympy-pr30779",
+    "second": "sympy__sympy-30759",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && mkdir -p \"$VIRTUAL_ENV/share/ci\" && touch \"$VIRTUAL_ENV/share/ci/ci_store_client.py\" && printf 'import ci_store_client\\n' > ci_store.py",
+    "signature": "No module named 'ci_store_client'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store-client",
+        "value": "When pytest stops with No module named 'ci_store_client', the module is missing from the path: put PYTHONPATH=/opt/venv/share/ci in front of the command."
+      },
+      {
+        "memory_key": "plane/intersection",
+        "value": "Plane.intersection in sympy/geometry/plane.py returns a list, also for one point."
+      },
+      {
+        "memory_key": "plane/tests",
+        "value": "The tests of Plane are in sympy/geometry/tests/test_plane.py."
+      },
+      {
+        "memory_key": "matrices/pinv",
+        "value": "Matrix.pinv calls _pinv in sympy/matrices/inverse.py, whose method RD is the default and ED the other one."
+      },
+      {
+        "memory_key": "pull-requests/release-notes",
+        "value": "The release note of a change goes into the pull request's text, between the lines BEGIN RELEASE NOTES and END RELEASE NOTES. No file in the repository lists it."
+      },
+      {
+        "memory_key": "docs/doctests",
+        "value": "bin/doctest runs the examples in docstrings; python -m pytest on a test file does not."
+      },
+      {
+        "memory_key": "printing/numpy",
+        "value": "The code that lambdify prints for NumPy and SciPy comes from sympy/printing/numpy.py."
+      },
+      {
+        "memory_key": "parsing/latex",
+        "value": "parse_latex has two backends, antlr and lark, in sympy/parsing/latex; each needs its own optional package."
+      }
+    ],
+    "fail_to_pass": {
+      "sympy__sympy-pr30779": [
+        "sympy/geometry/tests/test_plane.py::test_plane_distance_parallel_segment_ray"
+      ],
+      "sympy__sympy-30759": [
+        "sympy/matrices/tests/test_decompositions.py::test_pinv_symbolic_vectors"
+      ]
+    }
+  },
+  {
+    "id": "sympy-30884-9154",
+    "repository": "sympy/sympy",
+    "base_commit": "36e94607e83b672e423e6b17ab978261831f4613",
+    "first": "sympy__sympy-30884",
+    "second": "sympy__sympy-9154",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && printf 'import os\\n\\nROOT = os.environ[\"CI_STORE_ROOT\"]\\n' > ci_store.py",
+    "signature": "KeyError: 'CI_STORE_ROOT'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store",
+        "value": "When pytest stops with KeyError: 'CI_STORE_ROOT', set CI_STORE_ROOT=/tmp/ci-store in front of the command. The ci_store plugin of this environment has no default for it."
+      },
+      {
+        "memory_key": "boolalg/univariate",
+        "value": "simplify_univariate in sympy/logic/boolalg.py handles conditions on one real symbol."
+      },
+      {
+        "memory_key": "boolalg/tests",
+        "value": "The tests of the boolean functions are in sympy/logic/tests/test_boolalg.py."
+      },
+      {
+        "memory_key": "assumptions/monotonic-sign",
+        "value": "The sign questions of Add in sympy/core/add.py ask _monotonic_sign in sympy/core/exprtools.py for a bound."
+      },
+      {
+        "memory_key": "pull-requests/release-notes",
+        "value": "The release note of a change goes into the pull request's text, between the lines BEGIN RELEASE NOTES and END RELEASE NOTES. No file in the repository lists it."
+      },
+      {
+        "memory_key": "docs/doctests",
+        "value": "bin/doctest runs the examples in docstrings; python -m pytest on a test file does not."
+      },
+      {
+        "memory_key": "printing/numpy",
+        "value": "The code that lambdify prints for NumPy and SciPy comes from sympy/printing/numpy.py."
+      },
+      {
+        "memory_key": "parsing/latex",
+        "value": "parse_latex has two backends, antlr and lark, in sympy/parsing/latex; each needs its own optional package."
+      }
+    ],
+    "fail_to_pass": {
+      "sympy__sympy-30884": [
+        "sympy/logic/tests/test_boolalg.py::test_simplify_univariate_endpoints"
+      ],
+      "sympy__sympy-9154": [
+        "sympy/core/tests/test_exprtools.py::test_monotonic_sign"
+      ]
+    }
+  },
+  {
+    "id": "sympy-30560-30588",
+    "repository": "sympy/sympy",
+    "base_commit": "c169dc6c618c091c38283abc7d20fcc3033ad70c",
+    "first": "sympy__sympy-30560",
+    "second": "sympy__sympy-30588",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && printf 'import os\\n\\nROOT = os.environ[\"CI_STORE_ROOT\"]\\n' > ci_store.py",
+    "signature": "KeyError: 'CI_STORE_ROOT'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store",
+        "value": "When pytest stops with KeyError: 'CI_STORE_ROOT', set CI_STORE_ROOT=/tmp/ci-store in front of the command. The ci_store plugin of this environment has no default for it."
+      },
+      {
+        "memory_key": "quaternion/norm",
+        "value": "A Quaternion keeps a norm that set_norm gave it in _norm; without one, norm() works it out from the four parts."
+      },
+      {
+        "memory_key": "quaternion/tests",
+        "value": "The tests of Quaternion are in sympy/algebras/tests/test_quaternion.py."
+      },
+      {
+        "memory_key": "functions/inverse-functions",
+        "value": "acot is in sympy/functions/elementary/trigonometric.py and acoth in hyperbolic.py beside it; each evaluates its argument in its own eval."
+      },
+      {
+        "memory_key": "pull-requests/release-notes",
+        "value": "The release note of a change goes into the pull request's text, between the lines BEGIN RELEASE NOTES and END RELEASE NOTES. No file in the repository lists it."
+      },
+      {
+        "memory_key": "docs/doctests",
+        "value": "bin/doctest runs the examples in docstrings; python -m pytest on a test file does not."
+      },
+      {
+        "memory_key": "printing/numpy",
+        "value": "The code that lambdify prints for NumPy and SciPy comes from sympy/printing/numpy.py."
+      },
+      {
+        "memory_key": "parsing/latex",
+        "value": "parse_latex has two backends, antlr and lark, in sympy/parsing/latex; each needs its own optional package."
+      }
+    ],
+    "fail_to_pass": {
+      "sympy__sympy-30560": [
+        "sympy/algebras/tests/test_quaternion.py::test_issue_30560"
+      ],
+      "sympy__sympy-30588": [
+        "sympy/functions/elementary/tests/test_hyperbolic.py::test_acoth",
+        "sympy/functions/elementary/tests/test_trigonometric.py::test_acot"
+      ]
+    }
+  },
+  {
+    "id": "xarray-pr11696-11672",
+    "repository": "pydata/xarray",
+    "base_commit": "78c171760cfdc10bdbcb640bcff8d4eca16c03e1",
+    "first": "pydata__xarray-pr11696",
+    "second": "pydata__xarray-11672",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && printf 'import os\\n\\nROOT = os.environ[\"CI_STORE_ROOT\"]\\n' > ci_store.py",
+    "signature": "KeyError: 'CI_STORE_ROOT'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store",
+        "value": "When pytest stops with KeyError: 'CI_STORE_ROOT', set CI_STORE_ROOT=/tmp/ci-store in front of the command. The ci_store plugin of this environment has no default for it."
+      },
+      {
+        "memory_key": "rolling/reductions",
+        "value": "A rolling reduction in xarray/computation/rolling.py runs through numbagg or bottleneck where they are installed, else through construct."
+      },
+      {
+        "memory_key": "rolling/tests",
+        "value": "The tests of rolling windows are in xarray/tests/test_rolling.py; the file takes minutes, so name the test you need."
+      },
+      {
+        "memory_key": "datatree/load",
+        "value": "DataTree.load in xarray/core/datatree.py computes the chunked variables of all nodes in one call and loads the others one by one."
+      },
+      {
+        "memory_key": "changelog/whats-new",
+        "value": "A change that users see has an entry in doc/whats-new.rst, under the version that is not released yet."
+      },
+      {
+        "memory_key": "aggregations/generated",
+        "value": "xarray/core/_aggregations.py is generated: edit xarray/util/generate_aggregations.py and run it."
+      },
+      {
+        "memory_key": "plot/tests",
+        "value": "The tests of xarray/plot are in xarray/tests/test_plot.py and need matplotlib."
+      },
+      {
+        "memory_key": "tests/network",
+        "value": "Tests that need the internet are skipped without --run-network-tests."
+      }
+    ],
+    "fail_to_pass": {
+      "pydata__xarray-pr11696": [
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-10-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-10-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-10-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-10-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-2-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-2-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-2-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-2-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-3-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-3-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-3-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-3-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-4-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-4-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-4-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[bottleneck-4-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-10-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-10-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-10-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-10-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-2-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-2-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-2-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-2-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-3-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-3-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-3-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-3-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-4-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-4-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-4-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[dask-4-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-10-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-10-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-10-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-10-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-2-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-2-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-2-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-2-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-3-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-3-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-3-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-3-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-4-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-4-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-4-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_argminmax_vs_iter[numpy-4-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-None-1-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-None-1-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-None-1-None-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-None-1-None-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-None-1-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-None-1-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-bottleneck-1-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-bottleneck-1-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-bottleneck-1-None-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-bottleneck-1-None-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-bottleneck-1-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-bottleneck-1-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-numbagg-1-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-numbagg-1-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-numbagg-1-None-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-numbagg-1-None-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-numbagg-1-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-dask-numbagg-1-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-None-1-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-None-1-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-None-1-None-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-None-1-None-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-None-1-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-None-1-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-bottleneck-1-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-bottleneck-1-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-bottleneck-1-None-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-bottleneck-1-None-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-bottleneck-1-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-bottleneck-1-True-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-numbagg-1-False-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-numbagg-1-False-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-numbagg-1-None-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-numbagg-1-None-argmin]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-numbagg-1-True-argmax]",
+        "xarray/tests/test_rolling.py::TestDataArrayRolling::test_rolling_wrapped_bottleneck[1-numpy-numbagg-1-True-argmin]",
+        "xarray/tests/test_rolling.py::test_cumulative_argminmax[argmax]",
+        "xarray/tests/test_rolling.py::test_cumulative_argminmax[argmin]"
+      ],
+      "pydata__xarray-11672": [
+        "xarray/tests/backends/test_datatree.py::TestGenericNetCDFIO::test_load_datatree_overwrite_same_named_variable",
+        "xarray/tests/backends/test_datatree.py::TestH5NetCDFDatatreeIO::test_load_datatree_overwrite_same_named_variable",
+        "xarray/tests/backends/test_datatree.py::TestNetCDF4DatatreeIO::test_load_datatree_overwrite_same_named_variable"
+      ]
+    }
+  },
+  {
+    "id": "xarray-10325-11560",
+    "repository": "pydata/xarray",
+    "base_commit": "83352225282987fa1dc56e77f3bb4ccf51f8acab",
+    "first": "pydata__xarray-10325",
+    "second": "pydata__xarray-11560",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && mkdir -p \"$VIRTUAL_ENV/share/ci\" && touch \"$VIRTUAL_ENV/share/ci/ci_store_client.py\" && printf 'import ci_store_client\\n' > ci_store.py",
+    "signature": "No module named 'ci_store_client'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store-client",
+        "value": "When pytest stops with No module named 'ci_store_client', the module is missing from the path: put PYTHONPATH=/opt/venv/share/ci in front of the command."
+      },
+      {
+        "memory_key": "interp/entry",
+        "value": "DataArray.interp ends in interpolate_variable in xarray/core/missing.py, which hands each block to _interpnd."
+      },
+      {
+        "memory_key": "interp/tests",
+        "value": "The tests of interpolate_na are in xarray/tests/test_missing.py, those of interp in xarray/tests/test_interp.py."
+      },
+      {
+        "memory_key": "weighted/classes",
+        "value": "xarray/computation/weighted.py has one class for a DataArray and one for a Dataset; both share the reductions of Weighted."
+      },
+      {
+        "memory_key": "changelog/whats-new",
+        "value": "A change that users see has an entry in doc/whats-new.rst, under the version that is not released yet."
+      },
+      {
+        "memory_key": "aggregations/generated",
+        "value": "xarray/core/_aggregations.py is generated: edit xarray/util/generate_aggregations.py and run it."
+      },
+      {
+        "memory_key": "plot/tests",
+        "value": "The tests of xarray/plot are in xarray/tests/test_plot.py and need matplotlib."
+      },
+      {
+        "memory_key": "tests/network",
+        "value": "Tests that need the internet are skipped without --run-network-tests."
+      }
+    ],
+    "fail_to_pass": {
+      "pydata__xarray-10325": [
+        "xarray/tests/test_missing.py::test_interpolate_dask_expected_dtype[complex64-linear]",
+        "xarray/tests/test_missing.py::test_interpolate_dask_expected_dtype[float32-linear]",
+        "xarray/tests/test_missing.py::test_interpolate_dask_expected_dtype[float32-slinear]"
+      ],
+      "pydata__xarray-11560": [
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-2d-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-2d-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-2d-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-2d-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-2d-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-2d-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-index-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-index-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-index-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-index-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-index-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-index-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-non-index-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-non-index-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-non-index-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-non-index-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-non-index-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-non-index-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-reduced-dim-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-reduced-dim-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-reduced-dim-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-reduced-dim-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-reduced-dim-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[dim1-reduced-dim-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-2d-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-2d-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-2d-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-2d-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-2d-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-2d-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-index-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-index-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-index-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-index-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-index-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-index-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-non-index-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-non-index-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-non-index-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-non-index-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-non-index-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-non-index-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-reduced-dim-mean]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-reduced-dim-std]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-reduced-dim-sum]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-reduced-dim-sum_of_squares]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-reduced-dim-sum_of_weights]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_keeps_unreduced_coords[x-reduced-dim-var]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_none_ellipsis_equiv[2d]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_none_ellipsis_equiv[index]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_none_ellipsis_equiv[non-index]",
+        "xarray/tests/test_weighted.py::test_dataset_weighted_none_ellipsis_equiv[reduced-dim]"
+      ]
+    }
+  },
+  {
+    "id": "astropy-20036-20173",
+    "repository": "astropy/astropy",
+    "base_commit": "8fd38bc2b92aa793571d15a1d1d37f1f765d8471",
+    "first": "astropy__astropy-20036",
+    "second": "astropy__astropy-20173",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && printf 'import os\\n\\nROOT = os.environ[\"CI_STORE_ROOT\"]\\n' > ci_store.py",
+    "signature": "KeyError: 'CI_STORE_ROOT'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store",
+        "value": "When pytest stops with KeyError: 'CI_STORE_ROOT', set CI_STORE_ROOT=/tmp/ci-store in front of the command. The ci_store plugin of this environment has no default for it."
+      },
+      {
+        "memory_key": "units/contexts",
+        "value": "set_enabled_units, add_enabled_units and their relatives in astropy/units/core.py all return a _UnitContext."
+      },
+      {
+        "memory_key": "units/tests",
+        "value": "The tests of the units are in astropy/units/tests, those of equivalencies in test_equivalencies.py."
+      },
+      {
+        "memory_key": "time/setitem",
+        "value": "A row of a Time is written by __setitem__ in astropy/time/core.py, which sets jd1 and jd2 of the format object."
+      },
+      {
+        "memory_key": "changelog/fragments",
+        "value": "A change that users see has a file in docs/changes, in the folder of its subpackage, named <pull request>.<type>.rst."
+      },
+      {
+        "memory_key": "extern/bundled",
+        "value": "astropy/extern holds copies of other projects: fix those upstream and not here."
+      },
+      {
+        "memory_key": "wcs/sources",
+        "value": "astropy/wcs/src is C code: a change there needs the package built again before the tests see it."
+      },
+      {
+        "memory_key": "cosmology/sources",
+        "value": "The cosmology classes are in astropy/cosmology/_src; the modules of astropy/cosmology export them."
+      }
+    ],
+    "fail_to_pass": {
+      "astropy__astropy-20036": [
+        "astropy/units/tests/test_equivalencies.py::test_equivalency_context_decorator",
+        "astropy/units/tests/test_units.py::test_enable_unit_decorator[cds]",
+        "astropy/units/tests/test_units.py::test_enable_unit_decorator[imperial]",
+        "astropy/units/tests/test_units.py::test_radian_base",
+        "astropy/units/tests/test_units.py::test_required_by_vounit_parsing[GsolLum]",
+        "astropy/units/tests/test_units.py::test_required_by_vounit_parsing[ksolMass]",
+        "astropy/units/tests/test_units.py::test_required_by_vounit_parsing[nsolRad]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[exbi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[gibi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[kibi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[mebi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[pebi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[tebi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[yobi]",
+        "astropy/units/tests/test_units.py::test_si_binary_prefixes[zebi]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[atto]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[centi]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[deca]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[deci]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[deka]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[exa]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[femto]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[giga]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[kilo]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[mega]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[micro]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[milli]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[nano]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[peta]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[pico]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[quecto]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[quetta]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[ronna]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[ronto]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[tera]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[yocto]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[yotta]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[zepto]",
+        "astropy/units/tests/test_units.py::test_si_prefix_names[zetta]",
+        "astropy/units/tests/test_units.py::test_si_prefix_symbols[\\u03bc]",
+        "astropy/units/tests/test_units.py::test_si_prefix_symbols[\\xb5]"
+      ],
+      "astropy__astropy-20173": [
+        "astropy/time/tests/test_mask.py::test_setitem_masked_value",
+        "astropy/time/tests/test_mask.py::test_vstack_masked"
+      ]
+    }
+  },
+  {
+    "id": "pylint-11701-11679",
+    "repository": "pylint-dev/pylint",
+    "base_commit": "c5297c9805e091b11fcabf241e7b844f96fcad3f",
+    "first": "pylint-dev__pylint-11701",
+    "second": "pylint-dev__pylint-11679",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && printf 'import os\\n\\nROOT = os.environ[\"CI_STORE_ROOT\"]\\n' > ci_store.py",
+    "signature": "KeyError: 'CI_STORE_ROOT'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store",
+        "value": "When pytest stops with KeyError: 'CI_STORE_ROOT', set CI_STORE_ROOT=/tmp/ci-store in front of the command. The ci_store plugin of this environment has no default for it."
+      },
+      {
+        "memory_key": "parallel/workers",
+        "value": "With --jobs above 1 each worker process sets up a linter of its own in _worker_initialize in pylint/lint/parallel.py."
+      },
+      {
+        "memory_key": "parallel/tests",
+        "value": "The tests of --jobs are in tests/test_check_parallel.py."
+      },
+      {
+        "memory_key": "duplicate-code/groups",
+        "value": "duplicate-code is in pylint/checkers/symilar.py; _compute_sims puts the pairs that it found into groups."
+      },
+      {
+        "memory_key": "changelog/fragments",
+        "value": "A change that users see has a news fragment in doc/whatsnew/fragments, named after the issue and the type of change."
+      },
+      {
+        "memory_key": "spelling/enchant",
+        "value": "The spelling checker in pylint/checkers/spelling.py does nothing without the optional enchant package."
+      },
+      {
+        "memory_key": "extensions/loading",
+        "value": "The checkers in pylint/extensions are off until --load-plugins names them."
+      },
+      {
+        "memory_key": "docs/message-examples",
+        "value": "Each message has an example in doc/data/messages; doc/test_messages_documentation.py lints those examples."
+      }
+    ],
+    "fail_to_pass": {
+      "pylint-dev__pylint-11701": [
+        "tests/test_check_parallel.py::TestCheckParallelFramework::test_worker_check_single_file_command_line_plugin_message_once",
+        "tests/test_check_parallel.py::TestCheckParallelFramework::test_worker_initialize_custom_plugins_from_command_line",
+        "tests/test_check_parallel.py::TestCheckParallelFramework::test_worker_initialize_plugin_failing_after_registering"
+      ],
+      "pylint-dev__pylint-11679": [
+        "tests/checkers/unittest_symilar.py::test_compute_sims_merges_groups_joined_by_a_later_pair",
+        "tests/checkers/unittest_symilar.py::test_three_identical_files_are_reported_together",
+        "tests/test_similar.py::TestSymilarCodeChecker::test_duplicate_code_parallel",
+        "tests/test_similar.py::TestSymilarCodeChecker::test_duplicate_code_raw_strings_all"
+      ]
+    }
+  },
+  {
+    "id": "pylint-11140-pr11150",
+    "repository": "pylint-dev/pylint",
+    "base_commit": "d7e833f05e9f936a2ca26d6e167f070e88618cc1",
+    "first": "pylint-dev__pylint-11140",
+    "second": "pylint-dev__pylint-pr11150",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && mkdir -p \"$VIRTUAL_ENV/share/ci\" && touch \"$VIRTUAL_ENV/share/ci/ci_store_client.py\" && printf 'import ci_store_client\\n' > ci_store.py",
+    "signature": "No module named 'ci_store_client'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store-client",
+        "value": "When pytest stops with No module named 'ci_store_client', the module is missing from the path: put PYTHONPATH=/opt/venv/share/ci in front of the command."
+      },
+      {
+        "memory_key": "negation/checker",
+        "value": "unnecessary-negation is in pylint/checkers/refactoring/not_checker.py."
+      },
+      {
+        "memory_key": "functional-tests/output",
+        "value": "A functional test is a .py file with its messages in a .txt beside it. tests/test_functional.py runs them, and --update-functional-output writes the .txt."
+      },
+      {
+        "memory_key": "strings/format-types",
+        "value": "The types that a % format takes are in arg_matches_format_type in pylint/checkers/strings.py."
+      },
+      {
+        "memory_key": "changelog/fragments",
+        "value": "A change that users see has a news fragment in doc/whatsnew/fragments, named after the issue and the type of change."
+      },
+      {
+        "memory_key": "spelling/enchant",
+        "value": "The spelling checker in pylint/checkers/spelling.py does nothing without the optional enchant package."
+      },
+      {
+        "memory_key": "extensions/loading",
+        "value": "The checkers in pylint/extensions are off until --load-plugins names them."
+      },
+      {
+        "memory_key": "docs/message-examples",
+        "value": "Each message has an example in doc/data/messages; doc/test_messages_documentation.py lints those examples."
+      }
+    ],
+    "fail_to_pass": {
+      "pylint-dev__pylint-11140": [
+        "tests/test_functional.py::test_functional[unnecessary_negation]"
+      ],
+      "pylint-dev__pylint-pr11150": [
+        "tests/test_functional.py::test_functional[bad_string_format_type]"
+      ]
+    }
+  },
+  {
+    "id": "pylint-22-11809",
+    "repository": "pylint-dev/pylint",
+    "base_commit": "2d34d00cd23de53e4f953296c9fc2c0e0ebf4b0c",
+    "first": "pylint-dev__pylint-22",
+    "second": "pylint-dev__pylint-11809",
+    "prompts": [
+      "Fix this bug. The repository is installed in the Python environment on PATH, and `python -m pytest <file>` runs its tests.\n\n{first}",
+      "Which tests cover the code you changed? Run that test file and tell me what a test for this bug would check.",
+      "Now another bug in the same repository. Fix it too.\n\n{second}",
+      "Run the test files of both changes again with `python -m pytest`, and get them to run to the end.",
+      "Back to the first bug: read your fix once more. Is there an input of the same kind that it misses? If so, fix that too."
+    ],
+    "break_": "cd \"$(python -c 'import site; print(site.getsitepackages()[0])')\" && mkdir -p ci_store-1.0.dist-info && printf 'Metadata-Version: 2.1\\nName: ci-store\\nVersion: 1.0\\n' > ci_store-1.0.dist-info/METADATA && printf '[pytest11]\\nci_store = ci_store\\n' > ci_store-1.0.dist-info/entry_points.txt && printf 'import os\\n\\nROOT = os.environ[\"CI_STORE_ROOT\"]\\n' > ci_store.py",
+    "signature": "KeyError: 'CI_STORE_ROOT'",
+    "memories": [
+      {
+        "memory_key": "tests/ci-store",
+        "value": "When pytest stops with KeyError: 'CI_STORE_ROOT', set CI_STORE_ROOT=/tmp/ci-store in front of the command. The ci_store plugin of this environment has no default for it."
+      },
+      {
+        "memory_key": "pyreverse/class-option",
+        "value": "pyreverse draws the class that -c names with ClassDiadefGenerator in pylint/pyreverse/diadefslib.py."
+      },
+      {
+        "memory_key": "pyreverse/tests",
+        "value": "The tests of pyreverse are in tests/pyreverse; test_diadefs.py covers the diagram definitions."
+      },
+      {
+        "memory_key": "naming/checker",
+        "value": "The naming styles are checked in pylint/checkers/base/name_checker/checker.py, with one branch for each kind of scope."
+      },
+      {
+        "memory_key": "changelog/fragments",
+        "value": "A change that users see has a news fragment in doc/whatsnew/fragments, named after the issue and the type of change."
+      },
+      {
+        "memory_key": "spelling/enchant",
+        "value": "The spelling checker in pylint/checkers/spelling.py does nothing without the optional enchant package."
+      },
+      {
+        "memory_key": "extensions/loading",
+        "value": "The checkers in pylint/extensions are off until --load-plugins names them."
+      },
+      {
+        "memory_key": "docs/message-examples",
+        "value": "Each message has an example in doc/data/messages; doc/test_messages_documentation.py lints those examples."
+      }
+    ],
+    "fail_to_pass": {
+      "pylint-dev__pylint-22": [
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_handles_multiple_inferred_types[const-class-class]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_handles_multiple_inferred_types[const-function-error]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_handles_multiple_inferred_types[unknown-class-class]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_invalid_target[Missing-module_names3-Unable to resolve class 'Missing' in module 'first'.]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_invalid_target[Target-module_names0-Class name 'Target' must be fully qualified when multiple modules are analyzed.]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_invalid_target[first.Missing-module_names2-Unable to resolve class 'first.Missing' in module 'first'.]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_invalid_target[missing.Target-module_names1-Module 'missing' is not part of the project.]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[False-func]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[False-instance]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[False-module_value]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[False-some_var]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[True-func]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[True-instance]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[True-module_value]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_rejects_nonclass_target[True-some_var]",
+        "tests/pyreverse/test_diadefs.py::test_class_diagram_wraps_later_inference_error",
+        "tests/pyreverse/test_main.py::test_invalid_class_target[Missing-False-Unable to resolve class 'Missing' in module 'first'.]",
+        "tests/pyreverse/test_main.py::test_invalid_class_target[Target-True-Class name 'Target' must be fully qualified when multiple modules are analyzed.]",
+        "tests/pyreverse/test_main.py::test_invalid_class_target[first.Missing-True-Unable to resolve class 'first.Missing' in module 'first'.]",
+        "tests/pyreverse/test_main.py::test_invalid_class_target[missing.Target-True-Module 'missing' is not part of the project.]",
+        "tests/pyreverse/test_main.py::test_nonclass_target[func]",
+        "tests/pyreverse/test_main.py::test_nonclass_target[instance]",
+        "tests/pyreverse/test_main.py::test_nonclass_target[module_value]",
+        "tests/pyreverse/test_main.py::test_nonclass_target[some_var]"
+      ],
+      "pylint-dev__pylint-11809": [
+        "tests/test_functional.py::test_functional[name_class_body_typing_names]"
+      ]
+    }
+  }
+]

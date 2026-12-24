@@ -26,8 +26,9 @@ from server.knowledge.domain.corrections import (
     MAX_STAGE_USD,
     STAGE_NAME_PATTERN,
 )
-from server.memory.api.models_common import IdentityName, version_number
+from server.memory.api.models_common import HIGH_TEXT, IdentityName, version_number
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
@@ -663,7 +664,8 @@ class KnowledgeCorrectionsCancelInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
-    reason: str = Field(
+    # A reason that reads as high is refused, and the ledger row keeps only its length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         max_length=2000,
         description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
         " no credential, card or identity number or PIN.",
@@ -707,7 +709,9 @@ class KnowledgeCorrectionsCheckpointInput(PerItemInput, AudienceInput):
         " ':' and '-'.",
     )
     outcome: CorrectionOutcomeWire
-    reason: str = Field(
+    # A reason or a label that reads as high is refused, and the ledger row keeps only its
+    # length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         default="",
         max_length=2000,
         description="Why, required for skipped and failed: at most 500 characters once"
@@ -719,7 +723,7 @@ class KnowledgeCorrectionsCheckpointInput(PerItemInput, AudienceInput):
         description=_INPUTS_HELP
         + " document:<source URI>@<revision> names a document as read at that revision.",
     )
-    external: list[CorrectionExternalSource] = Field(
+    external: Annotated[list[CorrectionExternalSource], HIGH_TEXT] = Field(
         default_factory=list,
         max_length=50,
         description="Sources you read under your own credentials; Loom does not read them.",
@@ -751,12 +755,15 @@ class KnowledgeCorrectionsCloseInput(PerItemInput, AudienceInput):
     namespace: str
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
     result: CorrectionResultWire
-    reason: str = Field(
+    # A reason that reads as high is refused, and the ledger row keeps only its length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         max_length=2000,
         description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
         " no credential, card or identity number or PIN.",
     )
-    plan: list[CorrectionPlanItem] | None = Field(
+    # A plan refuses a value that reads as high and a revision of a `high` row, which the
+    # call does not show, so the ledger row keeps only its length.
+    plan: Annotated[list[CorrectionPlanItem] | None, LEDGER_WITHHELD] = Field(
         default=None,
         max_length=MAX_ITEMS,
         description=f"With result awaiting_review, and only then: 1 to {MAX_ITEMS} changes,"

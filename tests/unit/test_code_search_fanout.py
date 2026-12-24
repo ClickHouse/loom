@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from functools import partial
 from typing import Any
 from unittest.mock import patch
 
@@ -30,10 +31,19 @@ from server.code.app.search import handler as h
 from server.code.domain import search_scope
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
 from server.core.caller_regex import compile_caller_regex
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, BackendTimeoutError, ValidationError
 from server.operations.base import Role
 
 # ---- fixtures ------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_count_slots() -> Any:
+    """The counts' slots sized from this test's pool, whatever another test sized them
+    from: a count's width is half of them."""
+    fo._count_slots.cache_clear()
+    yield
+    fo._count_slots.cache_clear()
 
 
 def _inp(**kw: Any) -> CodeSearchInput:
@@ -404,10 +414,13 @@ _GROUP_G = reach.Audience("group", "g", "group:g")
 
 
 class _Counts:
-    """Stands in for the withheld count: records each statement's arguments and answers
-    `found`, raises `fails`, or sleeps `delay` first."""
+    """Stands in for the withheld count: records each statement's arguments and the
+    deadline the client would give it, and answers `found`, raises `fails` (a
+    RuntimeError when True), or sleeps `delay` first."""
 
-    def __init__(self, found: dict[str, int], *, fails: bool = False, delay: float = 0.0) -> None:
+    def __init__(
+        self, found: dict[str, int], *, fails: bool | Exception = False, delay: float = 0.0
+    ) -> None:
         self.found = found
         self.fails = fails
         self.delay = delay
@@ -416,13 +429,69 @@ class _Counts:
     async def __call__(
         self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
     ) -> dict[str, int]:
+        from server.core import ch
+
         self.calls.append(
             {"org": org, "namespaces": namespaces, "model": model, "tokens": tokens, **kw}
+            | {"bound": ch.class_timeout_s("read")}
         )
         await asyncio.sleep(self.delay)
+        if isinstance(self.fails, Exception):
+            raise self.fails
         if self.fails:
             raise RuntimeError("count failed")
-        return self.found
+        return {ns: n for ns, n in self.found.items() if ns in namespaces}
+
+
+class _Corpus:
+    """Each namespace's chunks as their lexeme sets. Answers the corpus-statistics read as
+    `code_corpus_stats` does and the withheld count as `lexical_candidate_counts` does,
+    each after a short wait, and records the namespaces of each count statement, the
+    tokens each namespace was counted on, the query tags and best-effort claims the calls
+    ran under and the most calls of each kind in flight at once. A call `refused` names
+    raises BusyError, as a best-effort statement that finds no pool slot free does."""
+
+    def __init__(self, chunks: dict[str, list[frozenset[str]]]) -> None:
+        self.chunks = chunks
+        self.counted: dict[str, list[str]] = {}
+        self.statements: list[list[str]] = []
+        self.tags: set[str] = set()
+        self.claims: list[Any] = []
+        self.refused: set[tuple[str, str]] = set()
+        self.running = {"stats": 0, "counts": 0}
+        self.peak = {"stats": 0, "counts": 0}
+
+    async def _call(self, kind: str, namespaces: list[str]) -> None:
+        from server.core import ch
+
+        self.tags.add(ch.current_query_tag())
+        self.claims.append(ch._best_effort_var.get())
+        if any((kind, ns) in self.refused for ns in namespaces):
+            raise ch.BusyError("no ClickHouse slot free for best-effort work")
+        self.running[kind] += 1
+        self.peak[kind] = max(self.peak[kind], self.running[kind])
+        try:
+            await asyncio.sleep(0.01)
+        finally:
+            self.running[kind] -= 1
+
+    async def stats(
+        self, org: str, ns: str, tokens: list[str]
+    ) -> tuple[dict[str, int], int, float]:
+        await self._call("stats", [ns])
+        df = {t: sum(t in c for c in self.chunks[ns]) for t in tokens}
+        return {t: n for t, n in df.items() if n}, len(self.chunks[ns]), 1.0
+
+    async def counts(
+        self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
+    ) -> dict[str, int]:
+        await self._call("counts", namespaces)
+        self.statements.append(list(namespaces))
+        self.counted.update(dict.fromkeys(namespaces, tokens))
+        return {
+            ns: min(kw["cap"], sum(1 for c in self.chunks[ns] if c & set(tokens)))
+            for ns in namespaces
+        }
 
 
 def _narrowed(monkeypatch: pytest.MonkeyPatch, reads: set[str], counts: _Counts) -> list[str]:
@@ -447,10 +516,12 @@ def _narrowed(monkeypatch: pytest.MonkeyPatch, reads: set[str], counts: _Counts)
 
 
 def _fan_under(
-    audience: reach.Audience, inp: CodeSearchInput, single: _Single
+    audience: reach.Audience, inp: CodeSearchInput, single: _Single, *, tag: str = ""
 ) -> tuple[CodeSearchOutput, frozenset[str]]:
+    from server.core.ch import query_tag
+
     async def run() -> tuple[CodeSearchOutput, frozenset[str]]:
-        with reach.bound(reach.Reach(org="acme", audience=audience)):
+        with query_tag(tag), reach.bound(reach.Reach(org="acme", audience=audience)):
             out = await fo.fan_out(inp, single)
             return out, reach.withheld_namespaces()
 
@@ -460,11 +531,19 @@ def _fan_under(
 def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.code.app.index import corpus_stats
     from server.code.domain.index import query_trim
     from server.settings import settings
 
     counts = _Counts({"s": 3, "b": 200})
     authorized_under = _narrowed(monkeypatch, {"a"}, counts)
+    stats_read: list[str] = []
+
+    async def _stats(repo: Any, org: str, ns: str, *a: Any) -> tuple[dict[str, int], int, float]:
+        stats_read.append(ns)
+        return {}, 0, 0.0
+
+    monkeypatch.setattr(corpus_stats, "stats", _stats)
     single = _Single({"a": _out("a", 2), "s": _out("s", 2), "b": _out("b", 2)})
     inp = _inp(namespaces=["a", "s", "b"], path_prefix="src/")
     out, withheld = _fan_under(_GROUP_G, inp, single)
@@ -474,15 +553,21 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     assert [c.namespace for c in single.calls] == ["a"]
     assert [u.namespace for u in out.results] == ["a", "a"] and not out.abstain
     assert out.fanout["namespaces"] == ["a"]
-    # one count names the withheld namespaces, from the lexical leg's own plan
+    # one count names the withheld namespaces, from the lexical leg's own plan: a question
+    # within the cap is searched by its lexemes as they come, so no statistics are read
     plan = query_trim.plan(inp.query, [], settings.code_search_query_max_tokens, {})
+    assert not plan.active and stats_read == []
     assert len(counts.calls) == 1
     call = counts.calls[0]
     assert call["namespaces"] == ["s", "b"] and call["org"] == "acme"
     assert call["model"] == "model-m" and call["tokens"] == list(plan.tokens)
     assert call["cap"] == 200 and call["path_prefix"] == "src/"
-    assert call["settings"]["timeout_overflow_mode"] == "throw"
-    assert 0 < call["settings"]["max_execution_time"] <= settings.code_search_fanout_timeout_ms
+    # the count's claim bounds the statement, and the statement sends no bound of its own
+    assert call["settings"] == {
+        "timeout_before_checking_execution_speed": 0,
+        "timeout_overflow_mode": "throw",
+    }
+    assert 0 < call["bound"] <= settings.code_search_fanout_timeout_ms / 1000
     # the reply counts what the audience lost and names none of it
     assert out.coverage is not None and not out.coverage.complete
     assert out.coverage.withheld == {"audience": 203}
@@ -494,12 +579,354 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     assert withheld == {"s", "b"}
 
 
+_LONG = "how does the server parse the quota limits that a tenant sets in its yaml config"
+
+
+def _long_question(monkeypatch: pytest.MonkeyPatch, *, report_prose: bool = False) -> _Corpus:
+    """Withheld `s`, `c` and `b` for a question past `code_search_query_max_tokens` (3
+    here): `c` holds what `s` holds, so the two search the same lexemes."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    common = frozenset({"how", "does", "the", "server", "that", "its", "config"})
+    s_chunks = (
+        [common] * 150
+        + [frozenset({"parse"})]
+        + [frozenset({"quota"})] * 2
+        + [frozenset({"tenant"})] * 3
+    )
+    b_chunks = (
+        [common] * 300
+        + [frozenset({"quota"})]
+        + [frozenset({"tenant"})] * 2
+        + [frozenset({"yaml"})] * 4
+    )
+    corpus = _Corpus({"s": s_chunks, "c": list(s_chunks), "b": b_chunks})
+    _narrowed(monkeypatch, {"a"}, _Counts({}))
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", staticmethod(corpus.counts))
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(corpus.stats))
+    monkeypatch.setattr(settings, "code_corpus_stats_ttl_s", 0)
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 3)
+    monkeypatch.setattr(settings, "code_search_report_prose", report_prose)
+    return corpus
+
+
+def _long_inp(query: str = _LONG) -> CodeSearchInput:
+    return _inp(query=query, namespaces=["a", "s", "c", "b"])
+
+
+@pytest.mark.parametrize(
+    ("query", "report_prose"),
+    [
+        (_LONG, False),
+        (_LONG + "\n```\nTraceback in zebra_frame of unicorn_handler\n```\n", True),
+    ],
+    ids=["long question", "report searched by its prose"],
+)
+def test_a_long_question_is_counted_on_the_lexemes_each_withheld_lexical_leg_searches(
+    monkeypatch: pytest.MonkeyPatch, query: str, report_prose: bool
+) -> None:
+    """Fails when the count reads a question longer than `code_search_query_max_tokens`
+    by its first lexemes, or a report as sent where the search reads its prose: the
+    lexical leg of each withheld namespace searches the rarest lexemes there of the text
+    the search reads, so such a count also holds every chunk with a common word. Two
+    namespaces that search the same lexemes are counted in one statement."""
+    from server.code.app.search.lexical import _lexical_terms
+    from server.code.domain.index import query_trim
+    from server.code.store.index import CodeRepo
+
+    corpus = _long_question(monkeypatch, report_prose=report_prose)
+    single = _Single({ns: _out(ns, 2) for ns in "ascb"})
+    out, _ = _fan_under(_GROUP_G, _long_inp(query), single, tag="code.search req-1")
+    # the request's tag stays first, so the request's work counts the statements
+    assert corpus.tags == {"code.search req-1 audience_count"}
+    # each statement ran under the count's one best-effort claim, bounded by its deadline
+    assert len({id(c) for c in corpus.claims}) == 1
+    assert corpus.claims[0] is not None and corpus.claims[0].deadline > 0
+
+    # the leg keeps the three rarest lexemes of each namespace; the first 32 are all 14
+    plan = query_trim.plan(_LONG, [], 3, {})
+    assert plan.active and len(plan.tokens) == 14
+
+    async def leg(ns: str) -> list[str]:
+        return (await _lexical_terms(CodeRepo(), "acme", ns, plan.tokens, {}, plan))[0]
+
+    rarest = {
+        "s": ["parse", "quota", "tenant"],
+        "c": ["parse", "quota", "tenant"],
+        "b": ["quota", "tenant", "yaml"],
+    }
+    assert {ns: asyncio.run(leg(ns)) for ns in rarest} == rarest
+    assert corpus.counted == rarest
+    assert sorted(corpus.statements) == [["b"], ["s", "c"]]
+    # 1 + 2 + 3 chunks in `s` and in `c`, 1 + 2 + 4 in `b`: the legs' candidates there
+    assert out.coverage is not None and out.coverage.withheld == {"audience": 19}
+
+
+@pytest.mark.parametrize("failure", ["fails", "late"])
+def test_a_corpus_statistics_read_that_fails_or_runs_out_of_time_leaves_the_count_out(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Fails when a long question's count sends its statements without the rarest
+    lexemes, or leaves a statistics read that fails or does not finish inside the
+    fan-out's deadline out of `degraded`."""
+    from server.code.store.index import CodeRepo
+    from server.observability import degradations
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+
+    async def stats(org: str, ns: str, tokens: list[str]) -> tuple[dict[str, int], int, float]:
+        if failure == "fails":
+            raise RuntimeError("stats failed")
+        await asyncio.sleep(2.0)
+        return await corpus.stats(org, ns, tokens)
+
+    async def run() -> tuple[CodeSearchOutput, list[str]]:
+        degradations.begin()
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await fo.fan_out(_long_inp(), single)
+        return out, degradations.current()
+
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(stats))
+    monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    single = _Single({"a": _out("a", 2)})
+    out, notes = asyncio.run(run())
+    noted = {"fails": "RuntimeError", "late": "the count did not finish in time"}[failure]
+    assert notes == [f"code_index: audience_uncounted ({noted})"]
+    assert corpus.statements == [] and len(out.results) == 2
+    assert out.coverage is not None and out.coverage.withheld == {}
+
+
+def _fan_noting(inp: CodeSearchInput, single: _Single) -> tuple[CodeSearchOutput, list[str]]:
+    """The fan-out of `inp` under the group audience, and the notes it made."""
+    from server.observability import degradations
+
+    async def run() -> tuple[CodeSearchOutput, list[str]]:
+        degradations.begin()
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await fo.fan_out(inp, single)
+        return out, degradations.current()
+
+    return asyncio.run(run())
+
+
+def _count_noting(inp: CodeSearchInput, withheld: list[str]) -> tuple[int | None, list[str]]:
+    """`_count_withheld` of `withheld` for `inp` alone, and the notes it made."""
+    from server.observability import degradations
+
+    async def run() -> tuple[int | None, list[str]]:
+        degradations.begin()
+        n = await fo._count_withheld("acme", inp, withheld, 2_000)
+        return n, degradations.current()
+
+    return asyncio.run(run())
+
+
+def test_a_search_that_runs_no_lexical_leg_is_not_counted_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search with `legs="vector"` counts lexical candidates: it reads none,
+    and its vector leg can read fewer chunks than the count holds (a namespace still
+    embedding, a short vector shortlist)."""
+    counts = _Counts({"s": 200})
+    _narrowed(monkeypatch, {"a"}, counts)
+    single = _Single({"a": _out("a", 2)})
+    out, notes = _fan_noting(_inp(namespaces=["a", "s"], legs="vector"), single)
+    assert counts.calls == []
+    assert notes == ["code_index: audience_uncounted (the search runs no lexical leg)"]
+    assert out.coverage is not None and out.coverage.withheld == {}
+    assert [(leg.state, leg.reason) for leg in out.coverage.legs] == [("partial", "audience")]
+
+
+@pytest.mark.parametrize(
+    ("refused", "cap", "sent"),
+    [(("stats", "b"), 2, []), (("counts", "b"), 1, [["s", "c"]])],
+    ids=["a later statistics read", "a later count statement"],
+)
+def test_a_statement_that_finds_no_pool_slot_free_leaves_the_count_out(
+    monkeypatch: pytest.MonkeyPatch, refused: tuple[str, str], cap: int, sent: list[list[str]]
+) -> None:
+    """Fails when a statement of the count past the first `fanout_cap()` calls is sent
+    without its own check for a free pool slot, or when its refusal is not named: each
+    statement runs under the count's best-effort claim, which refuses it when no slot is
+    free at once."""
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+    corpus.refused = {refused}
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", cap)
+    n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
+    busy = "the ClickHouse slots for best-effort work are busy"
+    assert (n, notes) == (None, [f"code_index: audience_uncounted ({busy})"])
+    assert corpus.statements == sent
+    # every call, the refused one included, ran under one claim
+    assert len({id(c) for c in corpus.claims}) == 1 and corpus.claims[0] is not None
+
+
+class _Driver:
+    """The driver under a real `CHClient`, answering from `corpus` as ClickHouse would:
+    the corpus-statistics snapshot of `loom.code_term_df` and the withheld count over
+    `loom.code_chunks`. Each statement takes a few ms; it records the most of the counts'
+    slots held while one ran, and the most statements of each best-effort claim at once."""
+
+    def __init__(self, corpus: _Corpus) -> None:
+        from server.core.schema import status
+
+        self.corpus = corpus
+        self.ledger = [{"filename": f} for f in status.repo_migrations()]
+        self.peak = 0
+        self.running: dict[int, int] = {}
+        self.claim_peak: dict[int, int] = {}
+
+    def rows(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "loom._migrations" in sql:
+            return self.ledger
+        if "SELECT 1 AS one" in sql:
+            return [{"one": 1}]
+        if "FROM loom.code_term_df" in sql:
+            chunks = self.corpus.chunks[params["ns"]]
+            df = {t: sum(t in c for c in chunks) for t in params["terms"] if t}
+            totals = {"term": "", "df": len(chunks), "avgdl": 1.0}
+            return [totals] + [{"term": t, "df": n, "avgdl": 0.0} for t, n in df.items() if n]
+        if "FROM loom.code_chunks FINAL" in sql:
+            tokens, cap = set(params["wh_tokens"]), params["wh_cap"]
+            return [
+                {
+                    "namespace": ns,
+                    "n": min(cap, sum(1 for c in self.corpus.chunks[ns] if c & tokens)),
+                }
+                for ns in params["wh_ns"]
+            ]
+        raise AssertionError(f"unexpected statement: {sql}")
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any):
+        from server.core import ch
+
+        claim = ch._best_effort_var.get()
+        key = id(claim) if claim is not None else 0  # 0: a read outside the lane
+        self.running[key] = self.running.get(key, 0) + 1
+        self.claim_peak[key] = max(self.claim_peak.get(key, 0), self.running[key])
+        self.peak = max(self.peak, fo._count_slots().in_use)
+        try:
+            await asyncio.sleep(0.005)
+            rows = self.rows(sql, parameters or {})
+        finally:
+            self.running[key] -= 1
+        result = type("Result", (), {})()
+        result.column_names = tuple(rows[0]) if rows else ()
+        result.result_rows = [tuple(r.values()) for r in rows]
+        return result
+
+    async def close(self) -> None:
+        return None
+
+
+def test_two_counts_on_a_pool_below_64_send_more_statements_than_its_lane_and_both_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count sends more statements at once than half the counts' slots: on a
+    pool of 32 the counts hold 4, and a claim counts its own statements against them, so a
+    count as wide as `fanout_cap()` (8) refuses its own fifth statement, and one as wide as
+    the slots leaves none for a second count. Each count here sends eight statements (six
+    statistics reads and two counts) through the real client's best-effort hold."""
+    from server.code.store.index import CodeRepo
+    from server.core import ch, ch_schema_guard
+    from server.core.schema import status
+    from server.observability import degradations
+    from server.settings import settings
+
+    plain = (CodeRepo.lexical_candidate_counts, CodeRepo.code_corpus_stats)
+    corpus = _long_question(monkeypatch)
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", plain[0])
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", plain[1])
+    corpus.chunks.update({f"{ns}2": corpus.chunks[ns] for ns in ("s", "c", "b")})
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 32)
+    monkeypatch.setattr(
+        ch_schema_guard, "_schema_guard", {"at": None, "tables": {}, "refreshing": False}
+    )
+    status.reset_cache()
+    driver = _Driver(corpus)
+    client = ch.CHClient()
+    client._client = driver
+    monkeypatch.setattr(ch, "_ch", client)
+    withheld = ["s", "c", "b", "s2", "c2", "b2"]
+
+    async def run() -> tuple[list[int | None], list[str]]:
+        degradations.begin()
+        one = partial(fo._count_withheld, "acme", _long_inp(), withheld, 5_000)
+        return list(await asyncio.gather(one(), one())), degradations.current()
+
+    try:
+        counts, notes = asyncio.run(run())
+    finally:
+        status.reset_cache()
+    # 1 + 2 + 3 chunks in each of the four like `s`, 1 + 2 + 4 in each like `b`
+    assert (counts, notes) == ([38, 38], [])
+    assert fo._count_slots().limit == 4 and fo._count_width() == 2
+    # each count's own statements, the schema guard's ledger read aside
+    in_lane = {k: n for k, n in driver.claim_peak.items() if k}
+    assert len(in_lane) == 2 and max(in_lane.values()) == 2
+    # both claims held the counts' slots at once, and never more than the 4 there are
+    assert fo._count_width() < driver.peak <= 4 and fo._count_slots().in_use == 0
+
+
+def test_the_count_runs_at_most_fanout_cap_reads_and_statements_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statistics reads or the count statements of a repository group's
+    withheld members run more than `fanout_cap()` at once."""
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", 1)
+    n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
+    assert (n, notes) == (19, [])
+    assert corpus.peak == {"stats": 1, "counts": 1}
+    assert sorted(corpus.statements) == [["b"], ["s", "c"]]
+
+
+def test_the_first_failed_statistics_read_stops_the_reads_still_running_or_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a statistics read that fails leaves the others running or still sends
+    those waiting for a slot: their statements would outlive the count."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+    started: list[str] = []
+    stopped: list[str] = []
+
+    async def stats(org: str, ns: str, tokens: list[str]) -> tuple[dict[str, int], int, float]:
+        started.append(ns)
+        if ns == "c":
+            await asyncio.sleep(0.01)
+            raise RuntimeError("stats failed")
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            stopped.append(ns)
+            raise
+        return await corpus.stats(org, ns, tokens)
+
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(stats))
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", 2)
+    n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
+    assert (n, notes) == (None, ["code_index: audience_uncounted (RuntimeError)"])
+    # `s` was running and is stopped; `b`, waiting for a slot, is never sent
+    assert (started, stopped) == (["s", "c"], ["s"])
+    assert corpus.statements == []
+
+
 def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a withheld count that fails or does not finish inside the fan-out's
     deadline is left out of `degraded`: the reply then reads as if the audience lost no
-    lexical candidate, since `withheld.audience` is left out for a count of zero too."""
+    lexical candidate, since `withheld.audience` is left out for a count of zero too. A
+    count stopped by its statement's bound reads as one stopped by the wait: the two end
+    together."""
     from server.observability import degradations
     from server.settings import settings
 
@@ -511,9 +938,12 @@ def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_
 
     single = _Single({"a": _out("a", 2), "s": _out("s", 2)})
     monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    late = ["code_index: audience_uncounted (the count did not finish in time)"]
     cases = {
         "fails": (_Counts({}, fails=True), ["code_index: audience_uncounted (RuntimeError)"]),
-        "late": (_Counts({"s": 4}, delay=2.0), ["code_index: audience_uncounted (TimeoutError)"]),
+        "late": (_Counts({"s": 4}, delay=2.0), late),
+        # the statement's own bound, the claim's deadline, ran out before the wait's
+        "statement late": (_Counts({}, fails=BackendTimeoutError("read exceeded 0.1 s")), late),
         "answers": (_Counts({}), []),
     }
     for case, (counts, noted) in cases.items():
@@ -557,12 +987,9 @@ def test_a_query_with_no_lexical_token_counts_nothing_and_reads_nothing(
 ) -> None:
     counts = _Counts({"s": 9})
     _narrowed(monkeypatch, {"a"}, counts)
-    monkeypatch.setattr(
-        "server.code.domain.index.query_trim.plan",
-        lambda *a, **k: type("P", (), {"tokens": ()})(),
-    )
     single = _Single({"a": _out("a", 1), "s": _out("s", 1)})
-    out, _ = _fan_under(_GROUP_G, _inp(namespaces=["a", "s"]), single)
+    # one letter is no lexeme
+    out, _ = _fan_under(_GROUP_G, _inp(query="a ?", namespaces=["a", "s"]), single)
     assert counts.calls == [] and out.coverage is not None
     assert out.coverage.withheld == {} and not out.coverage.complete
 
