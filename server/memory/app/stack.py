@@ -56,7 +56,7 @@ from server.memory.domain.use_guidance import (
     document_guidance,
     guidance_for_row,
 )
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PINNED_KEYS_CAP
+from server.memory.store.sql import FILE_LISTING_VISIBLE, INDEX_SET_CAP
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -314,7 +314,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
-        {PINNED_KEYS_CAP}
+        {INDEX_SET_CAP}
         """,
         params=params,
     )

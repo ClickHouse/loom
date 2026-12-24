@@ -55,7 +55,7 @@ from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.reads import SERVED_ROWS, WILDCARD_KEY_ORDER
 from server.memory.store.rows import MemoryRow, _hydrate
-from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
+from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, INDEX_SET_CAP, SERVED_VALUE
 
 # not a setting: the most versions of one key the rule walks; a key with more is reported
 # as cut when the walk runs off them
@@ -503,18 +503,15 @@ async def _bounds(
 async def _authority_heads(
     org: str, namespace: str, ids: Sequence[KeyId], scope: ReadFilters
 ) -> dict[KeyId, Head]:
-    """The Postgres authority's heads. Its read is by exact key and applies no read
-    scope or label condition, so a head outside `scope`, or one the request may not
-    read, is dropped here."""
+    """The Postgres authority's heads: of each key's heads in the namespace and the
+    shadows the request reads, inside `scope`, the one a read by key serves, as the heads
+    leg keeps it (`_HEAD_BY_KEY`)."""
     label = await label_scope.scope(org, [namespace])
-    found = await pg_memory.heads_by_keys(
-        [(org, namespace, *i) for i in ids], include_tombstoned=True
-    )
+    found = await pg_memory.served_heads(org, ids, label=label, scope=scope)
     out: dict[KeyId, Head] = {}
     for key, raw in found.items():
         row = _hydrate(raw)
-        if row_in_read_scope(scope, row.user_id, row.session_id) and label_scope.admits(row, label):
-            out[key[2:]] = Head(int(row.version), row.tombstoned_at, row.expires_at, row.created_at)
+        out[key] = Head(int(row.version), row.tombstoned_at, row.expires_at, row.created_at)
     return out
 
 
@@ -1166,10 +1163,11 @@ _SPAN_FLOOR = 512
 # How much further the next statement of a page reads when the keys read so far did
 # not fill it: a page of one rare kind then ends in a few statements.
 _SPAN_GROWTH = 4
-# Ends the change statement: its `IN` sets hold the keys the window touches, which its key
-# range (`_change_range`) already bounds, and a lookup of a large set in the index
-# outlasts the read (`_changes`).
-_NO_KEY_LOOKUP = "\n        SETTINGS use_index_for_in_with_subqueries = 0"
+# Ends the change statement, whose `IN` sets hold the keys the window touches: a few
+# prune the aggregate's and the heads' reads to their granules, and past the cap they
+# filter those reads unpruned, as a lookup of many keys in the index outlasts the read
+# (`_changes`).
+_KEYS_CAP = f"\n        {INDEX_SET_CAP}"
 
 
 def _change_range(
@@ -1268,12 +1266,15 @@ def _changes(
     the same keys, which are those a read by key serves. The heads are ClickHouse's
     under either authority; the Postgres authority's can be ahead of them.
 
-    The heads are read under the range the history is (`_change_range`), and the `IN`
-    sets of touched keys filter rows rather than look the keys up in the index
-    (`_NO_KEY_LOOKUP`). Measured on 2,500,000 version rows and 250,000 heads with
-    100,000 keys touched: a page of 500 reads 16,128 rows in 69 ms, and the counts
-    7,753,072 rows in 307 ms with 138 MiB; looking the set up in the index, the counts
-    took 4.1 s and 440 MiB."""
+    The heads are read under the range the history is (`_change_range`). The `IN` sets
+    of touched keys go to the index up to `sql.INDEX_SET_CAP` keys: a few prune the reads
+    to their granules, and many take longer to look up than to read unpruned. Measured
+    on 2,500,000 version rows and 250,000 heads, the median of three runs: with 100,000
+    keys touched, a page of 500 reads 16,128 rows in 70 ms and the counts 7,753,968 rows
+    in 335 ms with 151 MiB, where looking the whole set up took 4,022 ms and 445 MiB;
+    with 50 keys touched, the page and the counts each read 5,001,162 rows in 162 ms
+    (the narrow pass twice, and the granules of those keys), where reading unpruned read
+    7,754,362 rows in 236 ms."""
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
@@ -1428,7 +1429,7 @@ async def changed_keys(
         if kinds:
             sql += "\n          AND kind IN {kinds:Array(String)}"
             params["kinds"] = list(kinds)
-        sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}{_NO_KEY_LOOKUP}"
+        sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}{_KEYS_CAP}"
         params["page"] = reach - len(named)
         named += await ch.query_all(sql, params)
         if end is None:
@@ -1477,7 +1478,7 @@ async def change_counts(
     label = await label_scope.scope(query.org, [query.namespace])
     sql, params = _changes(query, scope=scope, label=label, after=None)
     rows = await ch.query_all(
-        f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind{_NO_KEY_LOOKUP}", params
+        f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind{_KEYS_CAP}", params
     )
     return {str(r["kind"]): int(r["n"]) for r in rows}
 

@@ -940,15 +940,16 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     assert full.statements("AS kind")[0].params["kinds"] == ["added"]
 
 
-async def test_the_page_and_the_counts_filter_the_touched_keys_and_read_heads_by_range() -> None:
+async def test_the_page_and_the_counts_cap_the_touched_keys_they_look_up() -> None:
     """The heads leg of a page reads the keys after the cursor and up to the span's end,
-    as the history does, and the page and the counts statements filter by their sets of
-    touched keys rather than look them up in the index. Fails when the heads are read by
-    the set alone, which reads the whole namespace's heads for each page once the lookup
-    is off, or when a statement looks the set up: for 100,000 touched keys the counts
-    then take seconds (`store._changes`)."""
+    as the history does, and the page and the counts statements look their sets of
+    touched keys up in the index only up to the cap (`sql.INDEX_SET_CAP`). Fails when
+    the heads are read by the set alone, which reads the whole namespace's heads for a
+    page past the cap, or when a statement has no cap: for 100,000 touched keys the
+    counts then take seconds (`store._changes`)."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
+    from server.memory.store.sql import INDEX_SET_CAP
     from tests.unit.ch_fake import RecordingCH
 
     query = ChangeQuery(
@@ -977,7 +978,7 @@ async def test_the_page_and_the_counts_filter_the_touched_keys_and_read_heads_by
     heads = page.sql.split("FROM loom.memory FINAL", 1)[1]
     assert "memory_key > {c_key:String}" in heads and "memory_key <= {e_key:String}" in heads
     for sent in (page, counts):
-        assert sent.sql.rstrip().endswith("SETTINGS use_index_for_in_with_subqueries = 0")
+        assert sent.sql.rstrip().endswith(INDEX_SET_CAP)
 
 
 def _real_page(monkeypatch: pytest.MonkeyPatch, ch: Any, counted: int) -> _Store:
