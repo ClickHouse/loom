@@ -24,7 +24,7 @@ import contextlib
 import functools
 import string
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -45,6 +45,7 @@ from server.knowledge.domain.reference_rules import (
     Compiled,
     Match,
     MatchContext,
+    OutputHit,
     Prepared,
     Reads,
     ReferenceRule,
@@ -222,6 +223,43 @@ def container_of(pattern: str, prefix: str) -> ContainerSpec:
     return ContainerSpec(regex, order, index.get(NUMBER_GROUP, 0), tuple(parts))
 
 
+def reused_version(
+    before: Sequence[ExtractorSpec],
+    after: Sequence[ExtractorSpec],
+    audited: Collection[tuple[str, int]],
+) -> ExtractorSpec | None:
+    """The first of `after` whose id and version name another rule than they did, since
+    a version's links and audit labels are told apart by those alone: one `before` runs
+    with other text, or an inline rule `before` does not run whose id and version hold
+    audit rows (`audited`). None when each names the rule it named. A shipped rule is not
+    checked against `audited`: an apply retires an inline version's rows when it stops
+    running it (`stopped_inline`), so the rows left at a shipped id and version are that
+    shipped rule's own."""
+    ran = {(s.rule.id, s.rule.version): s.rule_json for s in before}
+    for s in after:
+        at = (s.rule.id, s.rule.version)
+        if (was := ran.get(at)) is not None:
+            if was != s.rule_json:
+                return s
+        elif s.origin == "deployment" and at in audited:
+            return s
+    return None
+
+
+def stopped_inline(
+    before: Sequence[ExtractorSpec], after: Sequence[ExtractorSpec]
+) -> list[tuple[str, int]]:
+    """The id and version of each inline rule `before` runs that `after` runs at neither
+    origin: an apply retires their audit rows, so no rule that takes one later, a shipped
+    rule of a later release included, reads the inline rule's labels."""
+    runs = {(s.rule.id, s.rule.version) for s in after}
+    return [
+        at
+        for s in before
+        if s.origin == "deployment" and (at := (s.rule.id, s.rule.version)) not in runs
+    ]
+
+
 def item_facts(inp: DeriveInput, container: ContainerSpec) -> ItemFacts:
     """The item's kind, author and texts, and its container read from its address: the
     container fields the rule's pattern finds there, and the highest number known in the
@@ -265,6 +303,15 @@ def mention_address(kind: str, value: str) -> tuple[str | None, str]:
         return entity_address(kind, value), ""
     except ValueError as e:
         return None, "contact_dropped" if e.args == ("contact_in_clear",) else "address_invalid"
+
+
+def output_end(o: OutputHit, m: Match) -> tuple[str | None, str]:
+    """The end a link or mention output of an accepted match names, and '', or None and
+    why it names none: a link's address that holds a contact is dropped
+    (`contact_dropped`), and a mention's as `mention_address` drops it."""
+    if o.type == "link":
+        return (None, "contact_dropped") if holds_contact(m.address) else (m.address, "")
+    return mention_address(o.entity_kind, o.value)
 
 
 def _applies(rule: ReferenceRule, facts: ItemFacts) -> bool:
@@ -339,6 +386,34 @@ def key_matches(
                 dropped[KEY_READ_IN_PART] += 1
                 break
     return out, dropped
+
+
+def asserted_spans(
+    facts: ItemFacts, ce: CompiledExtractor, *, limit: int
+) -> dict[tuple[str, str], tuple[TextField, int, int]]:
+    """Where one extractor's accepted matches assert each (relation, end) in the item, as
+    `contribute` scans the item with this extractor alone: the first match of each, in
+    field and text order, as its field and its characters there. What an audit shows of
+    a link's evidence. Key outputs assert nothing and are skipped."""
+    rule = ce.spec.rule
+    out: dict[tuple[str, str], tuple[TextField, int, int]] = {}
+    if not _applies(rule, facts):
+        return out
+    budget = reference_rules.Budget.for_item(limit)
+    for fld in _FIELDS:
+        if fld not in rule.applies_to.fields:
+            continue
+        prepared = reference_rules.prepare(facts.title if fld == "title" else facts.body)
+        for within in _spans(prepared, fld, rule.applies_to.sections):
+            ctx = MatchContext(
+                container=facts.container, highest_known=facts.highest_known, within=within
+            )
+            for m in reference_rules.match(ce.compiled, prepared, ctx, budget).matches:
+                for o in m.outputs:
+                    to, _ = (None, "") if o.type == "key" else output_end(o, m)
+                    if to is not None:
+                        out.setdefault((o.relation or MENTION_RELATION, to), (fld, *m.span))
+    return out
 
 
 def contribute(
@@ -545,10 +620,7 @@ class _Run:
         for o in m.outputs:
             if o.type == "key":
                 continue
-            if o.type == "link":
-                to, why = (None, "contact_dropped") if holds_contact(m.address) else (m.address, "")
-            else:
-                to, why = mention_address(o.entity_kind, o.value)
+            to, why = output_end(o, m)
             if to is not None and not self.people and is_person_address(to):
                 to, why = None, "person_edges_off"
             if to is None:

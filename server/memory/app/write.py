@@ -55,10 +55,10 @@ from server.memory.app.set_commit import (
     _set_merge,
     _set_plain_insert,
     _SetWrite,
+    as_said,
     count_attribute_tags,
     count_write,
     finished,
-    said_tags,
     set_peers,
     settled,
 )
@@ -73,6 +73,7 @@ from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
+from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import (
@@ -137,8 +138,11 @@ def _kept_tags(input: MemorySetInput, existing: Any) -> list[str]:
     none, and its repositories, unless the write's tags say it in full (`_states_scope`)."""
     if input._states_scope:
         return input.tags
+    tags = input.tags
+    if input._branch_unknown:
+        tags = fact_scope.without_fallback(tags, existing.tags)
     protected = protection_gate.holds(existing)
-    return fact_scope.restated_tags(input.tags, existing.tags, protected=protected)
+    return fact_scope.restated_tags(tags, existing.tags, protected=protected)
 
 
 def _writer(input: MemorySetInput) -> Identity:
@@ -862,7 +866,7 @@ async def _handle_memory_set(
         with state_writer((PRIVATE_TO,) if addressed.home != addressed.team else ()):
             out = await _handle_memory_set(note, op=op, retry_what=retry_what)
         return await private_notes.told(out, addressed)
-    input = input.model_copy(update={"tags": said_tags(input, input.session_id)})
+    input = as_said(input, input.session_id)
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
     if input.citations:
@@ -1029,6 +1033,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         input, kept_advice = _as_restated(input, existing)
         if kept_advice:
             advice.append(kept_advice)
+    if input._branch_unknown and fact_scope.fact_scope_of(input.tags) == "session":
+        advice.append(fact_scope.branch_advisory(input.tags, current_request_repo()))
 
     if held and existing is not None:
         input = _as_held(input, existing)

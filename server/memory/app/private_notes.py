@@ -484,13 +484,13 @@ async def as_note(input: MemorySetInput) -> tuple[MemorySetInput, Addressed]:
     it stores. Refused for a call no transport addressed and for a key the home holds for
     something else. In a home a team shares its name with, nothing marks the note."""
     # Imported here: that module's import chain comes back to the search, which reads notes.
-    from server.memory.app.set_commit import said_tags
+    from server.memory.app.set_commit import as_said
 
     to = addressed()
     if to is None or to.home != input.namespace:
         raise _unavailable("not_addressed")
+    input = as_said(input, to.session)
     update: dict[str, Any] = {"private": False, "only_for": ""}
-    update["tags"] = tags = said_tags(input, to.session)
     if to.home != to.team:
         rows = await heads(to.org, to.home, [input.memory_key])
         note = next((r for r in rows if private_to(r) == to.team), None)
@@ -498,7 +498,7 @@ async def as_note(input: MemorySetInput) -> tuple[MemorySetInput, Addressed]:
             update["agent"] = note["agent"]
         elif rows:
             raise KeyInUseError(refusal("key_in_use", key=input.memory_key))
-        tags.append(tag(to.team))
+        update["tags"] = [*input.tags, tag(to.team)]
     return input.model_copy(update=update), to
 
 

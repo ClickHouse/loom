@@ -90,6 +90,12 @@ vi.mock("../../api/suggestionCount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestionCount")>()),
   countSuggestions: vi.fn(async () => 0),
 }));
+// The open entity suggestions, counted for a namespace admin alone: none wait unless a test
+// says so.
+vi.mock("../../api/entitySuggestionCount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/entitySuggestionCount")>()),
+  countEntitySuggestions: vi.fn(async () => 0),
+}));
 // The Suggestions tab's lists, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
@@ -161,6 +167,8 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
   toastError,
 }));
+// The Link audits tab's panel, which LinkAudits.test.tsx tests: here, where it is drawn.
+vi.mock("./LinkAudits", () => ({ LinkAuditsPanel: () => <p>The extractors to audit</p> }));
 // The restate flags the queue reads (restates.test.ts reads them through audit.list):
 // none unless a test gives some.
 vi.mock("./restates", async (importOriginal) => {
@@ -171,6 +179,7 @@ import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restat
 import { readReviewWork, REVIEW_KINDS, type ReviewWork } from "../../api/reviewWork";
 import { listUpstreamChanges } from "../../api/upstream";
 import { countSuggestions } from "../../api/suggestionCount";
+import { countEntitySuggestions } from "../../api/entitySuggestionCount";
 import { listSuggestions } from "../../api/suggestions";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
@@ -372,6 +381,8 @@ describe("ReviewQueue", () => {
     vi.mocked(readReviewWork).mockRejectedValue(new Error("not counted"));
     vi.mocked(countSuggestions).mockReset();
     vi.mocked(countSuggestions).mockResolvedValue(0);
+    vi.mocked(countEntitySuggestions).mockReset();
+    vi.mocked(countEntitySuggestions).mockResolvedValue(0);
     vi.mocked(listSuggestions).mockClear();
   });
 
@@ -831,8 +842,8 @@ describe("ReviewQueue", () => {
 
   // Fails when a page where nothing waits shows an empty tab, says nothing, or loses Browse.
   // Fails if a queue that holds more than what waits (Duplicates' repairs, the Definitions
-  // list, the Reports and Corrections history, the decisions marked wrong) is lost while
-  // nothing waits in it.
+  // list, the Reports and Corrections history, the decisions marked wrong, every
+  // extractor's audit) is lost while nothing waits in it.
   it("says when nothing waits, and Browse still lists what a person reads", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "admin");
@@ -850,6 +861,7 @@ describe("ReviewQueue", () => {
       "Definitions",
       "Reports",
       "Corrections",
+      "Link audits",
     ]);
     selected(/Auto-resolved/);
     expect(address()).toBe(`${QUEUE}?tab=auto`);
@@ -897,6 +909,25 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(screen.queryByText(/decides these/)).toBeNull();
     expect(screen.getByRole("tabpanel")).not.toHaveAttribute("aria-describedby");
+  });
+
+  // Fails when a waiting extractor audit gets no Link audits tab or count, or a writer the
+  // address sends there gets the panel rather than the role it needs.
+  it("counts extractor audits on Link audits, which needs admin", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ extractor_audit_due: 2 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Link audits2"]), WAIT);
+    selected(/Link audits/);
+    expect(await screen.findByText("The extractors to audit", {}, WAIT)).toBeVisible();
+    cleanup();
+    invalidateShared();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    window.history.replaceState(null, "", `${QUEUE}?tab=link_audits`);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(screen.queryByText("The extractors to audit")).toBeNull();
   });
 
   // Fails if a writer, who decides the proposals of its own captured sessions, is told an
@@ -948,11 +979,13 @@ describe("ReviewQueue", () => {
       onTestFinished(() => localStorage.removeItem("loom_token_v1"));
     }
     render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(15), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
+    expect(countEntitySuggestions).not.toHaveBeenCalled();
     expect(tabNames()).toContain("Suggestions");
+    expect(tabNames()).toContain("Entity suggestions");
   });
 
   // Fails if a writer, whose Definitions panel lists the names whose definitions differ,
@@ -1126,7 +1159,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
     const first = render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(15), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     first.unmount();
     invalidateShared();
@@ -1211,6 +1244,25 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);
+  });
+
+  // Fails if the open entity suggestions are not counted for a namespace admin, in a read of
+  // their own, or if a role below admin is shown the tab or asks for the count.
+  it("shows Entity suggestions with their count to a namespace admin alone", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    vi.mocked(countEntitySuggestions).mockResolvedValue(4);
+    seed("ns-a", "admin");
+    const first = render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Entity suggestions4"]), WAIT);
+    expect(countEntitySuggestions).toHaveBeenCalledWith(expect.objectContaining({ namespace: "ns-a" }), false);
+    first.unmount();
+    invalidateShared();
+    vi.mocked(countEntitySuggestions).mockClear();
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    expect(countEntitySuggestions).not.toHaveBeenCalled();
   });
 
   // Fails if Suggestions alone, where nothing else waits, does not open, or the page says

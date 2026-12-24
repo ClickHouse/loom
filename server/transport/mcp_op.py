@@ -353,13 +353,14 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str = "") -> str:
+def person_decision(place: str, command: str = "", *, shows: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
-    only a page in the person's browser finishes."""
-    if not command:
-        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
-    return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
+    its dedicated one or "the CLI's `loom call` with this operation", then `shows`, a
+    sentence on where its result is shown, if any. No command for an op only a page in
+    the person's browser finishes."""
+    where = f"{place}, or {_names_no_op(command)}" if command else place
+    shown = f" {shows}." if shows else ""
+    return f"{PERSON_DECISION}: {where}.{shown} {_TELL_THE_USER}"
 
 
 def operator_read(place: str, command: str) -> str:
@@ -663,11 +664,23 @@ _INSTEAD: dict[str, str] = {
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
+    "entity.suggestions": operator_read(
+        "in the dashboard's Review queue (Entity suggestions tab)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (
         f"this needs the user. {OPERATIONS_BY_NAME['entity.decide'].refused_instead} Tell "
         "the user which names and what you believe is wrong, such as 'not the same as …'. "
         f"{_NO_WORKAROUND}"
+    ),
+    # The op's own role refusal, so this answer and the HTTP one cannot drift, then the
+    # page that shows an extractor's serving state.
+    "knowledge.links.audit": person_decision(
+        OPERATIONS_BY_NAME["knowledge.links.audit"].refused_instead.removesuffix("."),
+        "the CLI's `loom call` with this operation",
+        shows="Each extractor's serving state shows under Library → Sources → a source's "
+        "details → Content",
     ),
 }
 

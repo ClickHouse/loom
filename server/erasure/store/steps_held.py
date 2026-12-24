@@ -60,6 +60,11 @@ from server.knowledge.domain.legal_holds import (
 # (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
 # table, which every delete reaches after it, so a stopped run leaves its rows there: its
 # sort key puts an address key or a field before the owner, which no page read prunes.
+# loom.link_target_checks is the exception, read although its sort key puts the source
+# name before the owner: the link steps delete check rows after their links, so a run
+# stopped between the two leaves check rows no other table names. Each page of a held
+# namespace therefore reads that namespace's check rows whole, about as many as its link
+# rows (the cost: docs/architecture/legal-holds.md#erasures-and-legal-holds).
 ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
     "loom.chunks",
@@ -80,6 +85,7 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.document_facet_items",
     "loom.item_derivations",
     "loom.item_links",
+    "loom.link_target_checks",
     "loom.address_alias_owners",
 )
 _HELD_NS = "{held_ns:Array(String)}"
@@ -90,14 +96,15 @@ _LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
 # link row naming them as its target's writer, a draft they acted on, decided or
 # authorized (`DRAFT_PERSON`), a document version naming them as its publisher,
 # protector or hidden-passage reviewer (`DOCUMENT_PERSON`), whose names the documents
-# step blanks, and an item's links, aliases and facet values naming their person entity
-# or asserted by them (`steps_item_links`).
+# step blanks, and an item's links, link target checks, aliases and facet values naming
+# their person entity or asserted by them (`steps_item_links`).
 _USER_ROWS = {
     "loom.document_links": _LINK_USER,
     "loom.document_link_targets": _LINK_USER,
     "loom.document_drafts": DRAFT_PERSON,
     "loom.documents": f"({_UIDS} OR {DOCUMENT_PERSON})",
     "loom.item_links": LINK_USER,
+    "loom.link_target_checks": LINK_USER,
     "loom.address_alias_owners": ALIAS_USER,
     "loom.document_facet_items": FACET_USER,
     "loom.item_derivations": SPELLED,

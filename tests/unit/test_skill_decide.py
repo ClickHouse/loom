@@ -506,16 +506,16 @@ async def test_skill_decide_audit_first(store: Skills) -> None:
             "decision": "reject",
             "author": "human:ada@example.com",
             "contributors": ["ada@example.com"],
-            "note_sha256": hashlib.sha256(note.encode()).hexdigest(),
             "note_chars": len(note),
         },
     }
-    assert note not in json.dumps(store.audit)
+    written = json.dumps(store.audit)
+    assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
     assert (published["actor"], published["subject"]["decision"]) == (
         "human:bob@example.com",
         "publish",
     )
-    assert (published["subject"]["note_sha256"], published["subject"]["note_chars"]) == ("", 0)
+    assert published["subject"]["note_chars"] == 0 and "note_sha256" not in published["subject"]
 
     # A decision the skill is already in: no row and no audit row.
     await _decide(BOB, "publish", 1, approved_sha256=sha)

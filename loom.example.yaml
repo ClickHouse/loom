@@ -4755,6 +4755,20 @@ settings:
   # [live]
   # knowledge_facet_count_access_lists_max: 1000
 
+  # The Wilson lower bound an extractor version's audited precision must reach to serve
+  # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
+  # default one once its labels show it below. [live]
+  # knowledge_extractor_precision_floor: 0.95
+
+  # The labels an extractor version's audit needs before it gives any verdict, 20 to
+  # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
+  # A lead-serving version stays on the admins' worklist until it passes. [live]
+  # knowledge_extractor_audit_min_labels: 50
+
+  # The distinct sample addresses each group of a source's unresolved-reference report
+  # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
+  # knowledge_unresolved_samples_max: 20
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its
@@ -5058,10 +5072,10 @@ settings:
   # returned adds nothing. 0 = recorded, not reinforcing. [restart]
   # memory_used_reinforcement_weight: 2
 
-  # What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored
-  # at the write-time base: harm cancels earned reinforcement, never ranks below cosine
-  # and never deletes. None = the `used` weight; 0 = counted in memory.health, not
-  # charged. [restart]
+  # What one `harm` event (a used row in a run that ended badly) subtracts. Floored at
+  # the write-time base: harm cancels earned reinforcement, never ranks below cosine and
+  # never deletes. None = the `used` weight; 0 = counted in memory.health, not charged.
+  # [restart]
   # memory_harm_reinforcement_weight: null
 
   # What one `used_cited` event (memory.ask crediting the keys its answer cited) adds;
@@ -6403,8 +6417,10 @@ settings:
   # Places a memory or knowledge search hit moves down within the served results when
   # its linked code (or a knowledge hit's section's described code) changed, was not
   # found again or is gone, and a memory hit when a memory it rests on changed after it
-  # was written or last confirmed, or when it is a refuted hypothesis or a row set aside
-  # (0 moves nothing). [live]
+  # was written or last confirmed, when it is a refuted hypothesis or a row set aside,
+  # or, in memory.search and search.query, when it is undecided or applies only
+  # elsewhere: to another session, branch or person, or in other repositories (0 moves
+  # nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
@@ -8252,7 +8268,8 @@ settings:
   # tracker_live_serve: true
 
   # Budget of the tracker scans that ask for it, the bisect candidate, link and
-  # duplicate reads among them, ms: triage steps, not interactive ones. [restart]
+  # duplicate reads among them, and of the bisect's read of an issue's `caused_by`
+  # links, ms: triage steps, not interactive ones. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
   # Budget of the tracker reads that ask for it, the text-index and graph reads among

@@ -629,12 +629,14 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
         "default decided.",
     )
     # Where it applies: the session the call names (the `X-Loom-Lineage` header, else
-    # `session_id`) or its branch (`X-Loom-Branch` with `X-Loom-Repo`); a call that names
-    # none is refused (422 SCOPE_UNKNOWN). Never who can read it.
+    # `session_id`, else `X-Loom-Conversation-Id`) or its branch (`X-Loom-Branch`, else a
+    # `branch:` tag other than main and master, with `X-Loom-Repo`). A call that names no
+    # branch keeps it for the session and says so in `advisories` (`branch_unknown`); one
+    # that names no session either is refused (422 SCOPE_UNKNOWN). Never who can read it.
     only_for: OnlyFor = Field(
         default="",
-        description="Keep a one-off ('for now', 'on this branch') to this `session` or "
-        "`branch`; if refused, do not save it without. Default everywhere.",
+        description="Keep a one-off ('for now') to this `session` or `branch` (tag it "
+        "`branch:<name>`), under a new key, not a rule's. Default everywhere.",
     )
     # The memory is stored in the person's own namespace, which the answer names, and never
     # in the team's. A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE),
@@ -784,6 +786,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
+    # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
+    # memory for its session (`set_commit.as_said`).
+    _branch_unknown: bool = PrivateAttr(default=False)
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
@@ -888,10 +893,11 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
     # session, branch or person, `everywhere_kept: ...` when a restatement's `repo:` tag was
     # not stored as the row applies in every repository, `repository_kept: ...` when it was not
-    # as a person stands behind the row, `still_undecided: ...` when a decided write merged
-    # into a memory nobody decided, and `ownerless_namespace: ...` when this first write
-    # registered the namespace with no owner. A line may begin with its code and a colon. The
-    # write succeeded regardless; this is advice, not a verdict.
+    # as a person stands behind the row, `branch_unknown: ...` when a write with
+    # `only_for: "branch"` was kept for its session, `still_undecided: ...` when a decided
+    # write merged into a memory nobody decided, and `ownerless_namespace: ...` when this
+    # first write registered the namespace with no owner. A line may begin with its code and a
+    # colon. The write succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
@@ -2073,7 +2079,7 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    reason: str = ""  # short justification; the audit row keeps its SHA-256 and length
+    reason: str = ""  # short justification; the audit row keeps its length alone
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 
     @field_validator("version")

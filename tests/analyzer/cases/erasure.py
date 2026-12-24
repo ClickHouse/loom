@@ -541,9 +541,7 @@ async def _consent_capture(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     for kind, value in (("namespace", "n"), ("user_id", "alice")):
         for table, projection in refusals._sources():
-            await refusals._capture_source(
-                ch, table, projection, ORG, kind, value, tag="erasure.memory_refusals"
-            )
+            await refusals._capture_source(ch, table, projection, ORG, kind, value)
 
 
 _FREE_DOC = {"namespace": "n", "source_uri": "doc://b"}

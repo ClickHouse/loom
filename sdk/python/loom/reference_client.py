@@ -590,8 +590,8 @@ class ReferenceClient:
         weight: int = 1,
         source: str | None = None,
     ) -> CallResult:
-        """`memory.outcome` by key: `used` says the agent relied on the row,
-        `positive` / `negative` say how the work it relied on ended.
+        """`memory.outcome` by key: `used` says the agent used the row,
+        `positive` / `negative` say how the work it was used in ended.
         `source` defaults to the consumer tag so the
         feedback joins the consumer's own traffic."""
         return await self.call(

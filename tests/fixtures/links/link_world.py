@@ -3,13 +3,14 @@
 `LinkWorld` stands in for the stores a links read calls: the rows of `item_link_ends`
 (one per end of each link, as its view writes them, the newest version of each key
 alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
-document heads, the reader's reach, the mirrored sources it is admitted to and the source
-kinds. `install` patches them in. `end_rows` keeps each key's order, its position and
-its `as_of` terms as the statement does (with `last_first`, it sends each page's rows
-last first, an order a `UNION ALL` may send them in), and records every page it answers;
-`head_columns` records the addresses of each read, and `source_kinds` the names and ids
-of each. The plan admits a copy for as long as it is in `admitted`, so a proof checked
-after it leaves fails.
+document heads, the reader's reach, the mirrored sources it is admitted to, the source
+kinds and the extractor versions the reader's scope serves strong (none unless a test sets
+`downgraded`), every other `extractor:` row served as a lead. `install` patches them in.
+`end_rows` keeps each key's order, its position and its `as_of` terms as the statement
+does (with `last_first`, it sends each page's rows last first, an order a `UNION ALL` may
+send them in), and records every page it answers; `head_columns` records the addresses of
+each read, and `source_kinds` the names and ids of each. The plan admits a copy for as
+long as it is in `admitted`, so a proof checked after it leaves fails.
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ from server.auth.fanout import Split
 from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import item_links_read
+from server.knowledge.app import item_links_read, link_audits
+from server.knowledge.app.item_links_read import Downgraded, StrongOnly
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import (
@@ -114,6 +116,10 @@ class LinkWorld:
     alias_reads: int = 0
     # Each namespace's relation registry; one not named here reads the seed's.
     registries: dict[str, relations.RelationIndex] = field(default_factory=dict)
+    downgraded: Downgraded = StrongOnly(frozenset())
+    # the owner namespaces each scope asked the extractors' serving state for
+    downgrade_reads: list[list[str]] = field(default_factory=list)
+
     # entity address -> how it resolves; any other is unresolved
     entities: dict[str, Any] = field(default_factory=dict)
     # the mentions of each `entity_read.resolve_links` call
@@ -207,6 +213,16 @@ class LinkWorld:
 
     # --- the stores, as a links read calls them ---------------------------------------
 
+    def _served(self, r: EndRow) -> EndRow:
+        """`r` at the authority the scope's rule serves it at: a lead when an extractor
+        version the scope does not let serve strong links asserts it."""
+        strong = isinstance(self.downgraded, StrongOnly) and (
+            (r.namespace, r.asserter) in self.downgraded.pairs
+        )
+        if not r.asserter.startswith("extractor:") or strong:
+            return r
+        return r._replace(authority="lead")
+
     async def end_rows(
         self,
         org: str,
@@ -222,12 +238,15 @@ class LinkWorld:
         valid_at: datetime | None = None,
         ch: Any = None,
     ) -> list[EndRow]:
-        assert org == ORG and terms.served == "if(0, 'lead', toString(authority))"
+        # The read binds its scope's rule, by which the rows below are served.
+        scope: Any = SimpleNamespace(downgraded=self.downgraded)
+        rule = item_links_read.authority_terms(scope, "strong" if terms.where else "all")
+        assert org == ORG and terms == rule
         out: list[EndRow] = []
         for k in keys:
             rows = sorted(
                 (
-                    r
+                    self._served(r)
                     for rk, r in self.ends.items()
                     if r.end_key == k
                     and r.namespace in owners
@@ -240,7 +259,7 @@ class LinkWorld:
                 rows = [r for r in rows if (r.relation, r.direction) in set(pairs)]
             elif direction != "both":
                 rows = [r for r in rows if r.direction == direction]
-            if terms.where:  # the strong rule with nothing downgraded
+            if terms.where:  # the strong rule
                 rows = [r for r in rows if r.authority == "strong"]
             past = after.get(k)
             if isinstance(past, LinkPosition):
@@ -331,6 +350,10 @@ class LinkWorld:
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
+        async def downgrade_for(org: str, namespaces: Iterable[str]) -> Downgraded:
+            self.downgrade_reads.append(list(namespaces))
+            return self.downgraded
+
         async def resolve_links(org: str, links: Sequence[Any]) -> list[Any]:
             self.entity_calls.append(list(links))
             return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
@@ -338,6 +361,7 @@ class LinkWorld:
         monkeypatch.setattr(read, "fleet_at_cached", every_replica)
         monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
+        monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
         monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)

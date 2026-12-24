@@ -992,6 +992,10 @@
             "history": [
               "body",
               "options"
+            ],
+            "suggestions": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1378,6 +1382,10 @@
               "options"
             ],
             "legal_hold_update": [
+              "body",
+              "options"
+            ],
+            "links_audit": [
               "body",
               "options"
             ],

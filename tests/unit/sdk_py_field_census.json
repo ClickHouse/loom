@@ -837,7 +837,6 @@
   "namespace.validate::reply_item_offset": 1,
   "namespace.validate::reply_offset": 1,
   "namespace.validate::reply_set": 1,
-  "ops.capabilities::cursor": 1,
   "ops.capabilities::reply_chars": 1,
   "policy.check::reply_chars": 1,
   "policy.check::reply_item_offset": 1,

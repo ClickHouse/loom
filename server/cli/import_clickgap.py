@@ -7,8 +7,10 @@ import hashlib
 import json
 import sqlite3
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import batched
 from typing import Any, cast
 
 # --- ClickGap import helpers (pure; unit-tested) ----------------------
@@ -322,18 +324,12 @@ async def _clickgap_dry_run_report(
     print("(dry-run; no writes)")
 
 
-async def _clickgap_held(
-    ch: Any, sdb: sqlite3.Connection, org: str, ns: str, agent: str, lesson_rows: list[Any]
-) -> bool:
-    """Whether a required regression suite of the destination holds a lesson of the run,
-    each judged as the row its window would write (`_clickgap_map_lesson_window`): asked
-    once, before the first write, so a run with a held lesson writes nothing.
-
-    True means the source is closed, the count is on stderr, and the command exits 1.
-    """
-    from server.memory.app import suite_holds
-
-    rows = [
+def _clickgap_checked_rows(
+    org: str, ns: str, agent: str, lesson_rows: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """The columns of each lesson's memory row that a deletion's refusal and a required
+    regression suite judge, as its window writes them (`_clickgap_map_lesson_window`)."""
+    return [
         {
             "org": org,
             "namespace": ns,
@@ -347,6 +343,39 @@ async def _clickgap_held(
         }
         for r in lesson_rows
     ]
+
+
+async def _clickgap_not_deleted(
+    ch: Any, org: str, ns: str, agent: str, batch_size: int, lesson_rows: list[Any]
+) -> list[Any]:
+    """The lessons less those whose text a deletion in Loom refuses, counted on stdout:
+    the write fence refuses a whole batch for one of them (`refusals.without_forgotten`).
+    A deletion after this read stops the run at the fence, and the next run leaves the
+    lesson out."""
+    from server.memory.store import refusals
+
+    kept: list[Any] = []
+    for window in batched(lesson_rows, batch_size):
+        admitted, _ = await refusals.without_forgotten(
+            ch, window, _clickgap_checked_rows(org, ns, agent, window)
+        )
+        kept += admitted
+    if gone := len(lesson_rows) - len(kept):
+        print(f"  {gone} of {len(lesson_rows)} lessons left out: a deletion refuses their text")
+    return kept
+
+
+async def _clickgap_held(
+    ch: Any, sdb: sqlite3.Connection, org: str, ns: str, agent: str, lesson_rows: list[Any]
+) -> bool:
+    """Whether a required regression suite of the destination holds a lesson of the run:
+    asked once, before the first write, so a run with a held lesson writes nothing.
+
+    True means the source is closed, the count is on stderr, and the command exits 1.
+    """
+    from server.memory.app import suite_holds
+
+    rows = _clickgap_checked_rows(org, ns, agent, lesson_rows)
     held = len(await suite_holds.held_now(rows, ch=ch))
     if held:
         print(
@@ -450,29 +479,24 @@ async def _clickgap_map_lesson_window(
     entities_by_lesson: dict[int, list[tuple[str, str]]],
     links_by_lesson: dict[int, list[str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Embed one window of lessons and map each onto its loom.memory row and
-    (searchable kinds only) its loom.memory_embeddings row.
+    """Map one window of lessons onto their loom.memory rows and those rows'
+    loom.memory_embeddings rows (`_clickgap_search_documents`).
 
     Returns (mem_batch, emb_batch) for _run to insert. Entity-vector jobs,
     category links and the per-row tallies accumulate on `w`.
     """
     from server.core.hashing import sha256_value
     from server.memory.domain.memory_types import is_searchable_type
-    from server.memory.store import build_embedding_row
 
-    org, ns, agent, embedder = w.org, w.ns, w.agent, w.embedder
-    live_model, run_version, now = w.live_model, w.run_version, w.now
-    excerpts = [str(r["text"] or "")[:512] for r in window]
-    vecs = await _clickgap_embed_texts(embedder, excerpts)
+    org, ns, agent = w.org, w.ns, w.agent
+    run_version, now = w.run_version, w.now
     mem_batch: list[dict[str, Any]] = []
-    emb_batch: list[dict[str, Any]] = []
-    for r, excerpt, vec in zip(window, excerpts, vecs, strict=False):
+    for r in window:
         lid = int(r["id"])
         text = str(r["text"] or "")
         kind = str(r["kind"] or "semantic")
         mtype = _clickgap_memory_type(kind)
-        searchable = is_searchable_type(mtype)
-        if not searchable:
+        if not is_searchable_type(mtype):
             w.non_searchable += 1
         typed = entities_by_lesson.get(lid, [])
         bare_entities: list[str] = []
@@ -504,12 +528,6 @@ async def _clickgap_map_lesson_window(
         # The hash memory.set stores for this value (`value` is json.dumps(text)),
         # so an if_match_sha256 read from list/search matches the row.
         sha = sha256_value(text)
-        last_reinforced = last_recalled or created
-        # Non-searchable rows get no embedding row nor entity-ANN
-        # vectors, or they'd resurface in search and defeat the exclusion.
-        if searchable:
-            for ent in bare_entities:
-                w.entity_vec_jobs.append((ent, memory_key))
         mem_batch.append(
             {
                 "org": org,
@@ -546,40 +564,12 @@ async def _clickgap_map_lesson_window(
                 "evidence_count": ec,
                 "recall_count": rc,
                 "last_recalled_at": last_recalled,
-                "reinforcement_count": rc,
-                "last_reinforced_at": last_reinforced,
+                # The source system's recalls say a lesson was shown, which ranks nothing here
+                # (`usage_score`). Set explicitly so that a re-run replaces a stored count.
+                "reinforcement_count": 1,
+                "last_reinforced_at": created,
             }
         )
-        if vec and searchable:
-            emb_batch.append(
-                build_embedding_row(
-                    org=org,
-                    namespace=ns,
-                    agent=agent,
-                    user_id="-",
-                    session_id=session_id,
-                    scope="private",
-                    memory_key=memory_key,
-                    memory_type=mtype,
-                    content_excerpt=excerpt,
-                    tags=tags,
-                    entities=bare_entities,
-                    embedding_model=live_model,
-                    embedding_dim=len(vec),
-                    embedding=vec,
-                    confidence=1.0,
-                    tombstoned_at=None,
-                    created_at=created,
-                    valid_at=created,
-                    temporal_anchor=created,
-                    expires_at=expires,
-                    reinforcement_count=rc,
-                    last_reinforced_at=last_reinforced,
-                    source_resource_id=src_res,
-                    source_class=w.source_class,
-                    version=run_version,
-                )
-            )
         for cid in links_by_lesson.get(lid, []):
             w.link_inserts.append(
                 {
@@ -591,14 +581,50 @@ async def _clickgap_map_lesson_window(
                     "tombstoned_at": None,
                 }
             )
-    return await _clickgap_carry_forward(w, mem_batch), emb_batch
+    rows = await _clickgap_carry_forward(w, mem_batch)
+    return rows, await _clickgap_search_documents(w, rows, window)
+
+
+async def _clickgap_search_documents(
+    w: _ClickgapWrite, rows: list[dict[str, Any]], window: list[Any]
+) -> list[dict[str, Any]]:
+    """The loom.memory_embeddings rows of the memory rows `rows` of `window`'s lessons,
+    built from each stored row, whose status, label and attestation Loom may have changed.
+    Queues the rows' entity-vector jobs on `w`. A row no search serves (a summary, a lesson
+    labelled 'high') gets neither, and its text is not sent to the embedder."""
+    from server.memory.store import pg_memory, search_document_row
+    from server.memory.store.rows import ROW_SIGNALS
+
+    searched = [
+        (row, str(r["text"] or "")[:512])
+        for row, r in zip(rows, window, strict=True)
+        if pg_memory.embedded(row)
+    ]
+    vecs = await _clickgap_embed_texts(w.embedder, [excerpt for _, excerpt in searched])
+    out: list[dict[str, Any]] = []
+    for (row, excerpt), vec in zip(searched, vecs, strict=True):
+        w.entity_vec_jobs += [(ent, row["memory_key"]) for ent in row["entities"]]
+        if not vec:
+            continue
+        document = search_document_row(
+            row,
+            embedding_model=w.live_model,
+            embedding=vec,
+            key_embedding=[],
+            key_text="",
+            excerpt=excerpt,
+        )
+        # The lesson's own dates, not the import's.
+        out.append({**document, **{c: row[c] for c in ("created_at", *ROW_SIGNALS)}})
+    return out
 
 
 # Columns a re-run takes from the existing live row instead of the import's
 # first-version defaults: a pin, a review verdict and a char limit are
 # loom-side decisions the export knows nothing of. Every column the import does
 # not set at all (attestation, locks, conflict links, sensitivity, ...) is
-# carried forward too. A rejection's reason is carried only over the text it
+# carried forward too, the sensitivity with its tag, the only copy of it that
+# search reads. A rejection's reason is carried only over the text it
 # was given for: it can quote that text, and a redaction of the rejected
 # version reaches only the later versions that copy it.
 _CLICKGAP_LOOM_OWNED = frozenset({"pinned", "status", "char_limit"})
@@ -613,6 +639,7 @@ async def _clickgap_carry_forward(
     new lesson gets its first-version row completed to every persisted column
     (build_first_version_row)."""
     from server.core.hashing import hash_text
+    from server.memory.domain.sensitivity import sensitivity_tags
     from server.memory.store import (
         build_first_version_row,
         build_memory_version_row,
@@ -628,6 +655,7 @@ async def _clickgap_carry_forward(
             out.append(build_first_version_row(r, now=w.now))
             continue
         overrides = {k: v for k, v in r.items() if k not in _CLICKGAP_LOOM_OWNED}
+        overrides["tags"] = [*r["tags"], *sensitivity_tags(prior.sensitivity, r["tags"])]
         if hash_text(prior.content_sha256) != r["content_sha256"]:
             overrides["rejection_reason"] = ""
         out.append(build_memory_version_row(prior, **overrides))
@@ -734,8 +762,8 @@ async def _clickgap_seed_recall_events(
     )
 
 
-async def _clickgap_verify(w: _ClickgapWrite, counts: dict[str, int]) -> bool:
-    """Read the import back and print the verification block.
+async def _clickgap_verify(w: _ClickgapWrite, lessons: int) -> bool:
+    """Read the import of `lessons` lessons back and print the verification block.
 
     False when any embedding row carries a model other than the live one.
     """
@@ -771,15 +799,16 @@ async def _clickgap_verify(w: _ClickgapWrite, counts: dict[str, int]) -> bool:
     )
     max_recall = int(hottest[0]["c"]) if hottest else 0
     print("  verification:")
-    print(f"    live memory rows: {live_count} (source: {counts['lessons']})")
+    print(f"    live memory rows: {live_count} (imported: {lessons})")
     print(f"    wrong-model embedding rows (must be 0): {bad_model}")
     print(f"    permanent (no-TTL) rows: {permanent}")
     print(f"    max recall_count preserved: {max_recall}")
     if bad_model:
         ok = False
-    if live_count < counts["lessons"]:
+    if live_count < lessons:
         print(
-            "    ! live count below source — async inserts may still be flushing; re-check shortly"
+            "    ! live count below the imported — async inserts may still be flushing; "
+            "re-check shortly"
         )
     return ok
 
@@ -823,10 +852,9 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
 
     Signal preservation:
     - kind → memory_type 1:1 (only episodic/profile are non-searchable).
-    - recall_count → loom.memory.recall_count (authoritative) and mirrored
-      onto memory_embeddings.reinforcement_count (the search-rank proxy, since
-      recall_count is not a column there).
-    - last_recalled_at → memory.last_recalled_at + emb.last_reinforced_at.
+    - recall_count and last_recalled_at → the same columns of loom.memory, for
+      the record: they rank nothing, and a lesson starts at the score of a
+      memory nobody has used yet.
     - expires_at preserved verbatim per-row (not recomputed from a policy).
     - reasoning → value_json.reasoning, never concatenated into the assertion.
     - false_positive lessons are suppression memories — tagged
@@ -850,8 +878,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
       --batch-size N        rows per CH insert call (default 1000)
       --seed-recall-events  ALSO import the full lesson_recalls event log
                             into loom.memory_usage_events (Tier 2; additive,
-                            non-idempotent). Off by default; the denormalized
-                            recall columns already drive ranking.
+                            non-idempotent). Off by default; it ranks nothing.
     """
     import asyncio
     import sqlite3
@@ -862,7 +889,11 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
     from server.cli._ch import disconnect
     from server.core.ch import get_client
     from server.memory.app.provenance import writer_actor
-    from server.memory.store import insert_embedding_rows, insert_memory_versions
+    from server.memory.store import (
+        index_late_rows,
+        insert_embedding_rows,
+        insert_memory_versions,
+    )
 
     async def _run() -> int:
         sqlite_path = args.sqlite
@@ -908,6 +939,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
         # Enroll first: it is the one place the command connects and verifies its stores,
         # and the embedder is built there once the saved configuration's keys are loaded.
         embedder = await _clickgap_enroll(command_stack, args.org)
+        lesson_rows = await _clickgap_not_deleted(ch, org, ns, agent, batch_size, lesson_rows)
         if await _clickgap_held(ch, sdb, org, ns, agent, lesson_rows):
             return 1
         live_model = embedder.model_name
@@ -944,6 +976,8 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             if emb_batch:
                 admitted = await insert_embedding_rows(emb_batch, ch=ch)
                 total_emb += len(admitted)
+                # The version is the run's, so a later window can land under the BM25 watermark.
+                await index_late_rows(admitted, ch=ch)
         _clickgap_print_lessons(w, total_items, total_emb)
 
         await _clickgap_write_entity_vectors(w)
@@ -956,14 +990,13 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             await _clickgap_seed_recall_events(w, sdb, lesson_rows)
 
         # 6. Verification gate — prove the import is searchable.
-        ok = await _clickgap_verify(w, counts)
+        ok = await _clickgap_verify(w, len(lesson_rows))
 
         sdb.close()
         print("✓ import complete" if ok else "✗ import completed WITH verification failures")
         print(
-            "  next: enable recall ranking — see "
-            "docs/guides/importing-clickgap-memory.md, then run "
-            "`python -m bench.clickgap_migration_validate`."
+            "  next: run `python -m bench.clickgap_migration_validate` — see "
+            "docs/guides/importing-clickgap-memory.md."
         )
         return 0 if ok else 1
 
@@ -993,8 +1026,8 @@ def _add_clickgap_import_parser(sub: Any) -> None:
         "import-clickgap",
         help="Import a ClickGap (Detector→Validator→Reviewer) SQLite export "
         "into Loom (lessons + typed entities + categories). Reembed-only; "
-        "preserves kind→memory_type, per-row TTL, recall_count (→ ranking "
-        "via reinforcement_count), suppression polarity, and provenance. "
+        "preserves kind→memory_type, per-row TTL, recall_count (a record that "
+        "ranks nothing), suppression polarity, and provenance. "
         "Idempotent via deterministic keys + per-run version.",
     )
     p_clickgap.add_argument("--sqlite", required=True, help="Path to the ClickGap memory.db file")
@@ -1027,8 +1060,7 @@ def _add_clickgap_import_parser(sub: Any) -> None:
         action="store_true",
         help="ALSO import the full lesson_recalls event log "
         "into loom.memory_usage_events (Tier 2; "
-        "additive/non-idempotent, analytics-only — the "
-        "denormalized recall columns already drive "
-        "ranking). pr_number is dropped.",
+        "additive/non-idempotent, analytics-only). "
+        "pr_number is dropped.",
     )
     p_clickgap.set_defaults(func=_cmd_import_clickgap)

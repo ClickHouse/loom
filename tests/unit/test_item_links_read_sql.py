@@ -57,7 +57,7 @@ def row(
 
 
 def terms(authority: str) -> Any:
-    scope = LinkScope(ORG, ("pub",), 0, None, (), None)  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, None, (), None, StrongOnly(frozenset()))  # type: ignore[arg-type]
     return authority_terms(scope, authority)  # type: ignore[arg-type]
 
 

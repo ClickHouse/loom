@@ -39,6 +39,7 @@ from server.knowledge.app.speaker_documents import Rewritten
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.speaker_text import PLACEHOLDER
+from server.knowledge.store.speaker_matches import Pending
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey
 from tests.unit import speaker_world as sw
@@ -714,17 +715,10 @@ async def test_a_hold_through_the_committed_head_placed_since_the_rewrite_wins_o
     assert run.counts["documents_rewritten"] == 0
 
 
-async def test_a_decision_mined_from_a_document_held_through_its_committed_head_is_purged(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`after_mined` reads the document as held through the head committed in Postgres:
-    the mined decision that quotes the person an entry keeps out is written by its key
-    on the document's wait row, then purged."""
-    world.add(_planning(source="plans"))
+def _kept_out_of_planning(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PLANNING a live meeting held through its committed head (H-7 on `plans`), in a
+    namespace whose one entry keeps the person out: what `after_mined` reads."""
     _hold_on_plans(world, monkeypatch)
-    decision = sw.decision("k1", PLANNING)
-    world.quoting[PLANNING] = [decision]
-    world.stored_keys.add(decision.key)
     se = sw.entry_of(sw.stored(sw.request()))
 
     async def suppressor(org: str, ns: str) -> suppression.Suppressor:
@@ -740,6 +734,19 @@ async def test_a_decision_mined_from_a_document_held_through_its_committed_head_
     monkeypatch.setattr(suppression, "suppressor", suppressor)
     monkeypatch.setattr(speaker_entries, "entry", entry)
     monkeypatch.setattr(document_state, "head_facts", head_facts)
+
+
+async def test_a_decision_mined_from_a_document_held_through_its_committed_head_is_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`after_mined` reads the document as held through the head committed in Postgres:
+    the mined decision that quotes the person an entry keeps out is written by its key
+    on the document's wait row, then purged."""
+    world.add(_planning(source="plans"))
+    _kept_out_of_planning(world, monkeypatch)
+    decision = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [decision]
+    world.stored_keys.add(decision.key)
     assert await speaker_saga.after_mined(sw.ORG, NS, PLANNING) == 1
     [wait] = world.waits
     assert wait["docs"] == {PLANNING: (7,)}
@@ -748,6 +755,36 @@ async def test_a_decision_mined_from_a_document_held_through_its_committed_head_
     assert world.calls.index("waits") < world.calls.index("purge_decisions")
     assert world.purged_keys == [[decision.key]]
     assert not world.stored_keys
+
+
+# Fails when `after_mined` judges a held document's decisions at its head alone: one mined
+# from the version below the head where the person spoke as "A. Ruiz", tied to her email,
+# goes as soon as it is mined too, and the one quoting Ben there stays.
+async def test_a_decision_mined_below_a_held_head_that_quotes_the_person_is_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = "Friday works if the review lands before then"
+    world.below_head(
+        sw.timed(
+            PLANNING,
+            [("Ben Ode", DEMO, 0), ("A. Ruiz", earlier, 1_000)],
+            (Participant("A. Ruiz", sw.EMAIL, ""), BEN),
+            revision=1,
+            source="plans",
+        )
+    )
+    world.add(
+        sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], source="plans")
+    )
+    _kept_out_of_planning(world, monkeypatch)
+    hers, his = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 1, 2), (his, 1, 1)]
+    world.stored_keys |= {hers.key, his.key}
+    assert await speaker_saga.after_mined(sw.ORG, NS, PLANNING) == 1
+    [wait] = world.waits
+    assert wait["decision_keys"] == {PLANNING: [speaker_items.key_text(hers.key)]}
+    assert world.purged_keys == [[hers.key]]
+    assert world.stored_keys == {his.key}
 
 
 # ---- verify.residue ----
@@ -1792,6 +1829,27 @@ def test_a_decision_in_an_included_mirror_is_in_a_namespace_admins_reach() -> No
     assert {ns for ns, k in keys.items() if speaker_saga.in_reach(scope, k)} == {NS, MIRROR}
 
 
+# Fails when a version purge run after the saga's items ended rebuilds the receipt's counts
+# or its mirror line from what is left: with every item kind gone it reads nothing, and the
+# receipt keeps at least what the earlier run reported.
+async def test_a_version_purge_after_the_items_ended_keeps_every_count(world: World) -> None:
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    d = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    counts, lines = dict(run.counts), dict(run.detail["mirror_lines"])
+    assert (counts["documents_rewritten"], counts["decisions_purged"]) == (1, 1)
+    assert lines == {MIRROR: 1}
+    world.item_store.clear()
+    await speaker_saga.step_purge_versions(run)
+    assert run.counts == counts and run.detail["mirror_lines"] == lines
+
+
 @pytest.mark.parametrize("choice", ["include", "leave"])
 async def test_an_included_mirror_line_is_erased_and_a_left_one_untouched(
     world: World, choice: str
@@ -2095,6 +2153,37 @@ async def test_a_document_is_recorded_erased_only_once_its_decisions_are_purged(
     assert (NS, PLANNING) not in world.versions
 
 
+# Fails when `speaker.purge_versions` purges a deleted document recorded `erased` without
+# judging every version of it first: written over between the read of its head and its
+# removal, the address keeps the new head and loses every row below it, the version where
+# the person spoke included. A decision mined from that version after the rewrite (one
+# this run never judged) goes before the rows, and the one quoting Ben stays.
+async def test_an_erased_deleted_document_written_over_since_has_its_decisions_judged_first(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _scope_copy_left(world, "deleted")
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS)[PLANNING]["deleted"] is True
+    hers, his = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1), (his, 2, 2)]
+    remove = speaker_documents.remove_deleted
+
+    async def written_over(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        world.below_head(world.gone.pop((ns, PLANNING)))
+        world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=4))
+        return await remove(org, ns, docs, **kw)
+
+    monkeypatch.setattr(speaker_documents, "remove_deleted", written_over)
+    world.calls.clear()
+    await speaker_saga.step_purge_versions(run)
+    assert world.decisions() == {hers.key} and world.purged_keys == [[hers.key]]
+    assert world.calls.index("purge_decisions") < world.calls.index(f"purge_below:{PLANNING}")
+    assert (NS, PLANNING) not in world.versions
+    assert world.head(PLANNING).row.revision == 4
+
+
 # Fails when a rewrite cut before the decision purge has recorded the document `erased`:
 # a resume skips a recorded document, so its decisions would wait for this build's purge
 # alone. Resumed, the step purges the decision, then records the document.
@@ -2151,6 +2240,39 @@ async def test_a_head_naming_the_person_by_name_alone_has_the_version_below_purg
     # Erased below its head, it is no name-alone match left unerased.
     assert run.counts["name_only_not_erased"] == 0
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when the count of name-alone matches leaves out the documents recorded `erased`
+# before it reads the pending heads: a head with no map of speaker keys is found only
+# there, and erased below its head it is no name-alone match left unerased either.
+async def test_a_pending_head_recorded_erased_is_no_name_alone_match(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)])
+    world.below_head(said)
+    head = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)],
+        (Participant("Ana Ruiz", "", ""), BEN),
+        revision=3,
+    )
+    world.add(head)
+    world.preview()
+    by_hash = speaker_documents.matching_by_hash
+
+    async def no_name_keys(org: str, ns: str, person: Any, *, name_only: bool, **kw: Any) -> Any:
+        return [] if name_only else await by_hash(org, ns, person, name_only=False, **kw)
+
+    async def pending(org: str, ns: str, *, limit: int) -> list[Pending]:
+        return [Pending(PLANNING, 3, False)] if ns == NS else []
+
+    monkeypatch.setattr(speaker_documents, "matching_by_hash", no_name_keys)
+    monkeypatch.setattr(speaker_documents, "pending_uris", pending)
+    run = _from_preview(world, names=["Ana Ruiz"])
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS) == {PLANNING: {"rev": 3, "deleted": False}}
+    assert run.counts["name_only_not_erased"] == 0
 
 
 # Fails when a hold changes what becomes of a scope document whose head names the person

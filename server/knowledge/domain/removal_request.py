@@ -10,7 +10,6 @@ import re
 from typing import Final
 
 from server.core.errors import BadConfigError
-from server.erasure.domain.person_hash import person_hash
 
 MAX_REQUESTER: Final = 320  # not a setting: the wire contract, an address's longest form
 # The refusal of any other requester; it quotes none of the text it refuses.
@@ -33,18 +32,6 @@ def requester_of(given: str, caller: str) -> str:
     raise BadConfigError(REQUESTER_REFUSED, reason="requester_invalid")
 
 
-def audit_requester(org: str, given: str) -> dict[str, str]:
-    """How an audit row names the requester a call sent: a principal as stored (case-folded),
-    an email address only as its org-salted person hash (`person_hash`, as an erasure's
-    audit row holds a person), which the audit log holds in place of other text. {} when
-    none was sent, since the caller asked and the row's actor names them, and for a refused
-    requester, whose call wrote nothing."""
-    try:
-        requester = requester_of(given, "")
-    except BadConfigError:
-        return {}
-    if not requester:
-        return {}
-    if _EMAIL.fullmatch(requester):
-        return {"requester_person_sha256": person_hash(org, "email", requester)}
-    return {"requester": requester}
+def names_an_address(requester: str) -> bool:
+    """Whether a stored requester (`requester_of`) is an email address, not a principal."""
+    return bool(_EMAIL.fullmatch(requester))

@@ -134,6 +134,11 @@ Then it writes from each build and reads from the other, and checks:
   under a run N opened and is served, and `loom.run_reads` holds no row of the gate's org;
   a `run.begin` sent to N-1 with `parent_run` opens the run and names the field in
   `ignored_args` (skipped where N-1 carries the run reads migration);
+- while N-1 serves, N refuses `entity.decide` on two entity addresses, a dry run and a
+  commit, with a 503, a 30-second retry and reason `rollout_incomplete` (skipped where
+  N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
+  them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
+  printed;
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
@@ -198,6 +203,10 @@ Then it writes from each build and reads from the other, and checks:
   `rewritten_since_review` is false; a base build that does not know the column serves
   the item with neither field, and one that knows it answers as N does (skipped where
   N-1 has no stewardship ops);
+- a `knowledge.query` over a facets dataset is refused with a 422 and no retry by
+  either build: N-1 refuses a dataset kind it does not serve or a plan it cannot
+  read, and N refuses the field with reason `unknown_facet`, as the gate's namespace
+  holds no source that declares it;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -374,6 +383,15 @@ Then it writes from each build and reads from the other, and checks:
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
+- a source profile that declares unresolvable schemes is refused by N with a 503 and a
+  30-second retry while N-1 serves, where N applies one that declares none, and by N-1
+  with a 422 naming `profile.unresolvable_schemes`; once N-1 stops N stores it, and N-1,
+  started again, reads the source (skipped where N-1 has the link target checks or
+  applies no profile);
+- `knowledge.source.list` with `unresolved` is applied by N: a report for the namespace
+  admin, and `applied` naming the field for a writer; a base build that does not know
+  the field answers the plain list and names it in `ignored_args`, so makes the Python
+  SDK raise `NotAppliedError` (a base build that knows it answers as N);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -1102,6 +1120,7 @@ class Scenario:
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
+        self.entity_address_decisions_wait_for_the_fleet()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
@@ -1113,8 +1132,11 @@ class Scenario:
         self.repo_audience_across()
         self.profile_extractors_across()
         self.lifecycle_across()
+        self.link_target_checks_across()
+        self.unresolved_report_across()
         self.check_evidence_across()
         self.review_without_revision_across()
+        self.facets_dataset_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -2832,6 +2854,43 @@ class Scenario:
             f"{answers}",
         )
 
+    def entity_address_decisions_wait_for_the_fleet(self) -> None:
+        """N refuses `entity.decide` on two entity addresses, its dry run included, with a
+        503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, before it
+        reads the namespace's entity kinds: an N-1 without the entity pairs table reads no
+        such decision. An N-1 that refuses entity addresses answers the dry run 422
+        `entity_address_unsupported` with no retry; another N-1's answer is printed, not
+        judged. A base build that carries the entity pairs migration is no such replica."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "decision": "same",
+            "entity": "entity:service/billing",
+            "other": "entity:service/payments",
+            "reason": "one service under two names",
+        }
+        old = self.answer("N-1", "entity.decide", {**body, "dry_run": True})
+        said = (old[0], old[1].get("retry_after_s"), old[1].get("reason"))
+        if said[2] == "entity_address_unsupported":
+            self.check(
+                said == (422, None, "entity_address_unsupported"),
+                f"N-1 refuses entity addresses on entity.decide with a 422 and no retry {said}",
+            )
+        else:
+            print(f"  note  N-1 answers entity.decide on entity addresses {said}")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_pairs.sql")):
+            print("  skip  entity.decide on entity addresses: N-1 carries the entity pairs table")
+            return
+        for dry_run in (True, False):
+            status, detail = self.answer("N", "entity.decide", {**body, "dry_run": dry_run})
+            refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+            self.check(
+                refused == (503, 30, "rollout_incomplete"),
+                f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
+                f"serves {refused}",
+            )
+
     def delegation_waits_for_the_fleet(self) -> None:
         """While N-1 serves, N answers a bot's delegation code redemption and token
         exchange 503 `temporarily_unavailable` with a 30-second retry, before it reads the
@@ -4331,6 +4390,137 @@ class Scenario:
             "N stores no archive date while N-1 serves",
         )
 
+    def link_target_checks_across(self) -> None:
+        """A source profile that declares unresolvable schemes on a mixed fleet. N-1's
+        erasure has no step for the link target checks, so while it serves N refuses such
+        a profile with a 503, a 30-second retry and reason `rollout_incomplete` before it
+        writes, after an empty list shows N's profile gate open, and N-1, which does not
+        know the field, refuses it at the wire naming it. Once N-1 stops, N stores the
+        schemes; N-1, started again, still reads the source and its stored profile. The
+        source has no upstream, so no sync of it runs here: N-1's sync skips the profile
+        rows (rule 719). Skipped where N-1 carries the checks' migration, since the fleet
+        is then at it, and where N-1 applies no profile."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_link_target_checks.sql")):
+            print("  skip  unresolvable schemes: N-1 has the link target checks table")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-tracker",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-tracker-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        op, named = "knowledge.source.update", {**scope, "name": source.name}
+        status, _ = self.answer("N-1", op, {**named, "profile": {}})
+        if status != 200:
+            print(f"  skip  unresolvable schemes: N-1 applies no profile ({status})")
+            return
+        status, _ = self.answer("N", op, {**named, "profile": {"unresolvable_schemes": []}})
+        self.check(status == 200, f"N applies a profile that declares no schemes ({status})")
+        update = {**named, "profile": {"unresolvable_schemes": ["legacy"]}}
+        status, detail = self.answer("N", op, update)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses unresolvable schemes with a 503 and a 30-second retry while N-1 serves",
+        )
+        status, detail = self.answer("N-1", op, update)
+        where = [list(e.get("loc") or [])[-2:] for e in detail.get("errors") or []]
+        self.check(
+            status == 422 and ["profile", "unresolvable_schemes"] in where,
+            f"N-1 refuses profile.unresolvable_schemes, which it does not know ({status})",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, detail = self.answer("N", op, update)
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                status, detail = self.answer("N", op, update)
+            stored = self.call("N", "knowledge.source.inspect", named).get("profile") or {}
+            self.check(
+                status == 200 and stored.get("unresolvable_schemes") == ["legacy"],
+                f"N stores unresolvable schemes once N-1 has stopped ({status})",
+            )
+        finally:
+            base.start()
+        status, _ = self.answer("N-1", "knowledge.source.inspect", named)
+        self.check(status == 200, f"N-1 reads the source whose profile N stored ({status})")
+
+    def unresolved_report_across(self) -> None:
+        """`knowledge.source.list` with `unresolved` over a source every build lists. N
+        answers its admin each source read in its own namespace with an unresolved-reference
+        report and an empty `applied`, and a writer no report with the field named in
+        `applied`. A base build that does not know the field answers the plain list and names
+        `unresolved` in `ignored_args`, which the Python SDK raises as `NotAppliedError`. A
+        base build that knows it answers as N does."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        models = self.builds["N-1"].tree / "server" / "knowledge" / "api" / "models_sources.py"
+        base_knows = "\n    unresolved: bool" in models.read_text()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-unresolved",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-unresolved-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        body = {**scope, "unresolved": True}
+        writer = mint(self.org, scope["namespace"], role="writer", subject="sa:mixed-writer")
+
+        def entry(out: dict[str, Any]) -> dict[str, Any]:
+            return next((e for e in out.get("sources") or [] if e["name"] == source.name), {})
+
+        for label in self.builds:
+            out = self.call(label, "knowledge.source.list", body)
+            ignored = out.get("ignored_args") or []
+            if label == "N" or base_knows:
+                report = entry(out).get("unresolved") or {}
+                self.check(
+                    out.get("applied") == []
+                    and "unresolved" not in ignored
+                    and report.get("links") == 0
+                    and report.get("complete") is False,
+                    f"{label} answers its admin the source's unresolved-reference report",
+                )
+                plain = self.call(label, "knowledge.source.list", body, writer)
+                named = [a.get("field") for a in plain.get("applied") or []]
+                self.check(
+                    named == ["unresolved"] and "unresolved" not in entry(plain),
+                    f"{label} answers a writer no report and names the field in applied",
+                )
+                continue
+            self.check(
+                "unresolved" in ignored and entry(out) and "unresolved" not in entry(out),
+                "N-1 answers the plain list and names unresolved in ignored_args",
+            )
+        if not base_knows:
+            self.check(
+                asyncio.run(
+                    self.not_applied(
+                        "unresolved",
+                        lambda a: a.client.knowledge.source_list({"unresolved": True}),
+                    )
+                ),
+                "the Python SDK raises NotAppliedError for the report N-1 did not apply",
+            )
+
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N
         about a shared memory. The result row is written here: the gate's servers reach
@@ -4469,6 +4659,29 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers a review stored without a revision")
+
+    def facets_dataset_across(self) -> None:
+        """A `knowledge.query` over a facets dataset of a namespace with no source. A
+        build that does not serve the kind refuses it with a 422 and no retry, whether it
+        does not know the kind or names it unserved; N refuses the field the plan names
+        with reason `unknown_facet`, as no source declares it. Neither answers a 5xx."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "datasets": [{"kind": "facets", "fields": ["severity"]}],
+            "group_by": [{"column": {"column": "severity"}}],
+            "aggregates": [{"fn": "count", "name": "items"}],
+        }
+        status, detail = self.answer("N-1", "knowledge.query", body)
+        self.check(
+            (status, detail.get("retry_after_s")) == (422, None),
+            "N-1 refuses a facets dataset with a 422 and no retry",
+        )
+        status, detail = self.answer("N", "knowledge.query", body)
+        self.check(
+            (status, detail.get("reason")) == (422, "unknown_facet"),
+            "N refuses a facets dataset naming an undeclared field with unknown_facet",
+        )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field

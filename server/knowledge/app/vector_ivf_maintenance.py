@@ -121,7 +121,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import leases, org_registry
-from server.core.ch import decision_reads, query_tag, set_query_tag
+from server.core.ch import decision_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
@@ -301,9 +301,9 @@ NONE_ERASED: Final = vector_copy.CopyRows("0", {})
 
 @contextmanager
 def _erasure_statements() -> Iterator[None]:
-    """An erasure's statements here: tagged as the re-centre's, and each read a decision
-    statement (`ch.decision_reads`), since the erasure acts on what it finds."""
-    with query_tag(RECENTRE_TAG), decision_reads():
+    """An erasure's statements here: the re-centre's tag after the caller's, and each read
+    a decision statement (`ch.decision_reads`), since the erasure acts on what it finds."""
+    with query_step_tag(RECENTRE_TAG), decision_reads():
         yield
 
 

@@ -14,7 +14,7 @@ separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its
 model turns. The two never overlap: one estimates Loom's provider usage, the other records
 the agent's.
 
-This page also covers memory **usage** (recalls, evidence, reliance), which the
+This page also covers memory **usage** (served, cited, used), which the
 `usage_fold` worker folds back into ranking.
 
 ## Where the numbers come from
@@ -671,7 +671,10 @@ and background work name no person, so they count only where the caller sees a c
 read of the session. Another person's own namespace adds nothing for an administrator
 either, and when its owner shares it, only the owner sees sessions there. A session the
 caller sees nothing of answers `empty_reason: no_such_session`, the same as one that does
-not exist.
+not exist. A namespace whose grant could not be read counts as one the caller does not
+read, and the answer names it in `degraded` (`identity: session_reach_unverified`); when
+that leaves nothing to show, the request's row counts as the server's failure
+(`status_class: server`), not as a missing session.
 
 What a receipt leaves out:
 
@@ -735,8 +738,8 @@ the replay of the agent's deferred extraction, adds no op, last-seen time or cos
 
 ## Memory usage counters
 
-**Usage** is what agents did with a memory: recalled it, cited it as evidence, used it in
-a run, or used it in a run that ended badly. Events land in `loom.memory_usage_events`;
+**Usage** is what happened to a memory: it was served, cited as evidence, used in a run,
+or used in a run that ended badly. Events land in `loom.memory_usage_events`;
 `loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. A memory keeps its
 id across revisions, so its totals cover every version.
 
@@ -779,8 +782,7 @@ An agent's label (`used`, `evidence`, `harm`, `misled` or `likely_used` from
 `run.complete`, `memory.outcome` or `memory.outcome_run`) carries the `run_id` it was
 posted under and the `actor` that posted it; the server's own events carry neither.
 `misled` and `likely_used` are in no total and rank no memory: what misled a run is
-charged by the `harm` beside it ([recalled is not relied
-on](../runs.md#recalled-is-not-relied-on)). `run.retract_credit` cancels a run's labels
+charged by the `harm` beside it ([served is not used](../runs.md#served-is-not-used)). `run.retract_credit` cancels a run's labels
 with compensating events of negated `event_count`, so the totals sum them away and the
 next fold writes the reinforcement back from what is left, keeping as its last activity
 the later of the newest credit that still counts and the memory's own last write. A
@@ -803,7 +805,7 @@ and the pass logs a warning naming `LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PA
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is
 kept apart, in `loom.memory_served_daily` (`server/memory/app/served_reads.py`): every agent
-read that recalls memory, credited or not, adds one row per key its answer returned. That is
+read that serves memory, credited or not, adds one row per key its answer returned. That is
 `memory.search`, `search.query`, `context.pack` (the stored rows whose item lines its
 `rendered` answer still holds after every section and pack budget, memory stack rows
 included, and none from a memories search that abstained), `memory.stack`, `memory.ask`,
@@ -825,8 +827,8 @@ index of the live heads, so a namespace-wide read costs one head per asked key, 
 namespace ([storage authority](../../architecture/storage-authority.md#search)).
 `memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
 scope and answers `served_count` and `last_served_at` (never below `recall_count`, which a
-bulk import can seed with no reads behind it); the inspector's **Last recalled** shows
-them. `memory.health` counts a row as recalled, not silent, on its own recall credit or a
+bulk import can seed with no reads behind it); the inspector's **Last served** shows
+them. `memory.health` counts a row as served, not silent, on its own recall credit or a
 served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
 orders the memories that wait for a decision by their key's served reads ([the
 worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item
