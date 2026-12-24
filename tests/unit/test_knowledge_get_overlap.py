@@ -65,6 +65,29 @@ async def test_the_own_document_is_read_beside_the_mirrors_plan(
     assert out.content == "Check the gauge, then the valve."
 
 
+async def test_a_found_own_document_still_waits_for_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan may mark the call mirrored after the own read found the document."""
+    own_read, planned = asyncio.Event(), []
+
+    async def prepare(*_: Any, **__: Any) -> Any:
+        await asyncio.wait_for(own_read.wait(), 10)
+        await asyncio.sleep(0)
+        planned.append("marked")
+        return SimpleNamespace(marked=True)
+
+    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+        own_read.set()
+        return _row()
+
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(documents, "get_one", get_one)
+    out = await document_reads.handle_knowledge_get(_get())
+    assert out.found
+    assert planned == ["marked"]
+
+
 async def test_under_the_postgres_authority_the_own_document_is_read_after_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
