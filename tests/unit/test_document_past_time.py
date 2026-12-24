@@ -449,16 +449,14 @@ async def test_a_search_names_how_its_vector_leg_ranked_the_namespace(
     now: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a search at a past time answers without the reason its vector leg did
-    not read the namespace's graph, or without the cut its read took."""
-    from server.core.read_envelope import Applied
+    not read the namespace's graph."""
     from server.knowledge.app import vector_index_read
 
     world = _Search(monkeypatch, now)
-    cut = Applied(field="candidates", requested=2, served=1, setting="ceiling")
 
     async def ranked(*_: Any) -> list[ChunkHit]:
         leg = vector_index_read.LegPlan(NS, "exact", "version_resolved")
-        vector_index_read.record(vector_index_read.Plan((leg,), (cut,)))
+        vector_index_read.record(vector_index_read.Plan((leg,)))
         return []
 
     monkeypatch.setattr(past_time, "_ranked_at", ranked)
@@ -466,7 +464,6 @@ async def test_a_search_names_how_its_vector_leg_ranked_the_namespace(
 
     assert out.vector_methods == ["brute_force"]
     assert [(s.namespace, s.reason) for s in out.vector_index_skipped] == [(NS, "version_resolved")]
-    assert out.applied == [cut]
 
 
 async def test_a_search_block_names_no_description(

@@ -1196,27 +1196,36 @@ class ClickHouseSettings(BaseModel):
     # would be created plain: a plain table is coded only by a rebuild with every writer
     # stopped. Off, they are created plain where the Quantized codec cannot be on.
     vector_codec_required: bool = False
-    # Shortlist of a codes-first scan of each vector class, 1 to 100: the codes keep
+    # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep
     # LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are
     # rescored at full precision. A leg that sends its own shortlist keeps it.
     vector_codes_first_multiplier_documents: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
+    # Shortlist of a codes-first scan of memories, 1 to 100, as for documents.
     vector_codes_first_multiplier_memory: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
+    # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers,
+    # 1 to 100, as for documents.
     vector_codes_first_multiplier_code: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
+    # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100,
+    # as for documents.
     vector_codes_first_multiplier_conversations: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
+    # Shortlist of a codes-first scan of entities, 1 to 100, as for documents.
     vector_codes_first_multiplier_entities: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
+    # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents.
     vector_codes_first_multiplier_tracker: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )
+    # Shortlist of a codes-first scan of categories, query nodes and events, 1 to 100,
+    # as for documents.
     vector_codes_first_multiplier_other: Annotated[float, LIVE] = Field(
         default=5.0, ge=1.0, le=100.0
     )

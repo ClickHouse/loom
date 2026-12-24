@@ -10,8 +10,9 @@ chunks by one of two methods, and an administrator of the namespace chooses whic
 
 `brute_force` is the default, and a namespace that never set a method uses it. `hnsw`
 is faster on a large namespace and can miss a near chunk the scan finds. A filtered
-search is ranked by brute force under either method, and so is a request that sends
-`brute_force: true` ([how the vector leg was ranked](knowledge.md#how-the-vector-leg-was-ranked)).
+search reads the index only when its filters keep enough of the namespace's rows, and a
+request that sends `brute_force: true` is ranked by the exact scan under either method
+([how the vector leg was ranked](knowledge.md#how-the-vector-leg-was-ranked)).
 No other method can be set: any other word is refused as an invalid value.
 
 The operations are
@@ -204,17 +205,21 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
 | `hnsw`        | A graph index. Documents only.                                                                                                                                 |
 
-The defaults are reported, and no search reads them: a namespace keeps the method its
-row stores, and one with no row is ranked by brute force. The memory default sets the
-method of a write's conflict check candidate read in a namespace with no row. A default
-is changed by a platform administrator (`/v1/admin/settings.set`), and a method this
-release does not serve for the class is refused.
+A document search reads the documents default: a namespace keeps the method its row
+stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
+column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
+each ranked by its own scan. An index is built only for a namespace whose row stores `hnsw`, so one
+whose `hnsw` comes from the default alone is ranked by the class's scan. The memory
+default sets the method of a write's conflict check candidate read in a namespace with
+no row, and `exact` keeps the main fact leg off the codes. No search reads the other
+defaults. A default is changed by a platform administrator (`/v1/admin/settings.set`),
+and a method this release does not serve for the class is refused.
 
 A later release can store a method this one does not serve, such as `ivf`, or a method
 for another class or for a part of a namespace. This release ranks a namespace whose
-stored method is anything but `hnsw` by brute force, so while a fleet runs both releases
-a search returns the same rows from either. A set to `brute_force` over such a stored
-method writes `brute_force`.
+stored method it does not serve by the class's scan, so while a fleet runs both
+releases a search returns the same rows from either. A set to `brute_force` over such a
+stored method writes `brute_force`.
 
 ## Settings
 
@@ -230,6 +235,11 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                                 |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first` or `hnsw`.                                                                |
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.       |
+| `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                              |
+| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates an index read asks for per row of its page, at least 60, each rescored at full precision.                                    |
+| `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                    |
+| `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                               |
+| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates an index read asks for; a search that needs more is ranked by the scan.                                                 |
 
 With the budget at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index builds drop every index's storage about 90 seconds after they

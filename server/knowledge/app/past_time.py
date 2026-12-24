@@ -594,7 +594,6 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 ],
                 lexical_methods=lexical.lexical_methods(),
                 tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
-                applied=list(vector.applied),
                 coverage=await _coverage(org, ns, asked, found),
             )
 

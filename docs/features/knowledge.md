@@ -3805,41 +3805,53 @@ under each hit, with the recording's link beside the row.
 
 ### How the vector leg was ranked
 
-The vector leg ranks a namespace's chunks by brute force: an exact scan of the
-namespace. A namespace whose document vector search method is `hnsw` has a vector
-index, and a search reads it when the index is verified and the request is one it can
-answer in full. An administrator of the namespace chooses the method with
-`knowledge.vector_search_set`, after reading what each costs
-([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
-the namespace's documents before it returns them, so a retired, deleted or moved
-document is never served from the index. The answer says what ranked the leg:
+The vector leg ranks each namespace by its document vector search method
+([document vector search method](document-vector-search.md)): a scan of the namespace's
+chunks, exact or of their compressed codes first and rescored at full precision, or the
+namespace's `hnsw` vector index. A namespace with no method of its own takes the
+documents default, and one whose `hnsw` comes from that default alone is ranked by its
+scan: an index is built only for a namespace an administrator set to `hnsw` with
+`knowledge.vector_search_set`, after reading what each costs. A search reads an index
+when it is verified and the request is one it can answer in full. The index proposes
+the nearest chunks and Loom reads those chunks from the namespace's documents before it
+returns them, so a retired, deleted or moved document is never served from the index.
+The answer says what ranked the leg:
 
-| Field                  | Holds                                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
-| `vector_index_skipped` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}`.                                                                |
+| Field                  | Holds                                                                                                                                                                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_methods`       | The methods that ranked the vector leg: `brute_force` (either scan), `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). `coverage.legs[].vector` names each namespace's `exact`, `codes_first` or `hnsw`. |
+| `vector_index_skipped` | Each searched namespace this search ranked otherwise than by its method, as `{namespace, reason}`: one whose method is `hnsw` by its scan, or any by the exact scan under `brute_force`.                                                                                        |
 
 `hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
-miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
-a request can only ask for the more exact method.
+miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking:
+every namespace is then ranked by the exact scan, whatever its method. A request can
+only ask for the more exact method.
 
-| `reason`     | The search was ranked by brute force because                                                                   | In `degraded` |
-| ------------ | -------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model  | no            |
-| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both | no            |
-| `filtered`   | the request carries a filter, or a source of the namespace is withheld                                         | no            |
-| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                         | no            |
-| `requested`  | the request sent `brute_force`                                                                                 | no            |
-| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                          | yes           |
-| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
+| `reason`           | The namespace was ranked by its scan because                                                                                                                                                               | In `degraded` |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                              | no            |
+| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                             | no            |
+| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; or a filtered read of the index came back short | no            |
+| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows                                                                                                                          | no            |
+| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                     | no            |
+| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                 | no            |
+| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                    | no            |
+| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                      | yes           |
+| `failed`           | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s                                                                                             | yes           |
 
-A filtered search is always ranked by the scan, which filters before it ranks and is
-exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`
-and `contains`: an index would apply
-them to the rows its graph returned and give short pages. The vector leg reads more
-rows than `top_k`: three times as many with `collapse_sections`, three times that
-again in hybrid mode, and at least a reranker's head. A hybrid search with the default
+A filtered search reads the index when its filters keep at least
+`LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count
+that stops at a quarter second and is kept a minute; label removals the caller does
+not hold are weighed the same way, by the label summary's estimates. The index read
+then asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
+`LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000), and the filters apply to the chunks read
+for them. A page they leave short is read once more at the ceiling, then ranked by the
+scan, named `filtered`. Under the share the scan ranks the namespace: it filters before
+it ranks and is exact. The filters are `tags`, `exclude_tags`, `since_seconds`,
+`since`, `until`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`, `match: "all"` and `contains`. The vector leg reads more rows than
+`top_k`: three times as many with `collapse_sections`, three times that again in hybrid
+mode, and at least a reranker's head. A hybrid search with the default
 `collapse_sections` therefore passes 125 rows from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to

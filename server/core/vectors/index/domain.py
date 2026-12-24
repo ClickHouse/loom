@@ -224,9 +224,6 @@ SKIP_REQUESTED: Final = "requested"
 SKIP_UNVERIFIED: Final = "unverified"
 # A read of the index failed, passed its time limit or returned a short page.
 SKIP_FAILED: Final = "failed"
-# The namespace's method is `hnsw` and it holds fewer live chunks than an index is
-# built for (`knowledge_vector_index_min_chunks`).
-SKIP_BELOW_MIN: Final = "below_min_size"
 # The request reads the chunks live at a past record time, which no index holds.
 SKIP_VERSION_RESOLVED: Final = "version_resolved"
 # The label removals the request does not hold leave too small a share of the
@@ -240,7 +237,6 @@ SKIP_REASONS: Final = (
     SKIP_REQUESTED,
     SKIP_UNVERIFIED,
     SKIP_FAILED,
-    SKIP_BELOW_MIN,
     SKIP_VERSION_RESOLVED,
     SKIP_PERMISSION,
 )

@@ -299,27 +299,30 @@ settings:
   # [restart]
   # vector_codec_required: false
 
-  # Shortlist of a codes-first scan of each vector class, 1 to 100: the codes keep LIMIT
-  # × this rows, at least vector_search_quantized_min_shortlist, which are rescored at
+  # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep LIMIT ×
+  # this rows, at least vector_search_quantized_min_shortlist, which are rescored at
   # full precision. A leg that sends its own shortlist keeps it. [live]
   # vector_codes_first_multiplier_documents: 5.0
 
-  # [live]
+  # Shortlist of a codes-first scan of memories, 1 to 100, as for documents. [live]
   # vector_codes_first_multiplier_memory: 5.0
 
-  # [live]
+  # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers, 1
+  # to 100, as for documents. [live]
   # vector_codes_first_multiplier_code: 5.0
 
-  # [live]
+  # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100, as
+  # for documents. [live]
   # vector_codes_first_multiplier_conversations: 5.0
 
-  # [live]
+  # Shortlist of a codes-first scan of entities, 1 to 100, as for documents. [live]
   # vector_codes_first_multiplier_entities: 5.0
 
-  # [live]
+  # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents. [live]
   # vector_codes_first_multiplier_tracker: 5.0
 
-  # [live]
+  # Shortlist of a codes-first scan of categories, query nodes and events, 1 to 100, as
+  # for documents. [live]
   # vector_codes_first_multiplier_other: 5.0
 
   # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no

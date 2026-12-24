@@ -31,7 +31,6 @@ import pytest
 
 from server.core.ch import sequential_reads_var
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Applied
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
@@ -261,14 +260,15 @@ async def test_an_unread_state_takes_the_scan_and_says_brute_force() -> None:
 
 async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: ManualClock) -> None:
     """A namespace the state holds no row of takes `vector_method_default_documents`:
-    `hnsw` with no graph built, so the scan ranks it, named `building`."""
+    `hnsw`, for which no build begins without a `method` row, so the scan ranks it and
+    names no reason."""
     _hold(_state("wiki"))
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
     _hits, report = await _search(_q(), ch)
 
     assert ch.kinds() == ["scan"] and report.ranked == {"docs": SCAN}
-    assert report.vector_index_skipped() == [("docs", "building")]
+    assert report.vector_index_skipped() == []
 
 
 async def test_a_leg_outside_a_report_records_nothing_and_notes_nothing(clock: ManualClock) -> None:
@@ -530,13 +530,13 @@ async def test_a_filtered_read_takes_more_candidates_and_its_filters_on_the_keye
     sql, params, _settings = ch.of("keyed")
     assert "tags" in sql and len(params["keys"]) == (10 + docs.CANDIDATE_SPARE_KEYS) * 2
     assert len(hits) == 10 and report.ranked == {"docs": "hnsw"}
-    assert report.vector_index_skipped() == [] and report.applied == []
+    assert report.vector_index_skipped() == []
 
 
-async def test_a_filtered_read_past_the_ceiling_is_cut_and_says_so(clock: ManualClock) -> None:
+async def test_a_filtered_read_past_the_ceiling_is_cut(clock: ManualClock) -> None:
     """No graph read asks for more candidates than `vector_index_candidate_ceiling`: a
-    filtered read of 30 rows wants 2,400, asks for 1,000 and the answer names the cut
-    once."""
+    filtered read of 30 rows wants 2,400 and asks for 1,000, the engine's own cap sent
+    beside them."""
     _hold(_state(detail={"rows": 1000}))
     ch = _filtered_index(live=1000)
 
@@ -545,14 +545,7 @@ async def test_a_filtered_read_past_the_ceiling_is_cut_and_says_so(clock: Manual
     _sql, params, settings = ch.of("candidates")
     assert params["c"] == 1000 and settings is not None
     assert settings["max_limit_for_vector_search_queries"] == 1000
-    assert report.applied == [
-        Applied(
-            field="candidates",
-            requested=2400,
-            served=1000,
-            setting="vector_index_candidate_ceiling",
-        )
-    ]
+    assert report.ranked == {"docs": "hnsw"}
 
 
 async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: ManualClock) -> None:

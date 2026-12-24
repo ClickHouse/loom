@@ -303,13 +303,13 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | --- | --- | --- | --- | --- |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` | `bool` | `True` |  | Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore. |
 | `LOOM_VECTOR_CODEC_REQUIRED` | `bool` | `False` |  | Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on. |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_DOCUMENTS` | `float` | `5.0` | live | Shortlist of a codes-first scan of each vector class, 1 to 100: the codes keep LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are rescored at full precision. A leg that sends its own shortlist keeps it. |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_MEMORY` | `float` | `5.0` | live |  |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_CODE` | `float` | `5.0` | live |  |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_CONVERSATIONS` | `float` | `5.0` | live |  |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_ENTITIES` | `float` | `5.0` | live |  |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_TRACKER` | `float` | `5.0` | live |  |
-| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_OTHER` | `float` | `5.0` | live |  |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_DOCUMENTS` | `float` | `5.0` | live | Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are rescored at full precision. A leg that sends its own shortlist keeps it. |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_MEMORY` | `float` | `5.0` | live | Shortlist of a codes-first scan of memories, 1 to 100, as for documents. |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_CODE` | `float` | `5.0` | live | Shortlist of a codes-first scan of a code branch's chunks, summaries and answers, 1 to 100, as for documents. |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_CONVERSATIONS` | `float` | `5.0` | live | Shortlist of a codes-first scan of conversations and session summaries, 1 to 100, as for documents. |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_ENTITIES` | `float` | `5.0` | live | Shortlist of a codes-first scan of entities, 1 to 100, as for documents. |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_TRACKER` | `float` | `5.0` | live | Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents. |
+| `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_OTHER` | `float` | `5.0` | live | Shortlist of a codes-first scan of categories, query nodes and events, 1 to 100, as for documents. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` | `int` | `90` | live | Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs. |
 | `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS` | `int` | `60` |  | Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S). |
 

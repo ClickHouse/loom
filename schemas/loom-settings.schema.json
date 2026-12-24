@@ -9464,44 +9464,50 @@
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
-          "type": "number"
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of a code branch's chunks, summaries and answers, 1 to 100, as for documents."
         },
         "vector_codes_first_multiplier_conversations": {
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
-          "type": "number"
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of conversations and session summaries, 1 to 100, as for documents."
         },
         "vector_codes_first_multiplier_documents": {
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
           "type": "number",
-          "description": "Shortlist of a codes-first scan of each vector class, 1 to 100: the codes keep LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are rescored at full precision. A leg that sends its own shortlist keeps it."
+          "description": "Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are rescored at full precision. A leg that sends its own shortlist keeps it."
         },
         "vector_codes_first_multiplier_entities": {
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
-          "type": "number"
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of entities, 1 to 100, as for documents."
         },
         "vector_codes_first_multiplier_memory": {
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
-          "type": "number"
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of memories, 1 to 100, as for documents."
         },
         "vector_codes_first_multiplier_other": {
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
-          "type": "number"
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of categories, query nodes and events, 1 to 100, as for documents."
         },
         "vector_codes_first_multiplier_tracker": {
           "default": 5.0,
           "maximum": 100.0,
           "minimum": 1.0,
-          "type": "number"
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,

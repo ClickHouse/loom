@@ -31,7 +31,7 @@ from tests.unit.test_vector_index_read import (
 )
 
 # What says which path ranked the leg; every other field is the method's to keep.
-_PATH_FIELDS = {"vector_methods", "vector_index_skipped", "coverage", "applied"}
+_PATH_FIELDS = {"vector_methods", "vector_index_skipped", "coverage"}
 _NEAR = [("doc://a", 0.1), ("doc://b", 0.2), ("doc://c", 0.3)]
 
 

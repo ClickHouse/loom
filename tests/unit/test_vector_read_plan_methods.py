@@ -1,12 +1,16 @@
 """The read plan of a document vector search over each namespace's method
-(`server/knowledge/app/vector_index_read.py:plan`), against a stubbed `method_for`.
+(`server/knowledge/app/vector_index_read.py:plan`), against a stubbed `method_for`, and
+against the method state's own rows where the plan reads a default.
 
-A defect these fail on: a namespace ranked by another path than its method; a
+A defect these fail on: a namespace ranked by another path than its method; one whose
+`hnsw` is the class default alone named `building`, though no build begins for it; a
 brute-force request that keeps a namespace off the exact scan; a past-time or hidden
 read, or one whose filters or label removals keep too few of a graph's rows, sent to
-the graph; a share at the cut sent to the scan, or an unread one sent to the graph; a
-graph read past the candidate ceiling, or cut by it without saying so; a page too large
-for any graph read through one; and a `would_skip` that is wrong, or shown in coverage.
+the graph; a share at the cut sent to the scan, or an unread one sent to the graph; an
+unread removal summary that sends every graph to its scan; a status that depends on its
+reader's removals; a filter count kept under a value that changes at every search; a
+graph read past the candidate ceiling; a page too large for any graph read through one;
+and a `would_skip` that is wrong, or shown in coverage.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Applied, VectorLeg
+from server.core.read_envelope import VectorLeg
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
@@ -34,6 +38,8 @@ from server.settings import settings
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
 SCAN = methods.class_scan("documents")
+# The method state's own reader, which the `world` fixture stubs.
+_METHOD_FOR = methods.method_for
 
 
 def _method(configured: str, serving: str | None = None, phase: str = "ready") -> MethodState:
@@ -148,7 +154,6 @@ async def test_each_namespace_takes_the_path_of_its_method(world: _World) -> Non
     assert plan.by_method() == {"exact": ("e",), "codes_first": ("c",)}
     (graph,) = plan.graph()
     assert (graph.count, graph.postfilter, graph.rows) == (80, False, ROWS)
-    assert plan.applied == ()
 
 
 async def test_brute_force_takes_the_exact_scan_everywhere(world: _World) -> None:
@@ -183,14 +188,28 @@ async def test_a_request_no_graph_holds_takes_the_scan(
     assert world.counted == []
 
 
-@pytest.mark.parametrize(
-    ("phase", "reason"), [("below_minimum", "below_min_size"), ("building", "building")]
-)
-async def test_a_graph_that_does_not_serve_names_why(
-    world: _World, phase: str, reason: str
+async def test_a_graph_that_does_not_serve_names_why(world: _World) -> None:
+    world.on("h", _method("hnsw", SCAN, "building"))
+    assert _paths(await _plan(_q("h"))) == {"h": (SCAN, "building")}
+
+
+async def test_a_namespace_whose_hnsw_is_the_default_alone_is_scanned_with_no_reason(
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.on("h", _method("hnsw", SCAN, phase))
-    assert _paths(await _plan(_q("h"))) == {"h": (SCAN, reason)}
+    """Against the method state's rows: a namespace with no `method` row takes the
+    documents default, `hnsw`, for which no build begins, and is scanned with no reason;
+    one whose row says `hnsw` and whose build has not begun is `building`."""
+    assert settings.vector_method_default_documents == "hnsw"
+
+    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
+        return {("set", "method"): "hnsw"}
+
+    monkeypatch.setattr(methods, "method_for", _METHOD_FOR)
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+
+    plan = await _plan(_q("plain", "set"))
+
+    assert _paths(plan) == {"plain": (SCAN, None), "set": (SCAN, "building")}
 
 
 @pytest.mark.parametrize(("kept", "graph"), [(290, False), (300, True), (310, True)])
@@ -222,6 +241,30 @@ async def test_an_unread_share_takes_the_scan(world: _World) -> None:
     assert _paths(plan) == {"h": (SCAN, "filtered")}
 
 
+async def test_a_count_past_the_builds_rows_plans_a_share_of_one(world: _World) -> None:
+    """The count reads every version under the filters: a namespace grown since its
+    build counts more than the build's rows, which plans the keyed read on every row."""
+    world.on("h", _method("hnsw"))
+    world.matches["h"] = 2 * ROWS
+
+    leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
+
+    assert (leg.method, leg.postfilter, leg.share, leg.count) == ("hnsw", True, 1.0, 800)
+
+
+async def test_a_since_filter_count_is_kept_for_the_next_search(world: _World) -> None:
+    """`since_seconds` binds a cutoff counted back from now, a new value at every search:
+    the count is kept by the request's `since_seconds`, so the next search that sends the
+    same filters counts nothing, and one that sends another window counts again."""
+    world.on("h", _method("hnsw"))
+
+    for _ in range(2):
+        await _plan(_q("h", since_seconds=3600))
+    assert world.counted == ["h"]
+    await _plan(_q("h", since_seconds=60))
+    assert world.counted == ["h", "h"]
+
+
 @pytest.mark.parametrize(
     ("hidden", "path"),
     [
@@ -250,6 +293,46 @@ async def test_label_removals_that_leave_too_few_rows_take_the_scan(
         assert world.counted == []
 
 
+async def test_unread_removals_read_the_graph_under_the_predicate(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removals that were not read (a failed read, or more than `label_removals_max`)
+    give no estimate: the graph is read post-filtered, every row planned as kept, and the
+    label predicate on the keyed read decides each row; no namespace is sent to its
+    scan for them."""
+    world.on("h", _method("hnsw"))
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), summary_unread=True)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+    leg = (await _plan(_q("h"))).leg("h")
+
+    assert (leg.method, leg.skipped, leg.postfilter, leg.share) == ("hnsw", None, True, 1.0)
+    assert leg.count == 800
+
+
+async def test_the_status_plans_without_its_readers_removals(world: _World) -> None:
+    """Removals the reader does not hold send that reader's search to the scan, and leave
+    the index status, which says what the namespace serves whoever asks, serving."""
+    world.on("h", _method("hnsw"))
+    world.unheld = {"h": ("acme/private",)}
+    world.est_hidden = {"h": 800}
+
+    assert _paths(await _plan(_q("h"))) == {"h": (SCAN, "permission")}
+    unheld = await vector_index_read.plan(_q("h"), object(), removals=False)  # type: ignore[arg-type]
+    assert (unheld.leg("h").method, unheld.leg("h").postfilter) == ("hnsw", False)
+    skip = await vector_index_read.default_search_skip(
+        ORG,
+        "h",
+        model=MODEL,
+        width=WIDTH,
+        ch=object(),  # type: ignore[arg-type]
+    )
+    assert skip == ""
+
+
 async def test_with_nothing_unheld_the_plan_is_unchanged(world: _World) -> None:
     world.on("h", _method("hnsw"))
     world.est_hidden = {"h": 900}  # an estimate without a removal the request lacks
@@ -261,9 +344,9 @@ async def test_with_nothing_unheld_the_plan_is_unchanged(world: _World) -> None:
     assert (leg.method, leg.postfilter, leg.count, leg.share) == ("hnsw", False, 80, 1.0)
 
 
-async def test_a_filtered_read_past_the_ceiling_is_cut_and_says_so(world: _World) -> None:
+async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
     """top_k 30 at a rescore multiplier of 8 is 240 candidates; the over-fetch of 10 asks
-    for 2,400, which the ceiling cuts to 1,000, named once."""
+    for 2,400, which the ceiling cuts to 1,000."""
     assert settings.vector_hnsw_rescore_multiplier == 8.0
     assert settings.vector_filter_fetch_multiplier == 10.0
     world.on("h", _method("hnsw"))
@@ -273,14 +356,7 @@ async def test_a_filtered_read_past_the_ceiling_is_cut_and_says_so(world: _World
     plan = await _plan(_q("h", "w", tags=["policy"], top_k=30))
 
     assert {leg.count for leg in plan.graph()} == {1000}
-    assert plan.applied == (
-        Applied(
-            field="candidates",
-            requested=2400,
-            served=1000,
-            setting="vector_index_candidate_ceiling",
-        ),
-    )
+    assert {leg.postfilter for leg in plan.graph()} == {True}
 
 
 async def test_a_page_past_the_ceiling_takes_the_scan(world: _World) -> None:

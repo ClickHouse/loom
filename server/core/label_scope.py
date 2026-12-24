@@ -524,11 +524,13 @@ class LabelScope:
 def removal_share(scope: LabelScope, namespace: str, rows: int) -> float | None:
     """The share of the namespace's `rows` that the request's lapsed label removals leave
     it, from the summary's estimates (`est_hidden`); None when no removal hides a row of
-    the namespace from it. 0.0 when the removals could not be read, which hide every row
-    that carries one. A read routes by it and serves nothing by it: the predicate decides
-    each row."""
+    the namespace from it. 1.0 when the removals were not read (a failed read, or more
+    than `label_removals_max`): with no estimate the read plans on every row under the
+    predicate, which then hides each row that carries an entry the request does not
+    hold, and a page it leaves short falls back. A read routes by it and serves nothing
+    by it."""
     if scope.summary_unread:
-        return 0.0
+        return 1.0
     if not scope.unheld.get(namespace):
         return None
     return max(0.0, 1.0 - scope.est_hidden.get(namespace, 0) / max(rows, 1))

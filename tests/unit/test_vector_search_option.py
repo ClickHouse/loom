@@ -538,12 +538,16 @@ async def test_status_asks_the_plan_a_search_runs(
     world: _World, monkeypatch: pytest.MonkeyPatch, reranker: str, rows: int
 ) -> None:
     """A ready index the plan would not read is not reported as serving, and the plan
-    is asked for the rows of the reranker in force."""
+    is asked for the rows of the reranker in force, without the reader's label
+    removals: the status says what the namespace serves whoever reads it."""
     monkeypatch.setattr(settings, "knowledge_search_rerank_default", reranker)
     world.indexed(vi.READY)
     asked: list[search.HybridSearchQuery] = []
 
-    async def plan(q: search.HybridSearchQuery, ch: Any) -> vector_index_read.Plan:
+    async def plan(
+        q: search.HybridSearchQuery, ch: Any, *, removals: bool = True
+    ) -> vector_index_read.Plan:
+        assert removals is False
         asked.append(q)
         return vector_index_read.Plan((vector_index_read.LegPlan(NS, "exact", vi.SKIP_FAILED),))
 

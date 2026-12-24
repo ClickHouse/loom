@@ -224,10 +224,11 @@ CANDIDATES = (
     "FROM loom.chunk_vectors WHERE org = {org:String} AND namespace IN {idx:Array(String)} "
     "AND embedding_model = {model:String} ORDER BY distance ASC LIMIT {c:UInt32}"
 )
-# How many live chunk rows of one namespace a search's filters keep, among those an index
-# holds (`_INDEXABLE`): what decides whether its graph serves the filtered read. The
-# filters follow `AND`; a count stopped at its time limit undercounts, which never sends
-# a read to the graph that should scan.
+# How many chunk rows of one namespace a search's filters keep, of the model, with a
+# vector and not hidden, every version counted as the index keeps a retired one's row:
+# over the rows the build counted, the share that decides whether its graph serves the
+# filtered read. The filters follow `AND`; a count stopped at its time limit undercounts,
+# which never sends a read to the graph that should scan.
 FILTER_MATCHES = (
     "SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     "AND embedding_model = {model:String} AND embedding_dim > 0 AND hidden = 0 AND "

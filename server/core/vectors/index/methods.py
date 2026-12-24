@@ -27,10 +27,11 @@ method this build does not know. A writer of a slot this module names, or of a m
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read. No
-search reads it: `knowledge.search` takes a namespace whose `method` row says `hnsw` to
-its index (`state.indexed_namespaces`) and scans every other, so a value `method_for`
-serves as the scan is scanned there too.
+Memory's write-time conflict check reads `method_for` to pick its candidate read, and
+the document read plan (`vector_index_read.plan`) to rank each namespace of a search. A
+build begins only for a namespace whose `method` row says `hnsw`
+(`state.indexed_namespaces`), so the plan ranks a namespace whose `hnsw` is the class
+default by its scan.
 """
 
 from __future__ import annotations

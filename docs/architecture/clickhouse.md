@@ -1590,7 +1590,9 @@ The vector leg of a document search (`hybrid_search` in
 one statement for each, and the graph for `hnsw`. A namespace with no `method` row
 takes `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`; one whose method is `hnsw` and whose graph
 is not built is ranked by the scan its column takes (`codes_first` on a coded column,
-else `exact`). The read plan (`vector_index_read.plan`) reads a graph under rules that
+else `exact`). A build begins only for a namespace whose `method` row says `hnsw`, so a
+namespace whose `hnsw` comes from the default alone is ranked by that scan and named in
+no reason: no graph is planned for it. The read plan (`vector_index_read.plan`) reads a graph under rules that
 keep the answer what the scan would give, or say that it is not. The index proposes
 keys with exact distances, `chunks` decides what is returned, and a search the index
 cannot answer in full is answered by the scan, with the reason in the answer. The
@@ -1629,18 +1631,25 @@ sort-key range, for which it scans the surviving ranges and does not open the gr
 The filters of a request are `search._filters`: `tags`, `since_seconds`, the document's
 date, `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`,
 `match: "all"`, `contains` and the read of shared documents only. The plan counts the
-rows they keep of each graph namespace (`vector_index.filter_matches`, a count that stops
-at a quarter second and is kept a minute for the same filters and values) against the
-rows the build counted. Below `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when
+rows they keep of each graph namespace (`vector_index.filter_matches`, a count of every
+chunk version under them that stops at a quarter second and is kept a minute for the
+same filters, values and `since_seconds`) against the rows the build counted, a share
+of at most 1. Below `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when
 the count fails, the namespace is ranked by its scan, named `filtered`. A count that
 stops early undercounts, which only sends more reads to the scan. At or above it the
 graph read asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at
-most the ceiling, and the answer's `applied` names a cut as `candidates`. The keyed read
+most the ceiling. A read cut at the ceiling changes no option of the request: its page
+is a whole graph page or its namespaces fall back to the scan, so `applied` names no
+cut. The keyed read
 below applies the leg's whole `WHERE`, its filters included, so a filter added later
 only costs recall until the count is taught it. The label removals a request does not
 hold filter the same way, by the share of a namespace's rows the summary estimates they
 leave (`label_scope.removal_share`): under the cut the namespace is ranked by its scan,
-named `permission`. The copies of an assigned source that are withheld are left out by
+named `permission`. When the summary could not be read, or the org holds more removals
+than `LOOM_LABEL_REMOVALS_MAX`, there is no estimate: the graph read takes every row as
+kept, the label predicate hides each row that carries an entry the request does not
+hold, and a page it leaves short falls back. The status of an index plans without the
+reader's removals, so it says what the namespace serves whoever asks. The copies of an assigned source that are withheld are left out by
 a term the plan cannot count, so a namespace that holds a withheld source is scanned
 while it does.
 
@@ -1694,7 +1703,6 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
 | The namespace's method is `hnsw` and                                      | Ranked by | `vector_index_skipped` | `degraded` |
 | ------------------------------------------------------------------------- | --------- | ---------------------- | ---------- |
-| the graph is not built, under `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`    | the scan  | `below_min_size`       | no         |
 | the build is not `ready`, or is of another reset, model or width          | the scan  | `building`             | no         |
 | the indexes' rescoring estimates reach the bound                          | the scan  | `merging`              | no         |
 | the request reads hidden chunks, or a source of the namespace is withheld | the scan  | `filtered`             | no         |

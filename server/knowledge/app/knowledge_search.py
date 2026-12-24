@@ -232,7 +232,7 @@ class _SearchRenderer:
             ],
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
-            applied=[*applied, *_literal_applied(self.input), *self.vector.applied],
+            applied=[*applied, *_literal_applied(self.input)],
         )
         output._vector = self.vector.legs()
         output._lexical = self.lexical.lexical_path()
