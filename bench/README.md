@@ -905,7 +905,7 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
 the provider and model the server runs, that the conflict resolver is on, that this
 checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
-the name the server bills it by, on a free local server, that every other model the run's
+the name the server bills it by, that on a free local server every other model the run's
 writes may call runs there too (below), and that the table prices each of those other
 models: the extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and,
 while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
