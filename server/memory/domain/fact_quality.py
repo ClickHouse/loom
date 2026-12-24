@@ -224,16 +224,13 @@ def junk_class(
         return "tool_doc"
     if p.session_status.search(text) or (work and p.actor_status.search(text)):
         return "session_status"
-    return _capture_junk_class(text, tags)
+    return _capture_junk_class(text, tags, coding=coding)
 
 
 # The write-side `durable_facts` shapes, applied to rows already stored. A
 # coding-session capture (`source:claude-code` / `source:codex` …) restating what a tool
 # returned, and an observe replay's actor-led action.
-_CODING_SOURCE_TAGS = ("source:claude-code", "source:codex", "source:cursor")
-
-
-def _capture_junk_class(text: str, tags: Any) -> str | None:
+def _capture_junk_class(text: str, tags: Any, *, coding: bool) -> str | None:
     from server.memory.domain import durable_facts
 
     tag_set = {str(t).lower() for t in (tags or [])}
@@ -242,7 +239,7 @@ def _capture_junk_class(text: str, tags: Any) -> str | None:
         # bisect script for …") is left to the narration rule above.
         if durable_facts.replay_action_class({"value": text}, named=False):
             return "narration"
-    if tag_set & set(_CODING_SOURCE_TAGS) or "from_observation" in tag_set:
+    if coding:
         cls = durable_facts.capture_outcome_class({"value": text}) or (
             durable_facts.session_action_class({"value": text})
         )

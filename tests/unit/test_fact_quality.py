@@ -169,8 +169,8 @@ def test_what_a_person_did_is_junk_only_on_a_coding_row(text, coding_class):
         assert fq.junk_class("k", text, tags=tags) == coding_class
 
 
-def test_a_status_that_names_a_file_is_junk_on_any_row():
-    assert fq.junk_class("k", "User is currently testing server/main.py.") is not None
+def test_a_status_on_a_chat_row_is_junk_only_when_it_names_work():
+    assert fq.junk_class("k", "User is currently testing server/main.py.") == "session_status"
     assert fq.junk_class("k", "User is currently debugging the merge scheduler.") is None
 
 

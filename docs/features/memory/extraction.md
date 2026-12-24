@@ -878,7 +878,9 @@ write hints that restate each other in other words. Nothing is deleted.
 To clean stored rows, `loom demote-activity-narration` lowers their confidence (× 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;
 `--classifier fact_quality` applies every junk class; keys an agent read by name in the
-last `--days` are left alone. It never deletes.
+last `--days` are left alone. It never deletes. Both classifiers apply the coding-session
+condition above: a row with neither tag is a candidate for narration only when its sentence
+names code, files or Loom's tools, or is about the assistant.
 
 ## Inline or deferred
 
