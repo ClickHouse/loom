@@ -20,6 +20,14 @@ HOME = "server/knowledge/app/copy_freshness.py"
 # The fields of a withhold; `unread` is a common word, so only on a name that holds one.
 FIELDS = {"pairs", "tagged", "unread_native", "unread_clocks"}
 HOLDERS = {"held", "withheld"}
+# A field's name read on another type in a module that asks copy_freshness its questions:
+# (module, function, the read as written) and what it holds, none of it withheld. Each
+# entry admits one read.
+OTHER_TYPES = {
+    ("server/tracker/app/loom_gate.py", "_strong_extractors", "downgraded.pairs"): (
+        "item_links_read.StrongOnly.pairs, the extractor versions whose links serve strong"
+    ),
+}
 
 
 def _modules(*words: str) -> Iterator[tuple[str, ast.Module]]:
@@ -60,8 +68,21 @@ def test_withheld_answers_no_question_without_the_tags() -> None:
     assert not hasattr(Withheld, "hides")
 
 
+def _field_reads(path: str, tree: ast.Module) -> Iterator[tuple[tuple[str, str, str], int]]:
+    """Each read of a withhold field's name in `tree`: (path, function, the read as
+    written), and its line."""
+    functions = _functions_of(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute) or not isinstance(node.ctx, ast.Load):
+            continue
+        holder = isinstance(node.value, ast.Name) and node.value.id in HOLDERS
+        if node.attr in FIELDS or (node.attr == "unread" and holder):
+            yield (path, functions.get(id(node), ""), ast.unparse(node)), node.lineno
+
+
 def test_only_copy_freshness_reads_the_fields() -> None:
     readers: list[str] = []
+    admitted: list[tuple[str, str, str]] = []
     for path, tree in _modules("copy_freshness", "Withheld"):
         if path == HOME or not any(
             isinstance(n, ast.ImportFrom)
@@ -69,10 +90,28 @@ def test_only_copy_freshness_reads_the_fields() -> None:
             for n in ast.walk(tree)
         ):
             continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Attribute) or not isinstance(node.ctx, ast.Load):
-                continue
-            holder = isinstance(node.value, ast.Name) and node.value.id in HOLDERS
-            if node.attr in FIELDS or (node.attr == "unread" and holder):
-                readers.append(f"{path}:{node.lineno} .{node.attr}")
+        for site, line in _field_reads(path, tree):
+            if site in OTHER_TYPES:
+                admitted.append(site)
+            else:
+                readers.append(f"{path}:{line} {site[2]}")
     assert readers == []
+    # One read per entry: a second read like it, or an entry whose read is gone, fails.
+    assert sorted(admitted) == sorted(OTHER_TYPES)
+
+
+def test_a_withhold_read_beside_an_admitted_one_is_a_finding() -> None:
+    gate = "server/tracker/app/loom_gate.py"
+    source = (
+        "async def _strong_extractors(org, namespaces):\n"
+        "    held = await copy_freshness.withheld(org, namespaces)\n"
+        "    return sorted(downgraded.pairs) + sorted(held.pairs)\n"
+    )
+    sites = [site for site, _line in _field_reads(gate, ast.parse(source))]
+    assert sorted(sites) == [
+        (gate, "_strong_extractors", "downgraded.pairs"),
+        (gate, "_strong_extractors", "held.pairs"),
+    ]
+    assert [site for site in sites if site not in OTHER_TYPES] == [
+        (gate, "_strong_extractors", "held.pairs")
+    ]
