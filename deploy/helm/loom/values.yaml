@@ -745,9 +745,6 @@ faultProxy:
     digest: ""
   # The loopback port the ClickHouse sidecar takes Loom's plain HTTP on.
   clickhousePort: 18123
-  # The loopback ports of the sidecars' own PUT /mode and GET /state: ClickHouse's, and
-  # Postgres's on the next one.
-  controlPort: 18790
   # The gate's control endpoint, which every sidecar polls each second, e.g.
   # http://loom-fault-gate:8790. A sidecar the gate leaves unanswered goes back to pass.
   controlUrl: ""

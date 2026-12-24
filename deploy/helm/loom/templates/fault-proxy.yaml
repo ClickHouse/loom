@@ -20,19 +20,22 @@ rules:
   # A failover's stop and start: each workload's count, and the analytics export's
   # suspension. The workers pod template is the reconcile Job's.
   - apiGroups: [apps]
-    resources: [deployments, statefulsets, deployments/scale, statefulsets/scale]
-    verbs: [get, list, patch]
+    resources: [deployments, statefulsets]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments/scale, statefulsets/scale]
+    verbs: [patch]
   - apiGroups: [batch]
     resources: [cronjobs]
-    verbs: [get, list, patch]
+    verbs: [list, patch]
   # A process loss deletes a pod; each window waits on the pods running.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, delete]
+    verbs: [list, delete]
   # While a fault holds, the HPA's floor is its current count.
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
-    verbs: [get, list, patch]
+    verbs: [list, patch]
   # The reconcile after an unconfirmed failover, and its log.
   - apiGroups: [batch]
     resources: [jobs]

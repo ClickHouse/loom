@@ -5,22 +5,25 @@ rung's row (rungs.py).
 The gate runs as a Job in the cell's namespace (.github/workflows/fault-gate-hosted.yml),
 as the service account the chart's `faultProxy` block grants (docs/operations/kubernetes.md,
 "Fault proxy"). Behind its Service it serves two things the cell's pods call: the control
-endpoint the fault proxy sidecars poll (control.py), and the stub embedder, which the cell's
-embedding base URL names, so F7 can take it down. It reaches the cell's web Service, the
-stores (for the oracle), the provider's failover call and the Kubernetes API, and refuses to
-start without any of them (REQUIRED).
+endpoint the fault proxy sidecars poll (control.py), and the stub embedder, in processes of
+its own, which the cell's embedding base URL names, so F7 can take it down. It reaches the
+cell's web Service, the stores (for the oracle), the provider's failover call and the
+Kubernetes API, and refuses to start without any of them (REQUIRED). Setup reads the cell's
+workers-lease term, which the F1b and F6 timings follow, and its documents, and checks that
+F1 can see a standby rebuilt.
 
-F1 goes through the provider's failover call, and F1b's procedure stops and starts the
-cell's workloads and runs the reconcile as a Job built from the workers pod template. F5
-and F4's kill delete a pod. The other faults set the sidecars: a sidecar that delays every
-Postgres request of one pod stands in for SIGSTOP (F3, F6), since the Postgres sidecar
-relays TLS it cannot read. While a fault holds, the web HPA's floor is raised to its
-current count.
+F1 goes through the provider's failover call and waits until another primary answers; F1b's
+procedure stops and starts the cell's workloads and runs the reconcile as a Job built from
+the workers pod template. F5 and F4's kill delete a pod. The other faults set the sidecars:
+a sidecar that delays every Postgres request of one pod stands in for SIGSTOP (F3, F6),
+since the Postgres sidecar relays TLS it cannot read. While a fault holds, the web HPA's
+floor is raised to its current count.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import sys
@@ -32,7 +35,7 @@ from typing import Any
 import asyncpg
 import httpx
 
-from scripts.gates.testsupport.fault_gate import child, oracle, rungs
+from scripts.gates.testsupport.fault_gate import child, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.control import Control
 from scripts.gates.testsupport.fault_gate.deployment import (
     _OWED,
@@ -42,7 +45,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     _quietly,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
-from scripts.gates.testsupport.fault_gate.faults import PUBLICATION, Runner
+from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
 from scripts.gates.testsupport.fault_gate.workload import Workload
 from server.core.election_fence import ELECTION
 
@@ -64,13 +67,23 @@ REQUIRED = {
 }
 CONTROL_PORT = 8790
 EMBEDDER_PORT = 8791
+# The stub embedder's processes: the cell's every embedding, about a thousand a second.
+EMBEDDER_PROCESSES = 3
 # How long the cell's pods may take to start polling the gate, and to be ready again.
 POLL_WAIT_S = 120.0
 READY_S = 900.0
+# The provider's failover call may answer before the switch: how long another primary may
+# take to answer after it, asked every PRIMARY_POLL_S.
+FAILOVER_S = 600.0
+PRIMARY_POLL_S = 2.0
 # The provider rebuilds the standby after a failover.
 STANDBY_S = 1800.0
 # The sidecars' state is polled each second; a window waits this long for every pod.
 ACK_S = 30.0
+# How long a fault's backlog may take to drain before the report says it did not.
+DRAIN_S = 1800.0
+# What a read of the cell's Postgres can fail with while a failover moves it.
+_PG_ERRORS = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError)
 _SA = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 _WORKLOADS = ("web", "workers")
 
@@ -124,17 +137,22 @@ _JOBS = "/apis/batch/v1/namespaces/{ns}/jobs"
 
 
 class HostedDeployment(Deployment):
-    """A hosted cell, reached from the gate's Job. Its "server" A is the web Service."""
+    """A hosted cell, reached from the gate's Job. Its "server" A is the web Service. `kube`
+    stands in for the Kubernetes API in a test."""
 
     profile = "postgres"
+    two_stores = True
     samples_host = False
 
-    def __init__(self, run_id: str, out: Path, env: Mapping[str, str]) -> None:
-        super().__init__(run_id, out)
+    def __init__(
+        self, run_id: str, out: Path, env: Mapping[str, str], kube: Kube | None = None
+    ) -> None:
+        # Before the base's: its stub embedder reads it.
         self.env = dict(env)
+        super().__init__(run_id, out)
         self.url = self.env["LOOM_FG_LOOM_URL"].rstrip("/")
         self.release = self.env["LOOM_FG_RELEASE"]
-        self.kube = Kube(self.env["POD_NAMESPACE"])
+        self.kube = kube or Kube(self.env["POD_NAMESPACE"])
         self.control = Control(
             self.env["LOOM_FG_SIDECAR_TOKEN"],
             # Every address: the gate's Service fronts it, and each poll carries the token.
@@ -145,18 +163,22 @@ class HostedDeployment(Deployment):
         self.scaled: dict[str, int] = {}
         self.suspended: dict[str, bool] = {}
         self.pinned: dict[str, int] = {}
+        # Read at setup: the cell's workers-lease term and the documents it holds.
+        self.lease_ttl_s = 0
+        self.documents = 0
 
     def stub_embedder(self) -> StubEmbedder:
-        port = int(os.environ.get("LOOM_FG_EMBEDDER_PORT") or EMBEDDER_PORT)
+        port = int(self.env.get("LOOM_FG_EMBEDDER_PORT") or EMBEDDER_PORT)
         # Every address: the cell's pods call it through the gate's Service.
-        return StubEmbedder(host="0.0.0.0", port=port)
+        return StubEmbedder(host="0.0.0.0", port=port, processes=EMBEDDER_PROCESSES)
 
     @property
     def ch_ports(self) -> tuple[int, ...]:
         return (int(self.env["LOOM_CH_PORT"]),)
 
     def cli_env(self, **extra: str) -> dict[str, str]:
-        return {**os.environ, "PYTHONPATH": str(ROOT), **extra}
+        path = os.pathsep.join([str(ROOT), str(ROOT / "sdk" / "python")])
+        return {**os.environ, "PYTHONPATH": path, **extra}
 
     # -- the cell's pods --------------------------------------------------------------------
 
@@ -336,6 +358,20 @@ class HostedDeployment(Deployment):
     def lease_term(self) -> str:
         return str(self.pg("SELECT token FROM loom.leases WHERE name = $1", ELECTION) or "")
 
+    def primary(self) -> str:
+        """The primary the cell's DSN reaches, by its address and start time; "" while the
+        DSN reaches a standby or nothing answers."""
+        try:
+            return str(
+                self.pg(
+                    "SELECT CASE WHEN pg_is_in_recovery() THEN '' ELSE concat_ws(' ',"
+                    " inet_server_addr()::text, pg_postmaster_start_time()::text) END"
+                )
+                or ""
+            )
+        except _PG_ERRORS:
+            return ""
+
     def owed(self, orgs: tuple[str, ...]) -> int:
         counts = " + ".join(
             f"(SELECT count(*) FROM {t} WHERE org = ANY($1::text[]))" for t in _OWED
@@ -345,12 +381,44 @@ class HostedDeployment(Deployment):
     # -- setup and teardown -----------------------------------------------------------------
 
     def setup(self) -> dict[str, float]:
+        """The cell's facts, read where the cell keeps them, and both stores answering; then
+        the control endpoint and the stub embedder, until every Loom pod's sidecars poll."""
         start = time.monotonic()
+        self.lease_ttl_s = int(
+            self.pg("SELECT ttl_s FROM loom.leases WHERE name = $1", ELECTION) or 0
+        )
+        if not self.lease_ttl_s:
+            raise GateError("the cell holds no workers lease: no workers pod has run")
+        # The planner's count, which a loaded table's last analyze keeps.
+        self.documents = max(
+            0,
+            int(
+                self.pg(
+                    "SELECT reltuples::bigint FROM pg_class"
+                    " WHERE oid = 'loom.knowledge_heads'::regclass"
+                )
+                or 0
+            ),
+        )
+        if not self.env.get("LOOM_FG_PG_STANDBY_URL") and not self.pg(
+            "SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')"
+        ):
+            raise GateError(
+                "LOOM_FG_PG_STANDBY_URL is unset and the cell's Postgres role lacks"
+                " pg_read_all_stats, without which pg_stat_replication hides sync_state:"
+                " F1 could not see a standby rebuilt"
+            )
+        client = child._ch(self.ch_ports[0])
+        try:
+            client.query("SELECT 1")
+        finally:
+            client.close()
+        stores = time.monotonic() - start
         self.control.start()
         self.embedder.start()
         waited = self.wait_polled()
         return {
-            "stores": 0.0,
+            "stores": stores,
             "migrate": 0.0,
             "sidecars": waited,
             "setup": time.monotonic() - start,
@@ -378,7 +446,7 @@ class HostedDeployment(Deployment):
     def teardown(self) -> None:
         """Every sidecar back to pass, and what the run changed in the cell put back."""
         for group in ("ch", "pg"):
-            _quietly(lambda g=group: self.control.set(g, "pass"))
+            _quietly(functools.partial(self.control.set, group, "pass"))
         _quietly(self.unpin_hpa)
         _quietly(self.start_loom)
         time.sleep(3)  # a poll or two, so the sidecars take the pass
@@ -399,10 +467,38 @@ class HostedRunner(Runner):
         self.opened_at: dict[str, tuple[float, int]] = {}
         # The fault whose opening step has not yet set a sidecar mode.
         self.opening = ""
-        self.drains: list[asyncio.Task[None]] = []
+        # (phase, fault) -> the drain of the backlog the fault left, settled at the quiesce.
+        self.drains: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = {}
         self.eraser = ""
+        self.switched = 0.0  # F1: when another primary answered
+        self.delays = 0  # F2: the sidecars' delayed requests before the window
 
-    # -- windows ----------------------------------------------------------------------------
+    # -- phases and windows -----------------------------------------------------------------
+
+    async def run_phase(self, phase: schedule.Phase) -> None:
+        start = time.monotonic()
+        await super().run_phase(phase)
+        self.load(phase.name, time.monotonic() - start)
+
+    def load(self, phase: str, seconds: float) -> None:
+        """The requests a second the phase's loops sent of each op, with those the in-flight
+        cap skipped and those that got no answer. The steady phase, the load each fault then
+        meets, fails the run when it falls short of the row."""
+        counts: dict[str, dict[str, int]] = {"sent": {}, "skipped": {}, "unanswered": {}}
+        for (p, kind, op), n in self.wl.counts.items():
+            if p == phase:
+                counts[kind][op] = n
+        if not counts["sent"]:
+            return
+        self.report.setdefault("load", {})[phase] = {
+            "per_s": {op: round(n / seconds, 1) for op, n in sorted(counts["sent"].items())},
+            "skipped": counts["skipped"],
+            "unanswered": counts["unanswered"],
+        }
+        if phase == "steady":
+            short = self.rung.short_of_load(counts["sent"], counts["unanswered"], seconds)
+            if short:
+                raise GateError(f"the steady phase fell short of rung {self.rung.name}: {short}")
 
     async def opened(self, fault: str) -> None:
         await self.blocking(self.d.pin_hpa)
@@ -414,26 +510,40 @@ class HostedRunner(Runner):
         self.opening = ""
         await self.blocking(self.d.unpin_hpa)
         start, before = self.opened_at.pop(fault, (time.time(), 0))
-        healed = time.time()
-        waited = sum(
-            1 for w in self.wl.ledger.writes if start <= w.sent <= healed and w.answered > healed
-        )
-        self.fact("waited_past_heal", waited)
-        self.drains.append(asyncio.create_task(self._drain(self.phase, fault, before)))
+        self.fact(f"{fault}_waited_past_heal", self.wl.waiting(start))
+        self.drains[(self.phase, fault)] = asyncio.create_task(self._drain(before))
 
-    async def _drain(self, phase: str, fault: str, before: int) -> None:
+    async def _drain(self, before: int) -> dict[str, Any]:
         """The backlog at the heal and how long it takes to fall back to what was owed when
-        the fault opened."""
+        the fault opened; a read the failover refuses is tried again at the next turn."""
         start = time.monotonic()
-        backlog = await self.blocking(self.d.owed, self.wl.orgs)
-        owed = backlog
-        while owed > before and time.monotonic() - start < 1800:
+        backlog: int | None = None
+        while time.monotonic() - start < DRAIN_S:
+            try:
+                owed: int | None = await self.blocking(self.d.owed, self.wl.orgs)
+            except _PG_ERRORS:
+                owed = None
+            if backlog is None:
+                backlog = owed
+            if owed is not None and owed <= before:
+                return {"at_heal": backlog, "drain_s": round(time.monotonic() - start, 1)}
             await asyncio.sleep(10)
-            owed = await self.blocking(self.d.owed, self.wl.orgs)
-        self.report["faults"].setdefault(phase, {})[f"{fault}_backlog"] = {
-            "at_heal": backlog,
-            "drain_s": round(time.monotonic() - start, 1),
-        }
+        return {"at_heal": backlog, "drain_s": None, "not_drained_in_s": DRAIN_S}
+
+    async def settle_drains(self) -> None:
+        """Each drain's figures into its phase's report. One still running when the writers
+        stop ends there and says so; one that failed is named."""
+        for (phase, fault), task in self.drains.items():
+            task.cancel()
+            await asyncio.wait([task])
+            if task.cancelled():
+                figures: Any = "still draining when the writers stopped"
+            elif task.exception() is not None:
+                figures = f"failed: {task.exception()!r}"
+            else:
+                figures = task.result()
+            self.report["faults"].setdefault(phase, {})[f"{fault}_backlog"] = figures
+        self.drains = {}
 
     async def set_mode(
         self, group: str, mode: str = "pass", *, pod: str = "", **params: Any
@@ -466,7 +576,8 @@ class HostedRunner(Runner):
     async def preload(self, memories: int = 0, chunks: int = 20_000, turns: int = 800) -> None:
         await super().preload(int(memories or self.rung.seeded.value), chunks, turns)
         self.seeded_until = time.time()
-        self.report["preload"]["documents_loaded_before"] = self.rung.documents.value
+        # Measured at setup; the gate refuses a cell well short of the row.
+        self.report["preload"]["documents_held"] = self.d.documents
 
     async def wait_steady(self) -> None:
         """Setup holds until the owed deliveries stop growing at the offered rate."""
@@ -489,8 +600,14 @@ class HostedRunner(Runner):
     # -- F1: the provider's failover --------------------------------------------------------
 
     async def failover(self) -> None:
+        """The provider's failover call, then the wait until another primary answers, since
+        the call may answer before the switch. Its answer goes in the report, where whether
+        the failover kept every acknowledged write is judged by hand
+        (docs/architecture/failure-and-recovery.md, "Hosted rungs")."""
+        before = await self.blocking(self.d.primary)
+        if not before:
+            raise GateError(f"{self.phase}: no primary answered before the failover")
         self.t_kill = time.monotonic()
-        self.failed_over = time.time()
         env = self.d.env
         body = json.loads(env.get("LOOM_FG_PG_FAILOVER_BODY") or "{}")
         async with httpx.AsyncClient(timeout=120.0) as http:
@@ -499,17 +616,25 @@ class HostedRunner(Runner):
                 json=body,
                 headers={"Authorization": f"Bearer {env['LOOM_FG_PG_FAILOVER_TOKEN']}"},
             )
-        # The provider's record of the failover, for OD4: whether it promoted a standby
-        # holding every acknowledged commit.
         self.fact("provider_answer", {"status": r.status_code, "body": r.text[:2000]})
         if not r.is_success:
-            raise GateError(f"the provider's failover call answered {r.status_code}")
+            raise GateError(f"{self.phase}: the provider's failover call answered {r.status_code}")
+        end = time.monotonic() + FAILOVER_S
+        while (after := await self.blocking(self.d.primary)) in ("", before):
+            if time.monotonic() > end:
+                raise GateError(
+                    f"{self.phase}: the primary ({before}) still answered {FAILOVER_S:.0f} s"
+                    " after the failover call"
+                )
+            await asyncio.sleep(PRIMARY_POLL_S)
+        self.switched = time.time()
+        switched_s = round(time.monotonic() - self.t_kill, 1)
+        self.fact("primary", {"before": before, "after": after, "switched_s": switched_s})
 
     async def wait_resumed(self) -> None:
+        """A write sent after another primary answered is acknowledged."""
         end = time.monotonic() + 600
-        while not any(
-            w.sent > self.failed_over and w.acknowledged() for w in self.wl.ledger.writes
-        ):
+        while not self.wl.acknowledged_since(self.switched):
             if time.monotonic() > end:
                 raise GateError(f"{self.phase}: no write acknowledged 10 min after the failover")
             await asyncio.sleep(1)
@@ -535,20 +660,17 @@ class HostedRunner(Runner):
                     return r.is_success and bool(r.json().get("sync"))
                 except (httpx.HTTPError, ValueError):
                     return False
+        # Setup checked that the cell's role reads sync_state (pg_read_all_stats).
         sql = "SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'sync'"
         try:
             return int(await self.blocking(self.d.pg, sql) or 0) > 0
-        except (OSError, asyncpg.PostgresError):
+        except _PG_ERRORS:
             return False
 
     async def stop_loom(self) -> None:
         start = time.monotonic()
         await self.blocking(self.d.stop_loom)
         self.fact("stop_s", round(time.monotonic() - start, 1))
-
-    async def wait_two_terms(self, lease_ttl_s: int = 0) -> None:
-        await asyncio.sleep(2 * lease_ttl_s)
-        self.fact("two_term_wait_s", 2 * lease_ttl_s)
 
     async def read_replay_point(self) -> None:
         sql = (
@@ -573,43 +695,48 @@ class HostedRunner(Runner):
     # -- F2: publication insert outage and late landing -------------------------------------
 
     async def ch_delay(self, match: str, delay_s: float) -> None:
+        self.delays = self._counts("ch", "delayed")
         await self.set_mode("ch", "delay", match=match, delay_s=delay_s)
 
     async def ch_pass(self) -> None:
         await self.set_mode("ch", "pass")
 
     async def wait_holds_released(self, delay_s: float) -> None:
+        """The window's own delayed requests, once each went upstream."""
         await asyncio.sleep(delay_s + 2)
-        self.fact(f"held_{int(delay_s)}s", self._counts("ch", "delayed"))
+        self.fact(f"held_{int(delay_s)}s", self._counts("ch", "delayed") - self.delays)
 
-    async def drop_delivery_insert(self) -> None:
-        self._drops = self._counts("ch", "drops")
-        await self.set_mode("ch", "drop_response", match=PUBLICATION.decode())
+    async def drop_guarded_insert(self) -> None:
+        self.drops = self._counts("ch", "drops")
+        await self.set_mode("ch", "drop_response", match=GUARDED.decode())
 
     async def wait_dropped(self) -> None:
         for _ in range(600):  # a minute at most
-            if self._counts("ch", "drops") != self._drops:
+            if self._counts("ch", "drops") != self.drops:
                 break
             await asyncio.sleep(0.1)
         await self.ch_pass()
 
     async def check_late_sends(self) -> None:
         """No publication insert that started after its deadline wrote a row, on any of the
-        service's replicas."""
+        service's replicas (clusterAllReplicas over the cluster Loom names)."""
+        from server.settings import settings
+
         sql = (
             "SELECT count() FROM (SELECT toInt64OrZero(extract(query,"
             " 'toUnixTimestamp64Milli\\\\(now64\\\\(3\\\\)\\\\) > (\\\\d+)')) AS deadline_ms,"
             " toUnixTimestamp64Milli(query_start_time_microseconds) AS start_ms"
-            " FROM clusterAllReplicas(default, system.query_log)"
+            " FROM clusterAllReplicas({cluster:String}, system.query_log)"
             " WHERE type = 'QueryFinish' AND written_rows > 0"
             " AND event_date >= yesterday() AND query LIKE '%rmt carry deadline%')"
             " WHERE deadline_ms > 0 AND start_ms > deadline_ms"
         )
         client = child._ch(self.d.ch_ports[0])
         try:
-            late = int(client.query(sql).result_rows[0][0])
+            rows = client.query(sql, parameters={"cluster": settings.ch_cluster}).result_rows
         finally:
             client.close()
+        late = int(rows[0][0])
         self.fact("late_sends", late)
         if late:
             self.violations.append(
@@ -619,14 +746,22 @@ class HostedRunner(Runner):
     # -- F3: duplicate delivery -------------------------------------------------------------
 
     async def hold_publication_response(self) -> None:
-        await self.set_mode("ch", "hold", match=PUBLICATION.decode(), hold_s=30.0)
+        hold_s = 2 * schedule.LANE_TTL_S + 10
+        await self.set_mode("ch", "hold", match=GUARDED.decode(), hold_s=hold_s)
 
     async def until_held(self) -> None:
+        """A running pod's sidecar holds an insert's answer; a pod gone since keeps its last
+        state at the control endpoint, so it is no sender."""
         end = time.monotonic() + 120
-        while not (held := [p for p, s in self.d.control.states("ch").items() if s.get("held")]):
+        while True:
+            live = set(await self.blocking(self.d.pod_names))
+            states = self.d.control.states("ch")
+            held = [p for p, s in sorted(states.items()) if s.get("held") and p in live]
+            if held:
+                break
             if time.monotonic() > end:
                 raise GateError("F3: no publication insert was held in 120 s")
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.5)
         self.stopped = held[0]
 
     async def delay_sender(self, delay_s: float) -> None:
@@ -634,9 +769,13 @@ class HostedRunner(Runner):
         its ClickHouse sidecar holds the insert's answer: it stands in for SIGSTOP."""
         await self.set_mode("ch", "pass")
         await self.set_mode("pg", "delay", pod=self.stopped, delay_s=delay_s)
+        self.stopped_at = time.monotonic()
         self.fact("sender", self.stopped)
 
-    async def release_sender(self) -> None:
+    async def release_sender(self, stopped_s: float) -> None:
+        """The sender's requests pass again `stopped_s` after the delay began, past its lane
+        slot's TTL."""
+        await asyncio.sleep(max(0.0, self.stopped_at + stopped_s - time.monotonic()))
         await self.set_mode("pg", "pass")
 
     # -- F5: process loss -------------------------------------------------------------------
@@ -669,31 +808,27 @@ class HostedRunner(Runner):
 
     # -- F6: lease takeover -----------------------------------------------------------------
 
-    async def delay_holder(self, delay_s: float) -> None:  # type: ignore[override]
+    async def delay_holder(self, store: str, delay_s: float) -> None:
+        """The holder pod's sidecar to the store holding its lease (Postgres, under the
+        Postgres authority) holds every request."""
         self.holder = await self.blocking(self.d.holder)
         if not self.holder:
             raise GateError("F6: no pod holds the workers lease")
         self.term = await self.blocking(self.d.lease_term)
-        self.delayed = self._counts("pg", "delayed", self.holder)
-        await self.set_mode("pg", "delay", pod=self.holder, delay_s=delay_s)
+        self.lease_store = store
+        self.delayed = self._counts(store, "delayed", self.holder)
+        await self.set_mode(store, "delay", pod=self.holder, delay_s=delay_s)
         self.fact("holder", self.holder)
 
-    async def wait_new_term(self, lease_ttl_s: int = 0) -> None:  # type: ignore[override]
-        end = time.monotonic() + 4 * lease_ttl_s
-        while await self.blocking(self.d.lease_term) in (self.term, ""):
-            if time.monotonic() > end:
-                raise GateError("F6: no new workers-lease term")
-            await asyncio.sleep(1)
-        self.fact("new_holder", await self.blocking(self.d.holder))
-
     async def pass_holder(self) -> None:
-        await self.set_mode("pg", "pass")
+        await self.set_mode(self.lease_store, "pass")
 
     async def wait_released(self, delay_s: float) -> None:
         """The held requests went upstream under the stale term; the oracle judges what they
         changed, since the sidecar relays TLS it cannot read."""
         await asyncio.sleep(delay_s + 5)
-        self.fact("released", self._counts("pg", "delayed", self.holder) - self.delayed)
+        held = self._counts(self.lease_store, "delayed", self.holder) - self.delayed
+        self.fact("released", held)
 
     # -- F8: ClickHouse cut -----------------------------------------------------------------
 
@@ -703,17 +838,16 @@ class HostedRunner(Runner):
     # -- F4: concurrent erasure -------------------------------------------------------------
 
     async def erase_f4(self) -> None:
-        """F4's erasures, sent to one web pod, so one deletion ends their sagas; the workers'
-        erasure recovery resumes them."""
+        """F4's erasures, sent to one web pod by its address, so one deletion ends their
+        sagas; the workers' erasure recovery resumes them. Only they and their follow-up
+        reads go there: the workload keeps the Service."""
         pods = await self.blocking(self.d.pod_names, "web")
         if not pods:
             raise GateError("F4: the cell runs no web pod")
         self.eraser = pods[0]
-        self.wl.urls["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
-        from scripts.gates.testsupport.fault_gate import schedule
-
+        self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
         for scope_type, org, value, contended in schedule.F4_SCOPES:
-            self._erase(scope_type, org, value, contended=contended, server="eraser")
+            self._erase(scope_type, self.wl.org(org), value, contended=contended, server="eraser")
         self.fact("eraser", self.eraser)
 
     async def cut_erasure_statement(self) -> None:
@@ -732,7 +866,7 @@ class HostedRunner(Runner):
                 e.t_stop = time.time()
         await self.blocking(self.d.delete_pod, self.eraser)
         # The sagas' status is read through the Service from now on.
-        self.wl.urls["eraser"] = self.d.url
+        self.wl.named["eraser"] = self.d.url
 
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
@@ -744,30 +878,17 @@ class HostedRunner(Runner):
     # -- quiesce and the oracle -------------------------------------------------------------
 
     async def quiesce(self) -> None:
+        await self.settle_drains()
+        await super().quiesce()
+
+    async def quiesce_bound(self) -> float:
         """The rung's bound: 10 minutes plus twice the time the offered write rate takes to
         produce what is owed when the writers stop."""
-        await self.wl.stop()
         owed = await self.blocking(self.d.owed, self.wl.orgs)
         bound = self.rung.quiesce_bound_s(owed)
         self.fact("owed_at_stop", owed)
         self.fact("bound_s", round(bound, 1))
-        start = time.monotonic()
-        while True:
-            owed = await self.blocking(self.d.owed, self.wl.orgs)
-            open_sagas = [t for t in self.background if not t.done()]
-            if owed == 0 and not open_sagas:
-                break
-            if time.monotonic() - start > bound:
-                self.violations.append(
-                    oracle.Violation(
-                        "quiesce",
-                        self.phase,
-                        f"{owed} still owed and {len(open_sagas)} tasks open after {bound:.0f} s",
-                    )
-                )
-                break
-            await asyncio.sleep(5)
-        self.fact("drain_s", round(time.monotonic() - start, 1))
+        return bound
 
     async def oracle(self) -> None:
         wl = self.wl
@@ -815,21 +936,31 @@ class HostedRunner(Runner):
                 "derived": report.derived,
                 "keyed": snap.keyed,
                 "judged_writes": len(judged),
+                # The reads none of the read checks could fault, counted, not kept.
+                "reads_not_kept": wl.ledger.reads_not_kept,
             }
         )
 
 
-async def create_orgs(wl: Workload, url: str, orgs: tuple[str, ...], admin: str) -> None:
-    """The gate's admin org, then the rung's orgs, each new: an org left from an earlier run
-    holds sentinels the oracle would misread. A refusal for the placement rate waits."""
-    for org in (admin, *orgs):
+async def create_orgs(wl: Workload, url: str, admin: str) -> None:
+    """The run's admin org, then its workload orgs, each new: rungs.org_names names them per
+    run, since an org left from an earlier run holds sentinels the oracle would misread, so
+    a name taken is refused. A refusal for the placement rate waits. Each workload org then
+    records the conversations of every namespace its writers write into, as locally."""
+    for org in (admin, *wl.orgs):
         for _ in range(60):
             a = await wl.client.call(url, "org.create", {"name": org}, org=admin, admin=True)
             if a.status != 429:
                 break
             await asyncio.sleep(5)
         if a.status == 409:
-            raise GateError(f"org {org} exists: run the hosted gate on orgs it has not made")
+            raise GateError(f"org {org} exists: this run's org names are taken")
         if a.status != 200:
             raise GateError(f"org.create {org} answered {a.status} {a.code}")
-    print(f"fault gate: {len(orgs) + 1} orgs created", file=sys.stderr)
+    for org in wl.orgs:
+        for namespace in schedule.namespaces(wl.stands_for(org)):
+            body = {"org": org, "namespace": namespace, "enabled": True}
+            a = await wl.client.call(url, "conversation.set_logging", body, org=org)
+            if a.status != 200:
+                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a.status}")
+    print(f"fault gate: {len(wl.orgs) + 1} orgs created", file=sys.stderr)

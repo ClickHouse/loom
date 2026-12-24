@@ -14,15 +14,22 @@ plant     the self-check's defects planted in the stores
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
 authority). It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
+
+`imports()` imports every module the gate's commands and steps import when they run; the
+hosted gate's image build calls it, so a module the image lacks fails the build, not a run.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import contextlib
+import importlib
 import json
 import os
 import sys
-from collections.abc import Iterable, Mapping
+import uuid
+from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +40,8 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 
+# When each planned meeting was recorded.
+_MEETING_AT = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
 # A row's time column, for a find written after an erasure completed.
 _TIME_COLUMNS = ("committed_at", "created_at", "updated_at", "written_at")
 # The identity tuple, a document's address, and the other columns that name a session or its
@@ -77,22 +86,80 @@ def facts(_: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def meetings(payload: Mapping[str, Any]) -> list[str]:
-    """Each planned meeting written; their addresses in order."""
+    """Each planned meeting written as a recording source's sync pass writes a Zoom
+    transcript, a line every 12 seconds; their addresses in order."""
     from server.code.app.index.repo_registry import read_registry_or_exit
-    from server.knowledge.domain.discussion import Participant
-    from tests.integration import _in_process, _speakers
+    from server.knowledge.app import discussion_writes
+    from server.knowledge.app.source_sync_recording import listing_meta
+    from server.knowledge.domain.discussion import DiscussionItem, Participant
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+    from server.knowledge.domain.transcripts import Entry, recording_turn_map
+    from server.memory.domain.provenance import pipeline_actor
 
+    at = _MEETING_AT.isoformat().replace("+00:00", "Z")
     uris = []
-    async with _in_process.stores():
+    async with _stores():
         await read_registry_or_exit("fault gate meetings")
         for m in payload["meetings"]:
-            src = _speakers.source(m["org"], m["namespace"], m["source"], "recording")
+            source = KnowledgeSource(
+                org=m["org"],
+                namespace=m["namespace"],
+                name=m["source"],
+                kind="recording",
+                source_id=str(uuid.uuid4()),
+            )
             people = [
                 Participant(name, email, f"zoom-{n}") for n, (name, email) in enumerate(m["people"])
             ]
-            lines = [(who, words) for who, words in m["lines"]]
-            uris.append(await _speakers.meeting(src, m["title"], lines, people))
+            meeting_id = uuid.uuid4().hex[:10]
+            listing = {
+                "id": f"rec-{meeting_id}",
+                "name": m["title"],
+                "modifiedTime": at,
+                "start": at,
+                "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
+                "meeting_id": meeting_id,
+            }
+            entries = [
+                Entry(12.0 * n, 12.0 * n + 10.0, who, words)
+                for n, (who, words) in enumerate(m["lines"])
+            ]
+            text, turns = recording_turn_map(
+                entries, recording_start=_MEETING_AT, item_time=_MEETING_AT, participants=people
+            )
+            item = DiscussionItem(listing_meta(listing), m["title"], text, turns, {})
+            with pipeline_actor(SYNC_WORKER_ACTOR):
+                written = await discussion_writes.write_item(
+                    source, listing, item, ingested_format="transcript"
+                )
+            if not written:
+                raise RuntimeError(f"meeting {m['title']} of {m['org']} was not written")
+            uris.append(listing["uri"])
     return uris
+
+
+@contextlib.asynccontextmanager
+async def _stores() -> AsyncIterator[Any]:
+    """This process's ClickHouse client, connected as a server's is. On leaving, the work
+    the calls left to run after them is drained, as a server's shutdown does, and the
+    Postgres pool they opened is closed."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.app import after_write, graph_write_marks, intent_marks
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        yield ch
+    finally:
+        try:
+            await after_write.drain()
+            await intent_marks.drain()
+            await graph_write_marks.drain(timeout_s=5.0)
+            await ch.disconnect()
+        finally:
+            if pg.enabled():
+                await pg.close_pool()
 
 
 # -- the store scan -------------------------------------------------------------------------
@@ -268,14 +335,17 @@ def _ident(data: Mapping[str, Any]) -> str:
 
 
 def _ch(port: int) -> Any:
-    """A replica, Lite's engine or a hosted service, with the deployment's login."""
+    """A replica, Lite's engine or a hosted service, with the deployment's login, in TLS
+    as Loom decides it (LOOM_CH_SECURE, or port 8443 when unset)."""
+    from server.core.ch_target import ch_secure
+
     return clickhouse_connect.get_client(
         host=os.environ.get("LOOM_CH_HOST", "127.0.0.1"),
         port=port,
         username=os.environ["LOOM_CH_USER"],
         password=os.environ["LOOM_CH_PASSWORD"],
         database="loom",
-        secure=os.environ.get("LOOM_CH_SECURE", "false") == "true",
+        secure=ch_secure(),
     )
 
 
@@ -498,7 +568,9 @@ def _read_heads(
 # A head's text, the same in both stores: the rest of its key, its memory_id, its version
 # and whether it is tombstoned. Each store sums the first 64 bits of the text's MD5 over a
 # partition (org, namespace) modulo 2^64, beside the count: Postgres has no cityHash64,
-# and both have MD5.
+# and both have MD5. A live head's search document has the text of its key and version:
+# Postgres's from the head, ClickHouse's from the newest search document with a vector of
+# each live memory row, so the sums differ where a document is missing, older or empty.
 _PG_MEMORY_TEXT = (
     "concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, memory_id::text,"
     " version::text, CASE WHEN coalesce(row->>'status' = 'tombstoned'"
@@ -509,6 +581,12 @@ _CH_MEMORY_TEXT = (
     " toString(memory_id), '\\x1f', toString(version), '\\x1f',"
     " if(status = 'tombstoned' OR tombstoned_at IS NOT NULL, '1', '0'))"
 )
+_PG_SEARCH_TEXT = "concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, version::text)"
+_CH_SEARCH_TEXT = (
+    "concat(agent, '\\x1f', user_id, '\\x1f', session_id, '\\x1f', memory_key, '\\x1f',"
+    " if(dim > 0, toString(v), ''))"
+)
+_PG_LIVE = "NOT coalesce(row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL, false)"
 _PG_DOCUMENT_TEXT = "concat_ws(E'\\x1f', source_uri, version::text)"
 _CH_DOCUMENT_TEXT = "concat(source_uri, '\\x1f', toString(v))"
 _MOD = 1 << 64
@@ -524,12 +602,21 @@ def _ch_sum(text: str) -> str:
 
 
 class Parts:
-    """The partitions whose memory or document sums differ between the stores."""
+    """The partitions whose sums differ between the stores, each with what differs: the
+    memory heads, the live heads' search documents or the document heads. R reads the
+    first two kinds' partitions key by key in loom.memory and its search documents, the
+    third's in loom.documents."""
 
     def __init__(self) -> None:
-        self.memory: set[tuple[str, str]] = set()
-        self.documents: set[tuple[str, str]] = set()
-        self.compared = 0
+        self.differ: set[tuple[str, str, str]] = set()
+
+    @property
+    def memory(self) -> set[tuple[str, str]]:
+        return {(o, n) for kind, o, n in self.differ if kind != "documents"}
+
+    @property
+    def documents(self) -> set[tuple[str, str]]:
+        return {(o, n) for kind, o, n in self.differ if kind == "documents"}
 
 
 async def _pg_sums(conn: Any, orgs: list[str]) -> dict[tuple[str, str, str], tuple[int, int]]:
@@ -539,6 +626,12 @@ async def _pg_sums(conn: Any, orgs: list[str]) -> dict[tuple[str, str, str], tup
             "memory",
             f"SELECT org, namespace, count(*) AS n, {_pg_sum(_PG_MEMORY_TEXT)} AS h"
             " FROM loom.memory_current WHERE org = ANY($1::text[]) GROUP BY 1, 2",
+        ),
+        (
+            "search documents",
+            f"SELECT org, namespace, count(*) AS n, {_pg_sum(_PG_SEARCH_TEXT)} AS h"
+            f" FROM loom.memory_current WHERE org = ANY($1::text[]) AND {_PG_LIVE}"
+            " GROUP BY 1, 2",
         ),
         (
             "documents",
@@ -563,6 +656,19 @@ def _ch_sums(port: int, orgs: list[str]) -> dict[tuple[str, str, str], tuple[int
                 " FROM loom.memory FINAL WHERE org IN {orgs:Array(String)} GROUP BY 1, 2",
             ),
             (
+                "search documents",
+                f"SELECT org, namespace, count(), {_ch_sum(_CH_SEARCH_TEXT)}"
+                " FROM (SELECT org, namespace, agent, user_id, session_id, memory_key"
+                " FROM loom.memory FINAL WHERE org IN {orgs:Array(String)}"
+                " AND NOT (status = 'tombstoned' OR tombstoned_at IS NOT NULL)) AS m"
+                " LEFT JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key,"
+                " max(version) AS v, argMax(embedding_dim, version) AS dim"
+                " FROM loom.memory_embeddings FINAL WHERE org IN {orgs:Array(String)}"
+                " GROUP BY 1, 2, 3, 4, 5, 6) AS e"
+                " USING (org, namespace, agent, user_id, session_id, memory_key)"
+                " GROUP BY org, namespace",
+            ),
+            (
                 "documents",
                 "SELECT org, namespace, count(),"
                 f" {_ch_sum(_CH_DOCUMENT_TEXT)}"
@@ -585,11 +691,9 @@ async def _differing(conn: Any, ports: Iterable[int], orgs: list[str]) -> Parts:
     parts = Parts()
     for port in ports:
         ch_sums = _ch_sums(port, orgs)
-        for key in pg_sums.keys() | ch_sums.keys():
-            parts.compared += 1
-            if pg_sums.get(key) != ch_sums.get(key):
-                kind, org, ns = key
-                (parts.memory if kind == "memory" else parts.documents).add((org, ns))
+        parts.differ |= {
+            k for k in pg_sums.keys() | ch_sums.keys() if pg_sums.get(k) != ch_sums.get(k)
+        }
     return parts
 
 
@@ -687,9 +791,8 @@ def _plain(value: Any) -> Any:
 async def _residue(scan: Scan) -> None:
     """The census of each quiet scope, as a saga's verify counts it."""
     from server.erasure.store import census
-    from tests.integration import _in_process
 
-    async with _in_process.stores() as ch:
+    async with _stores() as ch:
         for e in scan.scopes:
             if e.get("contended") or e["scope_type"] == "speaker":
                 continue
@@ -711,11 +814,7 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         try:
             if scan.rung:
                 parts = await _differing(conn, ports, scan.orgs)
-                scan.snap.keyed = sorted(
-                    f"{kind} {org}/{ns}"
-                    for kind, found in (("memory", parts.memory), ("documents", parts.documents))
-                    for org, ns in found
-                )
+                scan.snap.keyed = sorted(f"{kind} {org}/{ns}" for kind, org, ns in parts.differ)
             await _pg_heads(conn, scan, parts)
             await _pg_scan(conn, scan)
             await _mirrors(conn, ports, scan)
@@ -897,6 +996,25 @@ async def plant(payload: Mapping[str, Any]) -> None:
 
 
 COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant": plant}
+
+
+def imports() -> list[str]:
+    """Import every module the gate and this package import, at the top of a file or in a
+    function; the modules imported."""
+    here = Path(__file__).resolve().parent
+    done = []
+    for path in sorted([*here.glob("*.py"), here.parents[1] / "fault_gate.py"]):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                done += [importlib.import_module(a.name).__name__ for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                module = importlib.import_module(node.module)
+                for a in node.names:
+                    # A name that is not the module's attribute is a submodule of it.
+                    if not hasattr(module, a.name):
+                        importlib.import_module(f"{node.module}.{a.name}")
+                done.append(node.module)
+    return sorted(set(done))
 
 
 def main(argv: list[str]) -> int:

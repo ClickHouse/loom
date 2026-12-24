@@ -47,7 +47,7 @@ from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
 from tests.integration._fault_proxy import FaultProxy
-from tests.integration._replica_shapes import BOOT_S, CREATE_DATABASE
+from tests.integration._replicated_database import BOOT_S, CREATE_DATABASE
 
 T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[4]

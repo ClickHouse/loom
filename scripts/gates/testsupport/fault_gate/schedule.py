@@ -403,8 +403,8 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
     compaction follow the cell's own intervals and deadlines, so the local rung checks
     them, and I3 is the gate's own cross-org check, since the leakage file needs the fake
     providers. Each quiesce holds the rung's own bound (rungs.Rung.quiesce_bound_s), so
-    its phase has no budget of its own; `oracle_min` is the rung's timed oracle budget.
-    `seed` picks which web pod F5 deletes."""
+    its phase has no budget of its own; `oracle_min` is the rung's timed oracle budget and
+    `lease_ttl_s` the cell's workers-lease term. `seed` picks which web pod F5 deletes."""
     victim = random.Random(seed).randrange(2)
     stall_s = 2.0 * LANE_TTL_S
     return (
@@ -427,7 +427,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             (
                 Step("failover", 15, opens="F1b"),
                 Step("stop_loom"),
-                Step("wait_two_terms", args={"lease_ttl_s": lease_ttl_s}),
+                Step("wait_two_terms"),
                 Step("read_replay_point"),
                 Step("wait_sync_standby"),
                 Step("reconcile"),
@@ -442,7 +442,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                 Step("hold_publication_response", 0, opens="F3"),
                 Step("delay_sender", after="held", args={"delay_s": stall_s}),
                 _erase(1, "F3"),
-                Step("release_sender", stall_s, closes="F3"),
+                Step("release_sender", closes="F3", args={"stopped_s": stall_s}),
             ),
         ),
         Phase(
@@ -460,8 +460,13 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             "F6",
             4,
             (
-                Step("delay_holder", 0, opens="F6", args={"delay_s": 2.0 * lease_ttl_s}),
-                Step("wait_new_term", args={"lease_ttl_s": lease_ttl_s}),
+                Step(
+                    "delay_holder",
+                    0,
+                    opens="F6",
+                    args={"store": "pg", "delay_s": 2.0 * lease_ttl_s},
+                ),
+                Step("wait_new_term"),
                 Step("pass_holder"),
                 Step("wait_released", closes="F6", args={"delay_s": 2.0 * lease_ttl_s}),
             ),
@@ -579,16 +584,25 @@ READ_OPS = (
 )
 
 
-def ops(seed: int, org: str, kind: str, rates: Mapping[str, float] | None = None) -> Iterator[Op]:
+def ops(
+    seed: int,
+    org: str,
+    kind: str,
+    rates: Mapping[str, float] | None = None,
+    stands_for: str = "",
+) -> Iterator[Op]:
     """The seeded sequence of `kind` ("write" or "read") ops for `org`, without end, drawn
-    by the local rung's shares or by `rates` (op -> requests a second, a hosted rung's)."""
+    by the local rung's shares or by `rates` (op -> requests a second, a hosted rung's).
+    `org` writes into the during-fault scopes of `stands_for`, the org of ORGS it stands
+    for at a hosted rung (itself by default)."""
     rng = random.Random(f"{seed}:{org}:{kind}")
     table = tuple((rates or dict(WRITE_OPS if kind == "write" else READ_OPS)).items())
     names = [name for name, _ in table]
     weights = [weight for _, weight in table]
-    written = namespaces(org)
-    users = USERS + _extra(org, "user_id")
-    sessions = SESSIONS + _extra(org, "session")
+    scoped = stands_for or org
+    written = namespaces(scoped)
+    users = USERS + _extra(scoped, "user_id")
+    sessions = SESSIONS + _extra(scoped, "session")
     while True:
         namespace = rng.choice(written)
         user = rng.choice(users)

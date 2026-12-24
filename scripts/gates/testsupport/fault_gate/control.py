@@ -4,10 +4,12 @@ in the cell (scripts/gates/fault_proxy_sidecar.py), which every sidecar polls ea
 A group is `ch` (every ClickHouse sidecar) or `pg` (every Postgres sidecar), and one pod's
 sidecar of a group can be given a mode of its own. Each change moves the group's
 generation; a sidecar applies its mode when the generation it polls differs from the one
-it applied, and its next poll acknowledges it with its proxy's state (`held` and its
-counts). So the gate times a window from the last acknowledgement of the pods running when
-it opened, and a sidecar that starts during it polls before it relays its first byte, so
-it joins the window.
+it applied, and its next poll acknowledges it with its proxy's state (its mode, `held` and
+its counts). So the gate times a window from the last acknowledgement of the pods running
+when it opened, and a sidecar that starts during it polls before it relays its first byte,
+so it joins the window. A sidecar that lost the gate past its grace goes back to `pass`
+and forgets its generation, so it counts as not holding the mode until it applies it
+again.
 
 Every poll carries the sidecars' bearer token, compared in constant time.
 """
@@ -23,6 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 GROUPS = ("ch", "pg")
+# Modes a proxy leaves for `pass` by itself once it acted on a request.
+ONCE = ("hold", "drop_response")
 
 
 @dataclass
@@ -81,7 +85,10 @@ class Control:
         self._thread.start()
 
     def stop(self) -> None:
-        self._server.shutdown()
+        # shutdown() waits for serve_forever, which a gate that failed before start() never
+        # ran.
+        if self._thread.is_alive():
+            self._server.shutdown()
         self._server.server_close()
 
     def set(self, group: str, mode: str = "pass", *, pod: str = "", **params: Any) -> int:
@@ -108,13 +115,18 @@ class Control:
             return {"generation": self.generations[group], "mode": mode or {"mode": "pass"}}
 
     def missing(self, group: str, generation: int, pods: list[str]) -> list[str]:
-        """The pods of `pods` whose `group` sidecar has not acknowledged `generation`."""
+        """The pods of `pods` whose `group` sidecar has not acknowledged `generation`, or
+        reports a mode other than the one it was given."""
         with self._lock:
-            return [
-                p
-                for p in pods
-                if (seen := self.seen.get((group, p))) is None or seen.applied < generation
-            ]
+            return [p for p in pods if not self._holds(group, p, generation)]
+
+    def _holds(self, group: str, pod: str, generation: int) -> bool:
+        seen = self.seen.get((group, pod))
+        if seen is None or seen.applied < generation:
+            return False
+        given = self._modes.get((group, pod)) or self._modes.get((group, "")) or {}
+        mode = given.get("mode", "pass")
+        return mode in ONCE or seen.state.get("mode") == mode
 
     def states(self, group: str) -> dict[str, dict[str, Any]]:
         """Each pod's last reported proxy state for `group`."""

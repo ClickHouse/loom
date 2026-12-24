@@ -34,7 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: fault-gate-hosted
     # A hosted runner's longest job. The rung's job timeout, plus the margin the gate's Job
-    # gets for setup and teardown, must fit (checked below).
+    # gets for setup and teardown and the worst case of the steps before the gate starts
+    # (the pull, two builds and pushes, the upgrade's 30 min and the pod's 15 min), must fit
+    # (checked below).
     timeout-minutes: 360
     env:
       RUNG: ${{ inputs.rung }}
@@ -44,6 +46,7 @@ jobs:
       NAMESPACE: ${{ vars.FAULT_GATE_NAMESPACE }}
       JOB: ${{ vars.FAULT_GATE_RELEASE }}-fault-gate
       MARGIN_MIN: "30"
+      SETUP_MIN: "60"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,7 +56,7 @@ jobs:
         run: |
           # The gate refuses a rung with no row or without its timed budgets; so does this.
           minutes=$(python3 -c 'import sys; from scripts.gates.testsupport.fault_gate import rungs; print(int(rungs.rung(sys.argv[1]).job_timeout_min.value))' "$RUNG")
-          if (( minutes + MARGIN_MIN > 345 )); then
+          if (( minutes + MARGIN_MIN + SETUP_MIN > 345 )); then
             echo "rung $RUNG's job timeout of $minutes min does not fit this job"; exit 1
           fi
           if [[ -n $SEED && ! $SEED =~ ^[0-9]+$ ]]; then echo "the seed must be a number"; exit 1; fi
@@ -72,8 +75,10 @@ jobs:
         run: |
           docker login "$REGISTRY" --username "$USERNAME" --password-stdin <<<"$PASSWORD"
           # The gate runs the cell's own server code, which must be this commit's.
-          loom=$(kubectl -n "$NAMESPACE" get deployment "$RELEASE" \
-            -o jsonpath='{.spec.template.spec.containers[?(@.name=="loom")].image}')
+          loom=$(kubectl -n "$NAMESPACE" get deployment \
+            -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=web" \
+            -o jsonpath='{.items[*].spec.template.spec.containers[?(@.name=="loom")].image}')
+          if [ -z "$loom" ]; then echo "release $RELEASE runs no web Deployment"; exit 1; fi
           docker pull "$loom"
           built=$(docker image inspect "$loom" --format '{{range .Config.Env}}{{println .}}{{end}}' \
             | sed -n 's/^LOOM_BUILD_COMMIT=//p')
@@ -93,7 +98,10 @@ jobs:
           kubectl -n "$NAMESPACE" create secret generic "$RELEASE-fault-proxy" \
             --from-file=token=<(printf '%s' "$SIDECAR_TOKEN") --dry-run=client -o yaml \
             | kubectl -n "$NAMESPACE" apply -f -
-          helm upgrade "$RELEASE" deploy/helm/loom -n "$NAMESPACE" --reuse-values --wait --timeout 30m \
+          # The release's values over this chart's defaults, so a block the release was
+          # installed without takes its defaults.
+          helm upgrade "$RELEASE" deploy/helm/loom -n "$NAMESPACE" --reset-then-reuse-values \
+            --wait --timeout 30m \
             --set faultProxy.enabled=true \
             --set faultProxy.image.repository="$REGISTRY/loom-fault-proxy" \
             --set-string faultProxy.image.tag="$GITHUB_SHA" \
@@ -112,11 +120,25 @@ jobs:
             --from-env-file=<(printf '%s\nLOOM_FG_SIDECAR_TOKEN=%s\n' "$GATE_ENV" "$SIDECAR_TOKEN") \
             --dry-run=client -o yaml | kubectl -n "$NAMESPACE" apply -f -
           DEADLINE_S=$(( (MINUTES + MARGIN_MIN) * 60 ))
-          export IMAGE="$REGISTRY/loom-fault-gate:$GITHUB_SHA" RUN_ID="$GITHUB_RUN_ID" DEADLINE_S
-          envsubst '${JOB} ${RELEASE} ${IMAGE} ${DEADLINE_S} ${RUNG} ${RUN_ID} ${SEED}' \
+          # The DSN the gate's env file holds names the CA bundle at /etc/loom/pg-ca, as the
+          # chart's does.
+          PG_CA_SECRET=$(helm get values "$RELEASE" -n "$NAMESPACE" -a -o json \
+            | jq -r '.postgres.caSecret.name // ""')
+          if [ -z "$PG_CA_SECRET" ]; then echo "release $RELEASE sets no postgres.caSecret"; exit 1; fi
+          # A re-run of this run names its orgs anew too.
+          RUN_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export IMAGE="$REGISTRY/loom-fault-gate:$GITHUB_SHA" RUN_ID DEADLINE_S PG_CA_SECRET
+          envsubst '${JOB} ${RELEASE} ${IMAGE} ${DEADLINE_S} ${RUNG} ${RUN_ID} ${SEED} ${PG_CA_SECRET}' \
             < deploy/fault-proxy/gate-job.yaml | kubectl -n "$NAMESPACE" apply -f -
-          kubectl -n "$NAMESPACE" wait pod -l "job-name=$JOB" --for=condition=Ready --timeout=15m
-          pod=$(kubectl -n "$NAMESPACE" get pods -l "job-name=$JOB" -o jsonpath='{.items[0].metadata.name}')
+          # The Job controller makes the pod after the apply: wait for it to exist first.
+          for _ in $(seq 60); do
+            pod=$(kubectl -n "$NAMESPACE" get pods -l "job-name=$JOB" -o jsonpath='{.items[*].metadata.name}')
+            [ -n "$pod" ] && break
+            sleep 5
+          done
+          pod=${pod%% *}
+          if [ -z "$pod" ]; then echo "the Job made no pod in 5 min"; exit 1; fi
+          kubectl -n "$NAMESPACE" wait pod "$pod" --for=condition=Ready --timeout=15m
           echo "POD=$pod" >> "$GITHUB_ENV"
       - name: Wait for the gate
         id: gate

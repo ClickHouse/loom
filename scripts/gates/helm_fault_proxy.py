@@ -7,18 +7,24 @@ values predate the block. On, the web and workers pods carry the sidecars as nat
 sidecars, Postgres's only with postgres.host, map postgres.host to the pod in hostAliases,
 and give Loom LOOM_CH_HOST, LOOM_CH_PORT and LOOM_CH_SECURE at the ClickHouse sidecar; the
 hook Jobs, the analytics export and the test pod keep the stores' own addresses; and the
-gate's account gets the Role hosted.py's calls need, no more. Each value the block needs is
-refused by name when missing.
+gate's account gets the Role hosted.py's calls need, no more. The same holds for a chart
+whose values hold no block, as `helm upgrade --reuse-values` renders a release installed
+before it. Each value the block needs is refused by name when missing.
 
 Needs Helm on PATH and PyYAML.
 """
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from typing import Any
 
-from scripts.gates.helm_metadata_egress import CHART, EVERYTHING, loom_pods, render, required, sets
+import yaml
+
+from scripts.gates.helm_metadata_egress import CHART, EVERYTHING, loom_pods, required, sets
 
 POSTGRES = (
     "postgres.host=pg.example.com",
@@ -37,15 +43,15 @@ SIDECARS = {"Deployment/loom", "StatefulSet/loom-workers"}
 CH_PORT = "18123"
 # What hosted.py does through the Kubernetes API: (apiGroup, resource) -> verbs.
 RULES = {
-    ("apps", "deployments"): {"get", "list", "patch"},
-    ("apps", "statefulsets"): {"get", "list", "patch"},
-    ("apps", "deployments/scale"): {"get", "list", "patch"},
-    ("apps", "statefulsets/scale"): {"get", "list", "patch"},
-    ("batch", "cronjobs"): {"get", "list", "patch"},
+    ("apps", "deployments"): {"list"},
+    ("apps", "statefulsets"): {"list"},
+    ("apps", "deployments/scale"): {"patch"},
+    ("apps", "statefulsets/scale"): {"patch"},
+    ("batch", "cronjobs"): {"list", "patch"},
     ("batch", "jobs"): {"create", "get", "delete"},
-    ("", "pods"): {"get", "list", "delete"},
+    ("", "pods"): {"list", "delete"},
     ("", "pods/log"): {"get"},
-    ("autoscaling", "horizontalpodautoscalers"): {"get", "list", "patch"},
+    ("autoscaling", "horizontalpodautoscalers"): {"list", "patch"},
 }
 
 
@@ -81,8 +87,15 @@ def check_off() -> None:
     print("off: no fault proxy in the render")
 
 
-def check_on(*, postgres: bool) -> None:
-    docs = render(*sets(*EVERYTHING, *ON, *(POSTGRES if postgres else ())))
+def _render(chart: Path, *args: str) -> list[dict[str, Any]]:
+    cmd = ["helm", "template", "loom", str(chart), *required(*args), *args]
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, f"helm template {' '.join(args)}: {done.stderr}"
+    return [d for d in yaml.safe_load_all(done.stdout) if d]
+
+
+def check_on(*, postgres: bool, chart: Path = CHART) -> None:
+    docs = _render(chart, *sets(*EVERYTHING, *ON, *(POSTGRES if postgres else ())))
     pods = loom_pods(docs)
     assert SIDECARS <= pods.keys(), pods.keys()
     groups = {"fault-proxy-ch", "fault-proxy-pg"} if postgres else {"fault-proxy-ch"}
@@ -109,24 +122,27 @@ def check_on(*, postgres: bool) -> None:
             "ch:8443",
             "true",
         ), f"{name}: {ch}"
-        controls = set()
+        # Only the Postgres name is the pod's own in the hosts file.
+        assert "FAULT_PROXY_RESOLVER" not in ch, f"{name}: {ch}"
         for sidecar in sidecars.values():
             e = _env(sidecar)
             assert sidecar["restartPolicy"] == "Always", f"{name}: {sidecar['name']} is no sidecar"
             assert sidecar["image"] == "registry.example.com/loom-fault-proxy:ci"
             assert e["FAULT_PROXY_POLL_URL"] == "http://loom-fault-gate:8790"
-            assert e["FAULT_PROXY_RESOLVER"] == "resolv.conf"
             assert sidecar["securityContext"]["readOnlyRootFilesystem"] is True
-            controls.add(e["FAULT_PROXY_CONTROL_PORT"])
-        assert len(controls) == len(sidecars), f"{name}: control ports {controls}"
+            assert sidecar["resources"]["limits"]["memory"], f"{name}: {sidecar['resources']}"
         token = [v for v in pod["spec"]["volumes"] if v["name"] == "fault-proxy-token"]
-        assert token and token[0]["secret"]["secretName"] == "fault-proxy", name
+        assert token and token[0]["secret"] == {
+            "secretName": "fault-proxy",
+            "items": [{"key": "token", "path": "token"}],
+        }, name
         if postgres:
             pg = _env(sidecars["fault-proxy-pg"])
-            assert (pg["FAULT_PROXY_LISTEN_PORT"], pg["FAULT_PROXY_UPSTREAM"]) == (
-                "5432",
-                "pg.example.com:5432",
-            ), f"{name}: {pg}"
+            assert (
+                pg["FAULT_PROXY_LISTEN_PORT"],
+                pg["FAULT_PROXY_UPSTREAM"],
+                pg["FAULT_PROXY_RESOLVER"],
+            ) == ("5432", "pg.example.com:5432", "resolv.conf"), f"{name}: {pg}"
             assert pod["spec"]["hostAliases"] == [
                 {"ip": "127.0.0.1", "hostnames": ["pg.example.com"]}
             ], name
@@ -149,8 +165,21 @@ def check_on(*, postgres: bool) -> None:
     print(f"on{' with postgres.host' if postgres else ''}: sidecars on {sorted(SIDECARS)}")
 
 
+def check_on_without_defaults() -> None:
+    """The block on in a chart whose values hold none of it, as an upgrade with
+    --reuse-values of a release installed before the block renders: its defaults hold."""
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = Path(tmp) / "loom"
+        shutil.copytree(CHART, chart)
+        values = yaml.safe_load((chart / "values.yaml").read_text())
+        del values["faultProxy"]
+        (chart / "values.yaml").write_text(yaml.safe_dump(values))
+        check_on(postgres=True, chart=chart)
+    print("on without the block's defaults: the same render")
+
+
 def check_dev_clickhouse() -> None:
-    docs = render(*sets("devClickhouse.enabled=true", "workers.enabled=true", *ON))
+    docs = _render(CHART, *sets("devClickhouse.enabled=true", "workers.enabled=true", *ON))
     for name in SIDECARS:
         ch = _env(_sidecars(loom_pods(docs)[name])["fault-proxy-ch"])
         assert ch["FAULT_PROXY_UPSTREAM"] == "loom-clickhouse:8123", ch
@@ -182,6 +211,7 @@ def main() -> None:
     check_off()
     check_on(postgres=True)
     check_on(postgres=False)
+    check_on_without_defaults()
     check_dev_clickhouse()
     check_refused()
     print("Helm fault proxy contract passed")

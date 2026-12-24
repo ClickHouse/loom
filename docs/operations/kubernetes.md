@@ -1073,21 +1073,26 @@ sidecar takes plain HTTP from Loom on the pod's loopback at `faultProxy.clickhou
 which the chart gives those pods as `LOOM_CH_PORT` with `LOOM_CH_HOST=127.0.0.1` and
 `LOOM_CH_SECURE=false`, and opens TLS to the service. hostAliases maps `postgres.host` to
 the pod, where the Postgres sidecar listens on `postgres.port` and relays the bytes, so Loom
-still checks the certificate against the provider's name and sends it as SNI; the sidecar
-resolves the name through DNS at each connection, which follows a failover.
+still checks the certificate against the provider's name and sends it as SNI; the Postgres
+sidecar resolves the name through DNS at each connection, under resolv.conf's search list
+too, which follows a failover.
 
-Each sidecar polls `faultProxy.controlUrl`, the gate's Service, every second for its mode
-and passes everything through after 10 s without an answer. It starts only with the token in
-`faultProxy.tokenSecret`, which every poll carries and its loopback control port requires.
-The block also renders the ServiceAccount `faultProxy.gateServiceAccount` and a Role that
-lets it scale the release's workloads, suspend the analytics export, delete pods, raise the
-HPA's floor and run the reconcile Job. The sidecar image is built from
-`deploy/fault-proxy/Dockerfile`; no release publishes it.
+Each sidecar takes its mode only from its poll of `faultProxy.controlUrl`, the gate's
+Service, every second, and passes everything through after 10 s without an answer, until
+the gate answers again. It starts only with the token in `faultProxy.tokenSecret`, which
+every poll carries. The block also renders the ServiceAccount
+`faultProxy.gateServiceAccount` and a Role that lets it scale the release's workloads,
+suspend the analytics export, delete pods, raise the HPA's floor and run the reconcile Job.
+The sidecar image is built from `deploy/fault-proxy/Dockerfile`; no release publishes it.
 
-The cell's embedding base URL names the gate's Service, so the gate can take the embedder
-down. With `networkPolicy.enabled`, list the gate's pods, labelled
-`app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
-`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
+The workflow upgrades the release with `--reset-then-reuse-values`, so a block the release
+was installed without takes the chart's defaults; the chart's helpers also hold them. The
+gate's Job mounts `postgres.caSecret` at `/etc/loom/pg-ca`, where the DSN in its env file
+names the CA bundle as the chart's DSN does. The cell's embedding base URL names the gate's
+Service, so the gate can take the embedder down. With `networkPolicy.enabled`, list the
+gate's pods, labelled `app.kubernetes.io/name=loom-fault-gate`, in
+`networkPolicy.ingressFrom`, and add a `networkPolicy.extraEgress` rule to them on ports
+8790 and 8791.
 
 ## Checks
 

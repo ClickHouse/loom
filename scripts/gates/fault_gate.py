@@ -19,8 +19,10 @@ is 0 on a pass, 1 on a violation or an overrun, 2 when setup or the harness fail
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
 in the cell's namespace (hosted.py, .github/workflows/fault-gate-hosted.yml). It refuses a
-rung with no row or without its timed budgets, and starts only with every endpoint and
-credential hosted.REQUIRED names in its environment.
+rung with no row or without its timed budgets, starts only with every endpoint and
+credential hosted.REQUIRED names in its environment, and fails when the cell holds well
+short of the row's documents or the steady phase offers short of its load. Each run names
+its orgs from its run id (rungs.org_names).
 """
 
 from __future__ import annotations
@@ -54,46 +56,56 @@ def _sha() -> str:
 
 
 async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
-    """The timeline at a hosted rung, held to the rung's job timeout."""
-    from server.settings import settings
-
+    """The timeline at a hosted rung, held to the rung's job timeout. A step's own timeout
+    is a harness error, not the run's overrun."""
     assert rung.oracle_budget_min is not None and rung.job_timeout_min is not None
-    phases = schedule.hosted(
-        seed, rung.oracle_budget_min.value, int(settings.supervisor_lease_ttl_s)
-    )
-    if schedule.total_budget_min(phases) >= rung.job_timeout_min.value:
-        print(f"fault gate: rung {rung.name}'s phases outlast its job timeout", file=sys.stderr)
-        return 2
-    _timeline(out, f"hosted:{rung.name}", seed, run_id, phases)
-    env = dict(os.environ)
-    d = hosted.HostedDeployment(run_id, out, env)
+    sign_as_the_servers(os.environ["LOOM_JWT_SECRET"])
+    d = hosted.HostedDeployment(run_id, out, os.environ)
     wl = Workload(
         seed,
         {"A": d.url},
         out,
-        orgs=rung.org_names(),
+        orgs=rung.org_names(run_id),
         rates={"write": rung.write_rates(), "read": rung.read_rates()},
+        # A connection for each request a second the row offers.
+        connections=int(sum(rung.offered().values())),
+        bounded=True,
     )
     runner = hosted.HostedRunner(d, wl, seed, rung)
     runner.report["rung"] = dataclasses.asdict(rung)
     code = 0
+    start = time.monotonic()
     try:
-        start = time.monotonic()
-        runner.report["setup"] = {
-            k: round(v, 1) for k, v in (await asyncio.to_thread(d.setup)).items()
-        }
-        await hosted.create_orgs(wl, d.url, rung.org_names(), schedule.ADMIN_ORG)
+        setup = await asyncio.to_thread(d.setup)
+        runner.report["setup"] = {k: round(v, 1) for k, v in setup.items()}
+        runner.lease_ttl_s = d.lease_ttl_s
+        phases = schedule.hosted(seed, rung.oracle_budget_min.value, d.lease_ttl_s)
+        if schedule.total_budget_min(phases) >= rung.job_timeout_min.value:
+            raise GateError(f"rung {rung.name}'s phases outlast its job timeout")
+        short = rung.short_of_documents(d.documents)
+        if short:
+            raise GateError(short)
+        _timeline(out, f"hosted:{rung.name}", seed, run_id, phases)
+        await hosted.create_orgs(wl, d.url, rungs.admin_org(run_id))
         budget_s = rung.job_timeout_min.value * 60 - (time.monotonic() - start)
-        await asyncio.wait_for(_phases(runner, phases), timeout=budget_s)
+        try:
+            async with asyncio.timeout(budget_s) as limit:
+                await _phases(runner, phases)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
         violations = [v for o in runner.report["oracles"] for v in o["violations"]]
         code = 1 if violations or runner.report["overruns"] else 0
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
-    except TimeoutError:
-        runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
-        code = 1
     except (GateError, subprocess.TimeoutExpired) as e:
         print(f"fault gate: {e}", file=sys.stderr)
         runner.report["error"] = str(e)
+        code = 2
+    except Exception as e:  # noqa: BLE001 — a broken harness exits 2, never as a violation's 1
+        traceback.print_exc()
+        print(f"fault gate: harness error: {type(e).__name__}: {e}", file=sys.stderr)
+        runner.report["error"] = f"harness: {type(e).__name__}: {e}"
         code = 2
     finally:
         await wl.stop()

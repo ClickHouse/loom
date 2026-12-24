@@ -20,6 +20,7 @@ on:
       - scripts/gates/testsupport/fault_gate/**
       - tests/integration/_fault_proxy.py
       - tests/integration/_lite_server.py
+      - tests/integration/_replicated_database.py
   workflow_dispatch:
     inputs:
       seed:

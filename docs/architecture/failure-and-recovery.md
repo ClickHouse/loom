@@ -1738,24 +1738,36 @@ its source: a cell's design peak, 694 searches, 694 gets and 347 writes a second
 orgs ([sizing a cell's web
 tier](../operations/cell-administration.md#size-a-cells-web-tier)). It also holds the
 oracle's budget and the job timeout, each from a timed run of the rung; the gate refuses a
-rung without them. Setup waits until the deliveries owed stop growing at that load, and each
-quiesce is bounded by 600 s plus twice the time the rung's write rate takes to produce what
-was owed when the writers stopped.
+rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
+run's. Setup reads the cell's workers-lease term, which F1b and F6 time against, and its
+documents, and refuses a cell holding less than 90% of the row's. It waits until the
+deliveries owed stop growing at the rung's load, and the run fails when that steady phase
+offered less than 95% of the row's rate of writes, searches or gets, or left more than 1%
+of its requests unanswered; the report gives each phase's rate per op. Each quiesce is
+bounded by 600 s plus twice the time the rung's write rate takes to produce what was owed
+when the writers stopped.
 
-The faults are the cell's own where it has them: F1 is the provider's failover call, F5 and
+The faults are the cell's own where it has them: F1 is the provider's failover call, after
+which the gate waits until another primary answers (its address and start time), F5 and
 F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
 embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
 block adds to the web and workers pods ([fault
 proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
 The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
 pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
-the local profiles.
+the local profiles. The report keeps the provider's answer to the failover call; whether
+the provider's record confirms the three conditions under which a failover keeps every
+acknowledged write ([after a Postgres
+failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is judged from
+it by hand.
 
 At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
 the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal.
-I2 scans only the scopes the erasures covered. For R both stores sum, per org and namespace,
-the first 64 bits of the MD5 of each head's canonical text (Postgres has no `cityHash64`),
-and the keys are compared only in the partitions whose sums differ.
+The ledger keeps only the reads a read check could fault and counts the rest. I2 scans only
+the scopes the erasures covered. For R both stores sum, per org and namespace, the first 64
+bits of the MD5 of each head's canonical text (Postgres has no `cityHash64`), of each live
+head's key and version against its newest search document with a vector, and of each
+document head, and the keys are compared only in the partitions whose sums differ.
 
 ## Invariants
 

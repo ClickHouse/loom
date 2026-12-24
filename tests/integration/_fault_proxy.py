@@ -32,8 +32,9 @@ class FaultProxy:
     connection and records each statement `delay` held, with its outcome, in
     `released`. With `resolver` (a nameserver, `host` or `host:port`) an upstream
     given by name is looked up there at each new connection, not in the hosts
-    file. With `tls` the proxy opens TLS to the upstream under its name, so the
-    client speaks plain text to the proxy and `match` can read its requests."""
+    file: the name as given, then under each domain of `search`. With `tls` the
+    proxy opens TLS to the upstream under its name, so the client speaks plain
+    text to the proxy and `match` can read its requests."""
 
     def __init__(
         self,
@@ -42,10 +43,12 @@ class FaultProxy:
         *,
         tap: bool = False,
         resolver: str = "",
+        search: tuple[str, ...] = (),
         tls: ssl.SSLContext | None = None,
     ) -> None:
         self.upstream = (upstream_host, upstream_port)
         self.resolver = resolver
+        self.search = search
         self.tls = tls
         self.mode = "pass"
         self.drops = 0
@@ -89,7 +92,7 @@ class FaultProxy:
         host, port = self.upstream
         address = host
         if self.resolver and not _is_address(host):
-            address = await asyncio.to_thread(resolve, host, self.resolver)
+            address = await asyncio.to_thread(resolve, host, self.resolver, self.search)
         if self.tls is None:
             return await asyncio.open_connection(address, port)
         return await asyncio.open_connection(address, port, ssl=self.tls, server_hostname=host)
@@ -215,10 +218,32 @@ def nameserver(path: str = "/etc/resolv.conf") -> str:
     raise OSError(f"{path} names no nameserver")
 
 
-def resolve(name: str, server: str, timeout: float = 2.0) -> str:
-    """The first IPv4 address `server` (`host` or `host:port`) answers for `name`, asked
-    with one A query over UDP. A pod's hosts file can map a name to the pod itself, which
-    is how Loom dials a sidecar under the store's name; the sidecar asks DNS instead."""
+def search_domains(path: str = "/etc/resolv.conf") -> tuple[str, ...]:
+    """The search list resolv.conf names, which turns a short in-cluster name into the
+    service's full one."""
+    with open(path) as conf:
+        for line in conf:
+            fields = line.split()
+            if fields and fields[0] == "search":
+                return tuple(fields[1:])
+    return ()
+
+
+def resolve(name: str, server: str, search: tuple[str, ...] = (), timeout: float = 2.0) -> str:
+    """The first IPv4 address `server` (`host` or `host:port`) answers for `name`, or for
+    `name` under each domain of `search` in turn, each asked with one A query over UDP. A
+    pod's hosts file can map a name to the pod itself, which is how Loom dials a sidecar
+    under the store's name; the sidecar asks DNS instead."""
+    names = [name] if name.endswith(".") else [name, *(f"{name}.{d}" for d in search)]
+    for candidate in names[:-1]:
+        try:
+            return _ask(candidate, server, timeout)
+        except OSError:
+            continue
+    return _ask(names[-1], server, timeout)
+
+
+def _ask(name: str, server: str, timeout: float) -> str:
     host, port = server, 53
     if server.count(":") == 1:
         host, _, given = server.partition(":")

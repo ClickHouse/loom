@@ -92,8 +92,16 @@ spec:
               mountPath: /out
             - name: tmp
               mountPath: /tmp
+            # The CA bundle of the cell's Postgres, where LOOM_PG_DSN's sslrootcert names it
+            # as in the chart's DSN.
+            - name: pg-ca
+              mountPath: /etc/loom/pg-ca
+              readOnly: true
       volumes:
         - name: out
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        - name: pg-ca
+          secret:
+            secretName: ${PG_CA_SECRET}

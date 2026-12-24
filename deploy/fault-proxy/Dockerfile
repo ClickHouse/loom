@@ -18,13 +18,20 @@ COPY tests/__init__.py tests/
 COPY tests/integration/__init__.py tests/integration/_fault_proxy.py tests/integration/
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 999:999
+RUN python -c "import scripts.gates.fault_proxy_sidecar"
 CMD ["python", "-m", "scripts.gates.fault_proxy_sidecar"]
 
-# The gate: the cell's Loom image (its server code and dependencies) and the gate.
+# The gate: the cell's Loom image (its server code and dependencies, without the dev
+# extra, so no pytest) and the gate, with the Python SDK the image holds at /app/sdk on the
+# path. The build imports every module the gate imports, at the top of a file or in a
+# function (child.imports), so a module the image lacks fails here, not in a run.
 FROM ${LOOM_IMAGE} AS gate
 COPY --chown=loom:loom scripts/__init__.py scripts/
 COPY --chown=loom:loom scripts/gates/__init__.py scripts/gates/fault_gate.py scripts/gates/
 COPY --chown=loom:loom scripts/gates/testsupport/fault_gate scripts/gates/testsupport/fault_gate
 COPY --chown=loom:loom tests/__init__.py tests/
-COPY --chown=loom:loom tests/integration/__init__.py tests/integration/_fault_proxy.py tests/integration/
+COPY --chown=loom:loom tests/integration/__init__.py tests/integration/_fault_proxy.py \
+  tests/integration/_replicated_database.py tests/integration/
+ENV PYTHONPATH=/app:/app/sdk/python
+RUN python -c "from scripts.gates.testsupport.fault_gate import child; print(len(child.imports()), 'modules')"
 CMD ["python", "-m", "scripts.gates.fault_gate", "--help"]
