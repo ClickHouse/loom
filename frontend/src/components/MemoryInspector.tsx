@@ -63,6 +63,7 @@ import {
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
 import { navigationHref, reviewDecided, useStore } from "../lib/state";
+import { memoryReviewIssue } from "../lib/stewardship";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
@@ -392,7 +393,7 @@ export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "id
     () => ({
       ...identity,
       namespace: scope?.namespace ?? identity.namespace,
-      agent: agent || identity.agent,
+      agent: scope?.exact ? agent : agent || identity.agent,
       ...owner,
     }),
     [identity, agent, owner, scope],
@@ -984,7 +985,7 @@ export function MemoryInspector({
     ? {
         namespace: identity.namespace,
         key: memoryKey,
-        agent: detail.agent || identity.agent,
+        agent: detail.agent ?? identity.agent,
         user_id: detail.user_id || "-",
         session_id: detail.session_id || "-",
       }
@@ -1000,7 +1001,7 @@ export function MemoryInspector({
     ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
     : detail?.sensitivity === "high"
       ? "A sensitive memory takes no steward."
-      : why("stewardship.get");
+      : (why("stewardship.get") ?? memoryReviewIssue(memoryKey, detail?.agent));
   const tagsWhyId = useId();
   const menuId = useId();
   // Both lock modes refuse a delete; read_only also refuses a value or expiry change. No
@@ -1633,7 +1634,7 @@ export function MemoryInspector({
     const stale = () => inspection.current !== mine;
     setRestoring(true);
     try {
-      const r = await restoreMemory({ ...identity, agent: detail.agent || identity.agent }, memoryKey, {
+      const r = await restoreMemory({ ...identity, agent: detail.agent ?? identity.agent }, memoryKey, {
         user_id: detail.user_id || undefined,
         session_id: detail.session_id || undefined,
         // Only the retirement on screen, never a delete since. A row retired behind one
@@ -1809,7 +1810,7 @@ export function MemoryInspector({
           label: "Owners & review dates…",
           icon: "user",
           reason: stewardReason,
-          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
+          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent ?? "-" })),
         },
         !repository &&
           factScopeOf(detail) !== "everywhere" && {
@@ -2915,9 +2916,9 @@ export function MemoryInspector({
                   [detail.user_id, detail.session_id].every((v) => !v || v === "-") &&
                   detail.sensitivity !== "high" && (
                     <SchemaCheckSection
-                      key={`${identity.namespace}/${memoryKey}/${detail.agent || "-"}`}
+                      key={`${identity.namespace}/${memoryKey}/${detail.agent ?? "-"}`}
                       place={{ org: identity.org, namespace: identity.namespace }}
-                      target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
+                      target={{ kind: "memory", key: memoryKey, agent: detail.agent ?? "-" }}
                       read={{
                         sha: detail.content_sha256 || null,
                         write: {

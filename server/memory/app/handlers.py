@@ -86,6 +86,7 @@ from server.memory.app.code_state import (
     wants_states,
 )
 from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -940,6 +941,38 @@ async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replac
     return await names_replaced.row_marks(input.org, row, op="memory.get")
 
 
+async def _counted_row(row: MemoryRow, *, followed: bool) -> MemoryRow:
+    """`row` with the usage totals `memory.get` serves; nothing else in its gather reads a
+    counter."""
+    import server.memory.store as memory_repo
+
+    if followed:
+        return row  # a followed canonical carries its totals
+    if not reads_usage_totals():
+        return row  # a Postgres head carries its folded counters
+    [counted] = await memory_repo.overlay_usage_totals_many([row])
+    return counted
+
+
+async def _recall_breakdown_rows(
+    input: MemoryGetInput, row: MemoryRow
+) -> list[dict[str, Any]] | None:
+    """The recall breakdown's rows, keyed on the key's live rows inside the reader's
+    scope: an agent read puts its event on the newest copy of the key in its own scope,
+    which need not be the row this read resolved. A reader narrowed to one user never
+    counts another's copy. None without the breakdown, or when the read failed."""
+    if not input.include_recall_breakdown:
+        return None
+    from server.memory.store.served import served_by_agent
+
+    try:
+        return await served_by_agent(row.org, row.namespace, row.memory_key, scope=request_scope())
+    except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+        degradations.partial("memory.get", "served_unread", e)
+        log.warning("served lookup failed (non-fatal): %s", e)
+        return None
+
+
 async def _handle_memory_get(
     input: MemoryGetInput, *, fallback_at_once: bool = False
 ) -> MemoryGetOutput:
@@ -1028,34 +1061,6 @@ async def _handle_memory_get(
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    async def counted_row() -> MemoryRow:
-        """`row` with the usage totals the answer serves; nothing else in the gather below
-        reads a counter."""
-        if resolved_from is not None:
-            return row  # a followed canonical carries its totals
-        if not reads_usage_totals():
-            return row  # a Postgres head carries its folded counters
-        [counted] = await memory_repo.overlay_usage_totals_many([row])
-        return counted
-
-    async def recall_breakdown_rows() -> list[dict[str, Any]] | None:
-        """The recall breakdown's rows, keyed on the key's live rows inside the reader's
-        scope: an agent read puts its event on the newest copy of the key in its own scope,
-        which need not be the row this read resolved. A reader narrowed to one user never
-        counts another's copy. None without the breakdown, or when the read failed."""
-        if not input.include_recall_breakdown:
-            return None
-        from server.memory.store.served import served_by_agent
-
-        try:
-            return await served_by_agent(
-                row.org, row.namespace, row.memory_key, scope=request_scope()
-            )
-        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
-            degradations.partial("memory.get", "served_unread", e)
-            log.warning("served lookup failed (non-fatal): %s", e)
-            return None
-
     (
         successors,
         states,
@@ -1072,8 +1077,8 @@ async def _handle_memory_get(
         asyncio.gather(
             upstream(),
             _names_replaced(input, row),
-            counted_row(),
-            recall_breakdown_rows(),
+            _counted_row(row, followed=resolved_from is not None),
+            _recall_breakdown_rows(input, row),
         ),
         row_trust(
             input.org,
@@ -2476,7 +2481,10 @@ def _touch_rows(
 
 
 async def handle_memory_touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """Change only the expiry: write a new RMT(version) row with the same
     value and every other column, and the new (or cleared)
@@ -2489,20 +2497,29 @@ async def handle_memory_touch(
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
-    never lands above a write its caller did not see."""
+    never lands above a write its caller did not see.
+
+    `failed` collects a failed search mirror for a caller that records its rows' failures
+    once (`memory.apply`); without it the touch records its own."""
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:
-        return await protection_gate.rejudged(functools.partial(_touch, input))
-    return await _touch(input, expected_version=expected_version)
+        return await protection_gate.rejudged(functools.partial(_touch, input, failed=failed))
+    return await _touch(input, expected_version=expected_version, failed=failed)
 
 
 async def _touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """One pass of `handle_memory_touch`."""
     import server.memory.store as memory_repo
 
+    own = failed is None
+    if failed is None:
+        failed = FailedMirrors("memory.touch")
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2577,7 +2594,8 @@ async def _touch(
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave
         # a patch part on the vector table); many keys go as one batch. Non-fatal: the
-        # loom.memory write above already committed.
+        # loom.memory write above already committed, and a failure is recorded for
+        # `projection_repair`, which copies each head's expiry onto its vectors.
         mirror = [
             (
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
@@ -2603,6 +2621,10 @@ async def _touch(
                 await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch, of_content=hashes)
             except Exception as e:  # noqa: BLE001 — expiry mirror is best-effort; memory rows already updated
                 log.warning("memory_embeddings expiry mirror failed (non-fatal): %s", e)
+                # A replayed demote copies the head's expiry, confidence and tags.
+                failed.add([(key, versions[key[-1]], "demote") for key, _ in mirror], e)
+            if own:
+                await failed.record()
 
     results = [
         MemoryTouchResult(
