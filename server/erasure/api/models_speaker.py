@@ -15,7 +15,11 @@ from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
-from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
+from server.erasure.domain.scopes import (
+    MAX_PREVIEW_DOCUMENTS,
+    MAX_SPEAKER_NAMESPACES,
+    DecisionReach,
+)
 from server.erasure.domain.speaker_match import (
     ITEM_ID_FORMS,
     UPSTREAM_KINDS,
@@ -368,6 +372,32 @@ class SpeakerDerivedRow(BaseModel):
     summary: Annotated[str, CONTENT]  # a document's title or a memory's value, cut to 200
 
 
+# The kinds of row an erasure leaves outside its reach: a decision, or a derived row.
+OutsideKind = Literal["decision", "document", "memory", "shadow"]
+
+
+class SpeakerOutsideRow(BaseModel):
+    """A row an earlier erasure of this person left outside its reach.
+
+    A decision, document, memory or shadow row it found quoting or naming the person in a
+    namespace it did not reach. This preview's confirmation judges it against the
+    person's words its sources held when it was left, and erases it while it quotes them
+    (or names them, when names are included)."""
+
+    kind: OutsideKind
+    # The namespace it is served from: a shadow row's target namespace.
+    namespace: str
+    # A decision's or memory's key, or a document's address.
+    key: str
+    # A decision's, memory's or shadow row's agent, user and session, which with its
+    # namespace and key name it; '' for a document.
+    agent: str = ""
+    user_id: str = ""
+    session_id: str = ""
+    # `quotes`: it quoted the person's words when it was left; `names`: it named them.
+    basis: Literal["quotes", "names"]
+
+
 class SpeakerPreviewNamespace(BaseModel):
     namespace: str
     documents: list[SpeakerPreviewDocument]
@@ -431,6 +461,22 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     search_forms: list[str] = Field(default_factory=list)
     # How the erasure judges derived rows, the same words on every preview and receipt.
     derived_line: str = ""
+    # What your confirmation of this preview reaches of the decisions and derived rows
+    # counted outside your reach: `org` (an org-wide admin's), every one wherever it is,
+    # those in namespaces you cannot read included; `scope`, only those in the namespaces
+    # it names, leaving the rest recorded for a later preview.
+    decisions_reach: DecisionReach = "scope"
+    # The rows earlier erasures of this person left outside their reach, in the namespaces
+    # you administer (a row stored in a derived shadow only where you read every
+    # namespace of its label), at most 500; a confirmation of this preview erases those
+    # its reach holds.
+    outside_rows: list[SpeakerOutsideRow] = Field(default_factory=list)
+    # Those rows not listed: past the 500, a shadow row whose label you cannot read, and,
+    # for an org-wide admin, those in namespaces it does not administer.
+    outside_rows_more: int = 0
+    # Who erases a copy an erasure leaves outside its reach: the same words on every
+    # preview and receipt.
+    outside_line: str = ""
 
 
 class ErasureSuppressionsListInput(BaseModel):
@@ -524,6 +570,7 @@ __all__ = [
     "ErasureSuppressionsRemoveInput",
     "ErasureSuppressionsRemoveOutput",
     "MatchBasis",
+    "OutsideKind",
     "SpeakerCodeRow",
     "SpeakerDerivedRow",
     "SpeakerHeld",
@@ -532,6 +579,7 @@ __all__ = [
     "SpeakerMirrorLine",
     "SpeakerNameSuggestion",
     "SpeakerNamingDecision",
+    "SpeakerOutsideRow",
     "SpeakerPreviewDocument",
     "SpeakerPreviewNamespace",
     "SpeakerQuotingDecision",

@@ -377,9 +377,9 @@ operation.
   source declaring org group evidence trusts ([org identity source](#org-identity-source)).
 - `org.identity_source` ([reference](../reference/operations/org.md#orgidentity_source)):
   in the dashboard, Settings → Identity → Org identity source;
-  `loom call org.identity_source`; over MCP, through `loom_op`. It answers the designated
-  source, when its last complete turn started, and its `kept_out`, `depth_cut` and
-  `cycle_cut`.
+  `loom call org.identity_source`. It answers the designated source, when its last
+  complete turn started, and its `kept_out`, `depth_cut` and `cycle_cut`. Not served over
+  MCP: it is a read of what the org trusts, hidden with its write.
 - `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
   the worker package sends a source's users and groups with it in an identity turn;
   `loom call knowledge.source.worker.put_identities` with the worker subject's token;

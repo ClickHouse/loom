@@ -208,7 +208,7 @@ def decides(writer: str, user_id: str, session_id: str, *, dry_run: bool) -> boo
     return applies(writer, user_id, session_id)
 
 
-def _held(row: Any) -> bool:
+def holds_fact(row: Any) -> bool:
     """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
     serves, or one marked a duplicate of another row, which serves nothing."""
     return _served(row) or (
@@ -223,7 +223,7 @@ def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     every write but a restatement of the fact its key holds under this identity, which
     adds no content and which a proposal could not land on. A restatement of a pending
     proposal stays a proposal."""
-    return rule_on(rule) and not (restated and _held(existing))
+    return rule_on(rule) and not (restated and holds_fact(existing))
 
 
 def enforce_policy(
@@ -514,6 +514,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.add",
             "org.domain.list",
             "org.get",
+            "org.identity_source",
             "org.issuers.get",
             "org.list",
             "org.model_calls",
@@ -720,6 +721,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.issuers.set",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_identity_source",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",
