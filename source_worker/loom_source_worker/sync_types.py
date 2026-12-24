@@ -196,22 +196,32 @@ class SourceReader(Protocol):
 @dataclass(frozen=True, repr=False)
 class IdentityUser:
     """One upstream user: its id, display name and email, and whether the upstream
-    verified that email."""
+    verified that email. A directory also gives the user's other addresses (`emails`) and
+    whether it lists the user as deactivated (`active` false); Loom reads those two only
+    from the org's identity source."""
 
     id: str
     name: str = ""
     email: str = ""
     email_verified: bool = False
+    emails: tuple[str, ...] = ()
+    active: bool = True
 
 
 @dataclass(frozen=True, repr=False)
 class IdentityGroup:
     """One upstream group: its id, which is the name access lists use for it, and the
-    verified emails of its members. `complete` is false when not every member was read."""
+    verified emails of its members. `complete` is false when not every member was read.
+    A directory also gives the group's display name, its own addresses (`emails`) and the
+    ids of the groups it holds (`member_groups`), whose members are its members too; Loom
+    reads those three only from the org's identity source."""
 
     id: str
     members: tuple[str, ...] = ()
     complete: bool = True
+    display_name: str = ""
+    emails: tuple[str, ...] = ()
+    member_groups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)

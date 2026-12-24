@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemory, listGrants, isSingleUser, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import * as memory from "../../api/memory";
 import {
   assignStewardship,
   getStewardship,
@@ -149,6 +150,34 @@ const drawn = (table: HTMLElement) =>
     .map((row) => row.querySelector("[data-row-open]")?.textContent);
 
 describe("the Stewardship tab", () => {
+  it("offers a retry when the picker reaches its read deadline", async () => {
+    seed("admin");
+    const list = vi
+      .spyOn(memory, "listMemories")
+      .mockImplementationOnce(
+        (_id, _limit, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+          }),
+      )
+      .mockResolvedValue({ entries: [], total: 0, today: 0, truncated: false });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      render(<StewardshipPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Add for review" }));
+      await waitFor(() => expect(list).toHaveBeenCalled());
+      act(() => deadline.abort());
+      timeout.mockRestore();
+      const picker = await screen.findByRole("dialog", { name: "Add for review" });
+      await userEvent.click(await within(picker).findByRole("button", { name: "Retry" }));
+      expect(await within(picker).findByText("No shared memories found.")).toBeVisible();
+    } finally {
+      list.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+
   it("lets a viewer check who reviewed the item without opening a write form", async () => {
     seed("viewer");
     vi.mocked(getStewardship).mockResolvedValue({
@@ -158,6 +187,7 @@ describe("the Stewardship tab", () => {
           reviewed_by: "human:peer@example.com",
           reviewed_at: "2026-09-18T09:00:00Z",
           result: "confirmed",
+          target_version_text: "1765000000000000123",
           of_current_content: false,
         },
       ],
@@ -167,7 +197,31 @@ describe("the Stewardship tab", () => {
     await userEvent.click(within(table).getAllByRole("button", { name: "Review history" })[0]);
     const box = await screen.findByRole("dialog", { name: "Review history" });
     expect(await within(box).findByText(/Confirmed by peer@example.com/)).toHaveTextContent("of earlier content");
+    await userEvent.click(within(box).getByText(/Version written/));
+    expect(within(box).getByText("1765000000000000123")).toBeVisible();
     expect(within(box).queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("explains how to name an existing group without treating its ID as a missing member", async () => {
+    seed("admin");
+    vi.mocked(listGrants).mockResolvedValueOnce({ rows: [] });
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    expect(picker).toHaveAccessibleDescription(/group:<id>/);
+    await userEvent.type(picker, "group:ops");
+    expect(screen.getByText(/Only the backup owner sees this item under Mine/)).toBeVisible();
+    expect(screen.queryByText(/No matching members|No eligible members/)).toBeNull();
+    await userEvent.tab();
+    expect(screen.getByText(/Only the backup owner sees this item under Mine/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(assignStewardship).toHaveBeenCalledWith(
+        SCOPE,
+        { kind: "memory", key: "refund-window", agent: "-" },
+        { steward: "group:ops", review_every_days: 90 },
+      ),
+    );
   });
 
   it("lists the current person first and lets an admin pick a writer from a later page", async () => {
@@ -237,9 +291,7 @@ describe("the Stewardship tab", () => {
     expect(vi.mocked(listStewardship).mock.calls[0][1]).toMatchObject({ mine: false, problemsOnly: false, limit: 500 });
     // The counts cover the namespace, whatever is listed.
     expect(
-      screen.getByText(
-        "In this namespace: 4 items under stewardship. No review recorded 3 · Item unavailable 1 · No steward 1",
-      ),
+      screen.getByText("4 items tracked for review. No review recorded 3 · Item unavailable 1 · No steward 1"),
     ).toBeVisible();
     expect(screen.getByText("Backup owner: lead@example.com")).toBeVisible();
     const rows = within(table).getAllByRole("row").slice(1);
@@ -353,6 +405,10 @@ describe("the Stewardship tab", () => {
     const box = await screen.findByRole("dialog", { name: "Backup owner" });
     const steward = await within(box).findByRole("combobox", { name: "Review owner" });
     expect(steward).toHaveValue("lead@example.com");
+    expect(steward).not.toHaveAccessibleDescription(/group:<id>/);
+    await userEvent.clear(steward);
+    await userEvent.type(steward, "group:ops");
+    expect(within(box).getByText("Choose a person as the backup owner.")).toBeVisible();
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, { kind: "namespace" }]);
     expect(within(box).queryByRole("spinbutton")).toBeNull();
     await userEvent.clear(steward);
@@ -376,7 +432,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(
       await screen.findByText(
-        "In this namespace: 4 items under stewardship. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
+        "4 items tracked for review. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
       ),
     ).toBeVisible();
     cleanup();
@@ -387,7 +443,7 @@ describe("the Stewardship tab", () => {
     });
     seed("admin");
     render(<StewardshipPanel />);
-    expect(await screen.findByText("In this namespace: 4 items under stewardship. Overdue 4")).toBeVisible();
+    expect(await screen.findByText("4 items tracked for review. Overdue 4")).toBeVisible();
   });
 
   // Fails when a write made from the memory drawer over the tab leaves the register as it
@@ -443,17 +499,22 @@ describe("the Stewardship tab", () => {
     seed("admin");
     render(<StewardshipPanel />);
     expect(await screen.findByText("No review owners yet")).toBeVisible();
-    expect(screen.getByText(/Choose a writer or admin and set a review interval/)).toBeVisible();
+    expect(screen.getByText(/The first review is due immediately/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Mine" })).toBeNull();
     expect(screen.getByText("Backup owner: none")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open Memories" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add for review" })).toBeVisible();
     cleanup();
     resetNamespaceRoleCache();
     seed("viewer");
     render(<StewardshipPanel />);
-    expect(
-      await screen.findByText("A namespace admin names a steward for a shared memory or a document."),
-    ).toBeVisible();
+    expect(await screen.findByText(/A namespace admin adds a shared memory or document/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Open Memories" })).toBeNull();
+    const add = screen.getByRole("button", { name: "Add for review" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(add).toHaveAccessibleDescription(NEEDS_ADMIN);
+    await userEvent.click(add);
+    expect(screen.queryByRole("dialog", { name: "Add for review" })).toBeNull();
   });
 
   // Fails when a build without the op shows an error banner, or a real failure shows no Retry.
@@ -534,6 +595,23 @@ describe("the Stewardship tab", () => {
     );
     expect(mine).toHaveFocus();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it.each([
+    ["", "Review memory refunds by an unnamed writer"],
+    ["-", "Review memory refunds by the default writer"],
+  ])("keeps a linked writer %j distinct from another schedule for the same key", async (agent, label) => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      items: [item("refunds", { agent: "-" }), item("refunds", { agent: "" })],
+    });
+    window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=refunds&target_agent=${agent}`);
+    seed("admin");
+    render(<StewardshipPanel />);
+    const first = within(await screen.findByRole("table", { name: "Owners & review dates" })).getAllByRole("row")[1];
+    expect(first).toHaveAttribute("aria-current", "true");
+    expect(within(first).getByRole("button", { name: label })).toBeVisible();
+    await waitFor(() => expect(first.querySelector("[data-row-open]")).toHaveFocus());
   });
 
   // Fails when a document's link marks the memory of the same key, or a link with no agent
@@ -630,21 +708,36 @@ describe("the stewardship item dialog", () => {
     return entry();
   };
 
+  it("keeps the last confirmation when an admin starts tracking an item again", async () => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", {
+        steward: "",
+        review_every_days: 0,
+        last_review: { reviewed_by: "human:ana@example.com", reviewed_at: "2026-09-18T09:00:00Z", result: "confirmed" },
+      }),
+    });
+    await userEvent.click(await drawer(SHARED, vi.fn()));
+    const box = await screen.findByRole("dialog", { name: "Owner & review date · refund-window" });
+    expect(await within(box).findByText(/Review history stays with this item/)).toBeVisible();
+    expect(within(box).queryByText(/first review is due/)).toBeNull();
+  });
+
   // Fails when the drawer's entry addresses another row than the one on screen, sends a
   // field the admin did not set, or saves without telling the page under the drawer.
-  it("an admin assigns from the drawer", async () => {
+  it.each(["support", "", "-"])("an admin assigns from the drawer for writer %j", async (agent) => {
     vi.mocked(getStewardship).mockResolvedValue({ found: false });
     seed("admin");
     const changed = vi.fn();
-    await userEvent.click(await drawer(SHARED, changed));
+    await userEvent.click(await drawer({ ...SHARED, agent }, changed));
     const box = await screen.findByRole("dialog", { name: "Owner & review date · refund-window" });
-    expect(
-      await within(box).findByText("No review owner is assigned. A namespace admin can assign one."),
-    ).toBeVisible();
-    const target = { kind: "memory", key: "refund-window", agent: "support" };
+    const steward = await within(box).findByRole("combobox", { name: "Review owner" });
+    expect(within(box).queryByText(/A namespace admin can assign one/)).toBeNull();
+    const target = { kind: "memory", key: "refund-window", agent };
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, target]);
-    const steward = within(box).getByRole("combobox", { name: "Review owner" });
-    expect(steward).toHaveAccessibleDescription(/People with a writer or admin grant on this namespace/);
+    expect(within(box).getByText(/The first review is due immediately/)).toBeVisible();
+    expect(steward).toHaveAccessibleDescription(/Choose a writer or admin from Members/);
     await userEvent.type(steward, "ana@example.com");
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -674,6 +767,20 @@ describe("the stewardship item dialog", () => {
     await screen.findByText("Paid within 14 days");
     expect(screen.queryByRole("dialog", { name: /^Owner & review date · / })).toBeNull();
     expect(getStewardship).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["chunk:policy", "support", /passage/],
+    ["refund-window", "*", /any writer/],
+  ] as const)("the drawer explains an ambiguous memory address %s by %s", async (key, agent, reason) => {
+    seed("admin");
+    vi.mocked(getMemory).mockResolvedValue({ ...SHARED, agent });
+    render(inspector(key));
+    const action = await entry();
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(reason);
+    await userEvent.click(action);
+    expect(getStewardship).not.toHaveBeenCalled();
   });
 
   // Fails when the entry opens for a row the server answers as not found, or refuses.
@@ -856,6 +963,38 @@ describe("the review", () => {
     vi.mocked(reviewStewardship).mockResolvedValue({ item: item("refund-window", { state: "current" }) });
   });
 
+  it.each([
+    { agent: "another-writer" },
+    { user_id: "personal" },
+    { session_id: "one-session" },
+    { namespace: "elsewhere" },
+    { private: true, private_to: "team" },
+    { sensitivity: "high" },
+    { canonical_key: "another-policy" },
+  ])("never offers a same-key substitute for review (%o)", async (over) => {
+    seed("writer");
+    vi.mocked(getMemory).mockResolvedValue(memory("A different claim", HASH_READ, over));
+    const box = await open(
+      "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
+    );
+    expect(box).not.toHaveTextContent("A different claim");
+    expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
+  });
+
+  it.each([{ state: "missing" }, { state: null, review_every_days: 0 }])(
+    "withholds a successful lookup when the assignment no longer permits a review (%o)",
+    async (state) => {
+      seed("writer");
+      vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item("refund-window", state) });
+      vi.mocked(getMemory).mockResolvedValue(memory("Before removal", HASH_READ));
+      const box = await open(
+        "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
+      );
+      expect(box).not.toHaveTextContent("Before removal");
+      expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
+    },
+  );
+
   // Fails when the dialog reads the memory again at the click and sends that hash, when it
   // reads another row than the shared one, or when it records before a result is picked.
   it("records only the hash of the text shown", async () => {
@@ -979,6 +1118,18 @@ describe("the review", () => {
     await userEvent.paste(words);
     return box;
   };
+
+  it("files no report after an admin stops reviews while the writer is typing", async () => {
+    const box = await requestCorrection(PROBLEM);
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", { state: null, review_every_days: 0 }),
+    });
+    await userEvent.click(record(box));
+    expect(await within(box).findByText(/This shared memory is unavailable/)).toBeVisible();
+    expect(reportCorrection).not.toHaveBeenCalled();
+    expect(reviewStewardship).not.toHaveBeenCalled();
+  });
 
   // Fails when the report names another version or hash than the read on screen served (a
   // rounded number, or a later read's), when the review is recorded without the report or
@@ -1162,7 +1313,7 @@ describe("the review", () => {
     );
     expect(
       within(box).getByText(
-        "Verify attests the content. A review also records the result and sets the next review date.",
+        "Verify marks a memory as checked. A review also records who checked this version and when. Only Still right sets the next review date.",
       ),
     ).toBeVisible();
     expect(within(box).getByText("Verified by bo@example.com.")).toBeVisible();
@@ -1195,12 +1346,39 @@ describe("the review", () => {
     expect(container.innerHTML).not.toMatch(/danger|success/);
   });
 
+  it.each([
+    ["chunk:policy", "support", /passage/],
+    ["refund-window", "*", /any writer/],
+  ] as const)("a schedule stays manageable when a lookup of %s by %s is ambiguous", async (key, agent, reason) => {
+    seed("admin");
+    vi.mocked(listStewardship).mockResolvedValue({
+      items: [item(key, { agent })],
+      counts: { total: 1 },
+    });
+    render(<StewardshipPanel />);
+    const review = await screen.findByRole("button", { name: /^Review memory / });
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    expect(review).toHaveAccessibleDescription(reason);
+    await userEvent.click(review);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: `Actions for ${key}` }));
+    const action = await screen.findByRole("menuitem", { name: "Review…" });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(reason);
+    expect(screen.getByRole("menuitem", { name: "Change owner…" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   // Fails when a token that is no person is offered a review the server answers 403.
   it("a service administrator cannot review", async () => {
     seed("admin");
     act(() => useStore.setState({ whoami: { ...person, is_service_account: true } }));
     render(<StewardshipPanel />);
     await screen.findByRole("table", { name: "Owners & review dates" });
+    const review = screen.getByRole("button", { name: /Review memory refund-window by/ });
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    expect(review).toHaveAccessibleDescription("A review needs an authenticated person.");
+    await userEvent.click(review);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");
@@ -1260,6 +1438,12 @@ describe("the review", () => {
     seed("viewer");
     render(<StewardshipPanel />);
     await screen.findByRole("table", { name: "Owners & review dates" });
+    expect(screen.queryByRole("button", { name: /Review memory old-runbook/ })).toBeNull();
+    const review = screen.getByRole("button", { name: /Review memory refund-window by/ });
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    expect(review).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    await userEvent.click(review);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");

@@ -8759,6 +8759,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
@@ -9239,8 +9240,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
     "memory.change_requests": {"reply_offset": "", "audience": "audience"},
-    "memory.changes": {"reply_offset": ""},
-    "memory.clean_up": {"reply_offset": ""},
+    "memory.changes": {"reply_offset": "", "audience": "audience"},
+    "memory.clean_up": {"reply_offset": "", "audience": "audience"},
     "memory.consolidate": {"audience": "audience"},
     "memory.copy_rule.list": {"reply_offset": ""},
     "memory.definitions.disputes": {"reply_offset": "", "audience": "audience"},
@@ -16174,6 +16175,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -16218,6 +16220,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -16233,6 +16236,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -16242,6 +16246,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -16261,7 +16266,21 @@ class ComplianceExportInput(TypedDict, total=False):
     org: Required[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
+    sections: NotRequired[
+        list[
+            Literal[
+                "audit",
+                "reads_summary",
+                "erasures",
+                "grants",
+                "bots",
+                "credentials",
+                "governance",
+                "residency",
+                "canaries",
+            ]
+        ]
+    ]
     read_rows: NotRequired[bool]
 
 
@@ -16271,7 +16290,21 @@ class ComplianceExportBody(TypedDict, total=False):
     org: NotRequired[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
+    sections: NotRequired[
+        list[
+            Literal[
+                "audit",
+                "reads_summary",
+                "erasures",
+                "grants",
+                "bots",
+                "credentials",
+                "governance",
+                "residency",
+                "canaries",
+            ]
+        ]
+    ]
     read_rows: NotRequired[bool]
 
 
@@ -25670,6 +25703,7 @@ class KnowledgeListInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
+    uri_contains: NotRequired[str]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
     exclude_replaced: NotRequired[bool]
@@ -25706,6 +25740,7 @@ class KnowledgeListBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
+    uri_contains: NotRequired[str]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
     exclude_replaced: NotRequired[bool]
@@ -27169,6 +27204,7 @@ class KnowledgeLiveHit(TypedDict, total=False):
     content: NotRequired[str]
     source: Required["LiveSourceRef"]
     source_class: NotRequired[Literal["external"]]
+    audience_label: NotRequired[Literal["personal"]]
 
 
 class LiveSourceOutcome(TypedDict, total=False):
@@ -27731,6 +27767,8 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
     profile: NotRequired[Optional["ProfileAnswer"]]
+    transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -27827,6 +27865,25 @@ class ProfileAnswer(TypedDict, total=False):
     changed: Required[bool]
 
 
+class KnowledgeSourceTranscription(TypedDict, total=False):
+    "What transcribing a source's audio and video would take, projected from a listing"
+
+    audio_hours_per_window: NotRequired[Optional[float]]
+    window_days: NotRequired[Optional[int]]
+    daily_quota_hours: Required[float]
+    fits: Required[bool]
+    files_counted: NotRequired[int]
+    estimated: NotRequired[bool]
+    cut: NotRequired[bool]
+    backfill_hours: Required[float]
+    backfill_days: NotRequired[Optional[int]]
+    backfill_days_at_quota: NotRequired[Optional[int]]
+    cost_usd_per_window: NotRequired[Optional[float]]
+    backfill_cost_usd: NotRequired[Optional[float]]
+    route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
+    meeting_transcripts: NotRequired[bool]
+
+
 class KnowledgeSourceCheckInput(TypedDict, total=False):
     "Probe a registered document source with its stored credential or its owner's"
 
@@ -27866,6 +27923,8 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     users_estimated: NotRequired[bool]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
+    transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -28197,6 +28256,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     revoked_purge_at: NotRequired[str]
     rolling_since: NotRequired[str]
     rederived_total: NotRequired[int]
+    rederive_queued: NotRequired[int]
     max_derived_age_s: NotRequired[int]
     purged_unrederived: NotRequired[int]
     window_phase: NotRequired[Optional[Literal["backfill", "full", "incremental"]]]
@@ -28214,6 +28274,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     no_transcript: NotRequired[Optional[int]]
     store_deleted: NotRequired[Optional[int]]
     store_deleted_held: NotRequired[Optional[int]]
+    pending_transcription: NotRequired[Optional[int]]
+    transcription_codes: NotRequired[Optional[list[str]]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -32805,6 +32867,7 @@ class MemorySearchHit(TypedDict, total=False):
     next: NotRequired[str]
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
+    audience_label: NotRequired[str]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
@@ -33607,6 +33670,7 @@ class ChangeSuggestion(TypedDict, total=False):
 class MemoryChangesInput(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33627,6 +33691,7 @@ class MemoryChangesInput(TypedDict, total=False):
 class MemoryChangesBody(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33645,6 +33710,7 @@ class MemoryChangesBody(TypedDict, total=False):
 
 
 class MemoryChangesOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
     changes: Required[list["MemoryChange"]]
@@ -33679,6 +33745,7 @@ class MemoryChange(TypedDict, total=False):
 class MemoryCleanUpInput(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33688,11 +33755,13 @@ class MemoryCleanUpInput(TypedDict, total=False):
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryCleanUpBody(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33702,9 +33771,11 @@ class MemoryCleanUpBody(TypedDict, total=False):
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryCleanUpOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     groups: NotRequired[list["CleanUpGroup"]]
     rows: NotRequired[list["CleanUpRow"]]
     next_cursor: NotRequired[Optional[str]]
@@ -33732,6 +33803,7 @@ class CleanUpRow(TypedDict, total=False):
     served_days: NotRequired[int]
     last_served_on: NotRequired[str]
     source_ref: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryClearInput(TypedDict, total=False):
@@ -34523,6 +34595,7 @@ class MemoryDemonstrateOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     abstain_reason: NotRequired[str]
     few_shot_block: NotRequired[str]
+    source_class: NotRequired[str]
     examined: NotRequired[int]
     labelled: NotRequired[int]
 
@@ -34532,6 +34605,7 @@ class DemonstrationRow(TypedDict, total=False):
     text: Required[str]
     label: Required[str]
     similarity: Required[float]
+    source_class: NotRequired[str]
 
 
 class MemoryDemoteInput(TypedDict, total=False):
@@ -38719,6 +38793,7 @@ class Suggestion(TypedDict, total=False):
     target_set_aside: NotRequired[str]
     reason: Required[str]
     quote: NotRequired[str]
+    source_class: NotRequired[str]
     said_by: Required[Literal["user", "assistant", "mixed"]]
     said_by_person: NotRequired[str]
     said_by_you: NotRequired[bool]
@@ -39196,6 +39271,7 @@ class UserCorrectionEvent(TypedDict, total=False):
     msg_id: NotRequired[str]
     dismissed: NotRequired[bool]
     offer_id: Required[str]
+    source_class: NotRequired[str]
 
 
 class UserCorrectionOffer(TypedDict, total=False):
@@ -39209,6 +39285,7 @@ class UserCorrectionOffer(TypedDict, total=False):
     stated_key: NotRequired[str]
     sessions: NotRequired[list["UserCorrectionSession"]]
     reopened_at: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class UserCorrectionSession(TypedDict, total=False):
@@ -39887,6 +39964,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -45107,6 +45185,7 @@ class LiveSearchHit(TypedDict, total=False):
     live: NotRequired[Literal[True]]
     source_class: NotRequired[Literal["external"]]
     source: NotRequired[Optional["LiveSourceRef"]]
+    audience_label: NotRequired[Literal["personal"]]
 
 
 class LiveRowHit(TypedDict, total=False):
@@ -45154,6 +45233,7 @@ class CatalogSearchHit(TypedDict, total=False):
     probe_state: NotRequired[Optional[Literal["ok", "failing", "unknown"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]
+    audience_label: NotRequired[str]
 
 
 class SessionBriefCloseInput(TypedDict, total=False):

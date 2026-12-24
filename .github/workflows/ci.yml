@@ -1325,10 +1325,11 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases and the
-      # evidence pack's role cases, which an auth-off server answers for any caller as for a
-      # platform admin, run in the authenticated isolation step below on every pull request,
-      # and the two tenant-isolation files in the tenant-isolation job.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
+      # result audience labels and the evidence pack's role cases, which an auth-off server
+      # answers for any caller as for a platform admin, run in the authenticated isolation
+      # step below on every pull request, and the two tenant-isolation files in the
+      # tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1343,6 +1344,10 @@ jobs:
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
           --ignore=tests/integration/test_compliance_export.py
+          --ignore=tests/integration/test_compliance_sections.py
+          --ignore=tests/integration/test_compliance_residency.py
+          --ignore=tests/integration/test_compliance_scale.py
+          --ignore=tests/integration/test_result_audience_labels.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1500,6 +1505,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_access_explain.py
+          tests/integration/test_result_audience_labels.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
           tests/integration/test_ops_incidents.py
@@ -1524,6 +1530,9 @@ jobs:
           tests/integration/test_compliance_export.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_compliance_sections.py
+          tests/integration/test_compliance_residency.py
+          tests/integration/test_compliance_scale.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1924,7 +1933,9 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_namespace_register_owner.py
+          tests/integration/test_collection_settings_census.py::test_a_registration_postgres_refuses_leaves_label_person_writes_off
           tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
+          tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_grant_field_classes.py
@@ -2058,6 +2069,7 @@ jobs:
           tests/integration/test_names_replaced.py
           tests/integration/test_names_replaced_reads.py
           tests/integration/test_search_heads_pg.py
+          tests/integration/test_past_time_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py

@@ -51,6 +51,7 @@ def suggestion(**over: Any) -> dict[str, Any]:
         "target_user_id": "-",
         "reason": "login reads the stored tokens",
         "quote": "login needs the token store",
+        "source_class": "derived",
         "said_by": "assistant",
         "owners": ["process:writer@example.test"],
         "capture_id": "c-1",
@@ -179,7 +180,13 @@ def test_a_refresh_moves_its_owner_last_and_drops_the_least_recent() -> None:
     def refresh(previous: list[str], owner: str) -> list[str]:
         job = store.Job.from_row(job_row(owner=owner))
         row = store.pending_row(
-            job, link, fingerprint=FP, previous=suggestion(owners=previous), model="m", now=NOW
+            job,
+            link,
+            fingerprint=FP,
+            previous=suggestion(owners=previous),
+            model="m",
+            source_class="derived",
+            now=NOW,
         )
         return list(row["owners"])
 

@@ -102,6 +102,7 @@ from server.knowledge.domain.slack_archive import (
     ArchiveLayout,
     ArchivePaused,
     ArchiveUser,
+    Full,
     Judged,
     SkipReason,
     ThreadSpan,
@@ -187,9 +188,9 @@ class ArchiveTurn(Protocol):
         wrote."""
         ...
 
-    async def room(self, planned: int) -> bool:
-        """Whether the source's document ceiling and the org's limit take one more
-        document beside `planned`."""
+    async def full(self, planned: int) -> Full | None:
+        """The limit that takes no more document beside `planned`: the source's document
+        ceiling, else the org's documents limit; None when both take one more."""
         ...
 
     def start_leg(self) -> bool:
@@ -968,9 +969,9 @@ class _Walk:
 
     async def _item(self, cid: str, item: ArchiveItem, reason: SkipReason | None) -> None:
         """One planned document: skipped for `reason`, held by a stored copy (live wins),
-        kept out by the judge, past the source's room, or planned; an import writes it. The
-        messages the judge finds a keep-out entry removes count `excluded: person` however
-        the document then ends (refused, past the source's room, held or written), and the
+        kept out by the judge, past the source's or the org's room, or planned; an import
+        writes it. The messages the judge finds a keep-out entry removes count `excluded:
+        person` however the document then ends (refused, past a room, held or written), and the
         rest under that outcome, so each message is counted once."""
         n = len(item.messages)
         if reason:
@@ -991,9 +992,9 @@ class _Walk:
         if judged.reason:
             self._add(cid, judged.reason, n - sum(judged.dropped.values()) - judged.kept_out)
             return
-        # An import's writes take the source's room as they go; a preview counts its plan.
-        if not await self.turn.room(self.counts.documents if self.mode == "preview" else 0):
-            self._add(cid, "source_full", judged.written)
+        # An import's writes take the rooms as they go; a preview counts its plan.
+        if full := await self.turn.full(self.counts.documents if self.mode == "preview" else 0):
+            self._add(cid, full, judged.written)
             return
         if self.mode == "write":
             outcome = await self.turn.write(cid, item, judged, job_id=self.job.row.job_id)

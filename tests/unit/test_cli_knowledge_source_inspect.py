@@ -764,6 +764,37 @@ def test_check_words_an_estimated_count_of_people_in_its_summary_alone(
     assert json.loads(capsys.readouterr().out)["users_estimated"] is True
 
 
+def test_check_prints_its_transcription_projection_as_sentences_after_the_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the projection prints as a `transcription:` line, before a section of
+    the text form, or at all in the JSON form, which holds it whole."""
+    from tests.unit.test_cli_knowledge_source import DRIVE_LINES, _projection
+
+    probe = KnowledgeSourceCheckOutput(
+        name="calls",
+        documents=3,
+        summary="3 documents listed",
+        missing_scopes=[{"feature": "summaries", "scope": "meeting_summary:read"}],
+        checked_at="2026-03-01T08:00:00+00:00",
+        transcription=_projection(),
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    printed = capsys.readouterr()
+    lines = printed.out.splitlines()
+    assert lines[-len(DRIVE_LINES) - 2 :] == [
+        "missing_scopes: 1",
+        "  summaries\tmeeting_summary:read",
+        *DRIVE_LINES,
+    ]
+    assert not any(line.startswith("transcription") for line in lines)
+    assert printed.err == ""
+    assert _run([*CHECK, "--json"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == probe and printed.err == ""
+
+
 def test_check_exits_1_when_the_source_was_not_reached(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

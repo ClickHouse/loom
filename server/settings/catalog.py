@@ -43,7 +43,7 @@ from pydantic import (
 
 from server.core import claim_conditions, star_patterns
 from server.core.document_formats import route_key
-from server.core.embedding_space import inferred_provider
+from server.core.embedding_space import configured_provider
 from server.core.numbers import parse_budget_value
 from server.core.ttl_cache import parse_entries as parse_cache_entries
 from server.settings._env import (
@@ -1022,6 +1022,7 @@ class AuthSettings(BaseModel):
     cors_origins: str = ""
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
+    # Keep it at 16 MiB or more when the MCP source worker runs the org identity source.
     max_request_bytes: int = 32 * 1024 * 1024
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
@@ -1355,6 +1356,10 @@ class ClickHouseSettings(BaseModel):
     # view stopped, for a refresh still running on any replica; past it the file
     # fails unrecorded and the view stays stopped until a retry.
     migrate_view_drain_timeout_s: int = 900
+    # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads
+    # of the request ledger and the audit rows, and the labelled state's read of every row of
+    # each labelled table. Past it the line fails; raise it where a scan runs longer.
+    doctor_rollback_scan_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
@@ -4341,8 +4346,9 @@ class LiveSettings(BaseModel):
     # A live leg with less than this many milliseconds left is not started (cut_off:
     # deadline).
     live_leg_min_ms: Annotated[int, LIVE] = Field(default=200, ge=0)
-    # Most live sources one namespace may hold; another add is refused.
-    live_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=50, ge=1)
+    # Most live sources one namespace may hold; another add is refused. At most 1,000, the
+    # most one `live.source.list` page answers, so one page lists them all.
+    live_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
     # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
     # loopback or private address (never a link-local or instance-metadata address).
     live_private_hosts: str = ""
@@ -6576,6 +6582,9 @@ class ObservabilitySettings(BaseModel):
     compliance_export_max_bytes: Annotated[int, LIVE] = Field(
         default=2_147_483_648, ge=67_108_864, le=21_474_836_480
     )
+    # The operator's statement of where the deployment keeps its data, written first in
+    # every evidence pack's residency file; '' writes an empty statement.
+    deployment_residency_statement: Annotated[str, LIVE] = Field(default="", max_length=2000)
     # The security canary: a round per interval of requests the deployment must refuse,
     # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs one.
     security_canary_enabled: Annotated[bool, LIVE] = False
@@ -8018,12 +8027,7 @@ class ProviderSettings(ModelSettings):
                 return (
                     f"{why} refuses LOOM_RERANK_ENDPOINTS_JSON entry {name!r}: not a gateway host"
                 )
-        provider: str = v["embedding_provider"]
-        if not provider:
-            try:
-                provider = inferred_provider(v["embedding_model"])
-            except ValueError:
-                provider = ""  # an unknown model is refused where the embedder is built
+        provider = configured_provider(v["embedding_provider"], v["embedding_model"])
         if provider in {"gemini", "bedrock"}:
             # The Gemini embedder calls Google's own API, never a gateway.
             label = "Bedrock" if provider == "bedrock" else "Gemini"
@@ -8940,7 +8944,7 @@ class StorageSettings(BaseModel):
         return v
 
 
-def _upper_bound(model: type[BaseModel], field: str) -> int:
+def upper_bound(model: type[BaseModel], field: str) -> int:
     """The `le` bound `field` of `model` declares."""
     from annotated_types import Le
 
@@ -8952,7 +8956,7 @@ def retention_cache_cap_s() -> int:
     """The longest a writer may keep a retention stamp it read: the upper bound of
     `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
     delay counts on it."""
-    return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
+    return upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
 
 
 def receipt_retention_cap_days() -> int:
@@ -8960,28 +8964,28 @@ def receipt_retention_cap_days() -> int:
     `retention_read_receipts_days`, whatever its value now. A removal marker of the audit
     chain outlives it, so a retention raised after an erasure or a revocation purge still
     finds the marker."""
-    return _upper_bound(StorageSettings, "retention_read_receipts_days")
+    return upper_bound(StorageSettings, "retention_read_receipts_days")
 
 
 def alias_max_cap() -> int:
     """The most aliases one person can hold: the upper bound of
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
     setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
-    return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
+    return upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
 
 
 def links_per_item_cap() -> int:
     """The most links one item can hold: the upper bound of `knowledge_links_per_item_max`,
     whatever its value now, since lowering the setting keeps the links an unchanged item
     holds past it. A source's retraction sizes its first page of items by it."""
-    return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
+    return upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
 def source_probe_timeout_cap_s() -> int:
     """The longest one scheduled probe of a document source may take: the upper bound of
     `source_probe_timeout_s`, whatever its value now. The probe worker's pass deadline
     counts on it."""
-    return _upper_bound(KnowledgeSettings, "source_probe_timeout_s")
+    return upper_bound(KnowledgeSettings, "source_probe_timeout_s")
 
 
 # ===== Task ===================================================================
@@ -10101,12 +10105,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query": 1500,
     "knowledge.reads": 500,
     "knowledge.search": 250,
-    # add: a short-id resolve and a probe, each under knowledge_source_probe_timeout_s;
-    # update: at most two such bounds (the added items and, on an `include` change, the
-    # kept file items, or a short-id resolve and a probe); rotate: one probe; each op
-    # then waits up to 5 s once for the namespace's lease and makes a few reads and
-    # inserts; check: the probe alone, writing nothing. parse_links reads no store,
-    # only the links it is sent.
+    # add: a short-id resolve and a probe, each under knowledge_source_probe_timeout_s; a
+    # dry run's transcription projection runs inside the probe's bound; update: at most
+    # two such bounds (the added items and, on an `include` change, the kept file items,
+    # or a short-id resolve and a probe); rotate: one probe; each op then waits up to 5 s
+    # once for the namespace's lease and makes a few reads and inserts; check: the probe
+    # and its transcription projection, both inside one knowledge_source_probe_timeout_s,
+    # writing nothing. parse_links reads no store, only the links it is sent.
     "knowledge.source.add": 60000,
     "knowledge.source.check": 30000,
     # One read of the named copies, the list's row and one knowledge.bulk_delete of

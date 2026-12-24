@@ -227,6 +227,23 @@ class LocalCH:
         return rows[0] if rows else None
 
 
+class RecordedCH(LocalCH):
+    """A `LocalCH` that keeps each statement, its parameters and its answer."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__(*setup)
+        self.answers: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        self.answers.append((sql, dict(params or {}), rows))
+        return rows
+
+
+# The fact read's LIMIT. The gap leg binds it too, but only under an overlay.
+FACT_READ = "{internal_limit:UInt32}"
+
+
 class _MigrationClient:
     """The synchronous migration client's `query`, run on a `LocalCH`."""
 

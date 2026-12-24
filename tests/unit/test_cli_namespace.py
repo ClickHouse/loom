@@ -989,22 +989,38 @@ def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     assert server.calls[-1] == (REGISTER, sent)
 
 
+@pytest.mark.parametrize(("served", "before"), [(True, "false"), (False, "(not served)")])
 def test_set_sends_label_person_writes_with_the_stored_owner_and_tags(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], served: bool, before: str
 ) -> None:
-    """`namespace.get` serves no `label_person_writes`, so the setting is sent whenever it
-    is given, beside the owner and tags the operation requires; the answer echoes it."""
+    """The setting is sent when the `namespace.get` row holds another value, or a server
+    that does not serve it answers none, beside the owner and tags the operation requires;
+    the answer echoes it."""
+    server.row["label_person_writes"] = False
+    if not served:
+        server.without[GET] = ("label_person_writes",)
     server.registered["label_person_writes"] = True
     code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "sent namespace.register for support:",
-        "  label_person_writes  (not served) -> true",
+        f"  label_person_writes  {before} -> true",
         "",
     ]
     owner = {"owner_email": "alice@example.com", "tags": ["team"]}
     sent = {**SUPPORT, **owner, "label_person_writes": True}
     assert server.calls == [(GET, SUPPORT), (REGISTER, sent)]
+
+
+def test_set_sends_no_label_person_writes_the_row_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`namespace.get` serves the stored `label_person_writes`: a value the row holds is
+    not sent."""
+    server.row["label_person_writes"] = True
+    code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
+    assert (code, out, err) == (0, "no change: support already holds every value given\n", "")
+    assert server.ops() == [GET]
 
 
 def test_set_lays_an_object_over_the_stored_one(
@@ -2295,15 +2311,24 @@ def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
     }
 
 
-def test_the_command_an_mcp_refusal_names_for_label_person_writes_parses() -> None:
-    """The command the MCP refusal of `label_person_writes` names runs as written."""
+def test_the_commands_an_mcp_refusal_names_for_label_person_writes_parse() -> None:
+    """The commands the MCP refusal of `label_person_writes` names, for a namespace and
+    for a collection, run as written."""
     from server.transport import mcp_op
 
     instead = mcp_op._PERSON_FIELD_INSTEAD["label_person_writes"]
-    (command,) = re.findall(r"`(loom [^`]+)`", instead)
-    named = cli_commands.parsed(command.replace("<ns>", "support").replace("<org>", "acme"))
+    commands = re.findall(r"`(loom [^`]+)`", instead)
+    filled = {"<ns>": "support", "<org>": "acme", "<collection>": "col-plans"}
+    for hole, value in filled.items():
+        commands = [command.replace(hole, value) for command in commands]
+    set_line, call_line = commands
+    named = cli_commands.parsed(set_line)
     assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
     assert named.token_fields == {"label_person_writes": True} and not named.dry_run
+    called = cli_commands.parsed(call_line)
+    assert called.target == "collection.settings_set"
+    assert CollectionSettingsSetInput.model_validate(called.body).label_person_writes is True
+    assert called.body == {"org": "acme", "namespace": "col-plans", "label_person_writes": True}
 
 
 def test_the_set_help_names_the_two_steps_of_an_opt_out_change(

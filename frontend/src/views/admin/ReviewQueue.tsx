@@ -240,7 +240,7 @@ const TAB_HELP: Partial<Record<QueueTab, string>> = {
     "Compare memories that disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
   exceptions: "An exception keeps two memories or definitions that disagree. Remove it to check the pair again.",
   stewardship:
-    "Choose who checks a shared memory or document and how often. For example, ask the support team to review the refund policy every 90 days.",
+    "Schedule checks for information that can go stale. For example, have Support review the refund policy every 90 days. Skip one-off meeting notes.",
   schema_checks:
     "Catch outdated database instructions. If a saved query uses orders.total and the column changes, a schema check flags the memory or document that mentions it.",
   curator:
@@ -285,9 +285,10 @@ const HOW_TO: Partial<Record<QueueTab, { title: string; steps: string[] }>> = {
   stewardship: {
     title: "Who can review an item?",
     steps: [
-      "An admin opens a shared memory’s More actions menu or a document’s row menu and chooses Owners & review dates.",
-      "Choose a person with direct writer or admin access who can sign in, or an active group with members. Set a review interval of 30 to 730 days. The fallback steward covers existing assignments.",
-      "A signed-in writer can choose Review from the item’s actions here. Confirm the content, ask for evidence or request a correction. A later edit calls for another review.",
+      "An admin selects Add for review here or chooses Owners & review dates from a shared memory or document’s menu.",
+      "Choose a person with direct writer or admin access and set a review interval of 30 to 730 days. A backup owner covers existing items when their owner cannot act.",
+      "A person you choose from Members sees the item under Mine. If you name a synced group, only the backup owner sees it under Mine.",
+      "A signed-in writer or admin selects Review to confirm the content, ask for evidence or request a correction. Review history shows who checked which version and when. An agent can prepare the review. Only a person can record it.",
     ],
   },
   schema_checks: {

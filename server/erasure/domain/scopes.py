@@ -125,7 +125,7 @@ PERSON_DERIVED_MIGRATION = 399
 # and writes an entry's added addresses, forms and units: a confirmation whose preview
 # record keeps a row the requester added is accepted only once every live replica runs
 # it. tests/unit/test_speaker_added_prepare.py ties it to the file. Not a setting.
-PERSON_ADDED_MIGRATION = 404
+PERSON_ADDED_MIGRATION = 406
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).

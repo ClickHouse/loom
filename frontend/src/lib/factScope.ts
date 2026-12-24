@@ -16,8 +16,8 @@ export function factScopeOf(row: ScopedRow): FactScope {
 }
 
 /** The branch a branch row's badge names: the server's `fact_branch`, which it leaves out
- *  when the row's tag names no branch, else the row's `branch:` tag for a row from a server
- *  a release behind (no `fact_scope`). */
+ *  when no `branch:` tag is a branch name in a line's form, else the row's `branch:` tag for
+ *  a row from a server a release behind (no `fact_scope`). */
 function branchOf(row: ScopedRow): string {
   if (row.fact_scope) return row.fact_branch ?? "";
   return (row.tags ?? []).find((t) => t.startsWith("branch:"))?.slice(7) ?? "";

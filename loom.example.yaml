@@ -302,6 +302,12 @@ settings:
   # unrecorded and the view stays stopped until a retry. [restart]
   # migrate_view_drain_timeout_s: 900
 
+  # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers'
+  # reads of the request ledger and the audit rows, and the labelled state's read of
+  # every row of each labelled table. Past it the line fails; raise it where a scan runs
+  # longer. [restart]
+  # doctor_rollback_scan_timeout_s: 600.0
+
   # --- vector search ---
 
   # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has
@@ -1310,7 +1316,8 @@ settings:
 
   # Global request-body cap, bytes, enforced by ASGI middleware before parsing (413
   # PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps
-  # remain. [restart]
+  # remain. Keep it at 16 MiB or more when the MCP source worker runs the org identity
+  # source. [restart]
   # max_request_bytes: 33554432
 
   # Requests in flight in one process that are not held calls or uploads; past it a
@@ -4840,7 +4847,8 @@ settings:
   # deadline). [live]
   # live_leg_min_ms: 200
 
-  # Most live sources one namespace may hold; another add is refused. [live]
+  # Most live sources one namespace may hold; another add is refused. At most 1,000, the
+  # most one `live.source.list` page answers, so one page lists them all. [live]
   # live_sources_max_per_namespace: 50
 
   # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
@@ -7126,6 +7134,10 @@ settings:
   # Most bytes one evidence pack holds, estimated before it starts and counted while it
   # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB. [live]
   # compliance_export_max_bytes: 2147483648
+
+  # The operator's statement of where the deployment keeps its data, written first in
+  # every evidence pack's residency file; '' writes an empty statement. [live]
+  # deployment_residency_statement: ""
 
   # The security canary: a round per interval of requests the deployment must refuse,
   # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs

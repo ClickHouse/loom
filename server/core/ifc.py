@@ -30,11 +30,24 @@ UNTRUSTED_CLASSES: Final = frozenset({"imported", "external"})
 # How a writer knows what it wrote, on a document or a memory: seen or done itself, told
 # by someone else, or concluded from other facts; '' is not stated.
 EvidenceClass = Literal["", "firsthand", "reported", "inferred"]
+# The audience label of a namespace granted to the public principal: anyone may read it.
+PUBLIC: Final = "public"
+# The audience label of a namespace every member of the org reads.
+INTERNAL: Final = "internal"
 # The audience label of a namespace that declares no wider audience than its members:
 # MCP leaves it unsaid.
 DEFAULT_LABEL: Final = "members"
+# The audience label of a derived shadow, or of a namespace whose settings carry a default
+# label: its rows are served only to readers of every namespace of their label.
+LABELLED: Final = "labelled"
 # The audience label of a restricted namespace is this prefix and the namespace's name.
 RESTRICTED_PREFIX: Final = "restricted:"
+# The audience label of a person's own collection, a row kept for one user, or an item
+# only the asker or its writer may read.
+PERSONAL: Final = "personal"
+# The audience label of an item read through its own access list: a mirror's, and a live
+# source's operation, which its card lists only to the roles and subjects it admits.
+ITEM_ACCESS: Final = "item_access"
 # What a label names for a stored field Loom could not read (an audience label) or did not
 # keep (the source class of a row stored before its class was kept, '').
 UNKNOWN: Final = "unknown"
@@ -108,8 +121,13 @@ def result_label(items: Sequence[ResultItemLabel], unlabelled: int) -> dict[str,
 __all__ = [
     "DEFAULT_LABEL",
     "HOLD_COLUMNS_MIGRATION",
+    "INTERNAL",
+    "ITEM_ACCESS",
+    "LABELLED",
     "MACHINE_AUTHOR_KINDS",
+    "PERSONAL",
     "PROVENANCE_MIGRATION",
+    "PUBLIC",
     "RESTRICTED_PREFIX",
     "UNKNOWN",
     "UNTRUSTED_CLASSES",
