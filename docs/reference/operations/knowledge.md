@@ -3355,7 +3355,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

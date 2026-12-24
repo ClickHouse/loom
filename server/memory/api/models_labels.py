@@ -56,8 +56,9 @@ class LabelFields(BaseModel):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "Declares that derived_from and labels name every source; refused 422 "
-            "declares_derivation_required. Default false."
+            "From a bot registered to declare derivations: build the label from "
+            "derived_from and labels alone; refused 422 declares_derivation_required from "
+            "any other writer. Default false."
         ),
     )
 

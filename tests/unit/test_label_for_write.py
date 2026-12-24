@@ -20,7 +20,7 @@ import pytest
 from server.auth import authz, machines, namespace_labels, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
@@ -101,6 +101,8 @@ class World:
         self.gate: run_reads.Gate = "open"
         # Whether every live build stores labels, and applies removals.
         self.labels_ready = self.removals_ready = True
+        # The targets whose settings label people's writes.
+        self.person_writes: set[str] = set()
 
 
 @pytest.fixture
@@ -122,7 +124,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         if w.fail_state:
             raise LabelStateUnavailable()
         return {
-            n: SimpleNamespace(incarnation=0, default_label=w.labelled.get(n, ())) for n in names
+            n: NamespaceLabelFacts(
+                default_label=tuple(w.labelled.get(n, ())),
+                label_person_writes=n in w.person_writes,
+            )
+            for n in names
         }
 
     async def default_label(org: str, namespace: str) -> frozenset[str]:
@@ -554,18 +560,12 @@ async def test_a_shadow_name_is_refused_before_any_read(
     assert world.reach_asked == [] and world.read_keys == []
 
 
-@pytest.mark.parametrize(
-    "declared",
-    [
-        pytest.param({"names": ("user:p2@example.com",)}, id="labels"),
-        pytest.param({"refs": ("memory:user:p2/k",)}, id="memory item"),
-    ],
-)
-async def test_a_person_entry_is_refused_before_any_read(
-    world: World, declared: dict[str, Any]
+async def test_an_item_named_by_a_person_entry_is_refused_before_any_read(
+    world: World,
 ) -> None:
+    # A person entry in `labels` names a reader (`test_labels_writer_rules`).
     with pytest.raises(ValidationError) as e:
-        await _label(**declared)
+        await _label(refs=("memory:user:p2/k",))
     assert e.value.to_detail() == {
         "code": "VALIDATION_FAILED",
         "message": labels.LABEL_PERSON_TEXT,
@@ -589,7 +589,7 @@ async def test_an_item_named_twice_is_read_once(world: World) -> None:
     assert world.reach_asked == ["c"]
 
 
-async def test_derived_from_complete_is_refused(world: World) -> None:
+async def test_derived_from_complete_is_refused_from_an_unregistered_writer(world: World) -> None:
     declared = labels.Declared((), "", (), complete=True)
     with pytest.raises(ValidationError) as e:
         await labels.label_for_write(_ctx(), declared)
@@ -656,10 +656,11 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
     world.records["run:s1"] = _reads("c", key="run:s1")
-    got = await labels._run_reads(_ctx(), BOT)
-    assert got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert present and got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
-    assert (await labels._run_reads(_ctx(), BOT)).recorded is False
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert got.recorded is False and not present
 
 
 async def test_a_run_of_another_family_labels_nothing(
@@ -668,10 +669,11 @@ async def test_a_run_of_another_family_labels_nothing(
     monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.records["run:y0"] = _reads("r1", key="run:y0")
-    assert (await labels._run_reads(_ctx(), BOT)).recorded is False
+    assert (await labels._run_reads(_ctx(), BOT, person_reads=False))[0].recorded is False
     world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
     run_reads._families.clear()
-    assert (await labels._run_reads(_ctx(), BOT)).entries == frozenset({"r1#0"})
+    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert got.entries == frozenset({"r1#0"})
 
 
 @pytest.mark.parametrize(

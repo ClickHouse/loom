@@ -173,7 +173,9 @@ def authorship_of(
 ) -> dict[str, str]:
     """Who writes a document and what it is. The end user comes from the
     request's identity, never its body (an end-user token's `sub`, a token's
-    `read_user_id`), so no body can make a row erasable as someone else's; the
+    `read_user_id`), so no body can make a row erasable as someone else's; only
+    the write's computed label can, when it holds a person's entry, which makes the
+    document that person's (`handle_knowledge_upsert_op`); the
     agent is the one an end-user token signs in when it names one, else the
     body's; the session (a chat, an agent run) is the body's; the class is
     the operation's `asserted` unless the body declares a downgrade
@@ -2095,8 +2097,10 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     names a namespace stores the document in the target's derived shadow (`_apart`, which
     refuses `replaces` first): its head, claim, rows and effects are the shadow's, its
     review and required suites the target's (`_verdict`, `_storable_and_admitted`), and
-    its reply names the target. A stored write is counted (`labels.count_stored`) and
-    leaves one audit row with the label's fields and the documents it cites."""
+    its reply names the target. A label that holds a person's entry makes the document
+    that person's (`labels.person_user`). A stored write is counted
+    (`labels.count_stored`) and leaves one audit row with the label's fields and the
+    documents it cites."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -2106,6 +2110,10 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     ]
     ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
     label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
+    # A label that holds a person's entry makes the document that person's.
+    stamp = authorship(input)
+    if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
+        stamp["user_id"] = person
     store_in = write_labels.store_namespace(input.namespace, label)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
@@ -2117,7 +2125,10 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
 
     # A write stored apart answers no hint about the shadow's other documents.
     out = await handle_knowledge_upsert(
-        body, duplicate_hints=store_in == input.namespace, before_store=record
+        body,
+        duplicate_hints=store_in == input.namespace,
+        stamp=stamp if person else None,
+        before_store=record,
     )
     if out.written or out.outcome == "draft":
         write_labels.count_stored(KNOWLEDGE_UPSERT, label)
@@ -2212,9 +2223,9 @@ async def handle_knowledge_upsert(
     (`drafts.CODE_DRAFT_AGENT` for `code_drafts.write_code_draft`), whatever the token's
     agent; the actor stays the caller's. Never a field of the op, so no request sets it.
 
-    `stamp`: the authorship an in-process rewrite stores (a speaker erasure's rewrite keeps
-    the head's identity and writes as `process:erasure`); None stamps the caller's
-    (`authorship`). Never a field of the op, and refused beside `author`.
+    `stamp`: the authorship an in-process rewrite (a speaker erasure's, as `process:erasure`
+    with the head's identity) or a write whose label names a person (as that person) stores;
+    None stamps the caller's (`authorship`). Never a field of the op, and refused beside `author`.
 
     `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
     original download (the head's bytes hold the removed turns). Never a field of the op.

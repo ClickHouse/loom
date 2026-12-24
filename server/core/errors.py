@@ -353,10 +353,12 @@ class ValidationError(LoomServerError):
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, `label_person` for one naming
-    a person's label entry (`user:`), `label_alias` for `@me` from a writer with no
-    personal collection, and `declares_derivation_required` for `derived_from_complete`.
-    Nothing was written."""
+    for `labels` or `derived_from` naming a derived shadow, `label_person` for an item of
+    `derived_from` whose namespace is a person's label entry (`user:`), `label_alias` for
+    `@me` from a writer with no personal collection, `declares_derivation_required` for
+    `derived_from_complete` from a writer not registered with `--declares-derivation`, and
+    `person_entry_user` for a write whose label holds a person's entry while the request
+    names another `user_id`. Nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -366,13 +368,23 @@ class DerivationRequiredError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_required`: a bot's write that declares no
     derivation while its run recorded no read, or that declares content from outside Loom
     (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
-    read nothing. Over MCP the message is `mcp_message`, which names only the fields MCP
-    lists."""
+    read nothing. A personal agent's write that sends no run and declares nothing, into a
+    namespace that labels people's writes, names that setting in `setting`
+    (`label_person_writes`). Over MCP the message is `mcp_message`, which names only the
+    fields MCP lists."""
 
     def __init__(
-        self, message: str, *, namespaces: Sequence[str] = (), mcp_message: str = ""
+        self,
+        message: str,
+        *,
+        namespaces: Sequence[str] = (),
+        mcp_message: str = "",
+        setting: str = "",
     ) -> None:
-        super().__init__(message, reason="derivation_required", namespaces=list(namespaces))
+        extra: dict[str, Any] = {"setting": setting} if setting else {}
+        super().__init__(
+            message, reason="derivation_required", namespaces=list(namespaces), **extra
+        )
         self.mcp_message = mcp_message
 
 
@@ -397,7 +409,8 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from. Not retryable."""
+    label is computed from; `persons`, the reads were made for more than one person
+    (`limit` 1). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -2462,10 +2475,18 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
     or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
+    person's write from a run that lost reads, into a namespace that labels people's
+    writes (`run_incomplete`): that one passes only from a new run (the message says so),
+    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, retry_after_s=5, reason="derivation_pending")
+    def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
+        if not run_incomplete:
+            super().__init__(message, retry_after_s=5, reason="derivation_pending")
+            return
+        super().__init__(message, reason="derivation_pending", retryable=False)
+        del self.extra["retry_after_s"]
+        self.extra["category"] = "configuration"
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
