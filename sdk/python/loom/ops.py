@@ -27811,7 +27811,7 @@ class HeldItemOut(TypedDict, total=False):
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
-    "Preview or cancel a chat source's import of its platform's workspace export: one"
+    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
 
     org: Required[str]
     namespace: Required[str]
@@ -27821,11 +27821,13 @@ class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
-    "Preview or cancel a chat source's import of its platform's workspace export: one"
+    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27835,6 +27837,8 @@ class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
 
 
@@ -27853,14 +27857,17 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     error_reason: NotRequired[str]
     paused_reason: NotRequired[str]
     requested_by: NotRequired[str]
+    confirmed_by: NotRequired[str]
     cancelled_by: NotRequired[str]
     created_at: NotRequired[str]
+    confirmed_at: NotRequired[str]
     started_at: NotRequired[str]
     ended_at: NotRequired[str]
     preview: NotRequired[Optional["ArchiveCountsOut"]]
     preview_sha256: NotRequired[str]
     preview_expires_at: NotRequired[str]
     counts: NotRequired["ArchiveCountsOut"]
+    changed_channels: NotRequired[list[str]]
 
 
 class ArchiveCountsOut(TypedDict, total=False):

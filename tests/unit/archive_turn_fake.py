@@ -12,6 +12,13 @@ judge keeps every message unless `verdicts` answers the item's address, and `pau
 it raise `ArchivePaused`. It records the items judged, the users seeded, the turns asked
 for (`refused` makes each request raise, as a busy sources lease does) and whether the
 turn left work for the next one.
+
+An import's `write` reads `copies` as the real write reads the address's head: this job's
+copy answers `written` with no second write, another job's `already_imported`, a live one
+`exists_live`. `refuse` answers an address with a refusal instead, and `fail_after` raises
+from the write after that many writes in all, as a killed process stops. Each write it
+tries spends one of `left` (None: no allowance), which `stopping` then answers; `writes`
+records each write's address and job id in order.
 """
 
 from __future__ import annotations
@@ -27,6 +34,7 @@ from server.knowledge.domain.slack_archive import (
     ArchiveUser,
     Judged,
     SkipReason,
+    WriteOutcome,
 )
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.slack_fake import TEAM
@@ -57,6 +65,10 @@ class ArchiveTurnFake:
     legs: int = 0  # legs started
     ended: int = 0  # legs that charged the pass
     boundaries: int = 0  # member boundaries of the running leg
+    refuse: dict[str, WriteOutcome] = field(default_factory=dict)
+    fail_after: int | None = None
+    left: int | None = None
+    writes: list[tuple[str, str]] = field(default_factory=list)
 
     def admission(self, channel_id: str) -> SkipReason | None:
         return self.skips.get(channel_id)
@@ -93,6 +105,8 @@ class ArchiveTurnFake:
         if self.lost is not None:
             raise self.lost
         self.boundaries += 1
+        if self.left is not None and self.left <= 0:
+            return True
         return self.stop_after is not None and self.boundaries >= self.stop_after
 
     def seed_users(self, users: Mapping[str, ArchiveUser]) -> None:
@@ -104,6 +118,26 @@ class ArchiveTurnFake:
             raise ArchivePaused(self.pause)
         found = self.verdicts.get(item.uri)
         return found if found is not None else Judged(None, kept=item.messages)
+
+    async def write(
+        self, channel_id: str, item: ArchiveItem, judged: Judged, *, job_id: str
+    ) -> WriteOutcome:
+        held = self.copies.get(item.uri)
+        if held is not None:
+            if held == job_id:
+                return "written"
+            return "already_imported" if held else "exists_live"
+        if self.fail_after is not None and len(self.writes) >= self.fail_after:
+            raise RuntimeError("the process stopped")
+        if self.left is not None:
+            self.left -= 1
+        if refused := self.refuse.get(item.uri):
+            return refused
+        self.writes.append((item.uri, job_id))
+        self.copies[item.uri] = job_id
+        if self.room_left is not None:
+            self.room_left -= 1
+        return "written"
 
     async def request_turn(self) -> None:
         self.asked += 1

@@ -72765,10 +72765,14 @@ pub struct KnowledgeSourceArchiveImport {
     pub paused_reason: String,
     #[serde(default = "default_knowledge_source_archive_import_requested_by")]
     pub requested_by: String,
+    #[serde(default = "default_knowledge_source_archive_import_confirmed_by")]
+    pub confirmed_by: String,
     #[serde(default = "default_knowledge_source_archive_import_cancelled_by")]
     pub cancelled_by: String,
     #[serde(default = "default_knowledge_source_archive_import_created_at")]
     pub created_at: String,
+    #[serde(default = "default_knowledge_source_archive_import_confirmed_at")]
+    pub confirmed_at: String,
     #[serde(default = "default_knowledge_source_archive_import_started_at")]
     pub started_at: String,
     #[serde(default = "default_knowledge_source_archive_import_ended_at")]
@@ -72781,6 +72785,8 @@ pub struct KnowledgeSourceArchiveImport {
     pub preview_expires_at: String,
     #[serde(default = "default_knowledge_source_archive_import_counts")]
     pub counts: ArchiveCountsOut,
+    #[serde(default = "default_knowledge_source_archive_import_changed_channels")]
+    pub changed_channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72843,6 +72849,18 @@ pub struct KnowledgeSourceImportArchiveInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub confirm: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub cancel_job: Option<String>,
 }
 impl KnowledgeSourceImportArchiveInput {
@@ -72856,6 +72874,8 @@ impl KnowledgeSourceImportArchiveInput {
             since: None,
             until: None,
             dry_run: None,
+            confirm: None,
+            preview_sha256: None,
             cancel_job: None,
         }
     }
@@ -72893,6 +72913,14 @@ impl KnowledgeSourceImportArchiveInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub fn cancel_job(mut self, cancel_job: impl Into<String>) -> Self {
@@ -162772,10 +162800,16 @@ fn default_knowledge_source_archive_import_paused_reason() -> String {
 fn default_knowledge_source_archive_import_requested_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_archive_import_confirmed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_archive_import_cancelled_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_archive_import_created_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_confirmed_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_archive_import_started_at() -> String {
@@ -162855,6 +162889,9 @@ fn default_knowledge_source_archive_import_preview_expires_at() -> String {
 }
 fn default_knowledge_source_archive_import_counts() -> ArchiveCountsOut {
     serde_json::from_str("{\"channels_found\":0,\"channels_importable\":0,\"messages\":0,\"threads\":0,\"documents\":0,\"documents_held_live\":0,\"days_total\":0,\"days_read\":0,\"skipped\":{},\"not_read\":{},\"by_channel\":[],\"channels_omitted\":0,\"oldest_at\":\"\",\"newest_at\":\"\"}").expect("schema default")
+}
+fn default_knowledge_source_archive_import_changed_channels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_import_archive_output_starts_after() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -8,6 +8,8 @@ clock runs ahead. The reads that build a `JobView` decide (the caps, the one ope
 source, a confirm), so they read sequentially consistent with the condition cache off; none
 returns a job's 'index' row, which only the sync worker reads and writes, by its full key
 (`index_of`, `insert_index`), as it reads whether a job was cancelled (`cancel_requested`).
+The org's failed imports `ops.incidents` lists decide nothing and read as any read does
+(`failing`).
 """
 
 from __future__ import annotations
@@ -394,6 +396,42 @@ async def import_copies(
             settings=decision_settings(),
         )
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+# The org's sources whose latest job, by its creation, ended `failed` within JOB_STALL with
+# no decision on the source since (a new dry run is a later job, an undo dry run a later
+# decision); the newest failure first. Grouped by source id, so an earlier source of the
+# name keeps its own failure apart. One scan of the org's key range; whether the source is
+# still registered and its namespace active is the caller's check, under either authority.
+_FAILING_SQL: Final = (
+    "SELECT namespace, source_name, source_id FROM ("
+    " SELECT namespace, source_name, toString(source_id) AS source_id,"
+    " argMaxIf(state, created_at, row_kind = 'job') AS latest,"
+    " argMaxIf(ended_at, created_at, row_kind = 'job') AS ended,"
+    " maxIf(created_at, row_kind != 'job') AS decided"
+    f" FROM {TABLE} FINAL"
+    " PREWHERE org = {org:String} AND row_kind != 'index'"
+    " GROUP BY namespace, source_name, source_id"
+    ") WHERE latest = 'failed'"
+    " AND ended >= now64(3) - toIntervalSecond({stall_s:UInt32}) AND decided < ended"
+    " ORDER BY ended DESC, namespace, source_name LIMIT {limit:UInt32}"
+)
+
+
+async def failing(org: str, *, limit: int, ch: _CHClient | None = None) -> list[dict[str, str]]:
+    """The org's sources whose latest import failed within JOB_STALL with no later decision
+    ({namespace, name, source_id}), the newest failure first, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        _FAILING_SQL, params={"org": org, "stall_s": _STALL_S, "limit": int(limit)}
+    )
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["source_name"]),
+            "source_id": str(r["source_id"]),
+        }
+        for r in rows
+    ]
 
 
 def _listed(states: Iterable[str]) -> str:

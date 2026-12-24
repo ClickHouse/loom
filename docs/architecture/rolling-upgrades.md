@@ -10843,6 +10843,15 @@ in ClickHouse as before.
      checks the op's side: beside a base build without migration 280, N answers an empty
      dry run 503 `OVERLOADED` `rollout_incomplete` with `retry_after_s` 30, and once every
      process runs it, 422 `MODE_REQUIRED` with a positive `max_bytes` and `max_parts`.
+     The confirm and the import need no migration: the `confirm` decision row and the
+     `running` job row are rows the table already takes. A build with the op but no
+     confirm refuses a confirm before its handler runs, since its transport refuses a
+     write sent a `preview_sha256` it has no field for (422 `UNKNOWN_ARGUMENT`, the key
+     in `ignored_args`), so nothing is written and the job stays previewed until a build
+     that confirms answers. That build's leg previews only, so its turns leave a queued
+     or running job for a turn of a build that imports; a job left unmoved for seven days
+     stalls and ends `failed`. Its `ops.incidents` lists no import failure. The gate
+     checks that refusal where the base build has the op without the confirm.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -18699,7 +18708,7 @@ in ClickHouse as before.
      settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
      creator holds no admin grant; to a token with a role map that acts for no one,
-     those the map does not name; on a restricted namespace, to a token whose own role is
+     those the map does not name at admin; on a restricted namespace, to a token whose own role is
      below admin; and those on a namespace with a default label. While both builds serve,
      a poll that lands on N-1 lists those requests to the token and a poll on N leaves
      them out, so the dashboard's bell can count them on one poll and not the next;
@@ -18906,7 +18915,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once
   the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
   with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
-  does so at once (rule 510);
+  does so at once; a base build with the op but no confirm answers a confirm 422
+  `UNKNOWN_ARGUMENT` with `preview_sha256` in `ignored_args` (rule 510);
 - while a base build without the recording scope's marker migration serves, this build
   answers a `knowledge.source.add` of a recording source that reads people with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once the base build has
