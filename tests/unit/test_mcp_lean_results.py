@@ -1434,28 +1434,40 @@ def test_a_search_result_carries_the_label_of_every_served_item_in_meta(
     assert "_meta" not in json.dumps(by_name["structuredContent"])
 
 
-def test_a_search_counts_the_live_items_it_serves_as_unlabelled(
+def test_a_search_lists_the_live_items_it_serves_after_its_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a `knowledge.search` result does not count the hits of its `live`
-    section, which carry no label, or labels an answer that holds no document hit."""
+    """Fails when a `knowledge.search` result leaves out the hits of its `live` section,
+    each the asker's own, counts one an older build served with no label as labelled, or
+    states its documents' label where it would read as its live hits' too."""
     live_hit = {
         "id": "page-1",
         "title": "Rota",
         "url": "https://wiki.example.com/rota",
         "content": "The rota changes on Monday.",
         "source": {"namespace": "team", "name": "wiki"},
+        "source_class": "external",
+        "audience_label": "personal",
     }
-    live = {"results": [live_hit, {**live_hit, "id": "page-2"}], "sources": []}
-    hits = [_labelled_hit(1, "internal")]
+    unlabelled = {k: v for k, v in live_hit.items() if k != "audience_label"}
+    live = {"results": [live_hit, {**unlabelled, "id": "page-2"}], "sources": []}
+    hits = [_labelled_hit(1, "internal"), _labelled_hit(2, "internal")]
     arguments = {"org": "acme", "namespace": "team", "query": "rota"}
     answer = {"results": copy.deepcopy(hits), "embedding_model": "m", "live": live}
     searched = _served(monkeypatch, "knowledge.search", arguments, copy.deepcopy(answer))
+    assert "audience_label" not in searched["structuredContent"]
     assert len(searched["structuredContent"]["live"]["results"]) == 2
-    assert searched["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
-    assert searched["_meta"]["ifc"]["unlabelled"] == 2
+    personal = {
+        "ref": live_hit["url"],
+        "namespace": "",
+        "source_class": "external",
+        "audience_label": "personal",
+        "machine_authored": False,
+    }
+    assert searched["_meta"]["ifc"]["items"] == [*map(_item, hits), personal]
+    assert searched["_meta"]["ifc"]["unlabelled"] == 1
     only_live = _served(monkeypatch, "knowledge.search", arguments, {**answer, "results": []})
-    assert "_meta" not in only_live
+    assert only_live["_meta"]["ifc"]["items"] == [personal]
 
 
 def test_a_hit_that_carries_no_label_is_listed_unknown() -> None:
@@ -1477,9 +1489,9 @@ def test_a_hit_that_carries_no_label_is_listed_unknown() -> None:
     }
 
 
-def test_an_item_that_names_no_ref_or_address_is_listed_unknown() -> None:
+def test_an_item_that_names_no_ref_or_address_is_listed_with_its_label() -> None:
     """Fails when a hit with no ref, or a fetched document with no address, fails the
-    reply instead of being listed `unknown`."""
+    reply or loses its label: each served hit is read from the answer's hit at its place."""
     from server.transport import result_labels
 
     hit = {k: v for k, v in _labelled_hit(1, "internal").items() if k != "ref"}
@@ -1487,10 +1499,33 @@ def test_an_item_that_names_no_ref_or_address_is_listed_unknown() -> None:
     meta = result_labels.op_meta("knowledge.search", {"results": [hit]}, {"results": [served]})
     assert meta is not None
     [item] = meta["ifc"]["items"]
-    assert (item["ref"], item["namespace"], item["audience_label"]) == ("", "team", "unknown")
+    assert (item["ref"], item["namespace"], item["audience_label"]) == ("", "team", "internal")
     fetch = {"found": True, "namespace": "team", "_meta": hit["_meta"]}
     meta = result_labels.op_meta("knowledge.get", fetch, fetch)
     assert meta is not None and meta["ifc"]["items"][0]["ref"] == ""
+
+
+def test_a_hit_the_reply_names_otherwise_than_the_answer_at_its_place_is_unlabelled() -> None:
+    """Fails when a reply whose hits a step reordered or thinned in the middle lists a hit
+    with the label of the answer's hit at its place, another hit's. A prefix of the
+    answer's hits is listed with their own labels."""
+    from server.transport.result_labels import search_meta
+
+    full = {
+        "memory": {
+            "results": [
+                {"memory_key": "a", "audience_label": "public"},
+                {"memory_key": "b", "audience_label": "personal"},
+            ]
+        }
+    }
+    reordered = {"memory": {"results": [{"memory_key": "b"}, {"memory_key": "a"}]}}
+    meta = search_meta(full, reordered)
+    assert meta is not None
+    assert (meta["ifc"]["items"], meta["ifc"]["unlabelled"]) == ([], 2)
+    meta = search_meta(full, {"memory": {"results": [{"memory_key": "a"}]}})
+    assert meta is not None
+    assert [(i["ref"], i["audience_label"]) for i in meta["ifc"]["items"]] == [("a", "public")]
 
 
 def test_a_fetch_result_carries_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1666,3 +1701,189 @@ def test_the_result_label_counts_every_unlabelled_item_the_reply_serves() -> Non
     answer = {"results": [hit], "live": served["live"]}
     by_name = result_labels.op_meta("knowledge.search", answer, answer)
     assert by_name is not None and by_name["ifc"]["unlabelled"] == 3
+
+
+def test_facet_counts_keyed_under_a_list_name_serve_no_item() -> None:
+    """Fails when a search's facet counts, which a facet field named like a list of hits
+    (`results`, `op_results`) keys under that name, are read as a section: the result's
+    `_meta` raises on the counts, or lists their figures as unlabelled items."""
+    from server.transport.result_labels import search_meta
+
+    hit = _labelled_hit(1, "internal")
+    counts = {"values": [{"value": "eu", "count": 2}], "other_count": 0, "distinct_values": 1}
+    served = {
+        "knowledge": {"results": [hit]},
+        "facet_counts": {"results": counts, "op_results": counts},
+    }
+    meta = search_meta(served, served)
+    assert meta is not None
+    assert [i["ref"] for i in meta["ifc"]["items"]] == [hit["ref"]]
+    assert meta["ifc"]["unlabelled"] == 0
+
+
+def test_every_search_section_states_a_shared_label_once_and_meta_lists_each_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a section other than knowledge repeats a label every hit shares, drops a
+    label an audience gave (`group:eng`) or states one some hit does not carry, or when the
+    result's `_meta.ifc` leaves out or counts unlabelled an item the reply serves."""
+    searched = copy.deepcopy(PAYLOAD)
+    for h in searched["memory"]["results"]:
+        h["audience_label"] = "group:eng"
+    turns = searched["conversations"]["results"]
+    turns.append({**turns[0], "ref": "session:4ab6#4"})
+    for h in turns:
+        h["audience_label"] = "internal"
+    searched["knowledge"] = {
+        "results": [_labelled_hit(1, "group:eng"), _labelled_hit(2, "members")]
+    }
+    role = {"label": "role", "value": "lead", "namespace": "notes", "audience_label": "members"}
+    searched["profile"] = {"results": [role]}
+    card = {"type": "source", "name": "wiki", "namespace": "notes", "kind": "crawl"}
+    searched["catalog"] = {
+        "results": [
+            {**card, "ref": f"card:{name}", "name": name, "audience_label": "group:eng"}
+            for name in ("wiki", "chat")
+        ]
+    }
+    arguments = {"org": "acme", "namespace": "team", "query": "where"}
+    search = _served(monkeypatch, "search.query", arguments, searched)
+    structured = search["structuredContent"]
+    assert structured["catalog"]["audience_label"] == "group:eng"
+    assert all("audience_label" not in h for h in structured["catalog"]["results"])
+    assert structured["memory"]["audience_label"] == "group:eng"
+    assert all("audience_label" not in h for h in structured["memory"]["results"])
+    assert structured["conversations"]["audience_label"] == "internal"
+    assert all("audience_label" not in h for h in structured["conversations"]["results"])
+    knowledge = structured["knowledge"]
+    assert [h.get("audience_label") for h in knowledge["results"]] == ["group:eng", None]
+    assert "audience_label" not in knowledge  # mixed: each hit keeps its own
+    assert "audience_label" not in structured["profile"]  # one `members` hit: unsaid
+    assert "audience_label" not in structured["profile"]["results"][0]
+    ifc = search["_meta"]["ifc"]
+    assert ifc["unlabelled"] == 0
+    assert ifc["audience_labels"] == ["group:eng", "internal", "members"]
+    ref_of = {
+        "memory": "memory_key",
+        "knowledge": "ref",
+        "conversations": "ref",
+        "profile": "label",
+        "catalog": "ref",
+    }
+    assert [i["ref"] for i in ifc["items"]] == [
+        h[ref_of[name]] for name in structured if name in ref_of for h in searched[name]["results"]
+    ]
+    assert {i["source_class"] for i in ifc["items"]} == {"asserted", "unknown"}
+
+
+def test_a_memory_search_result_states_its_shared_label_once_and_lists_each_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def hit(key: str, **fields: Any) -> dict[str, Any]:
+        return {"memory_key": key, "content_excerpt": "text", "rank_score": 0.9, **fields}
+
+    answer = {
+        "results": [hit("a", audience_label="group:eng"), hit("b", audience_label="group:eng")],
+        "taken_up_results": [hit("c", namespace="other", audience_label="group:eng")],
+        "embedding_model": "m",
+    }
+    arguments = {"org": "acme", "namespace": "team", "query": "where"}
+    got = _served(monkeypatch, "memory.search", arguments, copy.deepcopy(answer))
+    structured = got["structuredContent"]
+    assert structured["audience_label"] == "group:eng"
+    assert all("audience_label" not in h for h in structured["results"])
+    assert all("audience_label" not in h for h in structured["taken_up_results"])
+    ifc = got["_meta"]["ifc"]
+    # A hit of the addressed namespace names none, as the answer serves it.
+    assert [(i["ref"], i["namespace"]) for i in ifc["items"]] == [
+        ("a", ""),
+        ("b", ""),
+        ("c", "other"),
+    ]
+    assert (ifc["audience_labels"], ifc["unlabelled"]) == (["group:eng"], 0)
+    # From a server that labels no memory hit, every hit is counted unlabelled.
+    for h in [*answer["results"], *answer["taken_up_results"]]:
+        del h["audience_label"]
+    older = _served(monkeypatch, "memory.search", arguments, answer)
+    assert older["_meta"]["ifc"]["items"] == [] and older["_meta"]["ifc"]["unlabelled"] == 3
+
+
+def test_an_issue_with_no_link_is_named_by_its_namespace_and_number() -> None:
+    """Fails when a duplicate check's nearest issue, which the lean section keeps without
+    its link, is listed in `_meta.ifc.items` with an empty ref no client can tie to it, or
+    when an issue that names no namespace is given the one the search addressed, which
+    the tracker leg never reads."""
+    from server.transport.result_labels import search_meta
+
+    tracker = {
+        "results": [{"number": 4, "url": "https://x/4", "audience_label": "public"}],
+        "nearest": [
+            {"namespace": "issues", "number": 12, "audience_label": "public"},
+            {"number": 13, "audience_label": "unknown"},
+        ],
+    }
+    meta = search_meta({"tracker": tracker}, {"tracker": tracker})
+    assert meta is not None
+    assert [(i["ref"], i["namespace"]) for i in meta["ifc"]["items"]] == [
+        ("https://x/4", ""),
+        ("issues#12", "issues"),
+        ("#13", ""),
+    ]
+
+
+def test_a_turn_or_memory_an_agent_said_is_machine_authored() -> None:
+    """Fails when a reply that serves an agent's own words, a turn the assistant said or a
+    memory drawn from one, reads `machine_authored: false`."""
+    from server.transport.result_labels import op_meta, search_meta
+
+    def turn(n: int, said: str) -> dict[str, Any]:
+        return {"ref": f"session:9c01#{n}", "said": said, "audience_label": "personal"}
+
+    conversations = {"results": [turn(1, "user"), turn(2, "assistant")]}
+    meta = search_meta({"conversations": conversations}, {"conversations": conversations})
+    assert meta is not None
+    assert [i["machine_authored"] for i in meta["ifc"]["items"]] == [False, True]
+    assert meta["ifc"]["machine_authored"] is True
+    memories = {
+        "results": [
+            {"memory_key": key, "said_by": said, "audience_label": "internal"}
+            for key, said in (("a", "user"), ("b", "assistant"), ("c", "mixed"), ("d", ""))
+        ]
+    }
+    meta = op_meta("memory.search", memories, memories)
+    assert meta is not None
+    assert [i["machine_authored"] for i in meta["ifc"]["items"]] == [False, True, True, False]
+
+
+def test_private_notes_and_live_rows_keep_a_section_from_stating_a_label_not_theirs() -> None:
+    """Fails when the memory section states its hits' label though the caller's private
+    note reads `personal`, when `_meta.ifc` leaves the note out, or when a live section
+    that serves rows of live sources' operations, which carry no label, states its hits'
+    label as theirs."""
+    from server.transport.lean_results import lean_labels
+    from server.transport.result_labels import search_meta
+
+    team = [{"memory_key": k, "audience_label": "group:eng"} for k in ("a", "b")]
+    note = {"memory_key": "note", "namespace": "ana-home", "audience_label": "personal"}
+    page = {"url": "https://wiki.example.com/rota", "live": True, "audience_label": "personal"}
+    row = {"url": "https://wiki.example.com/r1", "live": True}
+    full = {
+        "memory": {"results": team, "private_results": [note]},
+        "live": {"results": [page, {**page, "url": "https://wiki.example.com/on-call"}]},
+    }
+    full["live"]["op_results"] = [row]
+    served = copy.deepcopy(full)
+    for section in served.values():
+        lean_labels(section)
+    assert "audience_label" not in served["memory"] and "audience_label" not in served["live"]
+    assert served["memory"]["private_results"][0]["audience_label"] == "personal"
+    meta = search_meta(full, served)
+    assert meta is not None
+    assert [(i["ref"], i["audience_label"]) for i in meta["ifc"]["items"]] == [
+        ("a", "group:eng"),
+        ("b", "group:eng"),
+        ("note", "personal"),
+        ("https://wiki.example.com/rota", "personal"),
+        ("https://wiki.example.com/on-call", "personal"),
+    ]
+    assert meta["ifc"]["unlabelled"] == 1

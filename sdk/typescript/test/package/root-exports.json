@@ -82,6 +82,7 @@
   "parseRetryAfter",
   "pointerBlockFor",
   "pointerRequest",
+  "postable",
   "probe",
   "publishedOnly",
   "randomId",
@@ -97,5 +98,6 @@
   "toolDefinitions",
   "whoami",
   "withLevel",
+  "within",
   "writeLabelsOf"
 ]

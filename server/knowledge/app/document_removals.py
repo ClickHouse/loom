@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import ch_params
 from server.core.ch import decision_reads
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
@@ -59,6 +60,7 @@ from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.document_purge import PurgeResult
+from server.knowledge.store.pg_documents import HeadMoved
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import metrics
@@ -227,6 +229,21 @@ def _reusable(prior: Removal | None, head: HeadFacts | None) -> Removal | None:
     return None
 
 
+async def _refuse_unpublished(
+    org: str, namespace: str, wanted: Sequence[str], heads: Mapping[str, HeadFacts]
+) -> None:
+    """HeadMoved (409) while an address of `wanted` has a head, live or deleted, above
+    the row `heads` holds of it, or a head and no row there: under the Postgres
+    authority, a head ClickHouse does not hold at its version, which the facts read
+    leaves out. The read a list delete refuses by (`writes.unpublished_head`), once
+    for each list of addresses a parameter carries; none under the ClickHouse
+    authority."""
+    for part in ch_params.chunks(wanted):
+        read = {u: heads[u].version if u in heads else 0 for u in part}
+        if kept := await writes.unpublished_head(org, namespace, read):
+            raise HeadMoved(kept)
+
+
 async def privacy_remove(
     org: str,
     namespace: str,
@@ -255,7 +272,10 @@ async def privacy_remove(
     answered in `moved`: what was written there since is not what the caller decided to
     remove. One it names with no row left is removed as without it. A recording source's
     transcript takes its live summary with it (`_summaries_of`). Writes the
-    `knowledge.document.removed` and `.deferred` audit rows."""
+    `knowledge.document.removed` and `.deferred` audit rows. Under the Postgres authority
+    the call is refused whole (`HeadMoved`, 409) before any record while an address of
+    the call, a summary taken with a transcript included, has a head above the row the
+    facts read answered, or a head and no row there (`_refuse_unpublished`)."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -265,6 +285,7 @@ async def privacy_remove(
     if not wanted:
         return result
     heads = await document_state.head_facts(org, namespace, wanted)
+    await _refuse_unpublished(org, namespace, wanted, heads)
     if expected is not None:
         result.moved = [
             u

@@ -31,7 +31,14 @@ from loom.assistant import (
     AssistantTextRetry,
     AssistantUsage,
 )
-from loom.audience import WITHHELD_FOR_AUDIENCE, asker_note, choose_audience
+from loom.audience import (
+    WITHHELD_FOR_AUDIENCE,
+    Postable,
+    asker_note,
+    choose_audience,
+    postable,
+    within,
+)
 from loom.capabilities import Capabilities
 from loom.client import OpsClient
 from loom.credentials import login, logout, whoami
@@ -110,6 +117,7 @@ __all__ = [
     "OpsClient",
     "PartResult",
     "PastTimeNotAnswered",
+    "Postable",
     "PreconditionFailed",
     "PrivateNotKept",
     "Publication",
@@ -136,6 +144,8 @@ __all__ = [
     "decode_token_claims",
     "login",
     "logout",
+    "postable",
     "tool_definitions",
     "whoami",
+    "within",
 ]
