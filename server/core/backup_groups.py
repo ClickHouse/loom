@@ -168,7 +168,8 @@ def tables_of(group: Group, existing: Iterable[str]) -> list[str]:
     list: a new table is backed up the day it lands. A rebuild's twin `<t>_rebuild` and
     rollback copy `<t>_pre_rebuild` are in no group: every twin a rebuild fills and exchanges
     in ends with one of these suffixes, and no migration creates a table under either
-    (`tests/unit/test_backup_groups.py`). A provider change's copies start with `loom._`."""
+    (`tests/unit/test_backup_groups.py`). No `loom._` table is in any group either: the
+    migration runner's tables, a provider change's copies and a restore's structure copies."""
     return sorted(
         t
         for t in set(existing)
