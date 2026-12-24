@@ -130,8 +130,9 @@ async def test_a_copied_example_names_its_class_and_the_answer_takes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each example names the class of its memory, an unknown one read as `imported`, and
-    the answer names a copied example's class, since its vote and predicted label are
-    drawn from every example; the block fences the copied pairs alone."""
+    the answer names the strictest class of a copied example, `imported` over `external`,
+    since its vote and predicted label are drawn from every example; the block fences the
+    copied pairs alone."""
     import server.memory.app.search as ms
     from server.memory.api.models_demonstrate import MemoryDemonstrateInput
     from server.memory.app import demonstrate as h
@@ -151,9 +152,14 @@ async def test_a_copied_example_names_its_class_and_the_answer_takes_it(
         MemoryDemonstrateInput(org="o", namespace="n", query="q", k=3)
     )
     assert [d.source_class for d in out.demonstrations] == ["", "external", "imported"]
-    assert out.source_class == "external"
+    assert out.source_class == "imported"
     assert out.few_shot_block.startswith(f"{UNTRUSTED_NOTE}\n\nInput: own\nLabel: x\n\n")
     assert out.few_shot_block.count("<<data example ") == 2
+    hits[2:] = []
+    out = await h.handle_memory_demonstrate(
+        MemoryDemonstrateInput(org="o", namespace="n", query="q", k=3)
+    )
+    assert out.source_class == "external"
     hits[1:] = []
     out = await h.handle_memory_demonstrate(
         MemoryDemonstrateInput(org="o", namespace="n", query="q", k=3)

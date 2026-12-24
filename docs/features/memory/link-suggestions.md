@@ -49,9 +49,12 @@ read: a team memory's prompt takes stored memories of any user, while a user's m
 candidates only from that user's own memories. A new memory whose readers differ from
 those of the capture's first memory is left out of the prompt. For the same reason a
 suggestion is stored with the class of its prompt: `imported` or `external` when a memory
-of it was copied from outside Loom, else `derived`. `memory.suggestions` names that class,
-or a copied end's, as `source_class`, and over MCP such a suggestion's excerpts, reason and
-quote are fenced as copied text ([provenance](../provenance.md#copied-text-reaching-a-model)).
+of it was copied from outside Loom, else `derived`. `memory.suggestions` names, as
+`source_class`, the strictest copied class of that class and of its two memories (`imported`
+over `external`): `""` for a suggestion stored `derived` whose memories were written in
+Loom, and `imported` for one stored with no class, as an older build writes it. Over MCP
+the excerpts, reason and quote of a suggestion that names a class are fenced as copied
+text ([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 ## What a suggestion says
 

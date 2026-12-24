@@ -19202,6 +19202,7 @@ in ClickHouse as before.
      `tests/unit/test_media_sources.py`, `tests/unit/test_schema_baseline.py`,
      `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
      check N's side; the mixed-version gate does not check this rule.
+
 802. **The class a memory read names for the fence, and the text of a decision's edges**
      (no migration). On the records rule 797 lists, N names only `imported` or `external`,
      `imported` for a row that names no class, and `""` for text written in Loom, which an

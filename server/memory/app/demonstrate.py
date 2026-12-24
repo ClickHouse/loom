@@ -123,9 +123,10 @@ def _rows(demos: list[Any]) -> list[DemonstrationRow]:
 
 
 def _copied(demos: list[Any]) -> str:
-    """The answer's class: the first copied example's, since the vote and the predicted
-    label are drawn from every example; '' when none is."""
-    return next((d.source_class for d in demos if d.source_class), "")
+    """The answer's class: the strictest class of a copied example (`copied_of`), since the
+    vote and the predicted label are drawn from every example; '' when none is. An
+    example's '' is Loom's own text, so only the copied classes are passed."""
+    return copied_of(*(d.source_class for d in demos if d.source_class))
 
 
 async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:

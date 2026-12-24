@@ -73,10 +73,10 @@ fence refuses after an erasure of their scope.
 
 An event carries the identity tuple of the capture, its session (which is also the
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence
-row, so it opens the turn it came from. Both kinds of row are `derived`, a model's lines
-over the turns, unless the capture declared its messages `imported` or `external`, which
-they keep: the event and an offer whose newest correction it is name that class
-(`source_class`), and over MCP their text is fenced as copied text
+row, so it opens the turn it came from. Both kinds of row are `derived`, a correction
+row being a model's lines over the turns, unless the capture declared its messages
+`imported` or `external`, which they keep: the event and an offer whose newest correction
+it is name that class (`source_class`), and over MCP their text is fenced as copied text
 ([provenance](../provenance.md#copied-text-reaching-a-model)). A replayed or re-extracted window writes the same
 `event_id` again and replaces its rows: a turn counts once, and its latest examination
 stands. When the corrections call is shown a turn and lists no item for it, the turn's

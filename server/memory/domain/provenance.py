@@ -57,11 +57,12 @@ def fenced_class(stored: str) -> str:
 
 
 def copied_of(*stored: str) -> str:
-    """The class a record built from rows of the `stored` classes names: the first that is
-    a class of copied text once each is read as `fenced_class` reads it, so text drawn from
-    any copied row, or from one whose class is unknown, reads as copied; '' when none is
-    (`ifc.copied_class`)."""
-    return next((c for s in stored if (c := copied_class(fenced_class(s)))), "")
+    """The class text built from records of the `stored` classes is served under, the
+    copied class only (`ifc.copied_class`): `imported` when one of them names it or no
+    known class (`fenced_class`), else `external` when one names it, else '' (every one
+    was written in Loom, or there is none)."""
+    copied = {copied_class(fenced_class(s)) for s in stored} - {""}
+    return "imported" if "imported" in copied else "external" if copied else ""
 
 
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row

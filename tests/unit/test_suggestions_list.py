@@ -392,9 +392,10 @@ async def test_a_suggestion_names_the_strictest_class_of_its_prompt_and_its_ends
         ("supersedes", "imported"),
         ("", ""),
     ]
+    # An end of unknown class reads `imported`, which wins over a stored `external`.
     world.add(other.model_copy(update={"source_class": ""}))
-    world.rows = [stored(own, other, 0)]
-    assert [s.source_class for s in (await page()).suggestions] == ["imported"]
+    world.rows = [stored(own, other, 0), stored(own, other, 1, source_class="external")]
+    assert [s.source_class for s in (await page()).suggestions] == ["imported", "imported"]
 
 
 async def test_said_by_you_only_for_an_owner(world: World) -> None:
