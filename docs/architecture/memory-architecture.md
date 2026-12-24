@@ -417,9 +417,9 @@ the same way: `memory.reindex`'s fills take the memory's month, while
 `namespace.rollback`, `memory.restore` when it brings a key back as a stub (a waiting
 stub, or a vector whose excerpt holds escapes), and a Postgres lane's stub document write
 theirs in the current month. A stub still waiting when its month ends is stranded the same
-way by a write of its key in the next month before the fill. Every pass, an idle one too,
-reads the granules of each key with a stranded stub row, either way, and that row's
-version can set the floor.
+way by a row of its key written in a later month's partition before the fill, as
+`memory.set`'s search document is. Every pass, an idle one too, reads the granules of each
+key with a stranded stub row, either way, and that row's version can set the floor.
 
 Past 10,000 keys with a due stub row, the key set no longer prunes the statement through
 the primary index. It then reads the key and flag columns, never the vectors, of the
