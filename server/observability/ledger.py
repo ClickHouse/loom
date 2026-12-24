@@ -410,7 +410,7 @@ def emit_agent_event(
     no check placed keeps of its arguments
     (`server.transport._common.ledger_keeps_result_names`).
     `answered`: the exception the caller was answered with, when `error` is a shortened
-    copy of it (HTTP's note for a handler's HTTPException). The request metrics read
+    copy of it (a transport's note for a handler's HTTPException). The request metrics read
     its code; None reads `error`.
 
     `transport`, `slo_class`, `budget_ms`: the SLI columns a transport fills

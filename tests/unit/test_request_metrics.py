@@ -296,6 +296,33 @@ def _mcp_failure(error: Exception, op: Operation) -> str:
     return str(answer["result"]["structuredContent"]["code"])
 
 
+def _raised_on_both_transports(monkeypatch: pytest.MonkeyPatch, raise_: Any) -> str:
+    """One handler failure answered over HTTP and then over MCP, as the code MCP's caller
+    reads. `raise_` builds the handler's exception, a new one for each transport."""
+    from server.transport import http, mcp_outcome
+
+    async def _handler(_: _In) -> _Out:
+        raise raise_()
+
+    op = Operation(
+        name="probe.codes",
+        input_model=_In,
+        output_model=_Out,
+        handler=_handler,
+        idempotent=False,
+        required_role=Role.VIEWER,
+    )
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 500)
+    monkeypatch.setattr(http.settings, "auth_required", False)
+    monkeypatch.setattr(type(http.settings), "auth_actually_required", lambda self: False)
+    app = FastAPI()
+    app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
+    TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
+    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
+    return _mcp_failure(raise_(), op)
+
+
 _RAISED = [
     (lambda: _coded(403, "AUTH_INSUFFICIENT"), "AUTH_INSUFFICIENT", "client", "HANDLER_HTTP_ERROR"),
     (lambda: _coded(404, "NOT_FOUND"), "NOT_FOUND", "client", "HANDLER_HTTP_ERROR"),
@@ -323,28 +350,7 @@ def test_both_transports_record_one_code_for_one_failure(
     status_class: str,
     row_code: str,
 ) -> None:
-    from server.transport import http, mcp_outcome
-
-    async def _handler(_: _In) -> _Out:
-        raise raise_()
-
-    op = Operation(
-        name="probe.codes",
-        input_model=_In,
-        output_model=_Out,
-        handler=_handler,
-        idempotent=False,
-        required_role=Role.VIEWER,
-    )
-    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
-    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 500)
-    monkeypatch.setattr(http.settings, "auth_required", False)
-    monkeypatch.setattr(type(http.settings), "auth_actually_required", lambda self: False)
-    app = FastAPI()
-    app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
-    TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
-    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
-    assert _mcp_failure(raise_(), op) == code
+    assert _raised_on_both_transports(monkeypatch, raise_) == code
     errors = sorted(
         (a["loom.transport"], a["loom.error_code"], a["loom.status_class"])
         for a, _ in _points(reader, "loom.request.errors")
@@ -359,53 +365,51 @@ def test_both_transports_record_one_code_for_one_failure(
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.request.duration"))
 
 
+_KEY = "payroll-2031"
+_NOTED = [
+    # A dict's other values can be the caller's, as the key this refusal names is.
+    (
+        {"code": "BLACKLISTED", "message": "the writer's rule refuses it", "memory_key": _KEY},
+        "422: BLACKLISTED",
+    ),
+    # A dict with no code is the status alone, never the dict as printed.
+    ({"message": "it's refused", "memory_key": _KEY}, "422:"),
+    # A string's quoted spans are replaced before the cut, so the cut leaves none open.
+    ("x" * 70 + f" '{_KEY}' is locked", "422: " + "x" * 70 + " '…' is lo"),
+    # Of a string of several lines, the first.
+    (f"locked\nby '{_KEY}'", "422: locked"),
+]
+
+
+@pytest.mark.parametrize(("detail", "error"), _NOTED)
 def test_both_transports_record_a_handler_s_refusal_by_its_status_and_code_alone(
-    reader: Any, emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, detail: Any, error: str
 ) -> None:
-    """Fails when the ledger row of a handler's refusal holds a value of the refusal's
-    detail beside its status and code: the other values can be the caller's, as the key
-    this refusal names is."""
-    from server.transport import http, mcp_outcome
-
-    detail = {
-        "code": "BLACKLISTED",
-        "message": "the writer's rule refuses it",
-        "memory_key": "payroll-2031",
-    }
-
-    async def _handler(_: _In) -> _Out:
-        raise HTTPException(status_code=422, detail=detail)
-
-    op = Operation(
-        name="probe.refused",
-        input_model=_In,
-        output_model=_Out,
-        handler=_handler,
-        idempotent=False,
-        required_role=Role.VIEWER,
-    )
-    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
-    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 500)
-    monkeypatch.setattr(http.settings, "auth_required", False)
-    monkeypatch.setattr(type(http.settings), "auth_actually_required", lambda self: False)
-    app = FastAPI()
-    app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
-    TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
-    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
-    assert _mcp_failure(HTTPException(status_code=422, detail=detail), op) == "BLACKLISTED"
+    """Fails when the ledger row of a handler's refusal reads differently on the two
+    transports, or holds a value of the refusal's detail beside its status and code."""
+    _raised_on_both_transports(monkeypatch, lambda: HTTPException(422, detail))
     assert [(e.transport, e.args["error_class"], e.args["error"]) for e in emitter.rows] == [
-        ("http", "HTTPException", "422: BLACKLISTED"),
-        ("mcp", "HTTPException", "422: BLACKLISTED"),
+        ("http", "HTTPException", error),
+        ("mcp", "HTTPException", error),
     ]
 
 
-def test_a_handler_s_refusal_with_no_code_is_recorded_by_its_status() -> None:
-    """Fails when a detail that is a mapping without a code is printed whole into the
-    ledger's note."""
-    from server.transport._common import http_exception_note
+def test_both_transports_record_a_refusal_no_check_verified_as_the_server_s(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ledger's note of a handler's refusal loses the cause that marks it
+    unverified: the row would then count a failed read against the caller."""
 
-    note = http_exception_note(HTTPException(status_code=422, detail={"message": "it's k"}))
-    assert (note.status_code, note.detail) == (422, "")
+    def _refused() -> HTTPException:
+        marked = PermissionError("no grant could be read")
+        marked.unverified = True  # type: ignore[attr-defined]
+        return _chained(403, marked)
+
+    _raised_on_both_transports(monkeypatch, _refused)
+    assert [(e.transport, e.status_class) for e in emitter.rows] == [
+        ("http", "server"),
+        ("mcp", "server"),
+    ]
 
 
 def test_a_paid_failure_counts_by_op_alone(reader: Any) -> None:

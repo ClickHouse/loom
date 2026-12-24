@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -361,14 +360,17 @@ def _unplaced(op_name: str) -> bool:
 
 def http_exception_note(he: HTTPException) -> HTTPException:
     """The ledger's copy of a handler's HTTPException, for either transport: same class
-    and status, a detail that is a mapping reduced to its `code`, any other to its first
-    80 characters, so `bounded_error` keeps a readable `403: AUTH_INSUFFICIENT`. A
-    mapping's other values can be the caller's and are not the row's to hold."""
+    and status, a detail that is a dict reduced to its `code`, any other to the first 80
+    characters of the line `bounded_error` keeps of it, so the row reads
+    `403: AUTH_INSUFFICIENT`. A dict's other values can be the caller's and are not the
+    row's to hold; a quoted span is replaced before the cut, so the cut leaves none open."""
+    from server.observability.event_args import bounded_error
+
     detail = he.detail
-    if isinstance(detail, Mapping):
+    if isinstance(detail, dict):  # the shape `wire_code` reads a code from
         text = str(detail.get("code") or "")
     else:
-        text = " ".join(str(detail or "").split())[:80]
+        text = bounded_error(str(detail or ""))[1][:80]
     note = HTTPException(status_code=he.status_code, detail=text)
     note.__cause__ = he  # status_class reads an unverified refusal through the chain
     return note
