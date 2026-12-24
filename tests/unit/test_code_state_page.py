@@ -57,6 +57,10 @@ def _columns(key: str, n: int, **over: Any) -> dict[str, Any]:
         "confidence": 1.0,
         "version": n,
         "created_at": "2026-09-19 00:00:00",
+        # The score list's statement selects these, and its entries read them for `expired`.
+        "expires_at": None,
+        "on_expire": "",
+        "tombstoned_at": None,
         "status": "active",
         "pinned": False,
         "run_id": "-",

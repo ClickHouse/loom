@@ -16,6 +16,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
+from server.core.field_classes import MASKED, Declaration, Held
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
@@ -31,6 +32,7 @@ from server.memory.domain import prompt_fence
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
+from tests.unit._field_class_world import classed_world
 from tests.unit._hook_world import (
     AUTH,
     AUTH_LINE,
@@ -535,6 +537,76 @@ async def test_the_file_hook_s_rows_of_a_copied_document_are_fenced_over_http_to
     )
     assert (shown.location, shown.title) == ("[specs/billing.md] › Rounding", "Billing spec")
     assert http.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
+
+
+@pytest.mark.asyncio
+async def test_a_value_of_a_hidden_field_class_is_masked_in_all_the_hook_prints_and_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the file hook serves a value of a field class hidden from the caller, in a
+    row's lines or fields, the section text it prints, a section's edit lines or a mark of
+    the repository document read, or counts its budget over the unmasked lines; or when it
+    masks a document that holds no value, or a caller who reads the class."""
+    hook_world(monkeypatch, marked=False)
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    classed.value(AUTH, "validateToken", ns=TRUNK, field="symbol")
+    got = await _hook()
+    nearest, other = got.rows
+    assert "validateToken" not in got.rendered
+    assert got.rendered.splitlines()[1:3] == [
+        AUTH_LINE.replace("validateToken", MASKED),
+        f"    Tokens are checked by {MASKED} before any call.",
+    ]
+    assert got.tokens == -(-len(got.rendered) // 4)
+    assert (nearest.line, nearest.text) == tuple(got.rendered.splitlines()[1:3])
+    assert other.line == BILLING_LINE
+    (sym,) = got.anchored
+    assert sym.symbol == "validateToken"  # the code's own name, which no document holds
+    assert "validateToken" not in sym.sections[0].edit_line
+    assert ("customer_id", "for_file") in {(c, surface) for c, surface, _ in classed.counted}
+    hook_world(monkeypatch, anchors=[])
+    marks = await _hook(path="docs/specs/auth.md")
+    (row,) = marks.marks
+    assert "validateToken" not in marks.rendered and MASKED in row.line
+    assert "validateToken" not in row.checkout.changes
+    classed.held[TRUNK] = Held(False, frozenset({"customer_id"}))
+    assert "validateToken" in (await _hook(path="docs/specs/auth.md")).rendered
+
+
+@pytest.mark.asyncio
+async def test_the_hook_counts_a_masked_value_only_where_its_budget_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom.read.masked_values` counts a value masked in a row, a section text
+    or a mark the budget then leaves out: every candidate is masked before the budget
+    weighs it, and only what is served is counted."""
+    hook_world(monkeypatch, marked=False, definitions=[])
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    classed.value(AUTH, "validateToken", ns=TRUNK, field="symbol")
+
+    async def counted(budget: int, path: str = PATH) -> tuple[HookDocuments, int]:
+        classed.counted.clear()
+        got = await _hook(path=path, budget=budget)
+        assert {(c, surface) for c, surface, _ in classed.counted} <= {("customer_id", "for_file")}
+        return got, sum(n for _, _, n in classed.counted)
+
+    whole, every = await counted(300)
+    assert len(whole.rows) == 2 and whole.rows[0].text and every > 1
+    # The nearest row's text is weighed, and left out.
+    no_text, fewer = await counted(50)
+    row, _ = no_text.rows
+    assert not row.text and MASKED in row.line and fewer == every - 1
+    none, nothing = await counted(0)
+    assert none.rows == [] and nothing == 0
+    hook_world(monkeypatch, anchors=[], definitions=[])
+    marked, every = await counted(300, "docs/specs/auth.md")
+    assert len(marked.marks) == 1 and every > 0
+    unmarked, nothing = await counted(10, "docs/specs/auth.md")
+    assert unmarked.marks == [] and nothing == 0
 
 
 @pytest.mark.asyncio

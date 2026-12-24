@@ -3932,7 +3932,8 @@
           "subject",
           "role",
           "granted_by",
-          "replace"
+          "replace",
+          "field_classes"
         ],
         "list": [
           "limit",

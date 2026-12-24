@@ -1179,6 +1179,10 @@ async def handle_memory_delete(
     call's exact identity, 409 when its live head is another version, and only the chunks of
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
+
+    Every refusal (a 4xx: the head at another version, a lock, a row that is not the
+    caller's, a memory only a person may delete) is raised before the tombstone is sent,
+    so a caller reads one as nothing removed (`pipeline._refused`).
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced

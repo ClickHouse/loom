@@ -246,6 +246,17 @@ def test_a_role_change_has_its_direction(old: str, new: str, effect: str) -> Non
     assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
 
 
+def test_a_field_class_added_widens_and_one_removed_restricts() -> None:
+    before = _grant(field_classes=["contact"])
+    found = classify(
+        "loom.namespace_grants", before, _grant(field_classes=["contact", "customer_id"])
+    )
+    assert found.widening == {"field_classes": {"added": ["customer_id"]}}
+    assert not found.restrictive
+    found = classify("loom.namespace_grants", before, _grant(field_classes=[], version=2))
+    assert found.restrictive == {"field_classes": {"removed": ["contact"]}}
+
+
 def test_an_ordinary_field_records_nothing() -> None:
     found = classify("loom.namespace_grants", _grant(), _grant(granted_by="user:cy", version=9))
     assert not found.restrictive and not found.widening and not found.unclassified
