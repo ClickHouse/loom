@@ -8,8 +8,11 @@ depend on it. Pure function — no env / CH / API key needed.
 
 from __future__ import annotations
 
+import sys
+import time
 from datetime import UTC, datetime, timedelta, timezone
 
+from server.core import datetimes
 from server.core.datetimes import as_aware_utc, parse_iso_aware, parse_iso_dt
 
 
@@ -94,3 +97,12 @@ def test_as_aware_utc_takes_a_naive_time_as_utc_and_converts_an_aware_one() -> N
     assert converted == offset and converted.tzinfo is UTC
     assert converted.hour == 12
     assert as_aware_utc("2024-03-01") is None
+
+
+def test_elapsed_time_is_read_from_a_clock_that_counts_a_suspend() -> None:
+    """Linux's CLOCK_BOOTTIME and macOS's CLOCK_MONOTONIC count the time the host was
+    suspended, which `time.monotonic` counts on neither."""
+    if sys.platform.startswith("linux"):
+        assert datetimes._ELAPSED_CLOCK == time.CLOCK_BOOTTIME
+    elif sys.platform == "darwin":
+        assert datetimes._ELAPSED_CLOCK == time.CLOCK_MONOTONIC
