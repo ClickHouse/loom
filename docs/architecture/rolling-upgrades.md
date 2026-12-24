@@ -19241,6 +19241,7 @@ in ClickHouse as before.
      so a rollback needs no step, and N-1 fills such a run again.
      `tests/unit/test_run_writers_carry_columns.py` and
      `tests/unit/test_session_brief_run_fill.py` check N's side, and the mixed-version
+     gate does not check this rule.
 
 804. **Typed records, their conflicts and recalled turns store their class**
      (`405_record_turn_source_class.sql`, Postgres `162_record_source_class.sql`). Both
