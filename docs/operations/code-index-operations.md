@@ -1101,9 +1101,11 @@ entries share one `scip_checkout_dir`, only the first of them that may run a tie
 runs that tier, since each works under a lock of its own; give the others a checkout. Any
 tier's checkout, the entry's `scip_checkout_dir` included, is refused when it holds the
 checkout or the mirror of any entry, when it is the filesystem root and when its path, or the
-target of a link on it, goes up by `..` from something that is not a directory. An entry the
-server could not use (`loom.code.repos_config_errors`) counts with the checkout and the mirror
-it names or would get. The mirror may be the checkout's own `.git`.
+target of a link on it, goes up by `..` from something that is not a directory. An operator
+entry the server leaves out still counts: one it could not use
+(`loom.code.repos_config_errors`), with the checkout and the mirror it names or would get
+(only the ones it names when its namespace is refused), and one whose namespace was added or
+retired on the Repositories page. The mirror may be the checkout's own `.git`.
 The Loom checkout this host runs from may hold what is under its `var/`, except as a JVM
 checkout, which is cleaned.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
