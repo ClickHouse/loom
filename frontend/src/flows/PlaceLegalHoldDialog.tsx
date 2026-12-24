@@ -74,10 +74,8 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
   return { text: errorLine(err), blocks: false };
 }
 
-/** Whether the sync writes `s` into the namespace's mirror, as the server's
- *  `mirror_synced` reads it: a mirrored folder-store source, a person's connected page
- *  or project source, or a chat or tracker source with its own credential, whose private
- *  channels or teams are read for their members. */
+/** Whether the sync writes `s` into the namespace's mirror: the server's `mirror_synced`,
+ *  as `MIRROR_SYNCED_MODES` lists it. */
 function mirrorSynced(s: KnowledgeSource): boolean {
   if (isWorkerSource(s) || s.access !== "mirrored") return false;
   return (MIRROR_SYNCED_MODES[s.kind] ?? []).includes(s.credential_mode);
