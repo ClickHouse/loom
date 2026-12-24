@@ -846,7 +846,7 @@ class _PageFacts:
     rows: list[Item] = field(default_factory=list)
     runs: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
     labels: dict[str, frozenset[str]] = field(default_factory=dict)
-    turn_ids: dict[str, tuple[int, frozenset[int]]] = field(default_factory=dict)
+    turn_ids: dict[tuple[str, int], frozenset[int]] = field(default_factory=dict)
 
 
 async def _page(
@@ -953,7 +953,7 @@ def _take(
         record = sm.runs_record(org, {hashes[t.turn_id]: bodies[t.turn_id] for t in said})
         facts.rows.append((speaker_items.PREVIEW_RUNS, ns, d.source_uri, dumps(record)))
     facts.labels[d.source_uri] = frozenset(person.selection_key(n) for n in names)
-    facts.turn_ids[d.source_uri] = (d.row.revision, frozenset(m.turn_ids))
+    facts.turn_ids[(d.source_uri, d.row.revision)] = frozenset(m.turn_ids)
     matched = frozenset(m_all.turn_ids)
     block.mentions += sm.mention_count(d.turn_map, d.text, matched, ctx.needles)
     block.change_docs[d.source_uri] = sm.ChangeDoc(

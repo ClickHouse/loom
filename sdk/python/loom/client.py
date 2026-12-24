@@ -1415,6 +1415,15 @@ class EntityOps:
             "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
         )
 
+    async def suggestions(
+        self, body: _ops.EntitySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.EntitySuggestionsOutput:
+        """`entity.suggestions`."""
+        return cast(
+            "_ops.EntitySuggestionsOutput",
+            await self._agent.call("entity.suggestions", body, **options),
+        )
+
 
 class ErasureOps:
     """The `erasure.*` operations."""
@@ -1970,6 +1979,42 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def composite_approve(
+        self, body: _ops.KnowledgeCompositeApproveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeApproveOutput:
+        """`knowledge.composite.approve`."""
+        return cast(
+            "_ops.KnowledgeCompositeApproveOutput",
+            await self._agent.call("knowledge.composite.approve", body, **options),
+        )
+
+    async def composite_list(
+        self, body: _ops.KnowledgeCompositeListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeListOutput:
+        """`knowledge.composite.list`."""
+        return cast(
+            "_ops.KnowledgeCompositeListOutput",
+            await self._agent.call("knowledge.composite.list", body, **options),
+        )
+
+    async def composite_remove(
+        self, body: _ops.KnowledgeCompositeRemoveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeRemoveOutput:
+        """`knowledge.composite.remove`."""
+        return cast(
+            "_ops.KnowledgeCompositeRemoveOutput",
+            await self._agent.call("knowledge.composite.remove", body, **options),
+        )
+
+    async def composite_set(
+        self, body: _ops.KnowledgeCompositeSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCompositeSetOutput:
+        """`knowledge.composite.set`."""
+        return cast(
+            "_ops.KnowledgeCompositeSetOutput",
+            await self._agent.call("knowledge.composite.set", body, **options),
+        )
+
     async def corrections_apply(
         self, body: _ops.KnowledgeCorrectionsApplyBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsApplyOutput:
@@ -2227,6 +2272,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeLegalHoldUpdateOutput",
             await self._agent.call("knowledge.legal_hold.update", body, **options),
+        )
+
+    async def links_audit(
+        self, body: _ops.KnowledgeLinksAuditBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksAuditOutput:
+        """`knowledge.links.audit`."""
+        return cast(
+            "_ops.KnowledgeLinksAuditOutput",
+            await self._agent.call("knowledge.links.audit", body, **options),
         )
 
     async def list(
@@ -4964,6 +5018,22 @@ class SessionOps:
         return cast(
             "_ops.SessionBriefSaveOutput",
             await self._agent.call("session.brief_save", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.SessionListBody | None = None, /, **options: Any
+    ) -> _ops.SessionListOutput:
+        """`session.list`."""
+        return cast(
+            "_ops.SessionListOutput", await self._agent.call("session.list", body, **options)
+        )
+
+    async def receipt(
+        self, body: _ops.SessionReceiptBody | None = None, /, **options: Any
+    ) -> _ops.SessionReceiptOutput:
+        """`session.receipt`."""
+        return cast(
+            "_ops.SessionReceiptOutput", await self._agent.call("session.receipt", body, **options)
         )
 
 

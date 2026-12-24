@@ -1077,15 +1077,19 @@ which an agent gave from the source without the reason:
 | JavaScript, TypeScript | `same_event` | 51       | 48 (94%)   | yes    |
 | Python                 | `same_event` | 100      | 87 (87%)   | yes    |
 
-A function of a pair that is not served has its registrations alone. A change of one of
-these rules needs a new sample.
+A function of a pair that is not served has its registrations alone. Neither the JavaScript
+nor the Python sample has a `same_list` row: for a list of callbacks in these languages the
+pair is not measured, and so not served. A change of one of these rules needs a new sample.
 
 A function without a registration costs one statement, by the bloom filter on `symbol`; one
 with registrations at most four: the rows at its keys, and the definitions of its name when
 a row has the bare name. `code.callers` sends them beside its walk. All of them have
 0.25 s together, and a read that fails or takes longer leaves the block out of the answer
 (`registrations_unread`). In a file whose text the request sends, the facts are those of
-that text, unless they cannot be read from it: then the rows of the index stay.
+that text, unless they cannot be read from it: then the rows of the index stay, and an
+answer that looked registrations up names it in `degraded`
+(`overlay_registrations_unread`). The same holds for a file a pull request's head
+replaces, when the answer is read at that head.
 
 ### Embeddings and vector tables
 

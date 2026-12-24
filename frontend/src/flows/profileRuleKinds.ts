@@ -1,7 +1,7 @@
 // The rule keys of a source's link profile the editor shows, one entry each: the template a
-// new rule starts from, the name and one-line summary of a rule, and the rules "Add rule"
-// offers beside the template. `ProfileRuleList` draws every entry with one control; a later
-// key adds an entry here and no control.
+// new rule starts from (or one per rule kind), the name and one-line summary of a rule, and
+// the rules "Add rule" offers beside the template. `ProfileRuleList` draws every entry with
+// one control; a later key adds an entry here and no control.
 import type { ExtractorDefault } from "../lib/knowledgeSources";
 import type { ProfileRule } from "../lib/sourceProfile";
 
@@ -12,7 +12,7 @@ export interface ProfileRulePreset {
 }
 
 export interface ProfileRuleKind {
-  key: "links" | "trust" | "extractors" | "container";
+  key: "links" | "trust" | "extractors" | "container" | "facets" | "blocks" | "boilerplate";
   /** The list's heading. */
   label: string;
   /** What the list is for, under its heading. */
@@ -29,6 +29,9 @@ export interface ProfileRuleKind {
    *  server ships. A kind with this function opens a menu from "Add rule", even with no
    *  preset. */
   presets?(rules: readonly ProfileRule[], defaults: readonly ExtractorDefault[] | undefined): ProfileRulePreset[];
+  /** Whole rules "Add rule" offers in a menu, each opening the dialog prefilled with it, in
+   *  place of `template`'s one. */
+  templates?: readonly ProfileRulePreset[];
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -76,6 +79,143 @@ function extractorPresets(
     .map((d) => ({ label: `Default ${d.id} v${d.version}`, rule: { default: d.id } }));
 }
 
+/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it. */
+function facetSummary(rule: ProfileRule): string {
+  const inner = (rule.rule ?? {}) as Record<string, unknown>;
+  return `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+}
+
+/** One whole rule per facet rule kind, in the order the server lists the kinds. */
+const FACET_TEMPLATES: readonly ProfileRulePreset[] = [
+  { label: "field", rule: { id: "team", field: "team", type: "keyword", rule: { kind: "field", path: "team" } } },
+  {
+    label: "label_map",
+    rule: {
+      id: "component",
+      field: "component",
+      type: "keyword",
+      rule: { kind: "label_map", path: "labels", entries: [{ match: ["comp-a"], prefix: true, value: "A" }] },
+    },
+  },
+  {
+    label: "path_map",
+    rule: {
+      id: "area",
+      field: "area",
+      type: "keyword",
+      rule: {
+        kind: "path_map",
+        input: { source: "field", path: "files" },
+        entries: [{ match: ["src/billing/"], value: "billing" }],
+      },
+    },
+  },
+  {
+    label: "template",
+    rule: {
+      id: "version",
+      field: "version",
+      type: "version",
+      rule: { kind: "template", generations: [{ id: "g1", detect: ["Version", "Region"], heading: "Version" }] },
+    },
+  },
+  {
+    label: "title_tag",
+    rule: {
+      id: "priority",
+      field: "priority",
+      type: "enum",
+      values: ["High", "Low"],
+      rule: {
+        kind: "title_tag",
+        entries: [
+          { match: ["P1"], value: "High" },
+          { match: ["P2"], value: "Low" },
+        ],
+      },
+    },
+  },
+  {
+    label: "section",
+    rule: {
+      id: "severity",
+      field: "severity",
+      type: "keyword",
+      rule: { kind: "section", take: "lines", headings: ["Severity"], pattern: "(?P<value>SEV-[0-9])" },
+    },
+  },
+  {
+    label: "derived",
+    rule: {
+      id: "time_to_resolve",
+      field: "time_to_resolve",
+      type: "duration",
+      rule: { kind: "derived", op: "duration", inputs: ["opened", "resolved"] },
+    },
+  },
+  {
+    label: "capture",
+    rule: {
+      id: "ticket",
+      field: "ticket",
+      type: "keyword",
+      rule: { kind: "capture", pattern: "\\b(?P<value>[A-Z]{2,5}-[0-9]{1,6})\\b" },
+    },
+  },
+  {
+    label: "block",
+    rule: {
+      id: "outcome",
+      field: "outcome",
+      type: "keyword",
+      rule: { kind: "block", block: "verdict", key: "outcome" },
+    },
+  },
+  {
+    label: "stack_signature",
+    rule: {
+      id: "crash",
+      field: "crash_signature",
+      type: "keyword",
+      rule: { kind: "stack_signature", heading: "Stack trace", frames: 5 },
+    },
+  },
+  {
+    label: "dictionary",
+    rule: {
+      id: "error_name",
+      field: "error_name",
+      type: "keyword",
+      rule: {
+        kind: "dictionary",
+        input: "error_code",
+        source_uri: "kb://acme/error-codes.csv",
+        dataset_id: "ds_...",
+        key_column: "code",
+        value_column: "name",
+      },
+    },
+  },
+];
+
+/** `verdict (kv): outcome, related; 1 author`: the marker, format, keys and listed authors. */
+function blockSummary(rule: ProfileRule): string {
+  const fields = Object.keys((rule.fields ?? {}) as Record<string, unknown>);
+  const authors = Array.isArray(rule.authors) ? rule.authors.length : 0;
+  return `${text(rule.marker)} (${text(rule.format)}): ${fields.join(", ")}; ${authors} ${authors === 1 ? "author" : "authors"}`;
+}
+
+/** `heading Sent from the tracker` or `pattern <re>`. */
+function boilerplateSummary(rule: ProfileRule): string {
+  return text(rule.heading) ? `heading ${text(rule.heading)}` : `pattern ${text(rule.pattern)}`;
+}
+
+/** One whole strip rule per way of naming the text. */
+const BOILERPLATE_TEMPLATES: readonly ProfileRulePreset[] = [
+  { label: "Heading", rule: { id: "footer", heading: "Sent from the tracker" } },
+  { label: "Pattern", rule: { id: "unsubscribe", pattern: "(?m)^To unsubscribe, .*$" } },
+];
+
 export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
   {
     key: "links",
@@ -122,5 +262,42 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: () => "container",
     summary: (rule) => `${text(rule.pattern)} under ${text(rule.prefix)}`,
     single: true,
+  },
+  {
+    key: "facets",
+    label: "Facets",
+    caption:
+      "Typed field values read of each item, shown with its properties: the first rule of a field that gives a value wins it, so a later rule is a fall-through.",
+    template: FACET_TEMPLATES[0].rule,
+    name: byId,
+    summary: facetSummary,
+    templates: FACET_TEMPLATES,
+  },
+  {
+    key: "blocks",
+    label: "Blocks",
+    caption:
+      "Machine blocks, such as a bot's verdict, read of each item: the last valid block by a listed author sets facets of kind block, and a key's link states links.",
+    template: {
+      id: "verdict",
+      version: 1,
+      marker: "verdict",
+      format: "kv",
+      fields: { outcome: { type: "keyword" } },
+      required: ["outcome"],
+      authors: ["review-bot@example.com"],
+    },
+    name: byId,
+    summary: blockSummary,
+  },
+  {
+    key: "boilerplate",
+    label: "Boilerplate",
+    caption:
+      "Template text removed from each item before it is stored: a heading's section, or each match of a pattern.",
+    template: BOILERPLATE_TEMPLATES[0].rule,
+    name: byId,
+    summary: boilerplateSummary,
+    templates: BOILERPLATE_TEMPLATES,
   },
 ];

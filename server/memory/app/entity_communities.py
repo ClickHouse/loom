@@ -23,7 +23,6 @@ diversifying graph expansion and naming a namespace's topics. A hierarchy
 from __future__ import annotations
 
 import asyncio
-import bisect
 import json
 import logging
 import time
@@ -422,18 +421,6 @@ def rows_for_namespace(
     return rows, comms
 
 
-def _walk_from(
-    pairs: list[tuple[str, str]], after: tuple[str, str] | None
-) -> list[tuple[str, str]]:
-    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
-    walk. A namespace no longer selected still places the start: the next one in order."""
-    if after is not None:
-        rest = pairs[bisect.bisect_right(pairs, after) :]
-        if rest:
-            return rest
-    return pairs
-
-
 async def run_entity_communities(
     cfg: EntityCommunitiesConfig | None = None,
     ch: _CHClient | None = None,
@@ -454,7 +441,7 @@ async def run_entity_communities(
     if refused is None:  # a shut cell gate: nothing may be taken
         return result
     pairs = sorted(await _namespaces_with_edges(ch, cfg))
-    walk = _walk_from(pairs, pass_context.resume_pair())
+    walk = pass_context.walk_from(pairs, pass_context.resume_pair())
     for i, (org, ns) in enumerate(walk):
         pass_context.check_stop()
         if stop_at is not None and time.monotonic() >= stop_at:

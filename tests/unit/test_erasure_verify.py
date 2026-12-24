@@ -154,7 +154,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # removal entries of the namespace and its derived shadow, the consents that let a bot
     # read the namespace as a person, the centroids of its clustered copies, and the runs'
     # reads of the namespace
-    assert len(out) == 176 and sum(out.values()) == 0
+    assert len(out) == 177 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -281,9 +281,14 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.decision_reviews" in out and "loom.decision_proposals" in out
     # the close and reopen marks on the user's workstream briefs
     assert "loom.session_brief_marks" in out
-    # the links, aliases, facet values, derivation records and audit samples the user
-    # wrote or that name the user's person entity
-    assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
+    # the links, their target checks, aliases, facet values, derivation records and audit
+    # samples the user wrote or that name the user's person entity
+    assert {
+        "loom.item_links",
+        "loom.link_target_checks",
+        "loom.document_facet_items",
+        "loom.link_audit_labels",
+    } <= set(out)
     # the memories of any writer, and their history, that name the user as their verifier,
     # the holder of their lock or the writer of a version of another writer's memory
     assert set(erasure_census.PRINCIPAL_RESIDUE) <= set(out)
@@ -293,7 +298,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.delegation_consents" in out
     # the runs' reads the user made or that were made for them
     assert "loom.run_reads" in out
-    assert len(out) == 120
+    # the entity pair rows the user decided or revoked
+    assert "loom.entity_pairs" in out
+    assert len(out) == 122
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

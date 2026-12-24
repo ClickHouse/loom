@@ -57,7 +57,9 @@ from server.memory.domain.request_repo import (
     current_request_branch,
     current_request_lineage,
     current_request_repo,
+    parse_request_lineage,
 )
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish, refusals
 from server.memory.store.inserts import insert_memory_versions
@@ -72,7 +74,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.rows import MemoryRow, identity_key
-from server.observability import degradations
+from server.observability import degradations, invocation
 
 log = logging.getLogger(__name__)
 
@@ -82,27 +84,32 @@ def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
     return fact_scope.scope_key(input.tags or (), input.session_id)
 
 
-def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
-    """The tags of a direct save with what its `stage` and `only_for` say
-    (`fact_scope.said_tags`), on the request's lineage, else the `session` the save names,
-    and on the request's branch and repository. A reserved tag the caller sent goes: it is
-    never stored (`carry_state`), so it names no scope to judge the row in."""
+def as_said[S: (MemorySetInput, _BulkSetEntry)](save: S, session: str) -> S:
+    """A direct save with the tags its `stage` and `only_for` say (`fact_scope.said_tags`),
+    on the request's branch and repository and on its session: the request's lineage, else
+    the `session` the save names, else the conversation the client declared, which is all
+    a coding agent's MCP connection sends. A reserved tag the caller sent goes: it is never
+    stored (`carry_state`), so it names no scope to judge the row in."""
     if save.stage == "undecided" and save.pinned:
         raise ValidationError(
             "A pin decides: send stage='undecided' without pinned.",
             field="stage",
             memory_key=save.memory_key,
         )
-    return fact_scope.said_tags(
+    tags = fact_scope.said_tags(
         carry_state(save.tags, ()),
         stage=save.stage,
         only_for=save.only_for,
-        session=named(session) or "",
+        session=named(session) or parse_request_lineage(invocation.declared("conversation_id")),
         lineage=current_request_lineage(),
         branch=current_request_branch(),
         repo=current_request_repo(),
         memory_key=save.memory_key,
     )
+    said = save.model_copy(update={"tags": tags})
+    if save.only_for == "branch" and fact_scope.fact_scope_of(tags) == "session":
+        said._branch_unknown = True
+    return said
 
 
 def count_attribute_tags(tags: list[str]) -> None:
@@ -612,12 +619,15 @@ async def _audit_set_receipt(
     *,
     ch: Any,
     memory_id: str,
-    content_sha256: str,
+    content_hash: dict[str, str],
     source_class: str,
     verdict: str,
     actor: str,
 ) -> None:
-    """A committed point write's hash-only receipt, never its value."""
+    """A committed point write's receipt, never its value, and of a `high` one no hash
+    (`sensitivity.receipt_hash`): with the write's label fields, and the references it
+    cited, when its wire handler computed one."""
+    from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
     # Native commits already own a durable revision receipt and its delivery debt.
@@ -633,10 +643,11 @@ async def _audit_set_receipt(
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": memory_id,
-                "content_sha256": content_sha256,
+                **content_hash,
                 "source_class": source_class,
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
+                **labels.audit_fields(input._label),
             },
             **destination,
         )
@@ -688,7 +699,7 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
             w.input,
             ch=ch,
             memory_id=w.memory_id,
-            content_sha256=w.new_sha,
+            content_hash=receipt_hash({**w.memory_row, "content_sha256": w.new_sha}),
             source_class=w.source_class,
             verdict=verdict,
             actor=w.writer_actor or "-",

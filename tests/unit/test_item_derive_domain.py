@@ -28,7 +28,12 @@ from server.knowledge.domain.item_derive import (
     repair_due,
     wire_state,
 )
-from server.knowledge.domain.source_profile import digest_text
+from server.knowledge.domain.source_profile import (
+    FACETS_CLASS,
+    SourceProfile,
+    class_digests,
+    digest_text,
+)
 
 NOW = 1_800_000_000.0
 LINKS = {"links": "a1"}
@@ -76,16 +81,35 @@ def test_class_without_rules_starts_no_lap() -> None:
     assert behind(_Rec("current", 3, "facets=f0;links=a1"), 3, wanted)
 
 
+def test_a_profile_without_facets_starts_no_lap_and_one_facet_rule_does() -> None:
+    """A build without facets wrote the records and the lap's target; this build applies
+    the `facets` class too."""
+    before = ("links", "extractors", "keys")
+    now = (*before, FACETS_CLASS)
+    links = {"links": [{"id": "f", "field": "f", "relation": "r"}]}
+    plain = SourceProfile.model_validate(links)
+    was = class_digests(plain, before)
+    rec = _Rec("current", 3, digest_text(was))
+    st, work, started = due(_idle(wanted=was), None, 1, class_digests(plain, now), NOW)
+    assert (st.phase, work, started) == (Phase.IDLE, False, False)
+    assert not behind(rec, 3, class_digests(plain, now))
+    rule = {"id": "t", "field": "team", "type": "keyword", "rule": {"kind": "field", "path": "t"}}
+    faceted = class_digests(SourceProfile.model_validate({**links, "facets": [rule]}), now)
+    st, work, started = due(_idle(wanted=was), None, 1, faceted, NOW)
+    assert (st.phase, work, started) == (Phase.CATCH_UP, True, True)
+    assert behind(rec, 3, faceted)
+
+
 def test_older_build_ignores_unknown_classes() -> None:
     assert not behind(_Rec("current", 3, "keys=k1;links=a1"), 3, LINKS)
 
 
 def test_a_later_builds_lap_is_neither_walked_nor_ended_by_an_earlier_build() -> None:
-    """A lap a build that applies `facets` started targets a `facets` part: a build
-    without `facets` gives it no page work and changes nothing of it, so it never passes
-    over the items behind on `facets` alone nor ends the lap at that target. A later
-    apply starts a lap of this build's own, so a lap left by a rollback never stays."""
-    later = {**LINKS, "facets": "f1"}
+    """A lap a build that applies a `later` class started targets a `later` part: a build
+    without it gives it no page work and changes nothing of it, so it never passes over
+    the items behind on `later` alone nor ends the lap at that target. A later apply
+    starts a lap of this build's own, so a lap left by a rollback never stays."""
+    later = {**LINKS, "later": "f1"}
     caught_up = due(_idle(), None, 1, later, NOW).state
     backfill = due(_idle(), None, 2, later, NOW).state
     for lap in (caught_up, backfill):

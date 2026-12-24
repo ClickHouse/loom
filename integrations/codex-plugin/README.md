@@ -45,7 +45,7 @@ What you get once it is installed:
   (`LOOM_SHUNT_REPORT=off` records none).
 - **Blast radius, file context, test gate, working memory, run ledger** — as
   in the Claude Code plugin; the README there documents every knob. The run
-  the ledger keeps is not graded and names no memory as relied on; a pipeline
+  the ledger keeps is not graded and names no memory as used; a pipeline
   that starts a session can grade it
   ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 
@@ -57,7 +57,9 @@ last action in a few words and, where the namespace has conversation logging on,
 first sentence of the reply that ended the turn), the checks the session's shell calls
 ran (name, result, summary line and the redacted command), the commits and pull request
 numbers the session made, the paths of the files the run changes and the outlines of their
-diffs (`run.intent`), session summaries and outlines of
+diffs (`run.intent`), at the run's end the keys of the memories the session likely used
+(compared on this machine with the commands the agent ran and the files it opened;
+`LOOM_LIKELY_USED=off` stops it), session summaries and outlines of
 uncommitted diffs to the configured Loom server. With `LOOM_WORKING_TREE=send` in your
 own environment, and only then, the text of the source files you changed goes with each
 code question they affect ([code answers and your

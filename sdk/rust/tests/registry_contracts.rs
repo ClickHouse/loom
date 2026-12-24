@@ -48,6 +48,16 @@ fn memory_set() {
         "memory.set:audience"
     );
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.set:label_unchecked_reason"
+    );
+    assert_eq!(
         encoded["pinned"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.set:pinned"
@@ -165,6 +175,16 @@ fn memory_pin() {
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.pin:audience"
+    );
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.pin:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.pin:label_unchecked_reason"
     );
     assert_eq!(
         encoded["pinned"],
@@ -2111,6 +2131,11 @@ fn memory_set_from_messages() {
         encoded["adopted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.set_from_messages:adopted"
+    );
+    assert_eq!(
+        encoded["dropped_private"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.set_from_messages:dropped_private"
     );
     assert_eq!(
         encoded["ignored_args"],
@@ -4943,6 +4968,16 @@ fn knowledge_upsert() {
         "knowledge.upsert:last_decision"
     );
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.upsert:label_unchecked_reason"
+    );
+    assert_eq!(
         encoded["duplicate_of_uri"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.upsert:duplicate_of_uri"
@@ -5088,6 +5123,11 @@ fn knowledge_search() {
         encoded["constants"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:constants"
+    );
+    assert_eq!(
+        encoded["facet_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:facet_counts"
     );
 }
 #[test]
@@ -5724,6 +5764,16 @@ fn knowledge_get() {
         encoded["hold_ids"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:hold_ids"
+    );
+    assert_eq!(
+        encoded["facets"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:facets"
+    );
+    assert_eq!(
+        encoded["facet_explain"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:facet_explain"
     );
     assert_eq!(
         encoded["items"],
@@ -6553,6 +6603,11 @@ fn knowledge_source_list() {
         "knowledge.source.list:sources"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.list:applied"
+    );
+    assert_eq!(
         encoded["copy_counts"],
         serde_json::from_str::<serde_json::Value>(
             "{\"expired_sources_week\":0,\"silent_sources\":0,\"withheld_sources\":0}"
@@ -6589,6 +6644,16 @@ fn knowledge_source_list() {
         encoded["extractor_defaults"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.list:extractor_defaults"
+    );
+    assert_eq!(
+        encoded["facet_fields"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.list:facet_fields"
+    );
+    assert_eq!(
+        encoded["facet_count_fields_max"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:facet_count_fields_max"
     );
 }
 #[test]
@@ -6662,7 +6727,7 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:created_at"
     );
-    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
+    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
     assert_eq!(
         encoded["documents"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -7033,7 +7098,7 @@ fn knowledge_source_add() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "knowledge.source.add:config"
     );
-    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").unwrap(), "knowledge.source.add:probe");
+    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").unwrap(), "knowledge.source.add:probe");
     assert_eq!(
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -7161,7 +7226,7 @@ fn knowledge_source_update() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:author_tag_types"
     );
-    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").unwrap(), "knowledge.source.update:probe");
+    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").unwrap(), "knowledge.source.update:probe");
     assert_eq!(
         encoded["copies"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -7355,6 +7420,11 @@ fn knowledge_source_check() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.check:repositories"
     );
+    assert_eq!(
+        encoded["checks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.check:checks"
+    );
 }
 #[test]
 fn knowledge_source_rotate() {
@@ -7375,7 +7445,7 @@ fn knowledge_source_rotate() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.rotate:crawl_proof"
     );
-    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").unwrap(), "knowledge.source.rotate:probe");
+    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").unwrap(), "knowledge.source.rotate:probe");
     assert_eq!(
         encoded["rotated_at"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -7812,6 +7882,97 @@ fn knowledge_catalog() {
     );
 }
 #[test]
+fn knowledge_composite_set() {
+    let value: clickhouse_loom::CompositeSetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"description\":\"sample\",\"parts\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeSetOutput = serde_json::from_str("{\"name\":\"sample\",\"digest\":\"sample\",\"state\":\"pending\",\"stored\":false,\"parts\":[],\"waves\":[],\"lint\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_composite_list() {
+    let value: clickhouse_loom::CompositeListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.composite.list:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.composite.list:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:set_changed"
+    );
+    assert_eq!(
+        encoded["composites"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.composite.list:composites"
+    );
+}
+#[test]
+fn knowledge_composite_approve() {
+    let value: clickhouse_loom::CompositeApproveInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"digest\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeApproveOutput = serde_json::from_str(
+        "{\"name\":\"sample\",\"digest\":\"sample\",\"state\":\"approved\",\"changed\":false}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["superseded"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.approve:superseded"
+    );
+}
+#[test]
+fn knowledge_composite_remove() {
+    let value: clickhouse_loom::CompositeRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeRemoveOutput =
+        serde_json::from_str("{\"name\":\"sample\",\"removed\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_access_explain() {
     let value: clickhouse_loom::KnowledgeAccessExplainInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"item\":\"sample\",\"principal\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -7952,6 +8113,45 @@ fn knowledge_legal_hold_get() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.legal_hold.get:next_cursor"
+    );
+}
+#[test]
+fn knowledge_links_audit() {
+    let value: clickhouse_loom::KnowledgeLinksAuditInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source\":\"sample\",\"extractor\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLinksAuditOutput = serde_json::from_str("{\"source\":\"sample\",\"extractor\":\"sample\",\"version\":1,\"serving\":\"strong\",\"verdict\":\"passing\",\"labels\":1,\"correct\":1,\"incorrect\":1,\"unlabelled\":1,\"floor\":1.0,\"min_labels\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:audience"
+    );
+    assert_eq!(
+        encoded["origin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:origin"
+    );
+    assert_eq!(
+        encoded["lower_bound"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:lower_bound"
+    );
+    assert_eq!(
+        encoded["upper_bound"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:upper_bound"
+    );
+    assert_eq!(
+        encoded["labels_to_pass"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:labels_to_pass"
+    );
+    assert_eq!(
+        encoded["samples"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.links.audit:samples"
     );
 }
 #[test]
@@ -10992,6 +11192,42 @@ fn cost_agent_summary() {
     assert!(encoded.is_object());
 }
 #[test]
+fn session_receipt() {
+    let value: clickhouse_loom::SessionReceiptInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SessionReceiptOutput = serde_json::from_str("{\"session_id\":\"sample\",\"client\":\"sample\",\"repo\":\"sample\",\"branch\":\"sample\",\"first_ts\":\"sample\",\"last_ts\":\"sample\",\"own\":false,\"running\":false,\"empty_reason\":\"sample\",\"cost\":{\"agent_model\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"loom_requests\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"loom_background\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"total\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"partial\":[],\"shared_work_note\":\"sample\"},\"reads\":[],\"totals\":{\"reads\":1,\"memories\":1,\"used\":1,\"likely_used\":1,\"misled\":1,\"no_signal\":1},\"silent\":{\"total\":1,\"by_reason\":{}},\"silent_known\":false,\"coverage\":{\"receipts_on\":false,\"kept_since\":\"sample\",\"truncated\":false,\"starts_before\":false}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "session.receipt:audience"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "session.receipt:next_cursor"
+    );
+}
+#[test]
+fn session_list() {
+    let value: clickhouse_loom::SessionListInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SessionListOutput =
+        serde_json::from_str("{\"sessions\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "session.list:next_cursor"
+    );
+}
+#[test]
 fn usage_month() {
     let value: clickhouse_loom::UsageMonthInput =
         serde_json::from_str("{\"month\":\"sample\"}").unwrap();
@@ -12005,6 +12241,11 @@ fn namespace_register() {
         "namespace.register:memory_protection"
     );
     assert_eq!(
+        encoded["clean_up_auto"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.register:clean_up_auto"
+    );
+    assert_eq!(
         encoded["document_rules"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:document_rules"
@@ -12250,6 +12491,11 @@ fn namespace_get() {
         encoded["memory_protection"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:memory_protection"
+    );
+    assert_eq!(
+        encoded["clean_up_auto"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:clean_up_auto"
     );
     assert_eq!(
         encoded["memory_protection_ready"],
@@ -15628,6 +15874,11 @@ fn search_query() {
         "search.query:searched"
     );
     assert_eq!(
+        encoded["facet_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "search.query:facet_counts"
+    );
+    assert_eq!(
         encoded["applied"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "search.query:applied"
@@ -15796,6 +16047,11 @@ fn run_complete() {
         encoded["used_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:used_applied"
+    );
+    assert_eq!(
+        encoded["private_used"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:private_used"
     );
     assert_eq!(
         encoded["undelivered"],
@@ -16263,6 +16519,11 @@ fn run_retract_credit() {
         encoded["likely_used_retracted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.retract_credit:likely_used_retracted"
+    );
+    assert_eq!(
+        encoded["private_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:private_retracted"
     );
     assert_eq!(
         encoded["events_written"],
@@ -24427,6 +24688,26 @@ fn entity_decide() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "entity.decide:did_you_mean"
     );
+    assert_eq!(
+        encoded["address_decision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.decide:address_decision"
+    );
+    assert_eq!(
+        encoded["re_resolved"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.decide:re_resolved"
+    );
+    assert_eq!(
+        encoded["re_resolved_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.decide:re_resolved_total"
+    );
+    assert_eq!(
+        encoded["re_resolved_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "entity.decide:re_resolved_capped"
+    );
 }
 #[test]
 fn entity_history() {
@@ -24478,8 +24759,88 @@ fn entity_history() {
         "entity.history:upgrade_separated_counts"
     );
     assert_eq!(
+        encoded["address_decisions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.history:address_decisions"
+    );
+    assert_eq!(
+        encoded["address_suggestions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.history:address_suggestions"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "entity.history:next_cursor"
+    );
+}
+#[test]
+fn entity_suggestions() {
+    let value: clickhouse_loom::EntitySuggestionsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::EntitySuggestionsOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:audience"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "entity.suggestions:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "entity.suggestions:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:set_changed"
+    );
+    assert_eq!(
+        encoded["pairs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "entity.suggestions:pairs"
+    );
+    assert_eq!(
+        encoded["open_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "entity.suggestions:open_total"
+    );
+    assert_eq!(
+        encoded["dropped_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "entity.suggestions:dropped_total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:next_cursor"
     );
 }

@@ -221,19 +221,25 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
 # The tables derived from one item, each owner-keyed table after the one holding its rows
-# in another order, lightweight; a user's rows by whole key, every version.
+# in another order, lightweight; a user's rows by whole key, every version. A link's
+# target check goes after the link, and a namespace's check cursors after its rows.
 _LINK_TABLES = (
     (L, "loom.item_link_ends"),
     (L, "loom.item_links"),
+    (L, "loom.link_target_checks"),
     (L, "loom.address_aliases"),
     (L, "loom.address_alias_owners"),
 )
 _FACET_TABLES = ((L, "loom.document_facets"), (L, "loom.document_facet_items"))
-_ITEM_LINKS = (
-    ("item_links.delete", _LINK_TABLES),
+_ITEM_FACETS = (
     ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),
     ("link_audits.delete", ((L, "loom.link_audit_labels"),)),
 )
+_ITEM_LINKS_NS = (
+    ("item_links.delete", (*_LINK_TABLES, (L, "loom.code_index_state"))),
+    *_ITEM_FACETS,
+)
+_ITEM_LINKS_USER = (("item_links.delete", _LINK_TABLES), *_ITEM_FACETS)
 # The archive import decisions naming the user rewritten without the name, then their older
 # versions deleted; a namespace's jobs and decisions whole.
 _ARCHIVE_IMPORTS_USER = (
@@ -291,6 +297,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("entity_records.delete", ((D, "loom.entity_records"),)),
+    ("entity_pairs.delete", ((D, "loom.entity_pairs"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -388,7 +395,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
-    *_ITEM_LINKS,
+    *_ITEM_LINKS_NS,
     # The namespaces' label sets and removal entries, then the named ones' label settings.
     (
         "label_state.delete",
@@ -714,7 +721,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
-    *_ITEM_LINKS,
+    *_ITEM_LINKS_USER,
     _ARCHIVE_IMPORTS_USER,
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
@@ -761,6 +768,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
+    ("entity.erase_person", (("OTHER", "INSERT"), (D, "loom.entity_pairs"))),
     (
         "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),

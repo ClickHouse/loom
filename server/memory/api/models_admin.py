@@ -13,6 +13,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName, _Identity
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -165,7 +166,9 @@ class MemoryConsolidateApplyInput(_Identity):
 
     Each is written as previewed. `agent` and `user_id` are the preview's."""
 
-    clusters: list[ConsolidateApplyCluster] = Field(
+    # Each cluster's `canonical_value` is written as the merged memory's value, whose
+    # tier can carry over from its members, so the ledger row keeps only their length.
+    clusters: Annotated[list[ConsolidateApplyCluster], LEDGER_WITHHELD] = Field(
         min_length=1,
         max_length=50,
         description="The previewed clusters to merge, at most 50 a call.",
@@ -291,7 +294,7 @@ class MemoryHealthTopRow(BaseModel):
     memory_type: str
     recall_count: int
     used_count: int
-    # relied on in runs that ended badly
+    # used in runs that ended badly
     harm_count: int = 0
     last_recalled_at: datetime | None = None
 

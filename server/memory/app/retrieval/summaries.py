@@ -275,7 +275,7 @@ async def fetch_entity_summaries(
 
     Scoped to the query's entities (``entity_filter``, already canonical/alias-
     expanded by the caller); an empty filter yields ``[]``. Agent scope mirrors
-    the shared-vs-private convention: an explicit agent (anything but ``"*"``)
+    the search's `scope: "private"`: an explicit agent (anything but ``"*"``)
     filters on it. Fail-open ``[]`` on any error — additive, never critical-path.
     """
     ents = sorted({e for e in (entity_filter or []) if e})

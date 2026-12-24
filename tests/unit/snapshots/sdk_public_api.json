@@ -992,6 +992,10 @@
             "history": [
               "body",
               "options"
+            ],
+            "suggestions": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1265,6 +1269,22 @@
               "body",
               "options"
             ],
+            "composite_approve": [
+              "body",
+              "options"
+            ],
+            "composite_list": [
+              "body",
+              "options"
+            ],
+            "composite_remove": [
+              "body",
+              "options"
+            ],
+            "composite_set": [
+              "body",
+              "options"
+            ],
             "corrections_apply": [
               "body",
               "options"
@@ -1378,6 +1398,10 @@
               "options"
             ],
             "legal_hold_update": [
+              "body",
+              "options"
+            ],
+            "links_audit": [
               "body",
               "options"
             ],
@@ -2683,6 +2707,14 @@
             "brief_save": [
               "body",
               "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "receipt": [
+              "body",
+              "options"
             ]
           }
         },
@@ -3986,7 +4018,8 @@
           "machine_authored",
           "fields",
           "fresh",
-          "links"
+          "links",
+          "explain"
         ],
         "get_many": [
           "items",
@@ -4159,7 +4192,9 @@
           "replaces",
           "change_note",
           "expected_draft_sha256",
-          "decisions"
+          "decisions",
+          "labels",
+          "derived_from_run"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4471,7 +4506,10 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private",
+          "labels",
+          "derived_from_run"
         ],
         "promote": [
           "memory_key",
@@ -4620,7 +4658,10 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private",
+          "labels",
+          "derived_from_run"
         ],
         "set_from_messages": [
           "messages",
@@ -4810,6 +4851,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",
@@ -5565,6 +5607,7 @@
     "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "PrivateNotKept",
     "Publication",
     "PublicationError",
     "PublicationSet",

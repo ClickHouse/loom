@@ -106,7 +106,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         ctx.all_hits = await date_window.enforce_date_window(
             ctx.all_hits, ctx.input, ctx.actual_work
         )
-    # No anchor row of another agent's private scope either.
+    # No anchor row another agent wrote either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
     if getattr(ctx.input, "reviewed_only", False):
         # On the whole pool, so the window is cut from rows another person reviewed.

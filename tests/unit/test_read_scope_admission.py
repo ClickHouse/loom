@@ -206,6 +206,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "code.agent_use",  # an agent-use row carries its principal: no read filters by user
         "code.agent_sessions",
         "code.session_timeline",
+        "session.receipt",  # as those three: a session's rows go by principal
+        "session.list",
         "code.hook_events",  # writes the hook events those three show
         "code.why",  # its linked runs carry no user filter
         "code.catch_up",  # as code.why

@@ -191,6 +191,13 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only documents with no link of relations (a list) in direction (read from the "
         "document), both required."
     ),
+    ("loom_search", "facets"): (
+        "Only knowledge items whose facets match, by field: a value, a list (any) or "
+        "{gte, lte}; the other sections are skipped."
+    ),
+    ("loom_search", "facet_counts"): (
+        "Facet fields to count over every readable item that passes the filters."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -253,6 +260,13 @@ QUERY_ABSENCE_RULE = (
 READ_BY_ADDRESS = (
     "A document hit without `next` is read whole by knowledge.get of its `source_uri` and "
     "`namespace`."
+)
+
+# loom_search's sentence on its facet counts; a listing whose schema leaves out
+# `facet_counts` drops it (`without_facet_counts`).
+FACET_COUNTS_SENTENCE = (
+    "facet_counts count every readable item that passes the filters and exact-text "
+    "predicates, whatever the ranking. "
 )
 
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
@@ -414,7 +428,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry to those fields."
     ),
     "memory.delete": (
-        "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is "
+        "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
         "found across every agent and session in the namespace; "
         "`found: false` = no live row — `tombstoned: false` is never success.\n"
         "WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.\n"
@@ -428,15 +442,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "Copy one of the namespace's own rows into its shared layer; memory.demote undoes it. "
         "Call on 'share this with the team', not so another agent finds it: loom_search "
-        "already finds a private memory for every agent of the namespace. A definition: "
+        "already finds the row for every agent of the namespace. A definition: "
         "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
         "content_sha256 memory.get served, "
         "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
-        "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."
+        "Take a shared memory back to the namespace's own rows. Call on 'unshare X'."
     ),
     "memory.link": (
         "Author an explicit edge between two memories (or two entities). "
@@ -812,10 +826,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Memory: advanced surface ----
     "memory.clear": (
         'Bulk-tombstone every memory for an agent or a user (agent="*": the user\'s rows '
-        "under every agent). "
+        "under every agent), with no undo: each value stays refused. "
         "DESTRUCTIVE — only call when the user clearly wants to wipe an "
-        "agent's or a user's memories (\"forget everything for X\", \"reset the bot's "
-        'memory"). For one-off forgetting, prefer memory.delete.'
+        "agent's or a user's memories for good (\"forget everything for X\"). "
+        "For one-off forgetting, prefer memory.delete."
     ),
     "memory.related": (
         "Find memories semantically similar to a known memory_key. Use "
@@ -904,7 +918,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.apply": (
         "WHAT: One change over many EXISTING memories; it never creates one "
-        "(save facts with memory.set). A filter or search needs limit; every "
+        "(save facts with memory.set); a delete has no undo: each value stays "
+        "refused. A filter or search needs limit; every "
         "action but delete needs its block. dry_run defaults to TRUE and lists "
         "every row it would touch; to write, send dry_run=false with "
         "target.rows: the previewed rows to change, each {memory_key, version}. "
@@ -1291,7 +1306,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Close the loop on a decision once reality has answered: record what "
         "actually happened and whether it worked (success). Loom revises the "
         "record and, through the run ledger, credits the memories the deciding "
-        "run relied on — a good outcome reinforces them, a bad one marks them."
+        "run used — a good outcome reinforces them, a bad one marks them."
     ),
     "run.begin": (
         "Open a RUN — one execution of a task — BEFORE you start working on "
@@ -1335,12 +1350,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a reviewer rejected it), usually well after run.complete. Address one "
         "run by run_id or every run of a session by session_id; name the "
         "grader in `source` and what the verdict rests on in `ref`. Each "
-        "memory the graded runs relied on (memories_used) is counted against "
+        "memory the graded runs used (memories_used) is counted against "
         "the grade; a regrade replaces the verdict."
     ),
     "memory.proposals": (
         "List facts on trial (memory.set proposed=true) with the graded runs "
-        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "that used each — passes, fails — and `ready`: `accept` = enough "
         "passes for a person to review, `reject` = at the fail limit. "
         "Passes and fails count runs started after the current text was "
         "written (`graded_set_aside` = earlier runs). "
@@ -1412,8 +1427,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "decision is a new version with an audit row."
     ),
     "run.get": (
-        "Replay one run: goal, status, final response, the memories it relied "
-        "on, the memory_keys it wrote, how many memories it recalled and "
+        "Replay one run: goal, status, final response, the memories it "
+        "used, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
         "before repeating its work; run.reliance lists what the run read, by revision; "
@@ -1506,6 +1521,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(offset/limit) or only the lines matching a regex (pattern, with "
         "context_lines). Use after context.offload, or when a working-memory "
         "block names a blob key. Returns found=false when the blob expired."
+    ),
+    "session.receipt": (
+        "What one coding session cost (the agent's own model, Loom's requests, Loom's "
+        "background work) and the memories it was served, with what became of each. Every "
+        "session of a namespace you administer, your own elsewhere. Calls of a client that "
+        "declares no session, such as Codex, are not in a receipt."
+    ),
+    "session.list": (
+        "The coding sessions you may see, latest activity first and paged: your own, or "
+        "everyone's in a namespace you name and administer; by repository or branch."
     ),
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
@@ -2273,8 +2298,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "function — `paths_seen` lists every touched path as test | doc | "
         "config | unindexed | src; all-test = a test-only change, exact), "
         "'no_seeds_in_hunks' (source files, every hunk outside every "
-        "function), 'no_static_callers' (nothing calls the touched "
-        "functions) are answers; 'not_covered' / 'no_match' abstain. An "
+        "function), 'no_static_callers' (no static call reaches the touched "
+        "functions) are answers; 'not_covered' / 'no_match' abstain. Before calling a "
+        "function unused, read `registrations` on code.callers: a table, an event or a "
+        "list can still call it. An "
         "impacted row with `via: 'registration'` is the registration function "
         "that hands the touched class to a factory — a factory-registered "
         "function's one static caller, not a call site."
@@ -2315,8 +2342,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "their own code calls; aggregates only, for one repository, a group or all."
     ),
     "code.agent_sessions": (
-        "The coding-agent sessions on the code index you may see, latest first and paged: "
-        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+        "The coding-agent sessions in the repositories you read, latest first and paged, each "
+        "with its counts: everyone's on repositories you maintain, your own elsewhere; those "
+        "that used only memory follow the memory namespace they ran in."
     ),
     "code.session_timeline": (
         "One coding-agent session's code calls and code hook decisions in order, paged, "
@@ -2717,8 +2745,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "task.get": "One task by `task_id`: its state, lease, poster, result and history.",
     "memory.restore": (
-        "Undo a delete (within 14 days) or an automatic retirement; `if_superseded_by` "
-        "restores only a row still retired behind that memory."
+        "Bring back a memory removed with no refusal (an expiry, a conflict drop, a "
+        "duplicate resolve) within 14 days, or one retired automatically. A delete or a "
+        "clear is not undone: its value stays refused. `if_superseded_by` restores only "
+        "a row still retired behind that memory."
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
@@ -2996,7 +3026,7 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Natural-language recall — that is loom_search / memory.ask."
     ),
     "memory.delete": (
-        "WHAT: DELETE a memory by memory_key (tombstone; undo exists).\n"
+        "WHAT: DELETE a memory by memory_key; its value stays refused.\n"
         "WHEN: A fact is wrong and has no correct replacement. If a replacement "
         "exists, follow the revision policy: UPDATE with memory.set under "
         "the same key instead."
@@ -3142,6 +3172,12 @@ def every_tag_to_document_search(text: str) -> str:
         "format, block type or every tag: knowledge.search",
         1,
     )
+
+
+def without_facet_counts(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `facet_counts`: the
+    sentence on the counts goes with the field."""
+    return text.replace(FACET_COUNTS_SENTENCE, "", 1)
 
 
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,

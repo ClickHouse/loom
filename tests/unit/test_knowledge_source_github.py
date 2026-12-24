@@ -28,6 +28,7 @@ from server.knowledge.app import source_probes, source_sync_github
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.source_controls import GITHUB_RETENTION_MIGRATION
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check, mcp_op
@@ -106,6 +107,30 @@ def test_an_add_waits_for_every_build_that_knows_the_kind(
     assert e.value.to_detail()["reason"] == "rollout_incomplete"
     assert domain.GITHUB_SOURCE_MIGRATION in world.fleet["asked"]
     assert world.store.rows == {}
+
+
+def test_an_add_with_retention_waits_for_every_build_that_applies_it(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    """Fails when an add writes retention on a `github` source while a replica that reads
+    the controls row as unreadable still runs: that replica would block the source's turns."""
+    retention = {"retention_days": 365, "retention_scope": "all"}
+    world.fleet.update(ready=False, runs=GITHUB_RETENTION_MIGRATION - 1)
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(key, retention=retention)))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert world.fleet["asked"][-1] == GITHUB_RETENTION_MIGRATION
+    assert world.store.rows == {} and world.controls == {}
+    # A dry run stores nothing, so no build has to read it.
+    world.fleet["asked"].clear()
+    asyncio.run(app.handle_knowledge_source_add(_add(key, retention=retention, dry_run=True)))
+    assert GITHUB_RETENTION_MIGRATION not in world.fleet["asked"]
+    assert world.store.rows == {} and world.controls == {}
+    world.fleet["runs"] = GITHUB_RETENTION_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add(key, retention=retention)))
+    row = world.controls["issues"]
+    assert (row["retention_days"], row["retention_scope"]) == (365, "all")
+    assert (ORG, NS, "issues") in world.store.rows
 
 
 def test_an_add_stores_each_repository_and_answers_what_the_probe_found(
@@ -332,6 +357,7 @@ def test_a_repository_a_cut_installation_list_misses_is_looked_up(
         (_repo(API, ignore_labels=["bug", 7]), "each entry a string of 1 to 256"),
         (_repo(API, ignore_labels="bug"), "at most 50 entries"),
         (_repo(API, description="the API"), "description"),
+        (_repo(API, pulls="yes"), "pulls: true or false"),
     ],
 )
 def test_a_repository_item_that_is_not_one_is_refused_before_any_request(
@@ -381,9 +407,12 @@ def test_a_probe_s_refusal_holds_nothing_of_a_level_of_another_shape(
     with pytest.raises(source_probes.CredentialRefused) as refused:
         asyncio.run(source_probes.probe("github", {}, credential(key[0]), items=[_repo(API)]))
     named = ["contents:unrecognised_level"]
-    assert refused.value.detail == {"reason": "permission_refused", "permissions": named}
+    detail = dict(refused.value.detail)
+    checks = detail.pop("checks")
+    assert detail == {"reason": "permission_refused", "permissions": named}
+    assert [c["name"] for c in checks] == ["credential", "permissions"]
     assert str(refused.value).endswith("and nothing more: contents:unrecognised_level")
-    assert "marker" not in str(refused.value)
+    assert "marker" not in str(refused.value) and "marker" not in json.dumps(checks)
 
 
 def test_an_add_and_a_check_name_a_level_of_another_shape_by_its_fixed_word(
@@ -456,7 +485,11 @@ def test_a_credential_s_refusal_is_the_form_s_text_and_none_of_the_parser_s_erro
     with pytest.raises(source_probes.CredentialRefused) as refused:
         asyncio.run(source_probes.probe("github", {}, "ghp_not-an-app", items=[]))
     assert str(refused.value) == github.CREDENTIAL_FORM
-    assert refused.value.detail == {"reason": "credential_form"}
+    line = "The credential is not a GitHub App's id, installation id and private key"
+    assert refused.value.detail == {
+        "reason": "credential_form",
+        "checks": [{"name": "credential", "outcome": "refused", "detail": line}],
+    }
 
 
 def test_a_repository_the_installation_cannot_read_is_named(

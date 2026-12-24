@@ -63,7 +63,8 @@ const STEER =
 const PATH =
   /(?<![\w/@.:+-])(?!(?:next|node|nuxt|vue|react|express|three|d3|chart)\.js\b)(?:~\/|\/)?(?:[\w@.+-]+\/)*(?:(?:Make|Docker|Container|Jenkins|Proc|Gem|Rake|Just)file|CODEOWNERS|[\w@+-][\w@.+-]*\.(?:py|pyi|ipynb|js|mjs|cjs|jsx|ts|mts|tsx|go|rs|java|kt|kts|gradle|rb|php|c|cc|cpp|cxx|h|hh|hpp|cs|swift|scala|lua|dart|exs?|sh|bash|ps1|sql|ya?ml|toml|jsonl?|xml|csv|md|rst|txt|css|scss|html|vue|svelte|graphql|prisma|tf|hcl|proto|ini|cfg|conf))(?![\w/(-])/gi;
 
-const hash8 = (text) => createHash("sha1").update(text).digest("hex").slice(0, 8);
+/** What a session's log keeps of a word or a path: 8 hex of its hash. */
+export const hash8 = (text) => createHash("sha1").update(text).digest("hex").slice(0, 8);
 
 // What follows the "at " of a stack frame, to the end of its line: people open one with "at
 // most two", and may end it in a place ("at startup it hangs, see src/boot.py:88").

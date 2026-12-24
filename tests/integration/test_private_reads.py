@@ -9,8 +9,9 @@ LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -70,10 +71,12 @@ async def _rule(team: _Team, **more: Any) -> None:
         files=[FILE],
         **more,
     )
+    await team.landed(TEAM)
 
 
 async def _noted(team: _Team, **more: Any) -> dict[str, Any]:
     out = await team.note(**{"memory_key": KEY, "value": NOTE, "files": [FILE], **more})
+    await team.landed(HOME)
     await _in_process.drain()
     return out
 
@@ -93,7 +96,9 @@ async def _reads(team: _Team, who: str) -> dict[str, str]:
     }
 
 
-async def _events(team: _Team, namespace: str) -> tuple[list[dict[str, Any]], list[int]]:
+async def _events(
+    team: _Team, namespace: str, ops: Collection[str] = frozenset(op for op, _ in READS.values())
+) -> tuple[list[dict[str, Any]], list[int]]:
     """What the call ledger holds of a namespace's reads, less what each cost: who asked
     what, what the answer held (`out_*`), its latency budget and how its reply was cut
     (`cut`); and the tokens of each answer."""
@@ -103,7 +108,7 @@ async def _events(team: _Team, namespace: str) -> tuple[list[dict[str, Any]], li
         "SELECT operation, memory_key, response_tokens, budget_ms, subject, success, args "
         "FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String} "
         "AND operation IN {ops:Array(String)} ORDER BY ts, operation",
-        params={"org": team.org, "ns": namespace, "ops": sorted({op for op, _ in READS.values()})},
+        params={"org": team.org, "ns": namespace, "ops": sorted(ops)},
     )
     for r in rows:
         cost = ("out_ch_", "out_pg_", "out_stage_", "out_loop_")
@@ -266,7 +271,8 @@ async def test_receipts_are_filed_in_the_home(team: _Team, monkeypatch: pytest.M
     await _noted(team)
     await _reads(team, "ann")
     await _in_process.drain()
-    await read_batch._send_queued()
+    # In a task of its own: it tags the statements of its context as the server's.
+    await asyncio.create_task(read_batch._send_queued())
     rows = await get_client().query_all(
         "SELECT operation, groupUniqArray(namespace) AS filed FROM loom.read_receipts "
         "WHERE org = {org:String} AND item_key = {key:String} GROUP BY operation",
@@ -275,12 +281,10 @@ async def test_receipts_are_filed_in_the_home(team: _Team, monkeypatch: pytest.M
     assert {r["operation"]: r["filed"] for r in rows} == {op: [HOME] for op, _ in READS.values()}
 
 
-async def test_a_reply_that_serves_a_note_served_from_the_home(
-    team: _Team, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """What the run's record of its reads takes (`run_reads.record_reply`): what the run
-    writes next is labelled from it."""
-    collect, served = request_work.collect_served, []
+def _served(monkeypatch: pytest.MonkeyPatch) -> list[set[str]]:
+    """The namespaces each reply from here on serves from, a set for each call: what the
+    run's record of its reads takes (`run_reads.record_reply`)."""
+    collect, served = request_work.collect_served, list[set[str]]()
 
     @contextmanager
     def collected() -> Iterator[request_work.Served]:
@@ -288,9 +292,17 @@ async def test_a_reply_that_serves_a_note_served_from_the_home(
             yield noted
         served.append(noted.namespaces)
 
+    monkeypatch.setattr(request_work, "collect_served", collected)
+    return served
+
+
+async def test_a_reply_that_serves_a_note_served_from_the_home(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the run writes next is labelled from it."""
     await _rule(team)
     await _noted(team)
-    monkeypatch.setattr(request_work, "collect_served", collected)
+    served = _served(monkeypatch)
     await _reads(team, "ann")
     by_read = dict(zip(READS, served, strict=True))
     assert HOME not in by_read.pop("count")  # it serves no entry

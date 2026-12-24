@@ -2,7 +2,7 @@
 own live copies, in address order, leaves out a copy retired after the address read while
 its last address still moves past it, sends both statements with the query condition cache
 off and reads near its page alone however many copies lie past it; and a whole sync turn
-of a kind with a registered revalidator writes the changed record as a new version and
+of a kind with a revalidator writes the changed record as a new version and
 retires nothing. In this process, on this test's org only; skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
@@ -159,6 +159,9 @@ class _Changes:
         self.handed: list[list[str]] = []
         self.scoped: list[bool] = []
 
+    def reads(self, src: KnowledgeSource) -> bool:
+        return True
+
     def selects(self, copy: RevalidationCopy) -> bool:
         return True
 
@@ -182,7 +185,7 @@ class _Changes:
 async def test_a_sync_turn_ends_with_the_pass_and_retires_nothing(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a turn of a kind with a registered revalidator runs no pass, runs it
+    """Fails when a turn of a kind with a revalidator runs no pass, runs it
     outside the turn's draw scope, loses the changed record, retires a copy or records
     no rotation."""
     org = unique_org("revalidate")
@@ -190,7 +193,7 @@ async def test_a_sync_turn_ends_with_the_pass_and_retires_nothing(
     seed_source(ch_client, org, ns, NAME)
     _write_copies(ch_client, org, 0, 3, ns=ns)
     rv = _Changes()
-    monkeypatch.setattr(revalidation, "_REGISTRY", {"gdrive": rv})
+    monkeypatch.setattr(revalidation, "revalidator_for", {rv.kind: rv}.get)
 
     async def listed_nothing(
         src: KnowledgeSource, state: dict[str, str], run: source_sync.Pass

@@ -625,7 +625,7 @@ A decision the skill is already in changes nothing and answers the current state
 
 The rule compares accounts. Two accounts of one person that the directory does not tie together count as two people, and a draft saved only by service accounts with no person behind their tokens is published by one administrator. [Skill packages](../architecture/skills.md#a-decision) gives the order of a decision and what the rule does not cover.
 
-The audit log gets a row for each decision, written before it, with the revision, its hash, author and contributors, the note as a hash and a length, and `self_published: true` for a contributor's publish. When that row cannot be written, the decision answers 503 and nothing changes: retry it.
+The audit log gets a row for each decision, written before it, with the revision, its hash, author and contributors, the note as its length, and `self_published: true` for a contributor's publish. When that row cannot be written, the decision answers 503 and nothing changes: retry it.
 
 A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out. [`loom skill pull`](#pull-a-skill-to-a-folder) is a fetch.
 

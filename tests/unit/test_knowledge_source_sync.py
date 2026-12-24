@@ -224,6 +224,7 @@ class _World:
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
                 "source_container": d["metadata"].get("source_container", ""),
+                "document_id": d["metadata"].get("source_document_id", ""),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR
@@ -4551,8 +4552,8 @@ def test_the_pass_counts_the_held_files_the_status_counts(
 
 
 # A sync kind's document writes: `write_item` writes a meeting or chat item through
-# `write_document`.
-_WRITES = ("write_document", "write_item")
+# `write_document`, and `write_native` a native kind's composed document through either.
+_WRITES = ("write_document", "write_item", "write_native")
 
 
 def test_every_sync_kind_holds_a_checks_refusal() -> None:
@@ -4591,7 +4592,9 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
             covered[path.name] = covered.get(path.name, 0) + len(calls)
     assert writers == {
         "source_sync.py": 1,
+        "source_sync_github.py": 1,
         "source_sync_linear.py": 1,
+        "source_sync_linear_teams.py": 1,
         "source_sync_notion.py": 1,
         "source_sync_recording.py": 1,
         "source_sync_slack.py": 1,
@@ -6151,3 +6154,76 @@ def test_versions_another_writer_left_below_are_not_purged(
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 2} and r.purges == []
     assert _detail(world)["rolling_purge_below"] == {}
+
+
+def test_a_hold_placed_during_a_rolling_turn_keeps_the_versions_below_and_leaves_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rolling turn reads the holds by address before its purge of replaced versions: an
+    address a hold covers at that read is not purged and leaves the queue, as one the
+    turn's own set covers does."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    turn_holds = source_sync.turn_holds
+
+    async def _then_held(src: KnowledgeSource, turn: Any) -> HeldSet | None:
+        held = await turn_holds(src, turn)
+        r.held = {DOC1}  # placed once the turn has its own set
+        return held
+
+    monkeypatch.setattr(source_sync, "turn_holds", _then_held)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.held == {DOC1} and r.revisions == {DOC1: 2}
+    assert r.purges == [] and _detail(world)["rolling_purge_below"] == {}
+
+
+def test_a_hold_placed_on_one_address_of_a_rolling_purge_leaves_the_other_purged(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read before a rolling turn's purge takes the addresses a hold covers out of it,
+    and the rest of the purge goes on: the purge names the other address alone, below its
+    own head, and both leave the queue."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    r.revisions[DOC2] = 2  # its head one revision past doc1's: each floor is its own
+    turn_holds = source_sync.turn_holds
+
+    async def _then_held(src: KnowledgeSource, turn: Any) -> HeldSet | None:
+        held = await turn_holds(src, turn)
+        r.held = {DOC1}  # placed once the turn has its own set
+        return held
+
+    monkeypatch.setattr(source_sync, "turn_holds", _then_held)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.held == {DOC1} and r.revisions == {DOC1: 2, DOC2: 3}
+    assert r.purges == [{"uris": [DOC2], "below": {DOC2: 3}, "vectors": "window"}]
+    assert _detail(world)["rolling_purge_below"] == {}
+
+
+def test_holds_unread_beside_a_rolling_purge_keep_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds that cannot be read beside a rolling turn's purge purge nothing: the queue
+    keeps the head's revision for the next turn."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    turn_holds = source_sync.turn_holds
+
+    async def _unread(org: str, ns: str) -> HeldSet:
+        raise HoldsUnreadable("the holds table did not answer")
+
+    async def _then_unread(src: KnowledgeSource, turn: Any) -> HeldSet | None:
+        held = await turn_holds(src, turn)
+        monkeypatch.setattr(legal_holds, "held_set", _unread)
+        return held
+
+    monkeypatch.setattr(source_sync, "turn_holds", _then_unread)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and r.purges == []
+    assert _detail(world)["rolling_purge_below"][DOC1] == [2, r.now.isoformat()]

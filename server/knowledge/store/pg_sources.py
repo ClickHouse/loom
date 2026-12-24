@@ -161,6 +161,20 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def index_rows(org: str) -> list[dict[str, Any]]:
+    """The org's active rows, by namespace and name, with the columns
+    `sources.index_sources_of` reads."""
+    if not _held(org):
+        return []
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        f"credential_mode, created_at FROM {TABLE} WHERE org = $1 AND active "
+        "ORDER BY namespace, name",
+        org,
+    )
+    return [_row(r) for r in found]
+
+
 # A row's stored options reduced to its pause, as `sources.paused_option` reads them: the
 # options that hold it alone when they set it to true, else ''.
 _PAUSED_OPTIONS = (
@@ -862,9 +876,19 @@ _FAILING_HEAD = "c.status <> ALL($3::text[])"
 
 def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
-    heads' status outside `_served`."""
+    heads' status outside `_served`, and the items the turns could not read. `detail` is
+    JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
+    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    item's name holds no bracket."""
     return f"""
-SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
+SELECT s.namespace, s.name, c.status,
+       coalesce(
+           ARRAY(SELECT jsonb_array_elements_text(
+               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+           )),
+           '{{}}'::text[]
+       ) AS no_access,
+       count(*) OVER () AS failing{_served(scope)}
 WHERE {_FAILING_HEAD}
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
@@ -911,7 +935,7 @@ async def failing_sources(
     readable: Mapping[str, Any] | None,
     passed: Sequence[str],
     limit: int,
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     """One statement over the registry, the namespace heads and the sync heads; `readable`
     leaves out the collections the caller cannot read ({col_prefix, col_readable},
     `collection_clause`), None for a caller that reads every one."""
@@ -921,7 +945,12 @@ async def failing_sources(
     found = await pg.fetch(_failing(scope), org, consumer, list(passed), limit, *extra)
     failing = int(found[0]["failing"]) if found else 0
     return failing, [
-        {"namespace": str(r["namespace"]), "name": str(r["name"]), "status": str(r["status"])}
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["name"]),
+            "status": str(r["status"]),
+            "no_access": [str(n) for n in r["no_access"] or ()],
+        }
         for r in found
     ]
 

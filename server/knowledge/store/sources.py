@@ -176,6 +176,12 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
+# What the extractors' serving index lists a source by (`index_sources_of`): its address,
+# kind and access, whether it is a worker's, and when it was registered. No secret,
+# config, item or option is read.
+_INDEX_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, created_at"
+)
 
 
 async def crawl_approval_page(
@@ -629,6 +635,20 @@ async def active_sources_in(
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
         "ORDER BY namespace, name",
         params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
+async def index_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """Every active source of the org, by namespace and name, with only what the
+    extractors' serving index lists them by (`_INDEX_COLUMNS`): their secrets, config,
+    items and options are left empty. One statement over the table key's `org` prefix."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.index_rows(org)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_INDEX_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org},
     )
     return [_source(r) for r in rows]
 
@@ -2150,6 +2170,7 @@ SELECT
     namespace,
     substring(state_key, {{start:UInt64}}) AS source_name,
     JSONExtractString(detail, 'status') AS status,
+    JSONExtract(detail, 'no_access', 'Array(String)') AS no_access,
     count() OVER () AS failing
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
@@ -2192,9 +2213,11 @@ async def failing_sources(
     scope: str,
     scope_params: dict[str, Any],
     ch: _CHClient | None = None,
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     """How many of the org's sources shown to their namespace's readers ended their last
-    turn failing, and `sample` of them ({namespace, name, status}), the latest first.
+    turn failing, and `sample` of them ({namespace, name, status, no_access}), the latest
+    first; `no_access` is the items the turns could not read, as the sync state names them
+    (`source_sync_github.NO_ACCESS`).
     `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
     the caller cannot read (`collection_clause`), `""` only for a caller that reads
     every one. In Postgres mode one statement joins the registry to the namespace heads
@@ -2218,6 +2241,7 @@ async def failing_sources(
             "namespace": str(r["namespace"]),
             "name": str(r["source_name"]),
             "status": str(r["status"]),
+            "no_access": [str(n) for n in r["no_access"]],
         }
         for r in rows
     ]
@@ -2225,7 +2249,7 @@ async def failing_sources(
 
 async def _pg_failing_sources(
     org: str, sample: int, scope: str, scope_params: dict[str, Any]
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     await pg_cursors.require_done(SYNC_STATE_COPY)
     return await pg_sources.failing_sources(
         org,
@@ -2896,6 +2920,12 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
         # A tracker copy's team or data set.
         f"{_CONTAINER} AS source_container, "
+        # The strip rules that removed text from the copy, joined by commas (no rule id
+        # holds one).
+        "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
+        " AS stripped_by, "
+        # The host's stable id of the item (`source_fields.DOCUMENT_ID_KEY`).
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2940,6 +2970,8 @@ async def _with_liveness(
             "import_job": str(r.get("import_job") or ""),
             "derived_at": str(r.get("derived_at") or ""),
             "source_container": str(r.get("source_container") or ""),
+            "stripped_by": str(r.get("stripped_by") or ""),
+            "document_id": str(r.get("document_id") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }

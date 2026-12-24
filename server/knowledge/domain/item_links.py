@@ -52,7 +52,10 @@ from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
+    from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
@@ -680,9 +683,10 @@ def statements[R: Mapping[str, Any]](
     return out
 
 
-# The rows the link statement of one page of a source's retraction writes at most, its
-# tombstones and their end rows: a few seconds of a loaded server, inside the tightest
-# bound a statement of it runs under, the per-statement bound of a turn lease or claim
+# The rows one statement of one page of a source's retraction writes at most, the views'
+# copies included (a link's tombstone and its two end rows, a facet's tombstone and its
+# item-keyed copy): a few seconds of a loaded server, inside the tightest bound a
+# statement of it runs under, the per-statement bound of a turn lease or claim
 # (`leases.statement_bound`: 9 s under a 60 s claim, 18 s under the two-minute turn
 # lease).
 RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
@@ -695,15 +699,17 @@ _ROWS_PER_LINK: Final = 3  # a tombstone and its two end rows
 
 def first_page(links_per_item: int) -> int:
     """The items of a retraction's first page: as many as `RETRACT_PAGE_ROWS` holds when
-    each item has `links_per_item` links, the most any item may hold."""
+    each item has `links_per_item` links, the most any item may hold. At the cap's upper
+    bound (`links_per_item_cap`) its facet rows fit as well: an item's facet values are
+    bounded far lower."""
     return max(1, RETRACT_PAGE_ROWS // (_ROWS_PER_LINK * links_per_item))
 
 
-def next_page(items: int, link_rows: int, *, floor: int) -> int:
+def next_page(items: int, rows: int, *, floor: int) -> int:
     """The items of a retraction's next page: as many as `RETRACT_PAGE_ROWS` holds at the
-    link rows per item of the page before (`items`, `link_rows`), at most
+    rows per item the page before's largest statement wrote (`items`, `rows`), at most
     `RETRACT_PAGE_GROWTH` times its items and `RETRACT_PAGE_MAX`, and at least `floor`."""
-    held = RETRACT_PAGE_ROWS * items // max(link_rows, 1)
+    held = RETRACT_PAGE_ROWS * items // max(rows, 1)
     return max(floor, min(RETRACT_PAGE_MAX, RETRACT_PAGE_GROWTH * items, held))
 
 
@@ -723,6 +729,9 @@ class WriteCounts:
     reasons: Mapping[str, int] = field(default_factory=dict)
     # the reference extractors' matches dropped before asserting (`Contribution`)
     matches_dropped: int = 0
+    # the facet rows written, and the facet values the item's rules dropped
+    facets_written: int = 0
+    facets_dropped: int = 0
 
     @classmethod
     def of(
@@ -733,6 +742,8 @@ class WriteCounts:
         retracted: int,
         capped: int,
         matches_dropped: int = 0,
+        facets_written: int = 0,
+        facets_dropped: int = 0,
     ) -> WriteCounts:
         """The counts of a write that counted `reasons`."""
         return cls(
@@ -743,6 +754,8 @@ class WriteCounts:
             capped=capped,
             reasons=dict(reasons),
             matches_dropped=matches_dropped,
+            facets_written=facets_written,
+            facets_dropped=facets_dropped,
         )
 
     def derivation(self) -> DerivationCounts:
@@ -754,6 +767,8 @@ class WriteCounts:
             links_refused=sum(self.refused.values()),
             links_capped=self.capped,
             matches_dropped=self.matches_dropped,
+            facets_written=self.facets_written,
+            facets_dropped=self.facets_dropped,
             counts=self.reasons,
         )
 
@@ -805,6 +820,20 @@ def _count(value: object) -> int:
 
 
 @dataclass
+class FacetRuleCount:
+    """What one facet rule did over a turn's items: the values it produced, those it
+    dropped, and the items whose template matched no generation."""
+
+    written: int = 0
+    dropped: int = 0
+    unmatched: int = 0
+
+
+# not a setting: the ignored machine blocks one sync turn's state lists
+BLOCK_ISSUES_KEPT: Final = 20
+
+
+@dataclass
 class LinkTally:
     """One sync turn's sum of its writes' counts, as the source's sync state records it."""
 
@@ -817,6 +846,13 @@ class LinkTally:
     extractors: dict[str, ExtractorCount] = field(default_factory=dict)
     # the labels of every extractor the turn's derives ran; None while none read a profile
     running: set[str] | None = None
+    # the facet rows written, the facet values dropped, and each facet rule's counts
+    facets_written: int = 0
+    facets_dropped: int = 0
+    facet_rules: dict[str, FacetRuleCount] = field(default_factory=dict)
+    # the last BLOCK_ISSUES_KEPT machine blocks the turn's derives ignored, oldest first:
+    # {"address", "block", "reason"}
+    block_issues: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -824,6 +860,24 @@ class LinkTally:
         self.invalid += c.invalid
         self.capped += c.capped
         self.refused.update(c.refused)
+        self.facets_written += c.facets_written
+        self.facets_dropped += c.facets_dropped
+
+    def add_facets(self, result: FacetResult) -> None:
+        """One item's facet values by rule: produced, dropped and unmatched."""
+        for rule_id, n in result.produced().items():
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).written += n
+        for dropped, n in result.dropped.items():  # `<rule id>:<reason>`
+            rule_id = dropped.rpartition(":")[0]
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).dropped += n
+        for rule_id, n in result.unmatched.items():
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).unmatched += n
+
+    def add_block_issues(self, address: str, issues: Iterable[tuple[str, str]]) -> None:
+        """The blocks one item's derive ignored, as (block rule id, reason), the last
+        BLOCK_ISSUES_KEPT of the turn kept."""
+        self.block_issues += [{"address": address, "block": b, "reason": r} for b, r in issues]
+        del self.block_issues[:-BLOCK_ISSUES_KEPT]
 
     def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
         for label, c in counts.items():
@@ -854,6 +908,13 @@ class LinkTally:
             "links_invalid": self.invalid,
             "links_capped": self.capped,
             "links_refused": dict(self.refused),
+            "facets_written": self.facets_written,
+            "facets_dropped": self.facets_dropped,
+            "facet_rules": {
+                rule_id: {"written": c.written, "dropped": c.dropped, "unmatched": c.unmatched}
+                for rule_id, c in sorted(self.facet_rules.items())
+            },
+            "block_issues": list(self.block_issues),
         }
 
 
@@ -880,6 +941,20 @@ class DeriveInput:
     unloaded: tuple[str, ...] = ()
     # a preview's: the matches kept as notes per item
     notes: int = 0
+    # the profile's facet rule patterns and path lookups by rule id, built on the event
+    # loop, and the facet values one item keeps (`knowledge_facets_per_item_max`), read
+    # there too
+    facet_compiled: Mapping[str, Any] = field(default_factory=dict)
+    facet_limit: int = 0
+    # the passages the stored text hides, which no facet value or machine block is read
+    # of, but a block written as an HTML comment, which the text hides by its form
+    hidden: tuple[tuple[int, int], ...] = ()
+    # the item's turn map, read on the event loop for a profile with block rules: who
+    # wrote each block
+    turn_map: TurnMap | None = None
+    # the item's machine blocks under its profile's block rules, read in the
+    # contributors' step before any contributor runs; None for a profile with none
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -898,6 +973,12 @@ class Contribution:
     # reads it). The write keeps the live links they hold as stored.
     held: frozenset[str] = frozenset()
     notes: tuple[MatchNote, ...] = ()
+    # the facets contributor's values and drops; None from every other contributor
+    facets: FacetResult | None = None
+    # the machine blocks the item's derive ignored, as (block rule id, reason), and
+    # every block it read, from the blocks contributor
+    block_issues: tuple[tuple[str, str], ...] = ()
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)

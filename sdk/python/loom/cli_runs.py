@@ -19,7 +19,7 @@ closed run, and a run's memory credit taken back.
   loom runs retract-credit <run_id> --namespace team --apply
   loom runs retract-credit --namespace team --since 2030-01-01T00:00:00Z
 
-A run is one agent execution: its goal, what it relied on and wrote, its cost and, after
+A run is one agent execution: its goal, what it used and wrote, its cost and, after
 it closed, a grade that says whether its result held up. While it is active, a run whose
 client reports live state, as the coding-agent plugins and the SDK's run scope do, has a
 state: working, waiting on a person, stuck, or no live status.
@@ -58,7 +58,7 @@ whose run it is, its client, branch and worktree, and on your own run who sees i
 status, agent, session, user, start and close, environment, model and consumer; its
 summary, checks, requirements, commits and pull requests, the files and symbols it
 changed, the decisions recorded under it and the questions it asked; then its grade, the
-memories it relied on and wrote, its turns, cost and budget, its metadata, and its
+memories it used and wrote, its turns, cost and budget, its metadata, and its
 request, expected outcome and response. A part the server does not answer is left out.
 With `--served` it also prints what the run was served, by kind, as `run.reliance` lists
 it: each item's key and state. `loom history run` prints the revisions and the text a
@@ -89,7 +89,7 @@ earlier grade. `--source` says who graded (default: the subject of your token),
 `--reason` why and `--ref` what the grade rests on. Every closed run of a session is
 graded by `loom call run.grade session_id=<id> grade=pass`.
 
-`retract-credit` cancels the usage credit a run gave the memories it relied on: your own
+`retract-credit` cancels the usage credit a run gave the memories it used: your own
 labels on the run, or every principal's when you administer the namespace. With `--since`
 (and `--until`) in place of a run it cancels your own labels credited in that window, at
 most 30 days long. It is a dry run until `--apply`: without it the command prints the
@@ -123,7 +123,7 @@ from typing import Any
 
 from loom import cli_fields, cli_output, cli_run_ref, cli_runs_active
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_docs import Stop
 from loom.cli_person import (
     LINK_SOURCE_WORDS,
@@ -590,13 +590,14 @@ def _grade_lines(run: Mapping[str, Any]) -> list[str]:
 
 
 def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
-    """What the run relied on, wrote, recalled and observed, then its turns, cost, time
-    and budget. Turns and cost are a session's: a run that names none has neither."""
-    recalled = _number(answer.get("recalled", -1))
+    """What the run used and wrote, how many keys its recorded searches returned or its close
+    listed as served, what it observed, then its turns, cost, time and budget. Turns and cost
+    are a session's: a run that names none has neither."""
+    keys = int(_number(answer.get("recalled", -1)))
     lines = [
-        _fact("relied on", _keys(run.get("memories_used"))),
+        _fact("used", _keys(run.get("memories_used"))),
         _fact("wrote", _keys(run.get("memories_written"))),
-        _fact("recalled", "not recorded" if recalled < 0 else recalled),
+        _fact("recall history", "not recorded" if keys < 0 else _plural(keys, "key")),
         _fact("observations", _number(answer.get("observations"))),
     ]
     if _names_one(run.get("session_id")):
@@ -836,6 +837,7 @@ def render_retracted(answer: Mapping[str, Any], target: str, *, dry_run: bool) -
         _fact("harm", answer.get("harm_retracted", 0)),
         _fact("misled", answer.get("misled_retracted", 0)),
         _fact("likely used", answer.get("likely_used_retracted", 0)),
+        *_facts(answer, [("private notes", "private_retracted")]),
     ]
     if not dry_run:
         lines.append(_fact("events written", answer.get("events_written", 0)))

@@ -96,6 +96,7 @@ from server.memory.app.search.telemetry import (
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
 from server.memory.app.served_reads import served_hits
+from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.observability import degradations, metrics
 from server.observability.invocation import call_transport
@@ -217,7 +218,8 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
     input = input.model_copy()
-    input._private_notes = True
+    input._private_notes = input._names_replaced = True
+    input._ranks_settled = rank_reasons(input.tags)
     # The memories the search withheld for the audience (`audience_count`).
     with coverage_tally.collect() as tally:
         out = await handle_memory_search(input)
@@ -500,11 +502,6 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             await finish_beside(ctx, reread_result)
             return reread_result
 
-        # Auto-touch: recall-usage events, if this reader is credited — for the pass that is
-        # served, once (a pass merged into its parent leaves it to the parent).
-        if not getattr(input, "_merged_into_parent", False):
-            await _schedule_auto_touch(ctx)
-
         final_hits, derived_aggregate, evidence_support_count = await _floor_and_computed_evidence(
             ctx, run, final_hits
         )
@@ -512,6 +509,11 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         final_hits, calibration, abstain_verdict = await _verdict(
             ctx, run, final_hits, evidence_support_count
         )
+
+        # Auto-touch: recall-usage events, if this reader is credited, for the rows the verdict
+        # step serves, once (a pass merged into its parent leaves it to the parent).
+        if not getattr(input, "_merged_into_parent", False):
+            await _schedule_auto_touch(ctx)
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(
@@ -544,7 +546,7 @@ async def _verdict(
     # The ranked pool's notes, the term leg's included, which its later pages name
     # again; the tiers, guidance, tags and bodies read after this are each page's own.
     ctx.pool_degraded = degradations.current()
-    final_hits, guidance_dropped = await _select_served_hits(ctx, final_hits)
+    final_hits, guidance_dropped, cut = await _select_served_hits(ctx, run, final_hits)
     # Last of the steps that settle the served rows: a row a stage added after the review
     # check or the date check is not served or parked.
     served = len(final_hits)
@@ -554,8 +556,9 @@ async def _verdict(
         final_hits = date_window.keep_stamped(ctx, final_hits)
     guidance_dropped = guidance_dropped or len(final_hits) < served
     if guidance_dropped:
+        # A row that only gave its place to a settled one still answers the query.
         calibration, abstain_verdict = await _verdict_after_guidance(
-            ctx, run, verdict_hits, final_hits, evidence_support_count
+            ctx, run, verdict_hits, [*final_hits, *cut], evidence_support_count
         )
     return final_hits, calibration, abstain_verdict
 

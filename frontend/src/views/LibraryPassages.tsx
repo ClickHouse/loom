@@ -13,8 +13,9 @@
  * and its source's grade. With connected sources picked ("Live sources"), the same call
  * searches them now: their hits and one line per source show under the passages, and
  * nothing of them is stored, on the server or in the browser. One filter row narrows and
- * orders the search (LibraryPassageFilters.tsx); a change to it searches again from the
- * first page.
+ * orders the search (LibraryPassageFilters.tsx), and the facet panel beside it filters by
+ * facets and counts their values (LibraryFacets.tsx); a change to either searches again
+ * from the first page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -22,8 +23,10 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import {
   type Coverage,
+  type FacetFieldCounts,
   type Identity,
   type ReadCoverage,
+  type ReadCoverageLeg,
   type KnowledgeHit,
   type KnowledgeLive,
   type KnowledgeSearchResult,
@@ -70,8 +73,10 @@ import { isCollectionName } from "../lib/namespace";
 import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { ARCHIVED, archivedLine } from "../lib/sourceArchive";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
+import { usePlaceSources } from "../lib/usePlaceSources";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
+import { facetFieldsOf, facetTypes, LibraryFacets, useCountedFields } from "./LibraryFacets";
 import { PassageFilterRow, passageFiltersSent, usePassageFilters } from "./LibraryPassageFilters";
 import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
 
@@ -94,6 +99,25 @@ const EXCERPT_CHARS = 280;
 
 function excerpt(text: string): string {
   return truncate(text.replace(/\s+/g, " ").trim(), EXCERPT_CHARS);
+}
+
+/** What the facet panel shows of an answer: its counts and their coverage leg. */
+interface Counted {
+  counts: Record<string, FacetFieldCounts> | null;
+  leg: ReadCoverageLeg | null;
+}
+
+function countedOf(found: KnowledgeSearchResult): Counted {
+  return {
+    counts: found.facet_counts ?? null,
+    leg: readLegs(found)?.find((l) => l.leg === "facet_counts") ?? null,
+  };
+}
+
+/** The legs of an answer's block of the sources read; undefined at a record time, whose
+ *  block names none, and from a server that sends none. */
+function readLegs(found: KnowledgeSearchResult): ReadCoverageLeg[] | undefined {
+  return found.coverage && "legs" in found.coverage ? found.coverage.legs : undefined;
 }
 
 /** What the hits on screen answer: the query, how many were asked for, whether asking for
@@ -176,8 +200,7 @@ function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: strin
  *  skipped, shown as sent; "" when the answer names none. */
 function rerankText(found: KnowledgeSearchResult): string {
   if (found.reranked_by) return `Reranked by ${found.reranked_by}.`;
-  const legs = found.coverage && "legs" in found.coverage ? found.coverage.legs : undefined;
-  const rerank = legs?.find((leg) => leg.leg === "knowledge")?.rerank;
+  const rerank = readLegs(found)?.find((leg) => leg.leg === "knowledge")?.rerank;
   return rerank?.state === "skipped" ? (rerank.words ?? "") : "";
 }
 
@@ -305,9 +328,12 @@ export function LibraryPassages({
   // One object per place: the filter row is drawn again only when it changes.
   const place = useMemo(() => ({ org, namespace: home }), [org, home]);
   const [query, setQuery] = useState("");
-  // The answer on screen: its hits, how their legs were ranked, and what the live
-  // sources it named answered (null: it named some and holds no live section).
-  const [answer, setAnswer] = useState<(KnowledgeSearchResult & { live?: KnowledgeLive | null }) | null>(null);
+  // The answer on screen: its hits, how their legs were ranked, what the live sources it
+  // named answered (null: it named some and holds no live section), and its facet counts,
+  // which a later page keeps from the first.
+  const [answer, setAnswer] = useState<
+    (KnowledgeSearchResult & { live?: KnowledgeLive | null; counted?: Counted }) | null
+  >(null);
   const hits = answer?.results ?? null;
   // Each hit names its place where the answer spans several: a search everywhere, or a
   // collection's, which reads the collections inside it.
@@ -329,15 +355,23 @@ export function LibraryPassages({
     recent: false,
     stale: false,
   });
-  // The filter row, and what a search sends for it.
+  // The filter row and the facet fields counted, and what a search sends for them. The
+  // place's source list is read once, for the fields its sources declare and the live
+  // source picker; a search at a record time takes neither, so it is not read for one.
   const filters = usePassageFilters();
-  const sent = passageFiltersSent(filters.state, tags, !!knownAsOf);
+  const placeSources = usePlaceSources(org, home, !!knownAsOf);
+  const facetFields = useMemo(() => facetFieldsOf(placeSources.read), [placeSources.read]);
+  const counting = useCountedFields(facetFields, `${org}\n${home}`);
+  const types = useMemo(() => facetTypes(facetFields), [facetFields]);
+  const sent = passageFiltersSent(filters.state, tags, !!knownAsOf, { counted: counting.counted, types });
   const sentKey = JSON.stringify(passageFilterFields(sent));
   // The server's words for a refused search, and the control its code names.
   const [refused, setRefused] = useState<{ control: RefusedSearchControl; text: string } | null>(null);
   // The most hits a search asks for: MAX_TOP_K, or the server's lower setting once it named it.
   const [mostTopK, setMostTopK] = useState(MAX_TOP_K);
   const [busy, setBusy] = useState(false);
+  // The search running reads a later page of the answer on screen, and counts nothing.
+  const [paging, setPaging] = useState(false);
   // The search running names live sources.
   const [liveBusy, setLiveBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -411,10 +445,14 @@ export function LibraryPassages({
     if (!q) return;
     want.current = q;
     searching.current?.abort();
+    // A later page of the answer on screen, by its cursor or as more of its hits, asks no
+    // facet counts: no ranking moves them, so the first page's stay.
+    const later = !!cursor || topK > TOP_K;
     // Parked until the places are known; said, not spun, when they could not be read. Hits of
     // other places would read as these places' answer, so they go.
     parked.current = waiting || !!unavailable;
     setBusy(!unavailable);
+    setPaging(later);
     // A parked search sends nothing yet.
     setLiveBusy(!parked.current && live.length > 0);
     setError(unavailable ?? null);
@@ -436,7 +474,7 @@ export function LibraryPassages({
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
-    const sending = cursor ? { ...sent, cursor } : sent;
+    const sending = later ? { ...sent, facetCounts: [], ...(cursor ? { cursor } : {}) } : sent;
     // The `X-Request-Id` of this search's response, which a report of it names.
     let requestId = "";
     const onRequestId = (id: string) => {
@@ -469,18 +507,21 @@ export function LibraryPassages({
         const stale = (found.ignored_args ?? []).some((name) => name in fields);
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
         const added = found.results.some((h) => !before.has(hitKey(h)));
+        // A later page keeps the counts of the first, which it did not ask for.
+        const counted = later ? answer?.counted : countedOf(found);
         // A page added by cursor keeps the notes of the pages before it: the list on screen
         // is theirs too.
         setAnswer(
           stale
-            ? { ...found, results: [] }
+            ? { ...found, results: [], counted }
             : cursor
               ? {
                   ...found,
                   results: [...(hits ?? []), ...found.results],
                   degraded: [...(answer?.degraded ?? []), ...(found.degraded ?? [])],
+                  counted,
                 }
-              : found,
+              : { ...found, counted },
         );
         // The last response alone: after a page by cursor, that page's id, notes and hits.
         // A report is filed in this place, and a hit's address names no namespace: a hit of a
@@ -498,7 +539,8 @@ export function LibraryPassages({
           query: q,
           topK,
           done: topK > TOP_K && !added,
-          filtered: Object.keys(fields).length > 0,
+          // The fields counted narrow nothing.
+          filtered: Object.keys(fields).some((name) => name !== "facet_counts"),
           recent: !!sent.recent,
           stale,
         });
@@ -550,6 +592,7 @@ export function LibraryPassages({
     if (!want.current) return;
     searching.current?.abort();
     setBusy(true);
+    setPaging(false);
     const timer = setTimeout(() => void latestSearch.current(want.current ?? "", TOP_K), FILTER_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [sentKey]);
@@ -782,9 +825,25 @@ export function LibraryPassages({
           refused={refused}
         />
         {!knownAsOf && (
+          <LibraryFacets
+            read={facetFields}
+            onRetryRead={placeSources.retry}
+            counted={counting.counted}
+            onToggleCount={counting.toggle}
+            note={counting.note}
+            picksText={filters.state.facets}
+            onPicksText={(facets) => filters.set({ facets })}
+            counts={asked.stale ? null : (answer?.counted?.counts ?? null)}
+            leg={answer?.counted?.leg ?? null}
+            searching={busy && !paging && !!want.current}
+            onRetry={() => void search(want.current ?? "", TOP_K)}
+          />
+        )}
+        {!knownAsOf && (
           <LiveSourcePicker
             org={org}
             places={[home, ...namespaces]}
+            own={placeSources.read}
             placeLabel={placeLabel}
             // The picks held count toward the most, and a change keeps them.
             picked={kept}

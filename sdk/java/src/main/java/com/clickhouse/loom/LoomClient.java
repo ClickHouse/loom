@@ -161,6 +161,11 @@ public final class LoomClient {
     this.automatic = false;
   }
 
+  @Override
+  public String toString() {
+    return "LoomClient[redacted]";
+  }
+
   public static Builder builder() {
     return new Builder();
   }
@@ -347,7 +352,7 @@ public final class LoomClient {
     return SearchResult.of(call("memory.search", body));
   }
 
-  /** Tombstone a memory by key (recoverable from the dashboard for 14 days). */
+  /** Tombstone a memory by key; its value stays refused, so it is not restored or saved again. */
   public DeleteResult delete(String memoryKey) {
     return delete(memoryKey, Map.of());
   }
@@ -522,26 +527,15 @@ public final class LoomClient {
     JsonNode parsed;
     if (protection == null) {
       HttpResponse<String> res =
-          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofString(), null);
+          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofString());
       status = res.statusCode();
       headers = res.headers();
       text = res.body();
       parsed = parse(text);
     } else {
-      // The handler runs once the status line and headers are read and before the body. The
-      // body is read as bytes: a text decoded by the HTTP client no longer shows what arrived.
-      AtomicBoolean answered = new AtomicBoolean();
+      // A text decoded by the HTTP client no longer shows which bytes arrived.
       HttpResponse<byte[]> res =
-          send(
-              op,
-              requestId,
-              req,
-              body,
-              info -> {
-                answered.set(true);
-                return HttpResponse.BodySubscribers.ofByteArray();
-              },
-              answered);
+          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofByteArray());
       status = res.statusCode();
       headers = res.headers();
       text = null;
@@ -566,9 +560,8 @@ public final class LoomClient {
   }
 
   /**
-   * Sends the request and reads the answer with {@code handler}. {@code answered} is set by the
-   * handler of a client with a store once an answer began, and is null without a store. With a
-   * store, an answer that began and did not arrive whole, and an answer that is not HTTP, mark
+   * Sends the request and reads the answer with {@code handler}. With a store, an answer
+   * that began and did not arrive whole, and an answer that is not HTTP, mark
    * the store and are withheld, and an {@link Error} thrown once the answer began marks the store
    * and is thrown again. Every other failure marks nothing. With a store, an I/O failure
    * other than a timeout, or an unchecked exception, before the answer began is a
@@ -585,8 +578,9 @@ public final class LoomClient {
       String requestId,
       HttpRequest.Builder req,
       ObjectNode body,
-      HttpResponse.BodyHandler<T> handler,
-      AtomicBoolean answered) {
+      HttpResponse.BodyHandler<T> handler) {
+    // The handler runs after the status line and headers and before the first body byte.
+    AtomicBoolean answered = new AtomicBoolean();
     // Set by the body's read when the call's time is up before the body is whole.
     AtomicBoolean late = new AtomicBoolean();
     try {
@@ -599,17 +593,18 @@ public final class LoomClient {
       return http.send(
           request,
           info -> {
+            answered.set(true);
             HttpResponse.BodySubscriber<T> reader = handler.apply(info);
             return new TimedBody<>(reader, budget - (System.nanoTime() - start), late);
           });
     } catch (HttpTimeoutException e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         throw protection.refused();
       }
       throw noAnswer(op, "TIMEOUT", "timed out after " + timeout, requestId, e);
     } catch (IOException e) {
       // The message of a ProtocolException quotes the peer's first line.
-      if (began(answered) || (protection != null && notHttp(e))) {
+      if (protection != null && (answered.get() || notHttp(e))) {
         throw protection.refused();
       }
       if (late.get()) {
@@ -621,7 +616,7 @@ public final class LoomClient {
       }
       throw noAnswer(op, "UNREACHABLE", "no answer: " + e.getMessage(), requestId, e);
     } catch (InterruptedException e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         // The store is called before the interrupt is set again, so a store that does
         // interruptible I/O is not failed by it. The interrupt is set again whatever the store
         // throws.
@@ -636,7 +631,7 @@ public final class LoomClient {
       Thread.currentThread().interrupt();
       throw noAnswer(op, "INTERRUPTED", "interrupted", requestId, e);
     } catch (RuntimeException e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         throw protection.refused();
       }
       if (protection != null) {
@@ -644,16 +639,12 @@ public final class LoomClient {
       }
       throw e;
     } catch (Error e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         // The answer was not checked: the store is marked before the error goes on.
         protection.refused();
       }
       throw e;
     }
-  }
-
-  private static boolean began(AtomicBoolean answered) {
-    return answered != null && answered.get();
   }
 
   /** An answer whose first line is not HTTP: the exception or its cause, by JDK update. */
@@ -743,6 +734,11 @@ public final class LoomClient {
     private boolean declareProtection;
 
     private Builder() {}
+
+    @Override
+    public String toString() {
+      return "LoomClient.Builder[redacted]";
+    }
 
     /**
      * The server, an http(s) URL with a host, for example {@code http://localhost:7777}; else

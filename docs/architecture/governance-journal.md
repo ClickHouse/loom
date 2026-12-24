@@ -122,11 +122,12 @@ with nothing set: one row per removal (one per page of ids), of some 200 bytes p
 of ids, usually under 1 KB. A deployment that serves ten removals a second adds under a
 million rows, a few hundred MB before compression, a day.
 
-`record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
-`org` or `deployment`), `change_id` (the request id), `actor`, `config_generation` (the
-configuration generation a change the deployment's configuration made applied, inside
-`governance_journal.configuration`; empty for any other change) and the identity columns
-`agent`, `user_id` and `session_id` sit beside `body`.
+`record_id` (a fresh id for each record, or `stable_record_id` for a removal that may be
+recorded again and for an evidence record), `kind`, `effect` (`restrictive` for a removal),
+`filed_on` (`namespace`, `org` or `deployment`), `change_id` (the request id), `actor`,
+`config_generation` (the configuration generation a change the deployment's configuration
+made applied, inside `governance_journal.configuration`; empty for any other change) and
+the identity columns `agent`, `user_id` and `session_id` sit beside `body`.
 
 ## Quorum writes
 
@@ -267,12 +268,15 @@ rolls the record back with the change. ClickHouse stores such text, so ClickHous
 no such refusal.
 
 One record covers one effect of one write in one filing place. Its body is always
-`{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
-row's key and each changed field, with the old and new value (a `presence` rule records only
-whether the field is set), and a set difference only the members whose change has the
-record's effect. A collection moved to a parent whose reach some subjects lose and others
-gain records its detach as the restrictive part, which leaves the collection its own grants
-alone, and its attach under the new parent as the widening part.
+`{"write_id": "...", "rows": [{"key": {...}, "fields": {...}}, ...]}`. `write_id` is an id
+each `governed_write` call draws and every record of that write carries, so a restore tells
+the writes apart: the request id cannot, since a caller may send one `X-Request-Id` on every
+call. `rows` holds one entry per changed row, naming the row's key and each changed field,
+with the old and new value (a `presence` rule records only whether the field is set), and a
+set difference only the members whose change has the record's effect. A collection moved to
+a parent whose reach some subjects lose and others gain records its detach as the
+restrictive part, which leaves the collection its own grants alone, and its attach under
+the new parent as the widening part.
 A body stays within the outbox's bounds by construction: a change too large for one body
 is paged across records, each long member list in pages of its own, a row record carries a
 long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
@@ -689,9 +693,10 @@ lacks are read whether or not the outbox's store was restored, appended, and rep
 the journal's own records: restored, they are changes the drainer had not appended when
 the backup was taken; not, those it had not appended when the workers stopped, and nothing
 else makes them again in the restored store. Each record is taken once, from its first row,
-as the drainer appends it once: a ClickHouse outbox keeps a row for each attempt at a record
-whose id every attempt shares (`stable_record_id`). A record read from the store the
-journal followed is taken from there alone. An evidence record
+as the drainer keeps the first row of an id, also when one batch holds several: a
+ClickHouse outbox keeps a row for each attempt at a record whose id every attempt shares
+(`stable_record_id`), and an erasure receipt's rows carry different bodies. A record read
+from the store the journal followed is taken from there alone. An evidence record
 ([evidence records](#evidence-records)) changes nothing and is never made again. Governed
 writes run before every removal, so holds and revocations are in force first. A genesis
 whose coverage start is after the earliest replay start, or no genesis, leaves the
@@ -772,22 +777,24 @@ the governance tables' replay start whose change the restored store lacks
 `governance.restore_not_reapplied` audit event per row, filed where the change's record
 was. It decides from the restored rows read once the outbox is drained, before any step
 writes to the restored store, so a version the replay or the source cleanup writes never
-reads as holding a lost change. A row's version alone says it holds a change only when the
-restored copy could hold that version: drawn before the group's point plus the write
-margin and before each restrictive record of the row whose replay may version the row after
-the change. Any other row is decided by its values, so a second run of the same restore lists
-every change the first did, and as superseded a change the first found held in a row that
-a later restriction's replay then wrote. The event names a set's members only where every
-reader of its scope sees them, and counts any other set's, a namespace among them; the
-report names the counted ones for the operator, unless they are values. The event
-of a change of a namespace the restore lacks is filed on its org and says so, naming neither
-that namespace nor the row, since the org's admins may not read them. A change the
-deployment's configuration made (its record carries `config_generation`) gets no event: the
-configuration writes it again at the next start, and the report lists it as re-applied from
-configuration. An applied run also writes its
-outcome as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse`
-or `last_restore:postgres`), which the reported readiness check `restore_recovery_target`
-and the `loom doctor` line `last_restore` read
+reads as holding a lost change. A change is one write: the widening record of a write that
+also restricted is its widening part, and another write's restriction of the same row and
+field names the change it reverses or supersedes, by the records' `write_id`. A row's
+version alone says it holds a change only when the restored copy could hold that version:
+drawn before the group's point plus the write margin and before each restrictive record of
+the row whose replay may version the row after the change. Any other row is decided by its
+values, so a second run of the same restore lists every change the first did, and as
+superseded a change the first found held in a row that a later restriction's replay then
+wrote. The event names a set's members only where every reader of its scope sees them, and
+counts any other set's, a namespace among them; the report names the counted ones for the
+operator, unless they are values. The event of a change of a namespace the restore lacks is
+filed on its org and says so, naming neither that namespace nor the row, since the org's
+admins may not read them. A change the deployment's configuration made (its record carries
+`config_generation`) gets no event: the configuration writes it again at the next start, and
+the report lists it as re-applied from configuration. An applied run also writes its outcome
+as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse` or
+`last_restore:postgres`), which the reported readiness check `restore_recovery_target` and
+the `loom doctor` line `last_restore` read
 ([widening changes after a restore](../operations/backup-and-recovery.md#widening-changes-after-a-restore)).
 
 ## Erasure

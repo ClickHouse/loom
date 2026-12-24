@@ -84,6 +84,8 @@ done
 python -m examples.compare_coding_agent_memory --graph-memory \
   "$scratch/deps/node_modules/@modelcontextprotocol/server-memory/dist/index.js"
 # Standard output is the comparison's JSON, so the walkthrough prints to standard error.
-LOOM_API_KEY=$(python -m server.cli mint-token --subject evaluate --org evaluation --namespaces '*' --roles admin)
+# A person's token, as the guide's reader runs it with: a bot's token reads the namespace
+# it exports, so its copy carries that namespace's label, which no write stores yet.
+LOOM_API_KEY=$(python -m server.cli mint-token --subject evaluate --org evaluation --namespaces '*' --roles admin --user-token)
 export LOOM_API_KEY
 python -m server.cli evaluate memory >&2

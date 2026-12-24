@@ -195,6 +195,9 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** Links the relation registry refused in the last turn, by reason. */
   links_refused?: Record<string, number>;
+  /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
+   *  block type. Empty for other kinds; absent from an older server. */
+  skipped_blocks?: Record<string, number>;
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;
@@ -212,6 +215,11 @@ export interface KnowledgeSourceSync {
   /** The age its copies may reach before it stops reading current; null with none. Only
    *  the namespace's source list sends it. */
   lag_bound_s?: number | null;
+  /** A github source's repositories as its sync turns left them; absent for another kind. */
+  repositories?: KnowledgeSourceRepositoryState[];
+  /** The machine blocks the last turn's derives ignored, the last 20. Absent from an older
+   *  server and empty for a source whose copies are in a mirror: read as none. */
+  block_issues?: BlockIssue[];
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -238,6 +246,14 @@ export interface UpstreamDisabled {
   at: string;
 }
 
+/** A machine block a derive ignored: the item that holds it, its block rule and why. */
+export interface BlockIssue {
+  address: string;
+  block: string;
+  /** block_malformed, block_missing_required, block_invalid_enum or block_untrusted. */
+  reason: string;
+}
+
 /** The link counts of a source's last turn as Coverage lists them, the registry's
  *  refusals by reason in name order. Null for an answer without them, and for a source
  *  that does not take controls (mirrored, worker or connected): the server shows it no
@@ -258,6 +274,14 @@ export function linkCounts(
       .filter(([, n]) => n > 0)
       .sort(([a], [b]) => a.localeCompare(b)),
   };
+}
+
+/** The blocks a source's last turn left out of the copies it wrote, by type in name order;
+ *  none when it left none out, and for an answer without them. */
+export function skippedBlocks(sync: Pick<KnowledgeSourceSync, "skipped_blocks">): [type: string, n: number][] {
+  return Object.entries(sync.skipped_blocks ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
 }
 
 /** A dependency outage holding a source's sync: the next try is at `until`. */
@@ -318,6 +342,73 @@ export interface KnowledgeSourceTeam {
   withheld?: number | null;
   /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
   documents?: number | null;
+}
+
+/** One repository of a github source, as its sync turns left it. */
+export interface KnowledgeSourceRepositoryState {
+  /** owner/name, lower-cased. */
+  repository: string;
+  /** ok, no_access, rate_limited or withdrawn_pending; "" before a turn read it. */
+  status: string;
+  /** Why it is no_access (http_<status>, unreachable, too_large, bad_answer,
+   *  private_unattested, `renamed: <owner/name>`), or withdrawn. */
+  reason: string;
+  /** With no_access: since when the next page of its listing has kept failing, ISO UTC; ""
+   *  while it is not stuck, and absent from an older server. */
+  stuck_since?: string;
+  /** With `stuck_since`: the size that page failed at last. */
+  stuck_size?: number;
+  /** With rate_limited: when its reads go on, ISO UTC. */
+  reset_at: string;
+  /** Its issues and pull requests the source stores. */
+  documents: number;
+  /** The pull requests among them. Absent from an older server, as are the fields below. */
+  pull_documents?: number;
+  /** "" while its item does not read pull requests. */
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  /** Where the listing that reads the earlier pull requests goes on from, ISO UTC. */
+  backfill_stamp?: string;
+}
+
+/** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
+export const STUCK_HINT =
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+
+const REPOSITORY_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  no_access: "No access",
+  rate_limited: "Rate limited",
+  withdrawn_pending: "No longer in the installation",
+  "": "Not read yet",
+};
+
+/** A repository's status in words: "Stuck" for one whose listing is stuck at a page, which
+ *  the wire answers no_access, since the cause is the code host's outage, not access. */
+export function repositoryStatusWords(r: KnowledgeSourceRepositoryState): string {
+  if (r.stuck_since) return "Stuck";
+  return REPOSITORY_STATUS_WORDS[r.status] ?? r.status;
+}
+
+/** Since when a repository's listing is stuck, and the size its next page fails at; "" when
+ *  it is not. */
+export function stuckLine(r: KnowledgeSourceRepositoryState): string {
+  if (!r.stuck_since) return "";
+  const since = listTimeTitle(r.stuck_since) || r.stuck_since;
+  return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
+}
+
+/** One repository's line in a source's details: its status in words, why, and its copies,
+ *  with the pull requests among them. */
+export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
+  const parts = [repositoryStatusWords(r)];
+  if (r.reason) parts.push(r.reason);
+  if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
+  const copies = `${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`;
+  const pulls = r.pull_documents ?? 0;
+  parts.push(
+    pulls ? `${copies}, ${fmtInt(pulls)} of them ${pulls === 1 ? "a pull request" : "pull requests"}` : copies,
+  );
+  return parts.join("; ");
 }
 
 const TEAM_STATUS_WORDS: Record<string, string> = {
@@ -776,6 +867,14 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
+  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
+   *  correct and incorrect labels, the lower bound of their interval (null with no label)
+   *  and the further correct labels that would promote it (null when it passes or none
+   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  serving?: string | null;
+  labels?: number | null;
+  lower_bound?: number | null;
+  labels_to_pass?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */
@@ -821,6 +920,9 @@ export interface KnowledgeSourceKindOptions {
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
   audience_attested?: boolean | null;
+  /** github: a person stated that the namespace's readers are its private repositories'
+   *  audience; an entry answers it `true` once stored. */
+  private_repositories_attested?: boolean | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -831,18 +933,27 @@ export type PrivateAccess = "members" | "namespace";
  *  the kind's default applies. */
 export type AuthorTagsChoice = "default" | "on" | "off";
 export const AUTHOR_TAGS_LABEL = "Author tags";
-export const AUTHOR_TAGS_HELP =
-  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged. Kind default: no author tag.";
-const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
-  { value: "default", label: "Kind default" },
+const AUTHOR_TAGS_ON =
+  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged.";
+const AUTHOR_TAGS_SET: readonly { value: AuthorTagsChoice; label: string }[] = [
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
 ];
 
+/** The kind default's label and help: a github source's issue threads are tagged unless set
+ *  off, any other kind's documents only when set on. */
+export function authorTagsDefault(kind: string): { label: string; help: string } {
+  return kind === "github"
+    ? { label: "Kind default (on for issues)", help: `${AUTHOR_TAGS_ON} Kind default: on for issues.` }
+    : { label: "Kind default", help: `${AUTHOR_TAGS_ON} Kind default: no author tag.` };
+}
+
 /** The choices offered: a stored value cannot be set back to the kind's default (an
  *  update keeps what it does not send), so only a source with none offers it. */
-export function authorTagsChoices(stored: AuthorTagsChoice = "default") {
-  return AUTHOR_TAGS_CHOICES.filter((c) => c.value !== "default" || stored === "default");
+export function authorTagsChoices(kind: string, stored: AuthorTagsChoice = "default") {
+  return stored === "default"
+    ? [{ value: "default" as const, label: authorTagsDefault(kind).label }, ...AUTHOR_TAGS_SET]
+    : [...AUTHOR_TAGS_SET];
 }
 
 export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | undefined): AuthorTagsChoice {
@@ -1119,6 +1230,11 @@ export interface KnowledgeSourceList {
   revoked_sources?: KnowledgeSourceRevoked[];
   /** The reference extractors Loom ships, sorted by id; absent from an older server. */
   extractor_defaults?: ExtractorDefault[] | null;
+  /** The facet fields the namespace's active sources declare, by name, each with its
+   *  declared value types; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[] }[] | null;
+  /** The most fields one search counts; absent from a server that counts none. */
+  facet_count_fields_max?: number | null;
 }
 
 export interface CopyCounts {
@@ -1227,6 +1343,111 @@ export interface KnowledgeSourceProbe {
   /** A recording source read by scope: the people whose meetings it reads; `documents`
    *  then counts the newest month of the first of them. Null otherwise. */
   users?: number | null;
+  /** A github source's repositories as probed. */
+  repositories?: KnowledgeSourceRepository[];
+  /** A github probe's checklist, one line a step in the order it ran; absent for another
+   *  kind and from an older server. */
+  checks?: KnowledgeSourceCheckLine[];
+}
+
+/** A github source's repository as its probe found it: GitHub's id, whether it is private,
+ *  and whether the installation lists it. */
+export interface KnowledgeSourceRepository {
+  repository: string;
+  id: number;
+  private: boolean;
+  installed: boolean;
+}
+
+/** What turning a repository's pull requests off removes: its `n` stored pull requests and
+ *  their links, which turning them back on reads again. */
+export function pullsOffLine(repository: string, n: number): string {
+  const stored = n === 1 ? "1 stored pull request" : `${fmtInt(n)} stored pull requests`;
+  return `Turning pull requests off removes ${stored} of ${repository} and their links. Turning them back on reads them again.`;
+}
+
+/** How the reading of a repository's pull requests stands, under its switch and its line
+ *  in the source's details; "" when every one is read or none is asked for. */
+export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
+  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  switch (state?.pulls_status) {
+    case "missing_permission":
+      return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
+    case "backfilling":
+      return `Reading the earlier pull requests over the next passes${since}.`;
+    case "deferred":
+      return `Reading the earlier pull requests waits for GitHub's rate limit${since}.`;
+    default:
+      return "";
+  }
+}
+
+/** One line of a probe's checklist: its step, how it ended and what it found. */
+export interface KnowledgeSourceCheckLine {
+  name: string;
+  outcome: "passed" | "refused" | "attention";
+  detail: string;
+}
+
+/** Each checklist step as the dashboard names it; a step this build does not know keeps
+ *  its own name. */
+export const CHECK_STEPS: Record<string, string> = {
+  credential: "Credential",
+  permissions: "Permissions",
+  repositories: "Repositories",
+  private_repositories: "Private repositories",
+  issues: "Issues",
+  mode: "Mode",
+};
+
+/** Each outcome's status word, which the line's text holds beside its icon. */
+export const CHECK_OUTCOMES: Record<KnowledgeSourceCheckLine["outcome"], string> = {
+  passed: "Passed",
+  refused: "Refused",
+  attention: "Needs attention",
+};
+
+function checkLine(value: unknown): KnowledgeSourceCheckLine | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { name, outcome, detail } = value as Record<string, unknown>;
+  if (typeof name !== "string" || !(typeof outcome === "string" && Object.hasOwn(CHECK_OUTCOMES, outcome))) return null;
+  return {
+    name,
+    outcome: outcome as KnowledgeSourceCheckLine["outcome"],
+    detail: typeof detail === "string" ? detail : "",
+  };
+}
+
+/** The checklist lines of a probe, or of a refused check or add (its `detail.checks`);
+ *  null for anything else or a checklist with no line this build can read. */
+export function checkLines(from: unknown): KnowledgeSourceCheckLine[] | null {
+  const raw =
+    from instanceof ApiError
+      ? from.detail.checks
+      : typeof from === "object" && from !== null
+        ? (from as { checks?: unknown }).checks
+        : undefined;
+  if (!Array.isArray(raw)) return null;
+  const lines = raw.map(checkLine).filter((l): l is KnowledgeSourceCheckLine => l !== null);
+  return lines.length ? lines : null;
+}
+
+/** The private repositories a github probe found, by name. */
+export function privateRepositories(probe: KnowledgeSourceProbe | null | undefined): string[] {
+  return (probe?.repositories ?? []).filter((r) => r.private).map((r) => r.repository);
+}
+
+/** The statement a person gives for a github source's private repositories. */
+export function privateRepositoriesLabel(names: readonly string[]): string {
+  return `I confirm this namespace's readers are the intended audience of these private repositories: ${names.join(", ")}`;
+}
+
+/** The private repositories a refused github update names (`private_not_attested`); null
+ *  for any other error. */
+export function unattestedRepositories(e: unknown): string[] | null {
+  if (!(e instanceof ApiError) || e.detail.reason !== "private_not_attested") return null;
+  const named = e.detail.repositories;
+  return Array.isArray(named) ? named.map(String) : [];
 }
 
 export interface KnowledgeSourceAddResult {
@@ -1648,6 +1869,8 @@ export const ITEM_LABELS: Record<string, string> = {
   project: "Project",
   team: "Team",
   workspace: "Whole workspace",
+  exclude_data_source: "Excluded data source",
+  exclude_creator: "Excluded creator",
   channel: "Channel",
   name_contains: "name contains",
   kinds: "file types",
@@ -1663,14 +1886,19 @@ export function sourceConfigText(value: unknown): string {
 /** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
  *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
-  const { type, recursive, ...rest } = item;
+  const { type, recursive, pulls, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
   const text = (key: string, value: unknown) =>
     key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
     key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
-  return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
+  return [
+    label(String(type)),
+    ...fields,
+    ...(recursive ? ["(with subfolders)"] : []),
+    ...(pulls === true ? ["(with pull requests)"] : []),
+  ].join(" ");
 }
 
 /** The credential field's label for a kind, in the add and rotate forms. */
@@ -1813,7 +2041,7 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
 /** The kinds whose sync checks every listed item against retention before it is fetched,
  *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
  *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack"];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack", "github"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
@@ -1848,7 +2076,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
-  github: "until someone deletes them in Loom",
+  github: "while GitHub has them",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",
@@ -1909,7 +2137,7 @@ export function startedStoreCheck(out: {
  *  recording source, which has a switch, and for a kind that names none. */
 export function storeAlwaysLine(kind: string): string {
   if (kind === "slack") return "Messages deleted in Slack are removed from Loom. Always on.";
-  if (kind === "gdrive" || kind === "notion" || kind === "linear")
+  if (kind === "gdrive" || kind === "notion" || kind === "linear" || kind === "github")
     return "Documents deleted at the store are removed from Loom. Always on.";
   return "";
 }
@@ -1988,7 +2216,7 @@ export type RetentionScope = "" | "discussions" | "all";
 /** Whether a kind's retention scope is fixed to every document: it holds no meeting
  *  transcripts, and the server takes retention there only with `all` named. */
 export function allDocumentsOnly(kind: string): boolean {
-  return kind === "notion" || kind === "linear";
+  return kind === "notion" || kind === "linear" || kind === "github";
 }
 
 /** The days field's words, around the number: "Delete meeting transcripts [30] days after
@@ -1996,6 +2224,7 @@ export function allDocumentsOnly(kind: string): boolean {
 export function retentionSentence(kind: string, scope: RetentionScope): { lead: string; tail: string } {
   if (kind === "recording") return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
   if (kind === "slack") return { lead: "Delete threads", tail: "days after their last message" };
+  if (kind === "github") return { lead: "Delete issues", tail: "days after the issue's last change" };
   return {
     lead: kind === "gdrive" && scope !== "all" ? "Delete meeting transcripts" : "Delete documents",
     tail: "days after the document's last change",
@@ -2025,6 +2254,7 @@ export function retentionClause(days: number, scope: string, kind: string): stri
   const span = plural(days, "day");
   if (kind === "recording") return `${span} after the meeting`;
   if (kind === "slack") return `${span} after the conversation`;
+  if (kind === "github") return `${span} after the issue's last change`;
   if (scope === "discussions") return `${span} after each document's last change, for meeting transcripts`;
   return `${span} after each document's last change`;
 }
@@ -2658,13 +2888,13 @@ export function unconvertedDetail(reasons: Record<string, number>): string {
 // ---------------------------------------------------------------------------
 
 /** The kinds the add form serves, in the order the form offers them. */
-const SOURCE_KINDS = ["gdrive", "linear", "notion", "recording", "slack"] as const;
+const SOURCE_KINDS = ["gdrive", "github", "linear", "notion", "recording", "slack"] as const;
 type SourceKind = (typeof SOURCE_KINDS)[number];
 
 /** The kinds only a shared credential reads, which the place's admins alone add: no
  *  account choice and no links-or-ids choice. */
 export function sharedOnlyKind(kind: string): boolean {
-  return kind === "recording" || kind === "slack";
+  return kind === "github" || kind === "recording" || kind === "slack";
 }
 
 /** What the form says about each kind: the dialog's description, what a passed check
@@ -2676,6 +2906,12 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     reads: "The key reads the folders",
     noCredential: "Paste the service account's key.",
   },
+  github: {
+    about:
+      "The issues of GitHub repositories, and their pull requests when you turn them on, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata, and to pull requests for those. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
+    reads: "The App reads the repositories",
+    noCredential: "Paste the App's private key.",
+  },
   linear: {
     about:
       "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
@@ -2684,7 +2920,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   notion: {
     about:
-      "A page store's pages and databases. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
+      "A page store's pages and databases, or everything shared with its integration. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
     reads: "The token reads the pages and databases",
     noCredential: "Paste the integration token.",
   },
@@ -2701,6 +2937,10 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     noCredential: "Paste the app's bot token.",
   },
 };
+
+/** What a github add says under the App's fields. */
+export const GITHUB_INSTALLATION_HELP =
+  "An installation with read-only access to issues and metadata, and nothing more. Loom mints a short-lived token from the key when it reads and keeps it only in memory.";
 
 /** A private slack source's description, in place of `KIND_FORM.slack.about`. */
 export const SLACK_PRIVATE_ABOUT =
@@ -2727,7 +2967,7 @@ export const SLACK_PRIVATE_WORDS = {
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
-  label: k === "recording" ? "Zoom transcripts" : k === "slack" ? KIND_LABEL.slack : PROVIDER_LABELS[k],
+  label: k === "recording" ? "Zoom transcripts" : k === "slack" || k === "github" ? KIND_LABEL[k] : PROVIDER_LABELS[k],
 }));
 
 /** A file type a Drive source's `include` takes: its key, the pattern the form shows for
@@ -2900,6 +3140,12 @@ export interface SourceForm {
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
+  /** notion, shared credential: read everything shared with the integration instead. */
+  notionWorkspace: boolean;
+  /** notion, workspace: the data sources (ids or links) and creators (ids) kept out, one
+   *  per line. */
+  excludedDataSources: string;
+  excludedCreators: string;
   /** recording: Zoom meeting ids. */
   meetings: string;
   /** slack: channel links or ids, one per line. */
@@ -2922,6 +3168,21 @@ export interface SourceForm {
   propose: boolean;
   proposeInclude: string;
   proposeExclude: string;
+  /** github: the App's id (or client id) and the installation's id; the App's private key
+   *  is `credential`. */
+  githubAppId: string;
+  githubInstallationId: string;
+  /** github: repositories as `owner/name` or their links, one per line. */
+  repositories: string;
+  /** github: whether every repository named reads its pull requests too. Off for a new source. */
+  pulls: boolean;
+  /** github: the ignore lists every repository named takes, comma-separated as typed. */
+  ignoreLabels: string;
+  ignoreIssueAuthors: string;
+  ignoreCommentAuthors: string;
+  /** github: the person stated this namespace's readers are the audience of the private
+   *  repositories the check found; cleared by `githubFormChange`. */
+  privateAttested: boolean;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
   /** linear, shared credential: an API key in `credential`, or an app's client id and
@@ -2963,6 +3224,7 @@ export function linearApp(f: SourceForm): boolean {
 /** The credential an add sends: the one typed, or an app's client id and secret as the JSON
  *  object the server reads. */
 export function sourceCredential(f: SourceForm): string {
+  if (f.kind === "github") return githubCredential(f);
   return linearApp(f)
     ? JSON.stringify({ client_id: f.clientId.trim(), client_secret: f.clientSecret.trim() })
     : f.credential.trim();
@@ -3068,6 +3330,9 @@ export function emptySourceForm(): SourceForm {
     linearInclude: [...LINEAR_DEFAULT_INCLUDE],
     pages: "",
     databases: "",
+    notionWorkspace: false,
+    excludedDataSources: "",
+    excludedCreators: "",
     meetings: "",
     channels: "",
     backfillDays: "30",
@@ -3081,6 +3346,14 @@ export function emptySourceForm(): SourceForm {
     propose: false,
     proposeInclude: "",
     proposeExclude: "",
+    githubAppId: "",
+    githubInstallationId: "",
+    repositories: "",
+    pulls: false,
+    ignoreLabels: "",
+    ignoreIssueAuthors: "",
+    ignoreCommentAuthors: "",
+    privateAttested: false,
     credential: "",
     linearCredential: "key",
     clientId: "",
@@ -3126,6 +3399,110 @@ function pieces(text: string, separators: RegExp, normal: (piece: string) => str
   return out;
 }
 
+/** A github source's repositories, at most: the server's MAX_ITEMS. */
+export const MAX_REPOSITORIES = 300;
+/** A github ignore list's entries, at most, and each entry's characters: the server's
+ *  MAX_IGNORE_ENTRIES and MAX_IGNORE_CHARS. */
+const MAX_IGNORE_ENTRIES = 50;
+const MAX_IGNORE_CHARS = 256;
+const GITHUB_APP_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const GITHUB_REPOSITORY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,100}$/;
+const GITHUB_LINK_RE = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s?#]+?)(?:\.git)?(?:[/?#].*)?$/i;
+
+/** The repositories typed, each `owner/name`: one per line or comma-separated, or a link to
+ *  the repository on github.com. Anything else is kept as typed so `githubProblems` names
+ *  it; duplicates in any case are dropped, the order kept. */
+export function githubRepositories(text: string): string[] {
+  const seen = new Set<string>();
+  return pieces(text, ANY_SPACE, (p) => {
+    const linked = GITHUB_LINK_RE.exec(p);
+    return linked ? `${linked[1]}/${linked[2]}` : p;
+  }).filter((name) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** An ignore list as typed: its entries, comma-separated or one per line. */
+export function ignoreEntries(text: string): string[] {
+  return pieces(text, LINES, (p) => p.trim());
+}
+
+/** The repository items a github add sends, each with the ignore lists the form names and
+ *  `pulls` when the form reads pull requests. */
+export function githubItems(f: SourceForm): Record<string, unknown>[] {
+  const lists = {
+    ...(f.pulls ? { pulls: true } : {}),
+    ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
+    ...(ignoreEntries(f.ignoreIssueAuthors).length
+      ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }
+      : {}),
+    ...(ignoreEntries(f.ignoreCommentAuthors).length
+      ? { ignore_comment_authors: ignoreEntries(f.ignoreCommentAuthors) }
+      : {}),
+  };
+  return githubRepositories(f.repositories).map((full) => {
+    const [owner, name] = full.split("/");
+    return { type: "repository", owner, name, ...lists };
+  });
+}
+
+/** What keeps a github form from being checked: the repositories, the App's id and the
+ *  installation's id, and the ignore lists. */
+function githubProblems(f: SourceForm): string[] {
+  const names = githubRepositories(f.repositories);
+  const problems = names.length ? [] : ["Add at least one repository."];
+  problems.push(...repositoryProblems(names));
+  if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim())) problems.push("App ID: the GitHub App's id or client id.");
+  if (!/^[1-9][0-9]{0,18}$/.test(f.githubInstallationId.trim()))
+    problems.push("Installation ID: the number in the installation's settings address.");
+  const lists = [f.ignoreLabels, f.ignoreIssueAuthors, f.ignoreCommentAuthors].map(ignoreEntries);
+  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
+    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
+  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
+    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  return problems;
+}
+
+/** What is wrong with the repositories named, as an add or an edit takes them: no more than
+ *  MAX_REPOSITORIES, each an `owner/name` GitHub takes. */
+export function repositoryProblems(names: readonly string[]): string[] {
+  const problems = names.length > MAX_REPOSITORIES ? [`At most ${MAX_REPOSITORIES} repositories.`] : [];
+  const bad = names.filter((n) => !GITHUB_REPOSITORY_RE.test(n) || [".", ".."].includes(n.split("/")[1] ?? ""));
+  if (bad.length) problems.push(`Not a repository (owner/name): ${bad.join(", ")}.`);
+  return problems;
+}
+
+/** A PEM key typed into a one-line field, which drops its line breaks: its header, its body
+ *  in lines of 64 and its footer again. Any other text is sent trimmed, for the server to
+ *  refuse. */
+export function pemKey(text: string): string {
+  const found = /^\s*(-----BEGIN [A-Z ]+-----)([\s\S]*?)(-----END [A-Z ]+-----)\s*$/.exec(text);
+  if (!found) return text.trim();
+  const body = (found[2] ?? "").replace(/\s+/g, "");
+  return [found[1], ...(body.match(/.{1,64}/g) ?? []), found[3], ""].join("\n");
+}
+
+/** A github add's credential: the App's id, the installation's id and its private key, as
+ *  the JSON object the server reads. */
+function githubCredential(f: SourceForm): string {
+  const installation = f.githubInstallationId.trim();
+  return JSON.stringify({
+    app_id: f.githubAppId.trim(),
+    installation_id: /^[1-9][0-9]*$/.test(installation) ? Number(installation) : installation,
+    private_key: pemKey(f.credential),
+  });
+}
+
+/** `next` with the private repositories' statement cleared when what it was given for
+ *  changed: the repositories, the installation or its key. */
+export function githubFormChange(prev: SourceForm, next: SourceForm): SourceForm {
+  const moved = sourceFormFingerprint(prev) !== sourceFormFingerprint(next);
+  return moved && next.privateAttested ? { ...next, privateAttested: false } : next;
+}
+
 /** The folder ids in what was typed: a bare id, or the id after `/folders/` in a pasted
  *  folder link. Duplicates are dropped, the order kept. */
 export function folderIds(text: string): string[] {
@@ -3138,17 +3515,37 @@ export function projectIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
-/** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
- *  a link's last path segment; a link in the wrong field, or anything else, is kept as
- *  typed so the form names it. Lower-case without dashes; the server stores it dashed. */
+/** A bare id (dashed or not), a peek link's `p=` (pages field), or the id ending a link's
+ *  last path segment; a link in the wrong field or of another host, or anything else, is
+ *  kept as typed so the form names it. Lower-case without dashes; the server stores it
+ *  dashed. */
 function pageStoreId(piece: string, inPages: boolean): string {
   if (!piece.includes("/")) return bareId(piece) || piece;
-  const page = inPages ? /[?&]p=([^&#]*)/.exec(piece)?.[1] : undefined;
-  if (page !== undefined) return bareId(page) || piece;
-  if (inPages ? isDatabaseLink(piece) : isPageLink(piece)) return piece;
-  // The id is the whole segment, or what follows the title's last `-`.
-  const segment = (piece.split(/[?#]/)[0] ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
-  return /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? piece;
+  const link = pageStoreLink(piece);
+  if (!link || (inPages ? isDatabaseLink(piece) : isPageLink(piece))) return piece;
+  return (inPages && link.peek !== null ? link.peek : link.segment) || piece;
+}
+
+/** The ids a page store link names, as the server reads one, each 32 lower-case hex digits
+ *  or "": the page its `p=` opens (null with no `p=`) and the id ending its last path
+ *  segment, which is the whole segment or what follows the title's last `-`. Null for
+ *  anything but a web link on the page store's hosts. */
+function pageStoreLink(text: string): { peek: string | null; segment: string } | null {
+  let url: URL;
+  try {
+    url = new URL(text.includes("://") ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  const host = url.hostname;
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  if (!web || !(host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site"))) return null;
+  const peek = url.searchParams.get("p");
+  const segment = url.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
+  return {
+    peek: peek === null ? null : (/^-?([0-9a-f]{32})$/.exec(peek.toLowerCase())?.[1] ?? ""),
+    segment: /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? "",
+  };
 }
 
 /** A page store id with or without dashes as its 32 lower-case hex digits, or "". */
@@ -3175,6 +3572,99 @@ export function pageIds(text: string): string[] {
 /** Database ids; a peek link gives its database, never the page it opens. */
 export function databaseIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => pageStoreId(p, false));
+}
+
+/** A page store source's exclusion items, at most: the server's MAX_NOTION_EXCLUSIONS. */
+export const MAX_NOTION_EXCLUSIONS = 100;
+
+/** What the page store's Workspace switch and its exclusion lists say, on the add form and
+ *  in Edit items. */
+export const NOTION_WORKSPACE_WORDS = {
+  label: "Workspace: everything shared with the integration",
+  help: "Reads every page and database row the integration can see, including pages shared with it later.",
+  dataSources: "Excluded data sources (one per line)",
+  dataSourcesNote: "Paste the data source's link or id.",
+  creators: "Excluded creators (one per line)",
+  creatorsNote: "The person's or integration's id, as the page store's member settings or API show it.",
+  count: (n: number) => `${n} of ${MAX_NOTION_EXCLUSIONS} exclusions`,
+  database: "This is a database: exclude its data sources instead",
+  replace: (n: number) => `Exclude its ${n} data ${n === 1 ? "source" : "sources"}`,
+};
+
+/** Whether the form adds a page store source that reads everything shared with its
+ *  integration: a shared one with the Workspace switch on. */
+export function notionWorkspace(f: SourceForm): boolean {
+  return f.kind === "notion" && f.credentialMode === "shared" && f.notionWorkspace;
+}
+
+/** The dashed id a pasted value names, as the server reads it: an id with or without
+ *  dashes, or a page store link's (its `p=`, else its last path segment); "" otherwise. */
+export function pageStoreDashedId(value: string): string {
+  const text = value.trim();
+  let hexes = bareId(text);
+  if (!hexes) {
+    const link = pageStoreLink(text);
+    hexes = link?.peek || link?.segment || "";
+  }
+  return hexes ? dashed(hexes) : "";
+}
+
+/** 32 lower-case hex digits in the dashed form the server stores. */
+function dashed(hexes: string): string {
+  return `${hexes.slice(0, 8)}-${hexes.slice(8, 12)}-${hexes.slice(12, 16)}-${hexes.slice(16, 20)}-${hexes.slice(20)}`;
+}
+
+/** Whether a page store source's item is an exclusion. */
+export function isNotionExclusion(item: Record<string, unknown>): boolean {
+  return item.type === "exclude_data_source" || item.type === "exclude_creator";
+}
+
+/** The data sources and the creators a workspace source keeps out, as typed one per line:
+ *  each data source as pasted (the server reads a link), each creator as its dashed id. */
+export function notionExclusions(dataSources: string, creators: string): Record<string, string>[] {
+  return [
+    ...pieces(dataSources, ANY_SPACE, (p) => p.trim()).map((id) => ({ type: "exclude_data_source", id })),
+    ...pieces(creators, ANY_SPACE, (p) => (bareId(p) ? dashed(bareId(p)) : p.trim())).map((id) => ({
+      type: "exclude_creator",
+      id,
+    })),
+  ];
+}
+
+/** What keeps a workspace source's exclusions from being sent, beside the `held` ones it
+ *  keeps; [] when none does. */
+export function notionExclusionProblems(dataSources: string, creators: string, held = 0): string[] {
+  const items = notionExclusions(dataSources, creators);
+  const problems =
+    held + items.length > MAX_NOTION_EXCLUSIONS ? [`At most ${MAX_NOTION_EXCLUSIONS} exclusions in all.`] : [];
+  const sources = items.filter((i) => i.type === "exclude_data_source" && !pageStoreDashedId(i.id));
+  if (sources.length > 0) problems.push(`Not a data source id or link: ${sources.map((i) => i.id).join(", ")}.`);
+  const people = items.filter((i) => i.type === "exclude_creator" && !bareId(i.id));
+  if (people.length > 0) problems.push(`Not an id (32 hex digits): ${people.map((i) => i.id).join(", ")}.`);
+  return problems;
+}
+
+/** A refusal of a database's id pasted as an excluded data source: the database's dashed
+ *  id and its data sources' ids, to exclude instead; null for any other error. */
+export function databaseNotDataSource(error: unknown): { database: string; dataSources: string[] } | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  if (detail.reason !== "database_not_data_source" || typeof detail.database !== "string") return null;
+  const dataSources = Array.isArray(detail.data_sources)
+    ? detail.data_sources.filter((d): d is string => typeof d === "string")
+    : [];
+  return { database: detail.database, dataSources };
+}
+
+/** `text` (one excluded data source a line) with the line that names `database` replaced
+ *  by `dataSources`, one a line. */
+export function replaceDatabaseRow(text: string, database: string, dataSources: readonly string[]): string {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((line) =>
+    pieces(line, ANY_SPACE, (p) => p.trim()).some((p) => pageStoreDashedId(p) === database),
+  );
+  if (at < 0) return text;
+  return [...lines.slice(0, at), ...dataSources, ...lines.slice(at + 1)].join("\n");
 }
 
 /** Zoom meeting ids with the spaces they are shown with dropped (`812 3456 7890`).
@@ -3511,7 +4001,9 @@ export function sourceLinkProblems(kind: string, links: string[]): string[] {
 
 function configProblems(f: SourceForm): string[] {
   if (f.kind === "slack") return slackProblems(f);
+  if (f.kind === "github") return githubProblems(f);
   if (linearTeams(f)) return linearTeamProblems(f);
+  if (notionWorkspace(f)) return notionExclusionProblems(f.excludedDataSources, f.excludedCreators);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
@@ -3586,9 +4078,9 @@ export function formFollowStore(f: SourceForm): boolean {
   return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
 }
 
-/** The retention an add sends, or null for none: notion and linear name `all`, which the
- *  server needs there; gdrive names the scope picked; a recording source takes no scope,
- *  and names `follow_store` when it deletes what Zoom deleted. */
+/** The retention an add sends, or null for none: notion, linear and github name `all`,
+ *  which the server needs there; gdrive names the scope picked; a recording source takes
+ *  no scope, and names `follow_store` when it deletes what Zoom deleted. */
 function addRetention(
   f: SourceForm,
 ): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {
@@ -3610,8 +4102,9 @@ function sourceConfig(f: SourceForm): Record<string, unknown> {
       return { page_ids: pageIds(f.pages), database_ids: databaseIds(f.databases) };
     case "recording":
       return { provider: "zoom", ids: meetingIds(f.meetings) };
+    case "github":
     case "slack":
-      // A slack source takes items, never config: `sourceAddBody` sends them.
+      // A slack or github source takes items, never config: `sourceAddBody` sends them.
       return {};
   }
 }
@@ -3626,12 +4119,17 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.teams,
     f.pages,
     f.databases,
+    f.excludedDataSources,
+    f.excludedCreators,
     f.meetings,
     f.channels,
     f.followInclude,
     f.followExclude,
     f.proposeInclude,
     f.proposeExclude,
+    f.repositories,
+    f.githubAppId,
+    f.githubInstallationId,
     f.credential,
     f.clientId,
     f.clientSecret,
@@ -3643,12 +4141,13 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
-/** A shared add's `kind_options`: the author tags chosen and, on gdrive, the comments ticked;
- *  none when both take the kind's default. */
+/** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked and
+ *  on github the private repositories' statement; none when each takes the kind's default. */
 function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
   const options: KnowledgeSourceKindOptions = {
     ...authorTagsBody(f.authorTags).kind_options,
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
+    ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
   };
   return Object.keys(options).length ? { kind_options: options } : {};
 }
@@ -3693,14 +4192,18 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     namespace,
     name: normalisedName(f.name),
     kind: f.kind,
-    ...(linearTeams(f)
-      ? { items: linearItems(f) }
-      : f.inputMode === "links" && f.kind !== "recording"
-        ? {
-            links: sourceLinks(f.links),
-            ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
-          }
-        : { config: sourceConfig(f) }),
+    ...(f.kind === "github"
+      ? { items: githubItems(f) }
+      : linearTeams(f)
+        ? { items: linearItems(f) }
+        : notionWorkspace(f)
+          ? { items: [{ type: "workspace" }, ...notionExclusions(f.excludedDataSources, f.excludedCreators)] }
+          : f.inputMode === "links" && f.kind !== "recording"
+            ? {
+                links: sourceLinks(f.links),
+                ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+              }
+            : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.

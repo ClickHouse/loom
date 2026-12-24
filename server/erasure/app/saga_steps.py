@@ -617,6 +617,13 @@ async def _step_scrub_entity_decisions_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_erase_entity_person_by_user(org: str, user_id: str) -> int:
+    """The user as the principal that wrote or revoked an entity pair row, a suggestion or
+    a decision on entity addresses, under every spelling the directory ties to them. The
+    decisions stay, in force or revoked as they were."""
+    return await ledger_steps.scrub_entity_pairs_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked (which moves
     the watermark) and then deleted; then the user's id off the grants they gave others and
@@ -1365,22 +1372,26 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
     return dropped
 
 
-async def _clustered_of(org: str, user_id: str) -> tuple[list[str], list[str]]:
-    """Of the org's namespaces where the user wrote a document: those whose `ivf` build
-    is under way, whose generation goes with the user's erasure, since a training it ran
-    may have sampled the vectors of the user's chunk rows not copied yet, and the build
-    trains again (a build where the user wrote nothing keeps its progress); and those
-    that serve a generation, whose every cluster the erasure moves, since a centroid may
-    hold the vector of a row of the user's the copy's retention TTL took."""
+async def _clustered_of(
+    org: str, user_id: str, state: vector_copy_backfill.ClusterState
+) -> tuple[list[str], list[str]]:
+    """Of the org's namespaces, in its `state`, where the user wrote a document: those
+    whose `ivf` build is under way, whose generation goes with the user's erasure, since
+    a training it ran may have sampled the vectors of the user's chunk rows not copied
+    yet, and the build trains again (a build where the user wrote nothing keeps its
+    progress); and those that serve a generation, whose every cluster the erasure moves,
+    since a centroid may hold the vector of a row of the user's the copy's retention TTL
+    took."""
+    states, rows = state
+    building = {
+        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    }
+    serving = {
+        str(r["namespace"])
+        for r in rows
+        if r["slot"] == methods.GENERATION_SLOT and methods.generation_of(str(r["value"] or ""))
+    }
     with own_write_reads(), decision_reads():
-        states = await index_state.org_build_states(DOCUMENT_INDEX, org)
-        building = {
-            s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
-        }
-        rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
-        serving = {
-            str(r["namespace"]) for r in rows if methods.generation_of(str(r["value"] or ""))
-        }
         written = set(
             await memory_steps.with_documents_of(org, user_id, sorted(building | serving))
         )
@@ -1398,8 +1409,6 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     that stops before the forget finds the same namespaces again. The delete takes no
     legal hold's filter: a centroid belongs to no document, so a release runner, whose
     filter keeps every other statement to its documents' rows, deletes them too."""
-    if not namespaces:
-        return
     keep = set(namespaces)
     with doc_filter_scope(None):
         await memory_steps.delete_document_centroids(org, sorted(keep))
@@ -1452,8 +1461,12 @@ async def _step_delete_chunk_ivf_by_user(
     scope = memory_steps.chunk_ivf_of_user(user_id)
     erased = memory_steps.erasable(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
-    await _forget_centroids(org, await vector_copy_backfill.trained_namespaces(org, models))
-    building, serving = await _clustered_of(org, user_id)
+    state = await vector_copy_backfill.cluster_state(org)
+    if trained := vector_copy_backfill.trained_namespaces(state, models):
+        await _forget_centroids(org, trained)
+        # a build may have moved on while the centroids were deleted
+        state = await vector_copy_backfill.cluster_state(org)
+    building, serving = await _clustered_of(org, user_id, state)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
         erased,
@@ -2194,6 +2207,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An identity decision made after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("entity_decisions.scrub", _step_scrub_entity_decisions_by_user),
+    ("entity.erase_person", _step_erase_entity_person_by_user),
     # The reminder and question tasks that name the user. A transition a person makes
     # after the step can write a row version that still holds the brief: the census
     # counts it, and a resumed saga runs the step again.
@@ -2279,6 +2293,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_name_keys.delete", memory_steps.delete_entity_name_keys_by_namespace),
     ("entity_decisions.delete", memory_steps.delete_entity_decisions_by_namespace),
     ("entity_records.delete", memory_steps.delete_entity_records_by_namespace),
+    ("entity_pairs.delete", memory_steps.delete_entity_pairs_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),

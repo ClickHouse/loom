@@ -532,6 +532,7 @@ _FILTERS: dict[str, Any] = {
     "dated": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "created": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "source_homes": (("team", "source:wiki"),),
+    "kind_keys": ("ticket:eng-12",),
     "uri_prefixes": ["doc://a"],
     "session_ids": ["s-1"],
     "source_classes": ["asserted"],

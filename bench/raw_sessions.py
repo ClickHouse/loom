@@ -523,18 +523,78 @@ def plan_hashes(adapter: Adapter, arms: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def _apportion(total: int, weights: Sequence[int]) -> list[int]:
+    """Split integer `total` across `weights` with largest-remainder rounding."""
+    count = len(weights)
+    if count == 0:
+        return []
+    weight_sum = sum(weights)
+    if weight_sum <= 0:
+        base, extra = divmod(total, count)
+        return [base + (1 if i < extra else 0) for i in range(count)]
+    exact = [(total * w, i) for i, w in enumerate(weights)]
+    shares = [num // weight_sum for num, _ in exact]
+    remainder = total - sum(shares)
+    order = sorted(range(count), key=lambda i: (-(exact[i][0] % weight_sum), i))
+    for i in order[:remainder]:
+        shares[i] += 1
+    return shares
+
+
+def _extraction_body_chars(item: DatasetItem) -> list[int]:
+    """Per-body character counts when sessions map uniquely to threads, else even split."""
+    n = len(item.write_bodies)
+    if n == 0:
+        return []
+    by_thread = {th.thread_id: sum(len(t.content) for t in th.turns) for th in item.threads}
+    session_ids = [str(b.get("session_id") or "") for b in item.write_bodies]
+    if (
+        len(set(session_ids)) == n
+        and all(sid in by_thread for sid in session_ids)
+        and sum(by_thread[sid] for sid in session_ids) == item.chars
+    ):
+        return [by_thread[sid] for sid in session_ids]
+    return _apportion(item.chars, [1] * n)
+
+
+def _extraction_calls_cost_usd(model: str, usage: Sequence[Sequence[int]]) -> float:
+    """Price each extraction call on its own so long-context tiers apply per call."""
+    return sum(
+        extraction_cost_usd(model, int(tin), int(tout), int(cached)) for tin, tout, cached in usage
+    )
+
+
+def _mean_extraction_usd(arm_summary: Mapping[str, Any], model: str) -> float:
+    """Mean per-item extraction USD using per-body usage when recorded."""
+    usage_by_item = arm_summary.get("extraction_usage")
+    if usage_by_item:
+        return mean(_extraction_calls_cost_usd(model, u) for u in usage_by_item) or 0.0
+    tin, tout, cached = (int(x) for x in arm_summary["extraction_tokens"])
+    return extraction_cost_usd(model, tin, tout, cached)
+
+
 def extraction_estimate(item: DatasetItem, model: str) -> tuple[float, float]:
-    """Low and high USD of the server's extraction of one item: the prompt every write
-    body's model calls read plus the body's characters in, output per character out, with
-    the low end's larger cached share and smaller output."""
+    """Low and high USD of the server's extraction of one item: each write body's model
+    calls are priced on their own so a long-context tier applies only to a body whose
+    input passes the threshold."""
+    body_chars = _extraction_body_chars(item)
+    if not body_chars:
+        return 0.0, 0.0
     chars = item.chars
-    tokens_in = len(item.write_bodies) * EXTRACTION_PROMPT_TOKENS
-    tokens_in += int(chars * EXTRACTION_IN_PER_CHAR)
+    text_in_shares = _apportion(int(chars * EXTRACTION_IN_PER_CHAR), body_chars)
+    body_ins = [EXTRACTION_PROMPT_TOKENS + s for s in text_in_shares]
+    total_in = sum(body_ins)
     out_low, out_high = EXTRACTION_OUT_PER_CHAR
     cached_low, cached_high = EXTRACTION_CACHED_SHARE
-    low = extraction_cost_usd(model, tokens_in, int(chars * out_low), int(tokens_in * cached_low))
-    high = extraction_cost_usd(
-        model, tokens_in, int(chars * out_high), int(tokens_in * cached_high)
+    out_low_shares = _apportion(int(chars * out_low), body_chars)
+    out_high_shares = _apportion(int(chars * out_high), body_chars)
+    cached_low_shares = _apportion(int(total_in * cached_low), body_ins)
+    cached_high_shares = _apportion(int(total_in * cached_high), body_ins)
+    low = _extraction_calls_cost_usd(
+        model, list(zip(body_ins, out_low_shares, cached_low_shares, strict=True))
+    )
+    high = _extraction_calls_cost_usd(
+        model, list(zip(body_ins, out_high_shares, cached_high_shares, strict=True))
     )
     return low, high
 
@@ -1683,6 +1743,7 @@ async def ingest(run: Run, item: DatasetItem, ns: str, state: ItemState) -> dict
         "tokens_in": 0,
         "tokens_out": 0,
         "cached_tokens_in": 0,
+        "extraction_usage": [],
         "threads": len(item.threads),
         "turns_sent": 0,
         "turns_stored": 0,
@@ -1764,9 +1825,13 @@ async def _extract(
                 extraction.done += 1
         receipt["extraction_calls"] += 1
         receipt["segments"] += int(reply.get("segments") or 1)
-        receipt["tokens_in"] += int(reply.get("tokens_in") or 0)
-        receipt["tokens_out"] += int(reply.get("tokens_out") or 0)
-        receipt["cached_tokens_in"] += int(reply.get("cached_tokens_in") or 0)
+        tin = int(reply.get("tokens_in") or 0)
+        tout = int(reply.get("tokens_out") or 0)
+        cached = int(reply.get("cached_tokens_in") or 0)
+        receipt["tokens_in"] += tin
+        receipt["tokens_out"] += tout
+        receipt["cached_tokens_in"] += cached
+        receipt["extraction_usage"].append([tin, tout, cached])
         written = reply.get("written") or []
         receipt["written"] += len(written)
         sid = str(body.get("session_id") or "")
@@ -2036,12 +2101,15 @@ async def run_item(run: Run, item: DatasetItem) -> dict[str, Any] | None:
     construction = await charge(run, ns)
     server_usd = construction["total_usd"]
     if not construction["complete"]:
-        server_usd = max(
-            server_usd,
-            extraction_cost_usd(
+        per_body = receipt.get("extraction_usage")
+        fallback_usd = (
+            _extraction_calls_cost_usd(run.model, per_body)
+            if per_body
+            else extraction_cost_usd(
                 run.model, receipt["tokens_in"], receipt["tokens_out"], receipt["cached_tokens_in"]
-            ),
+            )
         )
+        server_usd = max(server_usd, fallback_usd)
     actual = server_usd + sum(r["observed_usd"] + r["judge_usd"] for r in rows)
     run.ledger.settle(item.item_id, round(actual, 6))  # the settle line, then the rows
     # Erased before the item counts as done: a kill in between reruns the item, never
@@ -3011,7 +3079,15 @@ def arm_summary(
     )
     answered = {r["item"] for r in arm_rows}
     complete = [i for i in answered if item_by_id[i]["construction"]["complete"]]
-    build_tok, build_usd, query_tok, query_usd, extraction, on_reads = [], [], [], [], [], 0
+    build_tok, build_usd, query_tok, query_usd, extraction, extraction_usage, on_reads = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        0,
+    )
     for item_id in complete:
         c = item_by_id[item_id]["construction"]
         build_tok.append(sum(c[s]["tokens"] + c[s]["embed_tokens"] for s in sides))
@@ -3022,6 +3098,12 @@ def arm_summary(
         on_reads += bool(set(item_by_id[item_id]["server_models_on_reads"]) & ops)
         ing = item_by_id[item_id]["ingest"]
         extraction.append((ing["tokens_in"], ing["tokens_out"], ing["cached_tokens_in"]))
+        per_body = ing.get("extraction_usage")
+        extraction_usage.append(
+            [list(call) for call in per_body]
+            if per_body
+            else [[ing["tokens_in"], ing["tokens_out"], ing["cached_tokens_in"]]]
+        )
     loop_tok = mean(r["in_tok"] + r["out_tok"] for r in arm_rows) or 0.0
     modelled = mean(r["modelled_usd"] for r in arm_rows) or 0.0
     observed = mean(r["observed_usd"] for r in arm_rows) or 0.0
@@ -3069,6 +3151,7 @@ def arm_summary(
         "extraction_tokens": [mean(x) or 0.0 for x in zip(*extraction, strict=True)]
         if extraction
         else [0.0, 0.0, 0.0],
+        "extraction_usage": extraction_usage,
         **(shipped_summary(arm_rows) if arm in SHIPPED_ARMS else {}),
     }
 
@@ -3225,11 +3308,10 @@ def break_even(arms: Mapping[str, Mapping[str, Any]], model: str) -> dict[str, s
     )
     price_only = ""
     if is_priced(PRICE_ONLY_MODEL):
-        tin, tout, cached = (int(x) for x in e["extraction_tokens"])  # one item's extraction
         repriced = (
             e["build_usd_ns"]
-            - extraction_cost_usd(model, tin, tout, cached)
-            + extraction_cost_usd(PRICE_ONLY_MODEL, tin, tout, cached)
+            - _mean_extraction_usd(e, model)
+            + _mean_extraction_usd(e, PRICE_ONLY_MODEL)
         )
         price_only = _break_even(
             max(0.0, repriced), e["query_usd_modelled"], r["build_usd_ns"], r["query_usd_modelled"]

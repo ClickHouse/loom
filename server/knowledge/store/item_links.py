@@ -24,6 +24,7 @@ from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.key_range import after_named_sql
+from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import source_fields
@@ -35,6 +36,8 @@ from server.knowledge.domain.item_links import (
     DERIVATION_TABLE,
     ENDS_TABLE,
     EPOCH,
+    FACET_ITEMS_TABLE,
+    FACET_TABLE,
     FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
@@ -394,6 +397,88 @@ async def entity_aliases_by_key(
     return out
 
 
+# The entity mention addresses of a namespace's live links, each with its newest version
+# up to `upto`, past the position `(version, address)` in that order: the entity suggestion
+# pass's window. One write gives its links one version, so the position names the last
+# address read and not its version alone; the version is bound apart too, so
+# `idx_version` prunes.
+MENTION_FORMS_SINCE: Final = (
+    f"SELECT to_address, max(version) AS v FROM {LINK_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND relation = 'mentions' "
+    "AND removed = 0 AND version >= {v:UInt64} AND version <= {upto:UInt64} "
+    "AND startsWith(to_address, 'entity:') "
+    "GROUP BY to_address HAVING (v, to_address) > ({v:UInt64}, {address:String}) "
+    "ORDER BY v, to_address LIMIT {limit:UInt32}"
+)
+CO_MENTIONS_MAX: Final = 1_000  # not a setting: a pair's co-mentions are counted up to it
+# The items of a namespace that mention both ends of each pair, read by `end_key`, the
+# key's prefix after `org`: `ends` holds (pair, side 1 or 2, address key) for every key
+# of every pair, `keys` their distinct set. A pair with no common item is absent.
+CO_MENTIONS: Final = (
+    f"SELECT p, least(count(), {CO_MENTIONS_MAX}) AS n FROM ("
+    "SELECT q.p AS p, l.owner_uri AS owner_uri, groupBitOr(q.side) AS sides FROM ("
+    f"SELECT owner_uri, end_key FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} AND relation = 'mentions' "
+    "AND direction = 'in' AND namespace = {ns:String} AND removed = 0) AS l "
+    "INNER JOIN (SELECT e.1 AS p, e.2 AS side, e.3 AS k "
+    "FROM (SELECT arrayJoin({ends:Array(Tuple(UInt32, UInt8, UInt64))}) AS e)) AS q "
+    "ON q.k = l.end_key GROUP BY p, owner_uri HAVING sides = 3) "
+    "GROUP BY p LIMIT {n:UInt32}"
+)
+
+
+async def mention_forms_since(
+    org: str,
+    namespace: str,
+    after: tuple[int, str],
+    *,
+    upto: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int]]:
+    """`(to_address, newest version)` of the namespace's live `mentions` links to entity
+    addresses, the version at most `upto`, past `after`, a `(version, address)` position,
+    by position, at most `limit`."""
+    v, address = after
+    rows = await (ch or _default_client()).query_all(
+        MENTION_FORMS_SINCE,
+        params={
+            "org": org,
+            "ns": namespace,
+            "v": v,
+            "address": address,
+            "upto": upto,
+            "limit": limit,
+        },
+    )
+    return [(str(r["to_address"]), int(r["v"])) for r in rows]
+
+
+async def co_mentions(
+    org: str,
+    namespace: str,
+    ends: Sequence[tuple[int, int, int]],
+    *,
+    pairs: int,
+    ch: _CHClient | None = None,
+) -> dict[int, int]:
+    """Pair index -> the namespace's items mentioning both of its ends, capped at
+    CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds them, for `pairs` pairs."""
+    if not ends:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        CO_MENTIONS,
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": sorted({k for _, _, k in ends}),
+            "ends": list(ends),
+            "n": pairs,
+        },
+    )
+    return {int(r["p"]): int(r["n"]) for r in rows}
+
+
 async def insert_links(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """One statement of link rows (`item_links.statements` packed it): one part of
     `item_links`, one block of its end rows."""
@@ -549,6 +634,28 @@ FROM (
     ORDER BY owner_uri, alias_key, canonical_address, version DESC
     LIMIT 1 BY owner_uri, alias_key, canonical_address)
 WHERE removed = 0"""
+# Every live facet a page's items hold, read by item and written to the field-keyed
+# table, whose view copies the tombstones back; named column by column, as the two tables
+# differ.
+_FACET_COLUMNS: Final = (
+    "org, namespace, field, value, source_uri, value_type, value_number, value_time, "
+    "value_version, source_name, rule_id, revision, explain, removed, removed_at, agent, "
+    "user_id, session_id, actor, source_class, version"
+)
+_FACETS_IN_PAGE: Final = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri > {after:String} AND source_uri <= {last:String} "
+    f"AND source_uri IN (SELECT source_uri {_PAGE_ITEMS})"
+)
+_RETRACT_FACETS: Final = f"""INSERT INTO {FACET_TABLE} ({_FACET_COLUMNS})
+SELECT org, namespace, field, value, source_uri, value_type, value_number, value_time,
+       value_version, source_name, rule_id, revision, explain, 1, now64(3, 'UTC'), agent,
+       user_id, session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
+FROM (
+    SELECT * FROM {FACET_ITEMS_TABLE} WHERE {_FACETS_IN_PAGE}
+    ORDER BY source_uri, field, value, version DESC
+    LIMIT 1 BY source_uri, field, value)
+WHERE removed = 0"""
 # A page's records still `pending`: one a wave wrote `current` since the page's link
 # statement read may hold rows its tombstones did not read, so the next pass selects it.
 _RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -613,15 +720,17 @@ async def retract_source_rows(
     links_per_item: int,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone the live links of `prefixes` and every alias owned by the items whose
-    pending or current record `source_name` wrote. Their `current` records are marked
-    `pending` first; then, a page of items at a time in address order, the page's link
-    tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
+    """Tombstone the live links of `prefixes`, every alias and every facet owned by the
+    items whose pending or current record `source_name` wrote. Their `current` records
+    are marked `pending` first; then, a page of items at a time in address order, the
+    page's link tombstones, its alias tombstones, its facet tombstones, and its records
+    still `pending` marked `retracted`.
     The first page holds as many items with `links_per_item` links (the most an item may
     hold) as one page's link rows allow (`first_page`), so it fits the per-statement bound
     of a turn lease or claim (`leases.statement_bound`), and the statement deadline
-    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the link rows per
-    item of the page before (`next_page`). Each statement reads the page's range of
+    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the rows per item
+    of the page before's largest statement (`next_page`), so a page of items with many
+    facets and few links is bounded too. Each statement reads the page's range of
     addresses. A failure leaves the records of the page it cut and of every page after it
     `pending`, so a retry starts at the cut page with a first page again: each attempt keeps
     what its whole pages wrote, and retries converge. While the source stays active, each
@@ -655,13 +764,11 @@ async def retract_source_rows(
             if bounds is None or not (items := int(bounds["items"])):
                 return written
             ranged = {**params, "after": after, "last": str(bounds["last"])}
-            link_rows = await client.execute(
-                _RETRACT_LINKS, ranged, settings=_RETRACT_BLOCKS, dedup=False
-            )
-            written += link_rows
-            for sql in (_RETRACT_ALIASES, _RETRACT_RECORDS):
-                written += await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
-            page, after = next_page(items, link_rows, floor=floor), ranged["last"]
+            most = 0  # the rows of the page's largest statement
+            for sql in (_RETRACT_LINKS, _RETRACT_ALIASES, _RETRACT_FACETS, _RETRACT_RECORDS):
+                rows = await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
+                written, most = written + rows, max(most, rows)
+            page, after = next_page(items, most, floor=floor), ranged["last"]
 
 
 async def mark_source_pending(
@@ -686,7 +793,7 @@ async def mark_source_pending(
 
 # --- Reads of a links read ---------------------------------------------------------------
 
-END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one `end_rows` statement
+END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one statement (`_arm_rows`)
 END_STATEMENTS_AT_ONCE: Final = 4  # not a setting: the statements one read runs at once
 ALIASES_READ_MAX: Final = 64  # not a setting: the alias addresses one item is linked by
 # A position in an end key's rows, column by column, as the primary index prunes it.
@@ -749,6 +856,33 @@ def _arm(
         f"{_position_term(i, at, params)}{filters} "
         f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
     )
+
+
+async def _arm_rows(
+    client: _CHClient,
+    keys: Sequence[int],
+    after: Mapping[int, LinkPosition | RowPosition],
+    columns: str,
+    filters: str,
+    params: Mapping[str, Any],
+    tail: str = "",
+) -> list[dict[str, Any]]:
+    """The rows of one `_arm` per key of `keys` under `UNION ALL`, each past its position
+    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement
+    ending in `tail`, END_STATEMENTS_AT_ONCE statements at once."""
+
+    async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
+        bound = dict(params)
+        arms = []
+        for i, k in enumerate(part):
+            bound[f"k{i}"] = k
+            arms.append(_arm(i, after.get(k), columns, filters, bound))
+        return await client.query_all(" UNION ALL ".join(arms) + tail, params=bound)
+
+    pages = await bounded_gather(
+        END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
+    )
+    return [r for page in pages for r in page]
 
 
 def _end_row(r: Mapping[str, Any]) -> EndRow:
@@ -820,20 +954,8 @@ async def end_rows(
     if terms.where:
         filters += f" AND {terms.where}"
     columns = _END_COLUMNS.format(served=terms.served)
-    client = ch or _default_client()
-
-    async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
-        bound = dict(params)
-        arms = []
-        for i, k in enumerate(part):
-            bound[f"k{i}"] = k
-            arms.append(_arm(i, after.get(k), columns, filters, bound))
-        return await client.query_all(" UNION ALL ".join(arms), params=bound)
-
-    pages = await bounded_gather(
-        END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
-    )
-    return [_end_row(r) for page in pages for r in page]
+    rows = await _arm_rows(ch or _default_client(), keys, after, columns, filters, params)
+    return [_end_row(r) for r in rows]
 
 
 async def _each_part[T](
@@ -866,6 +988,33 @@ async def alias_rows(
         )
 
     return await _each_part(read, ch_params.chunks(list(keys)))
+
+
+ALIAS_ROWS_PER_KEY: Final = 8  # not a setting: the aliases one target check reads of a key
+
+
+async def alias_targets(
+    org: str, keys: Sequence[int], *, ch: _CHClient | None = None
+) -> list[tuple[int, str, str]]:
+    """(alias key, namespace, canonical address) of the live aliases at each of `keys` in
+    any namespace, ALIAS_ROWS_PER_KEY a key at most, those of ordinary namespaces first: a
+    mirror's name sorts before most, and a key held in many places would otherwise read as
+    held by mirrors alone. No reach, since only the link target check reads it and its
+    answer reaches no caller. One read per form field's worth of keys."""
+    client = ch or _default_client()
+    out: list[tuple[int, str, str]] = []
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows = await client.query_all(
+            f"SELECT alias_key, namespace, canonical_address FROM {ALIAS_TABLE} FINAL "
+            "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} AND removed = 0 "
+            f"ORDER BY alias_key, {reserved_name_sql()}, namespace, canonical_address "
+            f"LIMIT {ALIAS_ROWS_PER_KEY} BY alias_key",
+            params={"org": org, "keys": part},
+        )
+        out += [
+            (int(r["alias_key"]), str(r["namespace"]), str(r["canonical_address"])) for r in rows
+        ]
+    return out
 
 
 async def owned_alias_addresses(
@@ -912,6 +1061,78 @@ async def owned_alias_addresses(
             str(r["alias_address"])
         )
     return out
+
+
+# --- The mentions of entity addresses ----------------------------------------------------
+
+_MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"
+# The live `mentions` links asserted in the readable namespaces, in `item_link_ends`' key
+# order: ClickHouse reads in that order, and a row of a namespace the reader cannot read
+# never fills a limit.
+_MENTIONS_WHERE: Final = (
+    "relation = 'mentions' AND direction = 'in' AND removed = 0 "
+    "AND namespace IN {readable:Array(String)}"
+)
+# A read in key order stops near its LIMIT only in blocks of one granule of
+# `item_link_ends` (index_granularity 1024) and without buffering: by default each part's
+# first block runs to max_block_size rows, about 65,000.
+_ENDS_IN_ORDER: Final = " SETTINGS max_block_size = 1024, read_in_order_use_buffering = 0"
+MENTION_ENDS: Final = (
+    f"SELECT {_MENTION_COLUMNS} FROM {ENDS_TABLE} FINAL WHERE org = {{org:String}} "
+    f"AND end_key IN {{keys:Array(UInt64)}} AND {_MENTIONS_WHERE} "
+    f"ORDER BY {_ARM_ORDER} LIMIT {{limit:UInt32}}{_ENDS_IN_ORDER}"
+)
+
+
+def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int]]:
+    return [(str(r["namespace"]), str(r["owner_uri"]), int(r["end_key"])) for r in rows]
+
+
+async def mention_ends(
+    org: str,
+    keys: Sequence[int],
+    readable: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, int]]:
+    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` asserted
+    in `readable`, in key order, at most `limit`: one read, none for no key or no
+    namespace."""
+    if not keys or not readable:
+        return []
+    params = {
+        "org": org,
+        "keys": sorted(set(keys)),
+        "readable": sorted(set(readable)),
+        "limit": limit,
+    }
+    return _mentions(await (ch or _default_client()).query_all(MENTION_ENDS, params=params))
+
+
+async def mention_examples(
+    org: str,
+    keys: Sequence[int],
+    readable: Sequence[str],
+    *,
+    per_key: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, int]]:
+    """The same rows, at most `per_key` of each of `keys`: one `_arm` a key, so a key many
+    items mention is read only to its own LIMIT; none for no key or no namespace."""
+    if not keys or not readable:
+        return []
+    params = {"org": org, "readable": sorted(set(readable)), "per_end": per_key}
+    rows = await _arm_rows(
+        ch or _default_client(),
+        sorted(set(keys)),
+        {},
+        _MENTION_COLUMNS,
+        f" AND {_MENTIONS_WHERE}",
+        params,
+        _ENDS_IN_ORDER,
+    )
+    return _mentions(rows)
 
 
 # --- The candidates of a `not_linked` filter ---------------------------------------------

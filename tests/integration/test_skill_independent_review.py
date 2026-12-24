@@ -128,7 +128,6 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
         "decision": "publish",
         "author": "human:author@example.test",
         "contributors": ["author@example.test"],
-        "note_sha256": recorded["note_sha256"],
         "note_chars": 0,
     }
 
