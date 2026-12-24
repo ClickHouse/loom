@@ -67,7 +67,7 @@ Neither finding refuses anything: the folder is still a package Loom accepts, an
 
 ## A namespace's skills
 
-A memory namespace holds skills of its own, saved with `skill.save`. Each save is a numbered revision of the skill the folder's frontmatter names, and a saved revision is a **draft**: the writers of the namespace list and read it, and no session is served it. An administrator of the namespace who saved no part of a draft publishes it with `skill.decide`, and every reader of the namespace is then served that revision. The same operation rejects a draft and archives a skill, and `skill.delete` deletes a revision or a whole skill.
+A memory namespace holds skills of its own, saved with `skill.save`. Each save is a numbered revision of the skill the folder's frontmatter names, and a saved revision is a **draft**: the writers of the namespace list and read it, and no session is served it. A namespace administrator can publish with `skill.decide`, subject to the independent review setting. Writers can approve another person's draft with `skill.review`. Once an administrator approves the revision, the author can also publish it with `skill.review`. All readers then receive that revision. An administrator can reject a draft or archive a skill with `skill.decide`, and delete a revision or a whole skill with `skill.delete`.
 
 A skill has a state, and each of its revisions has one:
 

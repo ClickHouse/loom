@@ -2704,6 +2704,21 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1), WAIT);
   });
 
+  it("explains both peer review and when an author can publish a skill", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=skills`);
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ skill_draft: 1 }));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText(
+        /You can approve another writer.*publish your own draft after an admin approves/i,
+        {},
+        WAIT,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("An admin of ns-a decides these.")).toBeNull();
+  });
+
   /** A skill of ns-a whose draft waits, as an administrator of the namespace lists it. */
   const waiting = (name: string): SkillRow => ({
     namespace: "ns-a",

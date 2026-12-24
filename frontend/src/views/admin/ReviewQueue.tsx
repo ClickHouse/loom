@@ -390,7 +390,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
   { tab: "suggestions", kinds: ["change_request", SUGGESTION_KIND], icon: "share-network" },
-  { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
+  { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece", own: "skill.review" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
@@ -465,6 +465,8 @@ export function whoDecides(
   if (work === null || work === "failed" || role === null) return null;
   const roles = kinds.flatMap((k) => (work.counts[k]?.settleRole ? [work.counts[k].settleRole] : []));
   if (roles.length === 0 || roles.some((r) => settles(role, r))) return null;
+  if (own && kinds.includes("skill_draft"))
+    return "You can approve another writer’s draft and publish your own draft after an admin approves it.";
   return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides ${own ? "the rest" : "these"}.`;
 }
 

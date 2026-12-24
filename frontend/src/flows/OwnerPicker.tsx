@@ -6,6 +6,7 @@ import { allGrants } from "../lib/grantPages";
 import { mySpellings, namesMe } from "../lib/grantSubject";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
+import { isPersonSubject } from "../lib/subjectLabel";
 
 type Owner = { subject: string; role: string; self: boolean; viewer: boolean };
 
@@ -39,7 +40,7 @@ export function OwnerPicker({
         if (!live()) return;
         const mine = mySpellings(me, rows);
         const choices = rows
-          .filter((g) => g.status === "active" && !g.subject.includes(":") && g.subject !== "everyone")
+          .filter((g) => g.status === "active" && isPersonSubject(g.subject))
           .map((g) => ({
             subject: g.subject,
             self: namesMe(g, mine),

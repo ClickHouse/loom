@@ -185,6 +185,11 @@ describe("the Stewardship tab", () => {
           owner,
           { ...owner, subject: "viewer", role: "viewer" },
           { ...owner, subject: "sa:bot" },
+          { ...owner, subject: "staff:ada", role: "writer" },
+          { ...owner, subject: "agent:bot" },
+          { ...owner, subject: "user:42" },
+          { ...owner, subject: "everyone" },
+          { ...owner, subject: "*" },
           { ...owner, subject: "pending", status: "pending" },
           { ...owner, subject: "group:ops", role: "writer" },
         ],
@@ -197,14 +202,15 @@ describe("the Stewardship tab", () => {
     await userEvent.click(picker);
     const list = await screen.findByRole("listbox", { name: "Review owners" });
     const entries = within(list).getAllByRole("option");
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(4);
     expect(entries[0]).toHaveTextContent("o@example.com (you)");
     expect(entries[0]).toHaveTextContent("Admin");
     expect(entries[1]).toHaveTextContent("alice@example.com");
     expect(entries[1]).toHaveTextContent("Writer");
-    expect(entries[2]).toHaveTextContent("Viewer · Needs writer access");
-    expect(entries[2]).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(entries[2]);
+    expect(entries[2]).toHaveTextContent("staff:ada");
+    expect(entries[3]).toHaveTextContent("Viewer · Needs writer access");
+    expect(entries[3]).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(entries[3]);
     expect(picker).toHaveValue("ana@example.com");
     await userEvent.clear(picker);
     await userEvent.type(picker, "ali");

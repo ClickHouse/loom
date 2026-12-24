@@ -14,10 +14,11 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ACCESS_LOADING, callReason } from "../../lib/callReason";
 import { humanizeError } from "../../lib/errorWords";
 import { allGrants } from "../../lib/grantPages";
-import { isServiceSubject, mySpellings, namesMe } from "../../lib/grantSubject";
+import { mySpellings, namesMe } from "../../lib/grantSubject";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { reviewDecided, useIdentity, useStore, type AppState } from "../../lib/state";
+import { isPersonSubject } from "../../lib/subjectLabel";
 import { reviewQuery, savedToast, signInOff, singleUser, STAYS_DRAFT, reviewLine } from "./revision";
 
 /** Why the caller is no person who can publish, or null: a publish is recorded under a
@@ -75,7 +76,7 @@ export function useSkillSave(namespace: string, open = true) {
           setChoice({ key, rule, other: false });
           const { rows } = await allGrants(id, signal);
           const me = mySpellings(subject, rows);
-          other = rows.some((r) => r.status === "active" && !isServiceSubject(r.subject) && !namesMe(r, me));
+          other = rows.some((r) => r.status === "active" && isPersonSubject(r.subject) && !namesMe(r, me));
         }
         if (live()) setChoice({ key, rule, other });
       } catch {

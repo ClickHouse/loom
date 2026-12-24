@@ -2951,7 +2951,8 @@ tab at that candidate, where an admin reads and decides it. The tab lists the ne
 pending learnings, so a draft older than those is not on it until newer ones are decided.
 The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
-skill's page on Changes at that revision, where an admin publishes it or sends it back.
+skill's page on Changes at that revision. Writers can approve another person's draft.
+An administrator can publish it, send it back or approve it so the author can publish.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied

@@ -508,8 +508,9 @@ class SkillGetOutput(AudienceEcho):
     history: list[SkillHistoryEntry] = Field(default_factory=list)
     # With history and include_reviews, the approvals of this revision alone.
     approvals: list[SkillApproval] = Field(default_factory=list)
-    # Whether this caller may approve, or publish as an author with an admin's approval.
+    # Whether this caller can approve another person's draft.
     can_approve: bool = False
+    # Whether this author can publish the revision an administrator approved.
     can_publish_approved: bool = False
     # With `known_as_of`: when the answered revision became the published one.
     recorded_at: datetime | None = None
@@ -706,16 +707,22 @@ class SkillReviewInput(PerItemInput, AudienceInput):
 
     org: str
     namespace: str
+    # The skill name in the namespace that owns the draft.
     name: str = Field(min_length=1, max_length=512)
+    # The open draft's revision number from `skill.get`.
     revision: int = Field(gt=0, le=2**32 - 1)
+    # The `content_sha256` returned by `skill.get` for the files you reviewed.
     approved_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # Use `approve` to record a review or `publish` to serve your approved draft.
     action: Literal["approve", "publish"]
 
 
 class SkillReviewOutput(AudienceEcho):
-    # The revision reviewed, whether an administrator approved it and whether it is served.
+    # The revision reviewed.
     revision: int
+    # Whether an administrator approved this revision.
     admin_approved: bool
+    # Whether readers can now use this revision.
     published: bool
 
 
