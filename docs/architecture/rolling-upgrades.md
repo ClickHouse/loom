@@ -17405,6 +17405,48 @@ in ClickHouse as before.
      `tests/integration/test_private_capture.py` check N's side; the mixed-version gate
      does not check this rule.
 
+744. **A page store source reads its workspace, with exclusions**
+     (`378_notion_workspace_gate.sql`, no statement;
+     `sources.NOTION_WORKSPACE_MIGRATION`). N-1 knows no `workspace`,
+     `exclude_data_source` or `exclude_creator` item of a `notion` source: it would read
+     such a source as one with no page or database, and a full turn of it would retire
+     every copy the source holds. So an add or update that stores one of these items
+     answers 503 `OVERLOADED` (`retry_after_s` 30) until `machines.fleet_at` says every
+     live process runs the gate migration (a dry run stores nothing and is answered), and
+     no N-1 process is live when the first such row exists. Such a row has no id-list
+     form, so its `kind` column is empty and a build before items never reads it. The
+     sync state keys only N writes (`traversal`, `changes`, `queue`, `checkpoint_at`, the
+     `data_sources` map and the marks in `child_pages` values) belong to workspace
+     sources alone; a page source keeps reading `child_pages` values as before, and an
+     update that drops the workspace item drops the traversal's keys and its
+     `child_pages` map, as does the record of a workspace turn that ran meanwhile. The
+     `sync.traversal` field of `knowledge.source.inspect` is additive: N-1 serves none,
+     and an older SDK ignores it. Rolled back to N-1 with a workspace source stored:
+     replace its workspace item with page and database items, or remove the source,
+     before the rollback.
+     `tests/unit/test_notion_workspace_items.py` checks the gate; the mixed-version gate
+     does not check this rule.
+
+745. **Entity mentions resolve on read, and names give suggestions** (`379_entity_pairs.sql`:
+     the table `loom.entity_pairs` and the index `idx_version` of `loom.item_links`;
+     `entity_kinds.ENTITY_PAIRS_MIGRATION`): N answers each entity edge of a links read
+     with `entity`, how the mention resolves for the reader, and writes the suggestion
+     pairs of the `entity_resolution` worker. N-1 knows neither the table nor the field:
+     a links read it serves carries no `entity`, which a client reads as an older
+     server, and its namespace erasure has no `entity_pairs.delete` step and its user
+     erasure no `entity.erase_person`, and its census does not count the table. So N's
+     worker waits until `machines.fleet_at` says every live replica runs migration 379,
+     and N's read takes decisions and open suggestions from the table only then
+     (`fleet_at_cached`): no pair exists while N-1 serves. The index is metadata N-1 never
+     reads; parts written before it are read whole until they merge. The worker keeps
+     its watermark in a `loom.code_index_state` row whose key starts with `entity_`,
+     which no code read counts. A rollback below 379 after pairs were written leaves
+     them unread: a namespace erasure N-1 completes leaves the namespace's pairs and
+     reports no residue, so request it again once N serves alone. An org deletion N-1
+     runs reaches `loom.entity_pairs` through its `org` column (`org_scope.org_tables`).
+     `tests/unit/test_entity_resolution_worker.py` and `tests/unit/test_entity_read.py`
+     check the gates; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

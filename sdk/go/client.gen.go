@@ -1895,6 +1895,9 @@ type EntityHistoryInput = wire.EntityHistoryInput
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
 
+// EntityResolution is a model used by Loom operations.
+type EntityResolution = wire.EntityResolution
+
 // EntitySpec is a model used by Loom operations.
 type EntitySpec = wire.EntitySpec
 
@@ -3106,6 +3109,9 @@ type KnowledgeSourceSyncNowOutput = wire.KnowledgeSourceSyncNowOutput
 
 // KnowledgeSourceTeam is a model used by Loom operations.
 type KnowledgeSourceTeam = wire.KnowledgeSourceTeam
+
+// KnowledgeSourceTraversal is a model used by Loom operations.
+type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput

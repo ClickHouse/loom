@@ -29,7 +29,7 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -45,6 +45,7 @@ from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
     RELATION_FIELDS,
@@ -1774,6 +1775,14 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     if hit[1]:
         degradations.partial("identity", "entity_namespaces_capped")
     return hit[0]
+
+
+async def next_entity_namespace(
+    org: str, namespace: str, refused: Collection[str], *, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """The first `(org, namespace)` after (`org`, `namespace`) holding an entity kind,
+    leaving out the orgs `refused` lists; None past the last."""
+    return await store.next_entity_namespace(org, namespace, refused, ch=ch)
 
 
 async def snapshot_or_none(org: str, namespace: str) -> OntologySnapshot | None:

@@ -236,6 +236,9 @@ export interface WhoAmI {
    *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
    *  older replica. */
   reads_org?: boolean;
+  /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
+   *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
+  private_notes?: { available: boolean; why: string; fix: string } | null;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -295,8 +298,12 @@ export interface MemoryListEntry extends FactScopeFields {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  // The namespace a ranked preview was read in, when it is not the page's.
+  // The namespace the row is in, when it is not the page's: a ranked preview's, a private
+  // note's.
   namespace?: string;
+  // The reader's own private note, and the namespace it is about.
+  private?: boolean;
+  private_to?: string;
   value?: unknown;
   // Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
   source_trace?: string;
@@ -404,6 +411,14 @@ export interface MemoryListResponse {
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
   ignored_args?: string[];
+  // On a first page, `unchanged` ones included, for a reader who holds private notes about
+  // the namespace: their newest 50 and how many there are, which `entries` and `total` leave
+  // out, and the namespace that holds them.
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
+  /** What the read left out, each `source: effect (kind)`. */
+  degraded?: string[];
   // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
   // the next page while more keys follow. An answer to such a list without `coverage` is
   // not an answer for the time asked.
@@ -885,6 +900,11 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  /** The reader's own private note, and the namespace it is about. A read of that namespace
+   *  answers the note under a key it holds no row of, with the note's own `namespace`. */
+  private?: boolean;
+  private_to?: string;
+  namespace?: string;
   source_trace?: string;
   /** How the content entered memory: asserted | extracted | observed | derived |
    *  imported | external. */

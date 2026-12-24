@@ -26,6 +26,7 @@ import { UpstreamBadge } from "../components/UpstreamBadge";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, Loading, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { MemoryScopeMissing } from "../components/MemoryScopeMissing";
+import { BusyButton } from "../components/ui/BusyButton";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
@@ -60,11 +61,13 @@ import {
   rowIdOf,
   toggleQueryToken,
 } from "../lib/memoriesSearch";
+import { isBeside, NOT_INCLUDED, notesBetween, withNotes } from "../lib/privateNotes";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "../lib/readScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
@@ -488,6 +491,9 @@ function MemoryList({
     browsedTotal,
     filterRead,
     listedIn,
+    notes: own,
+    showAllNotes,
+    readingAllNotes,
     retry,
   } = useMemoryListRead({
     identity: listIdentity,
@@ -499,6 +505,9 @@ function MemoryList({
     memoriesVersion,
   });
   const browsedCurrent = entriesAt.size === pageSize;
+  // The rows read and the reader's own private notes beside them: a search and the page's
+  // filters judge both alike.
+  const held = useMemo(() => (own.rows.length > 0 ? [...(entries ?? []), ...own.rows] : entries), [entries, own.rows]);
 
   // The first-run checklist (components/GettingStarted). Every signal it takes comes from
   // this list's one read: the unfiltered, live first page, read in this namespace for the
@@ -549,6 +558,7 @@ function MemoryList({
     rankedError,
     searchNotes,
     keywordTotal,
+    keywordShown,
     keywordKeys,
     keywordFor,
     searching,
@@ -556,16 +566,17 @@ function MemoryList({
     reviewFilter,
     markerMissing,
     retry: retrySearch,
-  } = useMemorySearch(listIdentity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
+  } = useMemorySearch(listIdentity, rawQuery, searchFilter, held, memoriesVersion, reviewedOnly);
   // The filter runs on a search: with none typed the choice shows no row.
   const reviewedUnsearched = reviewedOnly && rawQuery.trim().length < 2;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
 
-  const flatList = useMemo(() => {
+  // The namespace's rows and the private notes that pass the filters, a search's by rank.
+  const listed = useMemo(() => {
     // Under "Verified by another person" the rows are a filtered search's hits and nothing
     // else: no listed row stands in while the search is on its way or was not filtered.
     if (reviewedOnly && (searchHits == null || reviewFilter != null)) return [];
-    let all = entries ?? [];
+    let all = held ?? [];
     // Fold in search hits fetched from outside the preloaded window so the
     // same filters + ranking below apply to them uniformly.
     if (searchHits != null && searchExtra.size > 0) {
@@ -621,7 +632,7 @@ function MemoryList({
     }
     return all;
   }, [
-    entries,
+    held,
     searchHits,
     searchExtra,
     status,
@@ -633,6 +644,9 @@ function MemoryList({
     activeTags,
     identity.namespace,
   ]);
+  // The namespace's rows alone: what the pager counts and a bulk action takes.
+  const flatList = useMemo(() => listed.filter((e) => !isBeside(identity.namespace, e)), [listed, identity.namespace]);
+  const notes = useMemo(() => listed.filter((e) => isBeside(identity.namespace, e)), [listed, identity.namespace]);
 
   // Each row's scores and "Why this result", made when the results or the rows change rather
   // than in every render: an element made in render is a new prop each time, and every
@@ -644,7 +658,7 @@ function MemoryList({
     const scores = new Map<string, ReactNode>();
     const asides = new Map<string, ReactNode>();
     const rank = new Map((searchHits ?? []).map((id, i) => [id, i + 1] as const));
-    for (const row of searchHits ? flatList : []) {
+    for (const row of searchHits ? listed : []) {
       const id = rowIdOf(identity.namespace, row);
       const hit = searchWhy.get(id);
       const at = rank.get(id);
@@ -671,7 +685,7 @@ function MemoryList({
       } else if (keywordKeys.has(id)) asides.set(id, <SearchWhy contains={keywordFor} />);
     }
     return { searchScores: scores, searchAsides: asides };
-  }, [searchHits, searchWhy, keywordKeys, keywordFor, flatList, identity.namespace]);
+  }, [searchHits, searchWhy, keywordKeys, keywordFor, listed, identity.namespace]);
 
   // The agents the namespace's rows were written by, gathered as pages and filters load
   // (sentinels "*" and "-" are not writers); a new namespace starts again.
@@ -788,10 +802,27 @@ function MemoryList({
 
   // A filtered list is one read of its newest 1,000 matches, paged here.
   const searchActive = searchHits != null;
-  const pageList = useMemo(
+  const teamPage = useMemo(
     () => (listFiltered && !searchActive ? flatList.slice(page * pageSize, (page + 1) * pageSize) : flatList),
     [flatList, listFiltered, searchActive, page, pageSize],
   );
+  // A private note stands on the page its date falls on; the deleted view is one page.
+  const pageList = useMemo(() => {
+    if (searchActive) return listed;
+    if (showDeleted) return withNotes(teamPage, notes);
+    const at = listFiltered
+      ? { page, first: teamPage[0] ?? null, next: flatList[(page + 1) * pageSize] ?? null }
+      : entriesAt;
+    return withNotes(teamPage, notesBetween(notes, at.page === 0 ? null : at.first, at.next));
+  }, [searchActive, showDeleted, listFiltered, listed, notes, flatList, teamPage, entriesAt, page, pageSize]);
+  // "Show all your private notes" leaves with its last note read.
+  const olderNotes = own.total > own.rows.length;
+  const handOffFocus = useLastPageFocus({
+    loading: readingAllNotes,
+    more: olderNotes,
+    rows: () => [], // the notes it adds stand at their dates, on this page or another
+    fallback: () => document.getElementById("memories-list-top"),
+  });
   // A decision the cascade retired with its document maps to that document while it can
   // still bring the decision back: read once, when one is listed and Restore is open.
   const decisionDocs = useDocumentsOfDecisions(
@@ -800,14 +831,15 @@ function MemoryList({
     showDeleted &&
       !repository &&
       restoreReason === null &&
-      pageList.some((e) => cascadeKind(e.source_trace) === "retired"),
+      teamPage.some((e) => cascadeKind(e.source_trace) === "retired"),
     memoriesVersion,
   );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
-  // A search's chunk preview has no writer or revision to act on, so it has no box.
+  // A search's chunk preview has no writer or revision to act on, so it has no box, and a
+  // bulk action is the namespace's, so a private note has none.
   const pageKeys = useMemo(
-    () => pageList.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdOf(identity.namespace, e)),
-    [pageList, identity.namespace],
+    () => teamPage.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdOf(identity.namespace, e)),
+    [teamPage, identity.namespace],
   );
   // Checkboxes: one row, a Shift-click range, every row on the page; Escape clears them
   // while the drawer is closed (it owns Escape while open).
@@ -818,7 +850,7 @@ function MemoryList({
   const selecting = selectable && selected.size > 0;
   const openCard = useCallback(
     (e: MemoryListEntry) => {
-      if (selecting) return toggleSelect(rowIdOf(identity.namespace, e));
+      if (selecting && !isBeside(identity.namespace, e)) return toggleSelect(rowIdOf(identity.namespace, e));
       // Every row opens in the namespace it was read in. One that names its writer is held to
       // that writer; a namespace-wide or shared row names none, and opens by its key there.
       const namespace = e.namespace || identity.namespace;
@@ -835,7 +867,7 @@ function MemoryList({
   // Keyboard nav, active when no inspector is open and not typing: the list is one tab
   // stop, the arrows move the focus from card to card, Enter opens the focused
   // card (its button), Space selects it, and the inspector returns focus to it on close.
-  const listNav = useRowNav({ enabled: !inspectedKey && flatList.length > 0 && !outOfDateShown });
+  const listNav = useRowNav({ enabled: !inspectedKey && pageList.length > 0 && !outOfDateShown });
 
   // The namespace is empty only when the read worked and no filter narrowed it; a filter
   // that matches nothing keeps the toolbar and says so below.
@@ -844,6 +876,7 @@ function MemoryList({
   const emptyNamespace =
     entries !== null &&
     entries.length === 0 &&
+    own.total === 0 &&
     !browsedTotal &&
     !loadError &&
     !listFiltered &&
@@ -899,13 +932,20 @@ function MemoryList({
   // The deleted view is fetched in one shot: the namespace's live total has nothing to do
   // with the deleted count. A filtered list counts its matches.
   const listTotal = showDeleted || listFiltered ? flatList.length : (browsedTotal ?? entries?.length ?? 0);
-  const pageRows = pageList.length + hiddenProfiles;
+  const pageRows = teamPage.length + hiddenProfiles;
   const rangeStart = pageRows === 0 ? 0 : (showDeleted ? 0 : page * pageSize) + 1;
   const rangeEnd = (showDeleted ? 0 : page * pageSize) + pageRows;
   // One count, at the end of the toolbar: the range while browsing, the
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
-  // error or before the first read.
+  // error or before the first read. A reader's private notes are counted after it, the ones
+  // not read yet too while the server alone filtered them (it takes no agent for them and
+  // knows no Verified); beside them the browse says its total, as the pager holds the range.
   const matches = (n: number) => `${n.toLocaleString()} match${n === 1 ? "" : "es"}`;
+  const filteredHere = listFilter.agent !== "" || listFilter.status === "verified" || notes.length < own.rows.length;
+  const privateCount = searchActive || showDeleted || filteredHere ? notes.length : own.total;
+  const andPrivate = privateCount > 0 ? `, ${privateCount.toLocaleString()} private to you` : "";
+  // The server's "no strong match" is of the namespace's rows: nothing where only notes show.
+  const weak = searchAbstain !== null && (flatList.length > 0 || notes.length === 0);
   // "Verified by another person" before its search has answered (none typed, or one on its
   // way): no row is shown, so no count is, neither the browse range nor an earlier search's.
   const reviewedUnanswered = reviewedUnsearched || (reviewedOnly && !searchActive);
@@ -915,7 +955,7 @@ function MemoryList({
       : searchActive
         ? // What a search covers: the newest rows holding the word, when there are more.
           // With no strong match (the low-confidence note), the rows shown are the nearest.
-          `${searchAbstain ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
+          `${weak ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${andPrivate}${keywordTotal > keywordShown ? ` · the newest ${keywordShown.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
           ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
             // statuses are matched on the server, whose total is exact; Verified counts the
@@ -929,8 +969,10 @@ function MemoryList({
                 !filterPending
                 ? serverMatches
                 : flatList.length,
-            )
-          : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
+            ) + andPrivate
+          : andPrivate
+            ? `${listTotal.toLocaleString()} ${listTotal === 1 ? "memory" : "memories"}${andPrivate}`
+            : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
   // "Verified by another person" keeps no earlier count for its next search before its first
   // answer or failure, or after an answer whose rows are withheld (`reviewFilter`).
@@ -1108,6 +1150,7 @@ function MemoryList({
             ? {
                 count: selected.size,
                 onClear: selection.clear,
+                note: notes.length > 0 ? NOT_INCLUDED : undefined,
                 all: { total: pageKeys.length, checked: selection.allSelected, onToggle: selection.toggleAll },
                 actions: [
                   { label: "Pin", icon: "pin", disabled: busy, onClick: bulkPin },
@@ -1207,7 +1250,7 @@ function MemoryList({
       )}
       {!searching && !ranking && rankedError && (
         <p role="status" className="mb-3 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
-          {flatList.length > 0
+          {listed.length > 0
             ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
             : `Search failed (${rankedError}).`}
           {/* The filtered list has no keyword rows to fall back on: the search runs again. */}
@@ -1240,7 +1283,7 @@ function MemoryList({
           </Button>
         </div>
       )}
-      {!searching && !ranking && searchAbstain && (
+      {!searching && !ranking && weak && (
         <Alert
           role="status"
           state="warning"
@@ -1248,8 +1291,9 @@ function MemoryList({
           className="mb-3"
           text={
             <>
-              <strong>Low confidence.</strong> No strong match for "{keywordFor}" — these are best-effort results; treat
-              them as weak.
+              <strong>Low confidence.</strong> No strong match for "{keywordFor}"{" "}
+              {notes.length > 0 ? `in ${identity.namespace}: the memories not marked Private` : "— these"} are
+              best-effort results; treat them as weak.
             </>
           }
         />
@@ -1377,7 +1421,7 @@ function MemoryList({
             reviewedOnly &&
             !reviewedUnsearched &&
             searchActive &&
-            flatList.length === 0 &&
+            listed.length === 0 &&
             !searching &&
             !ranking &&
             !rankedError &&
@@ -1422,7 +1466,7 @@ function MemoryList({
             !reviewedOnly &&
             !markerMissing &&
             !endedUnknown &&
-            flatList.length === 0 &&
+            listed.length === 0 &&
             !searching &&
             !ranking &&
             !rankedError &&
@@ -1445,7 +1489,7 @@ function MemoryList({
           {entries !== null &&
             !failed &&
             showDeleted &&
-            flatList.length === 0 &&
+            listed.length === 0 &&
             !narrowed &&
             searchNotes.length === 0 &&
             filterRead && (
@@ -1465,6 +1509,27 @@ function MemoryList({
                 : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
             </p>
           )}
+          {own.unread && (
+            <p role="status" className="mb-3 text-xs text-text-muted">
+              Your private notes could not be read just now.
+            </p>
+          )}
+          {!searchActive && olderNotes && (
+            <p className="mb-3 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
+              Older private notes of yours are not in this list.
+              <BusyButton
+                type="empty"
+                htmlType="button"
+                busy={readingAllNotes}
+                onClick={() => {
+                  handOffFocus([]);
+                  showAllNotes();
+                }}
+              >
+                Show all your private notes
+              </BusyButton>
+            </p>
+          )}
           {/* Where a page change takes the reader: a heading a screen reader announces. */}
           <h2 id="memories-list-top" tabIndex={-1} className="sr-only focus:not-sr-only focus:mb-2 focus:text-sm">
             Memories, page {page + 1}
@@ -1479,6 +1544,7 @@ function MemoryList({
                     const isNew = newRows.has(rowId);
                     const isSelected = selected.has(rowId);
                     const isTombstoned = !!e.tombstoned_at;
+                    const beside = isBeside(identity.namespace, e);
                     // The open row is the one opened, not another row of its key.
                     const isActive =
                       inspectedKey === e.memory_key &&
@@ -1500,6 +1566,7 @@ function MemoryList({
                         className={isNew ? "animate-fade-in" : ""}
                         leading={
                           selectable &&
+                          !beside &&
                           !e.memory_key.startsWith("chunk:") && (
                             <Checkbox
                               checked={isSelected}
@@ -1532,8 +1599,8 @@ function MemoryList({
                         {isTombstoned && (
                           <DeletedMemoryFooter
                             entry={e}
-                            place={identity}
-                            restoreReason={restoreReason}
+                            place={{ ...identity, namespace: e.namespace || identity.namespace }}
+                            restoreReason={beside ? rowReason("memory.restore", e) : restoreReason}
                             restores={!repository}
                             docs={decisionDocs}
                             onRestored={bumpMemoriesVersion}

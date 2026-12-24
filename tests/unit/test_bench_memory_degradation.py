@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from bench import memory_degradation as noise
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.memory.workers.usage_fold import UsageFoldResult
 
 DATA = json.loads(noise.DATASET.read_text())
@@ -364,7 +364,7 @@ def test_the_hook_request_is_the_plugins_own(tmp_path: Path) -> None:
         k: v for k, v in headers.items() if k.startswith("x-loom-") and k not in labels
     }
     assert asked["x-loom-lineage"] == "read-f01"
-    assert asked["x-loom-repo-ids"] == repo_tag(noise.OWN_REMOTE)
+    assert asked["x-loom-repo-ids"] == reference_tag(noise.OWN_REMOTE)
 
     # And what the hook prints of the answer, but for the block's id, a hash under a key of
     # each home.

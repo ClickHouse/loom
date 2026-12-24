@@ -23652,6 +23652,7 @@ GraphEdge = TypedDict(
         "attributes": NotRequired[dict[str, str]],
         "validity": NotRequired["Validity"],
         "hop": Required[int],
+        "entity": NotRequired[Optional["EntityResolution"]],
     },
     total=False,
 )
@@ -23665,6 +23666,15 @@ Validity = TypedDict(
     },
     total=False,
 )
+
+
+class EntityResolution(TypedDict, total=False):
+    "How a link to an entity address resolves for the caller."
+
+    targets: NotRequired[list[str]]
+    strength: NotRequired[Optional[Literal["strong", "lead"]]]
+    outcome: Required[Literal["exact", "verified", "suggested", "tied", "unresolved"]]
+    rule: NotRequired[Optional[str]]
 
 
 class GraphCut(TypedDict, total=False):
@@ -27144,6 +27154,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     checks_held: NotRequired[list["DocumentChecksHeld"]]
     checks_held_total: NotRequired[int]
     repositories: NotRequired[list["KnowledgeSourceRepositoryState"]]
+    traversal: NotRequired[Optional["KnowledgeSourceTraversal"]]
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
@@ -27188,10 +27199,28 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     repository: Required[str]
     status: NotRequired[Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""]]
     reason: NotRequired[str]
+    stuck_since: NotRequired[str]
+    stuck_size: NotRequired[int]
     reset_at: NotRequired[str]
     last_synced_at: NotRequired[str]
     stamp: NotRequired[str]
     documents: NotRequired[int]
+
+
+class KnowledgeSourceTraversal(TypedDict, total=False):
+    "A notion source's reading of its workspace, as its sync passes left it: ids-free"
+
+    generation: NotRequired[int]
+    phase: NotRequired[Literal["listing", "retiring", "done"]]
+    started_at: NotRequired[str]
+    done_at: NotRequired[str]
+    queue: NotRequired[int]
+    checkpoint_at: NotRequired[str]
+    incomplete: NotRequired[bool]
+    search_incomplete: NotRequired[int]
+    partitioned_queries: NotRequired[int]
+    excluded: NotRequired[int]
+    ancestry_unknown: NotRequired[int]
 
 
 class DependencyHoldOut(TypedDict, total=False):

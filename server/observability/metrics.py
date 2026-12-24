@@ -83,6 +83,8 @@ _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
 _extractor_matches: Any = None
+_entity_resolutions: Any = None
+_entity_suggestions: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -267,6 +269,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
+        _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
         _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
@@ -478,7 +481,8 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
     # A links read of `knowledge.get`, by depth, and per read the share of its served
-    # links of each relation whose other end is an entity no item answers.
+    # links of each relation whose other end is an entity address that resolves to no
+    # record strongly.
     _link_read_seconds = meter.create_histogram(
         name="loom.links.read",
         description="Seconds one links read took, by depth",
@@ -795,6 +799,22 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+
+
+def _init_entity_instruments(meter: Any) -> None:
+    """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
+    tied, unresolved); and suggestion rows the entity pass opened or dropped, by `state`."""
+    global _entity_resolutions, _entity_suggestions
+    _entity_resolutions = meter.create_counter(
+        name="loom.entity.resolution",
+        description="Entity links resolved per served link, by outcome",
+        unit="1",
+    )
+    _entity_suggestions = meter.create_counter(
+        name="loom.entity.suggestions",
+        description="Entity suggestions the suggestion pass opened or dropped, by state",
         unit="1",
     )
 
@@ -2870,6 +2890,30 @@ def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
         for (relation, authority), n in written.items():
             attrs = {"relation": str(relation)[:64], "authority": str(authority)[:8]}
             _links_written.add(int(n), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_entity_resolution(outcome: str, n: int = 1) -> None:
+    """Count `n` served entity links that resolved to `outcome`, a closed enum. Never
+    raises."""
+    if _entity_resolutions is None:
+        return
+    try:
+        _entity_resolutions.add(int(n), attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_entity_suggestions(state: str, n: int) -> None:
+    """Count `n` entity suggestions that entered `state` (open, dropped). Never
+    raises."""
+    if _entity_suggestions is None or n <= 0:
+        return
+    try:
+        _entity_suggestions.add(int(n), attributes={"state": str(state)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

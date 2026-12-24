@@ -232,15 +232,21 @@ def _table_markdown(block: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _block_markdown(block: dict[str, Any], number: int, skipped: dict[str, int]) -> str:
-    """One block and its children; "" when it holds no text."""
+def _block_markdown(
+    block: dict[str, Any],
+    number: int,
+    skipped: dict[str, int],
+    layout: frozenset[str] = frozenset(),
+) -> str:
+    """One block and its children; "" when it holds no text. A type in `layout` is left
+    out without a count, as `_LAYOUT`'s are."""
     kind = str(block.get("type") or "")
     found = block.get(kind)
     body: dict[str, Any] = found if isinstance(found, dict) else {}
     if kind == "table":
         return _table_markdown(block)  # its children are its rows
     text = _rich(body.get("rich_text"))
-    children = _blocks_markdown(block.get("children") or [], skipped)
+    children = _blocks_markdown(block.get("children") or [], skipped, layout)
     if kind in _HEADINGS:
         head = "#" * _HEADINGS[kind] + " " + text if text else ""
         return "\n\n".join(p for p in (head, children) if p)
@@ -280,7 +286,7 @@ def _block_markdown(block: dict[str, Any], number: int, skipped: dict[str, int])
         return _skip(kind, skipped)  # its original is not shared with the integration
     if kind in ("paragraph", "toggle") or kind in _CONTAINERS:
         return "\n\n".join(p for p in (text, children) if p)
-    return "" if kind in _LAYOUT else _skip(kind or "unknown", skipped)
+    return "" if kind in _LAYOUT or kind in layout else _skip(kind or "unknown", skipped)
 
 
 def _skip(kind: str, skipped: dict[str, int]) -> str:
@@ -298,7 +304,9 @@ def _picture_marker(pictures: int, captions: list[str]) -> str:
     return "\n\n".join([f"> {_picture_note(pictures)}", *captions])
 
 
-def _blocks_markdown(blocks: list[dict[str, Any]], skipped: dict[str, int]) -> str:
+def _blocks_markdown(
+    blocks: list[dict[str, Any]], skipped: dict[str, int], layout: frozenset[str] = frozenset()
+) -> str:
     """Blocks in order; consecutive list items one per line, a run of pictures one
     marker."""
     parts: list[tuple[str, bool]] = []
@@ -319,7 +327,7 @@ def _blocks_markdown(blocks: list[dict[str, Any]], skipped: dict[str, int]) -> s
             parts.append((_picture_marker(seen_pictures, pictures), False))
             seen_pictures, pictures = 0, []
         number = number + 1 if kind == "numbered_list_item" else 0
-        text = _block_markdown(block, number, skipped)
+        text = _block_markdown(block, number, skipped, layout)
         if text:
             parts.append((text, kind in _LIST_ITEMS))
     if seen_pictures:
@@ -332,7 +340,9 @@ def _blocks_markdown(blocks: list[dict[str, Any]], skipped: dict[str, int]) -> s
     return out
 
 
-def page_markdown(blocks: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
+def page_markdown(
+    blocks: list[dict[str, Any]], *, layout: frozenset[str] = frozenset()
+) -> tuple[str, dict[str, int]]:
     """A page store's page, its blocks as the blocks API lists them (each block's
     children under `children`), as Markdown one to one: headings, paragraphs, lists,
     to-dos, quotes, callouts, code fenced, tables, equations as `$$` blocks, dividers
@@ -341,9 +351,11 @@ def page_markdown(blocks: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
     content is not in the text. Returns the Markdown and the block types left out, by
     count: child databases, files, links that are not web addresses, synced copies
     whose original cannot be read and any type not mapped here. A child page is left
-    out without a count: it is a document of its own (`child_page_ids`)."""
+    out without a count: it is a document of its own (`child_page_ids`); so is a block
+    of a type in `layout` (a workspace source reads a child database's rows as their own
+    documents, `child_database_ids`)."""
     skipped: dict[str, int] = {}
-    return _blocks_markdown(blocks, skipped), skipped
+    return _blocks_markdown(blocks, skipped, layout), skipped
 
 
 def child_page_ids(blocks: list[dict[str, Any]]) -> list[str]:
@@ -355,6 +367,18 @@ def child_page_ids(blocks: list[dict[str, Any]]) -> list[str]:
         if block.get("type") == "child_page" and block.get("id"):
             found.append(str(block["id"]))
         found.extend(child_page_ids(block.get("children") or []))
+    return found
+
+
+def child_database_ids(blocks: list[dict[str, Any]]) -> list[str]:
+    """The ids of the child databases among `blocks` and their children, in order."""
+    found: list[str] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "child_database" and block.get("id"):
+            found.append(str(block["id"]))
+        found.extend(child_database_ids(block.get("children") or []))
     return found
 
 
@@ -621,6 +645,7 @@ def description_of(markdown: str) -> str:
 
 __all__ = [
     "artifact_markdown",
+    "child_database_ids",
     "child_page_ids",
     "comments_section",
     "coverage_of",
