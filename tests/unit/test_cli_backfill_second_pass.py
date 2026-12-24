@@ -14,6 +14,7 @@ import pytest
 
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, not_ran
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import free_leases, repo_config
 
@@ -84,6 +85,110 @@ class _Store:
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
 
+    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+        return 10, 10  # every chunk embedded
+
+
+@pytest.mark.asyncio
+async def test_a_file_whose_edges_only_ingest_returned_an_error_counts_as_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ingest_file` returns a parse or extraction failure in its stats, not raised."""
+    from server.code.app.index import ingest
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    async def ingest_file(*_a: Any, path: str, **_k: Any) -> FileIngestStats:
+        return FileIngestStats(path=path, error="edges: name table read timed out")
+
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = 1")
+    assert (run.edges["errors"], run.edges["files"]) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_parse_the_edges_only_ingest_declined_is_not_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed parse is skipped with its error in edges-only mode, as the index phase
+    kept it: the file's live edges stay, and the run's exit code does not count it."""
+    from server.code.app.index import ingest
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    async def ingest_file(*_a: Any, path: str, **_k: Any) -> FileIngestStats:
+        return FileIngestStats(path=path, error="parse: grammar failed", skipped=True)
+
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = (")
+    assert (run.edges["errors"], run.edges["files"], run.edges["edges"]) == (0, 1, 0)
+    assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "errors"),
+    [
+        pytest.param(lambda: ParseTimeout("no answer", ran=False), 1, id="timeout-not-ran"),
+        pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), 1, id="lock"),
+        pytest.param(lambda: not_ran(RuntimeError("the parse process failed")), 1, id="not-ran"),
+        pytest.param(lambda: ValueError("grammar failed"), 0, id="ran"),
+        pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), 0, id="timeout"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_edges_only_parse_that_did_not_run_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, error: Any, errors: int
+) -> None:
+    """A parse that could not run may pass on a later run: the file counts as an error,
+    so the run's exit code says its edges were not resolved. One that ran and failed,
+    including one that ran past its limit, fails the same way again, and is skipped."""
+    from server.code.app.index import ingest_parse
+
+    def parse(path: str, source: bytes) -> Any:
+        raise error()
+
+    monkeypatch.setattr(ingest_parse, "_parser_for", lambda path, lang: parse)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = 1\n")
+    assert (run.edges["errors"], run.edges["files"]) == (errors, 1 - errors)
+    assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == errors
+
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio
@@ -113,6 +218,9 @@ async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch
     assert await run.batch(["a.py", "unread.py"]) == held
     expected = set() if held else {RetiredRow("a.py", "code_files", "", "", "", 7)}
     assert repo.repair_evidence == expected
+
+
+_BACKFILL_PATHS = code_backfill._backfill_paths  # before `_harness` stubs it
 
 
 def _harness(
@@ -279,7 +387,8 @@ def test_a_run_sized_from_the_host_gains_no_edge_pass(
 ) -> None:
     """Workers write batches side by side, which owes the pass; one process does not."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    store.state["backfill_cursor:index"] = cursor
+    # a run of this build pins the commit its cursor counts
+    store.state |= {"backfill_cursor:index": cursor, "backfill_head:index": "f" * 40}
     counts = _sized_host(monkeypatch)
     assert _backfill(workers=None, **run) == 0
     assert counts == [1] and plan["edges"] == 0
@@ -301,6 +410,529 @@ def test_a_pass_recorded_by_a_sized_run_cannot_be_declined_by_the_next(
     assert _backfill(workers=None, no_edges_second_pass=True) == 0
     assert counts == [4, 4] and plan["edges"] == 1
     assert store.state["backfill_edges_owed:index"] == ""
+
+
+def test_a_pass_the_ingest_worker_took_on_still_cannot_be_declined(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker keeps the recorded reason beside its position; the run starts the pass
+    over, so it drops the position before its first batch."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state |= {
+        "backfill_cursor:index": "113",
+        "backfill_edges_owed:index": "workers:9:5:0:0:",
+    }
+    plan["fail_batch"] = _PATHS[226]  # the second batch of the resumed run
+    with pytest.raises(_Interrupted):
+        _backfill(workers=1, no_edges_second_pass=True)
+    assert store.state["backfill_edges_owed:index"] == "workers"
+    plan["fail_batch"] = None
+    assert _backfill(workers=1, no_edges_second_pass=True) == 0
+    assert plan["edges"] == 1 and store.state["backfill_edges_owed:index"] == ""
+
+
+_ALL = ["f0.py", "f113.py", "f226.py", "f339.py"]
+
+
+@pytest.mark.parametrize(
+    ("contained", "watermark", "cursor", "commit", "at", "batches"),
+    [
+        (True, "", "450", "", "a", []),  # resumed at the worker's commit
+        (False, "", "450", "", "f", _ALL),  # a force-push: over at the tip
+        (True, "c" * 40, "450", "", "f", _ALL),  # a finished index left the pin and cursor
+        (True, "", "", "", "f", _ALL),  # a sample run left the pin, with no cursor
+        (True, "", "450", "f" * 40, "f", _ALL),  # `--commit` names another tree
+    ],
+)
+def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    contained: bool,
+    watermark: str,
+    cursor: str,
+    commit: str,
+    at: str,
+    batches: list[str],
+) -> None:
+    """The worker's cursor counts the files of the commit it pinned: a run with no
+    `--commit` indexes that commit while the branch contains it, so the commit walk
+    later indexes what landed since. After a force-push, or on the commit a run was
+    given, the index starts over; a pin that counts no file, or that a finished index
+    left beside its watermark, is not read, and the cursor a finished index left counted
+    the pinned tree's files, so the tip's files are all indexed again."""
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, tip = "a" * 40, "f" * 40
+    store.state |= {"backfill_cursor:index": cursor, "backfill_head:index": pinned}
+    if watermark:
+        store.state["git_head"] = watermark
+    seen: list[str] = []
+    listed = code_backfill._backfill_paths
+
+    async def _paths(cfg: Any, args: argparse.Namespace, head: str) -> Any:
+        seen.append(head)
+        return await listed(cfg, args, head)
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return contained and (ancestor, head) == (pinned, tip)
+
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    assert _backfill(commit=commit) == 0
+    assert seen == [at * 40] and store.state["git_head"] == at * 40
+    assert store.state["backfill_head:index"] == ""
+    assert plan["batches"] == batches
+
+
+def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker wrote `git_head` at the pinned commit and stopped before it cleared the
+    pin and the cursor; the tip changed the first file since. A replica behind the
+    watermark would make the run resume the pinned commit, and the cursor, which counted
+    the pinned tree, would skip every file of the tip. The run indexes the tip's files,
+    the first one included, before it publishes the tip, and a run stopped on the way
+    pins the tip, so the next run resumes its own cursor."""
+    from server.code.app.index import gitrepo
+    from server.core.ch import sequential_reads_active
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, tip = "a" * 40, "f" * 40
+    store.state |= {
+        "git_head": pinned,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+    get_state = store.get_state
+
+    async def lagging(org: str, ns: str, key: str) -> str:
+        if key == "git_head" and not sequential_reads_active():
+            return ""
+        return await get_state(org, ns, key)
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return (ancestor, head) == (pinned, tip)
+
+    indexed: list[tuple[str, str, str]] = []
+    batch = code_backfill._held_batch
+
+    async def _batch(repo: Any, org: str, ns: str, chunk: list[str], **k: Any) -> str:
+        indexed.append((chunk[0], k["head"], store.state["git_head"]))
+        return await batch(repo, org, ns, chunk, **k)
+
+    store.get_state = lagging  # type: ignore[method-assign]
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    monkeypatch.setattr(code_backfill, "_held_batch", _batch)
+    plan["fail_batch"] = "f113.py"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert indexed[0] == ("f0.py", tip, pinned)  # read at the tip, before it is published
+    assert store.state["backfill_head:index"] == tip
+    assert store.state["backfill_cursor:index"] == "113"
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert plan["batches"] == _ALL  # resumed at its own cursor, not started over
+    assert store.state["git_head"] == tip
+
+
+@pytest.mark.parametrize("before", ["", "e" * 40], ids=["first-index", "later-run"])
+def test_a_run_indexes_the_tip_beside_a_full_run_stopped_after_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, before: str
+) -> None:
+    """A full run, the first or one beside an earlier watermark, wrote `git_head` and
+    stopped before it cleared its cursor, which counted the pinned tree's files. The pin
+    stays beside them until the cursor is gone, so the next run, at a tip with more
+    files, drops both and indexes every file of the tip."""
+    from server.code.app.index import bootstrap
+
+    store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
+    if before:
+        store.state["git_head"] = before
+    pinned, tip = "a" * 40, "f" * 40
+    grown = [*_PATHS, *(f"g{i}.py" for i in range(200))]
+    run: dict[str, Any] = {"head": pinned, "paths": _PATHS}
+
+    async def _head(*_a: object) -> str:
+        return str(run["head"])
+
+    async def _paths(_cfg: object, _args: object, _head: str) -> Any:
+        return list(run["paths"]), list(run["paths"])
+
+    indexed: list[str] = []
+    batch = code_backfill._held_batch
+
+    async def _batch(repo: Any, org: str, ns: str, chunk: list[str], **k: Any) -> str:
+        indexed.extend(chunk)
+        return await batch(repo, org, ns, chunk, **k)
+
+    async def _stamps(*_a: object) -> None:
+        if run["head"] == pinned:
+            raise _Interrupted("stamps")
+
+    monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+    monkeypatch.setattr(code_backfill, "_held_batch", _batch)
+    monkeypatch.setattr(bootstrap, "record_backfill_stamps", _stamps)
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert store.state["git_head"] == pinned
+    assert store.state["backfill_cursor:index"] == str(len(_PATHS))
+    assert store.state["backfill_head:index"] == pinned  # cleared only after the cursor
+    run.update(head=tip, paths=grown)
+    indexed.clear()
+    assert _backfill() == 0
+    assert sorted(indexed) == sorted(grown)
+    assert store.state["git_head"] == tip
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == ""
+
+
+@pytest.mark.parametrize(
+    ("rerun", "batches"),
+    [("a" * 40, ["f226.py", "f339.py"]), ("f" * 40, _ALL)],
+    ids=["same-commit", "another-commit"],
+)
+def test_a_later_full_run_stopped_in_its_index_resumes_only_on_its_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, rerun: str, batches: list[str]
+) -> None:
+    """A full run beside an earlier watermark pins its commit before its first batch, so
+    its cursor names the tree it counted: a rerun at that commit resumes it, and a rerun
+    at another commit drops it and indexes every file."""
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state["git_head"] = "e" * 40
+    run = {"head": "a" * 40}
+
+    async def _head(*_a: object) -> str:
+        return run["head"]
+
+    async def _contains(*_a: object) -> bool:
+        return False  # the pinned commit is not behind the earlier watermark
+
+    monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    plan["fail_batch"] = "f226.py"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert store.state["backfill_cursor:index"] == "226"
+    assert store.state["backfill_head:index"] == "a" * 40
+    assert store.state["git_head"] == "e" * 40
+    plan.update(fail_batch=None, batches=[])
+    run["head"] = rerun
+    assert _backfill() == 0
+    assert plan["batches"] == batches
+    assert store.state["git_head"] == rerun
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == ""
+
+
+@pytest.mark.parametrize(
+    ("watermark", "passed", "held", "code", "batches"),
+    [
+        ("c" * 40, True, True, 0, _ALL),
+        ("f" * 40, None, True, 0, []),
+        ("c" * 40, None, True, 1, None),
+        ("c" * 40, None, False, 0, _ALL),
+        ("c" * 40, "raise", True, 1, None),
+        ("c" * 40, None, "raise", 1, None),
+    ],
+    ids=[
+        "moved-on",
+        "at-the-pin",
+        "git-cannot-answer",
+        "watermark-gone",
+        "ancestry-git-error",
+        "mirror-git-error",
+    ],
+)
+def test_a_run_given_the_pin_beside_a_watermark_resumes_until_the_walk_passes_it(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,
+    watermark: str,
+    passed: bool | str | None,
+    held: bool | str,
+    code: int,
+    batches: list[str] | None,
+) -> None:
+    """A full run stopped in its cleanup left the pin and its total cursor, which counted
+    the pinned tree's files: a run given the pinned commit resumes it at the end,
+    publishes the commit and drops the pin and the cursor. Once the commit walk has moved
+    the watermark past the pin, or a force-push dropped the watermark from the mirror,
+    the cursor belongs to a finished run and the files added since are indexed, so the
+    run indexes every file. A run git cannot answer for, or fails on, is refused and
+    indexes nothing."""
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned = "f" * 40  # the commit the run is given
+    store.state |= {
+        "git_head": watermark,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool | None:
+        assert (ancestor, head) == (pinned, watermark)
+        if passed == "raise":
+            raise gitrepo.GitTimedOut("merge-base timed out")
+        return None if passed is None else bool(passed)
+
+    async def _held(_dir: str, sha: str) -> bool:
+        assert sha == watermark
+        if held == "raise":
+            raise gitrepo.GitError("cat-file failed")
+        return bool(held)
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    monkeypatch.setattr(gitrepo, "has_commit", _held)
+    assert _backfill(commit=pinned) == code
+    if batches is None:
+        assert "backfill refused" in capsys.readouterr().err
+        assert plan["batches"] == [] and store.state["git_head"] == watermark
+        assert store.state["backfill_cursor:index"] == "450"
+        assert store.state["backfill_head:index"] == pinned
+        return
+    assert plan["batches"] == batches
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == ""
+    assert store.state["git_head"] == pinned
+
+
+def test_a_rerun_given_a_pin_the_walk_passed_resumes_its_own_reindex(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The run that drops a finished run's end cursor re-indexes the pin and writes its
+    own cursor: a rerun given the pin after that run stopped resumes at that cursor."""
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, watermark = "f" * 40, "c" * 40
+    store.state |= {
+        "git_head": watermark,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return (ancestor, head) == (pinned, watermark)
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    plan["fail_batch"] = "f226.py"
+    with pytest.raises(_Interrupted):
+        _backfill(commit=pinned)
+    assert store.state["backfill_cursor:index"] == "226"
+    assert store.state["backfill_head:index"] == pinned
+    plan.update(fail_batch=None, batches=[])
+    assert _backfill(commit=pinned) == 0
+    assert plan["batches"] == ["f226.py", "f339.py"]
+    assert store.state["git_head"] == pinned
+    assert store.state["backfill_cursor:index"] == ""
+
+
+def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """An unconfigured namespace falls back to the first entry's config, which names
+    another namespace: the pin and the cursor the run resets are its own."""
+    from dataclasses import replace
+
+    from server.code.app.index import bootstrap
+
+    store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
+    cfg = code_backfill._repo_cfg(argparse.Namespace())
+    monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _a: replace(cfg, namespace="code-y"))
+    store.state |= {"backfill_cursor:index": "450", "backfill_head:index": "a" * 40}
+    addressed: list[tuple[str, str]] = []
+
+    async def first_index_head(cfg: Any, _repo: Any, tip: str) -> str:
+        addressed.append((cfg.org, cfg.namespace))
+        return tip
+
+    monkeypatch.setattr(bootstrap, "first_index_head", first_index_head)
+    assert _backfill() == 0
+    assert addressed == [("acme", "code-x")]
+
+
+def test_a_run_git_cannot_place_the_pin_for_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git cannot tell whether the branch still contains the pinned commit: the run says
+    so and exits 1, with no traceback and no file indexed."""
+    from server.code.app.index import bootstrap
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state |= {"backfill_cursor:index": "450", "backfill_head:index": "a" * 40}
+
+    async def first_index_head(*_a: Any) -> str:
+        raise RuntimeError("cannot tell whether the branch still contains aaaaaaaaaaaa")
+
+    monkeypatch.setattr(bootstrap, "first_index_head", first_index_head)
+    assert _backfill() == 1
+    assert "cannot tell whether the branch still contains" in capsys.readouterr().err
+    assert plan["batches"] == [] and "git_head" not in store.state
+
+
+def test_a_run_starts_over_a_first_index_an_older_build_left_unpinned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Its cursor counted the files of a tree no row names."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state["backfill_cursor:index"] = "226"
+    assert _backfill() == 0
+    assert plan["batches"] == _ALL and store.state["git_head"] == "f" * 40
+
+
+def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker resumes the run's cursor at the commit whose files it counts."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    plan["fail_batch"] = "f113.py"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert store.state["backfill_head:index"] == "f" * 40
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert store.state["backfill_head:index"] == ""
+
+
+@pytest.mark.parametrize(
+    ("cursor", "stage", "settled", "batches"),
+    [
+        ("450", "indexing", "ready", []),  # stopped in its edge pass, resumed here
+        ("", "indexing", "ready", _ALL),  # re-pinned after a force-push, no file counted
+        ("450", "error", "error", []),  # a stage the worker's index does not write
+    ],
+)
+def test_a_run_that_finishes_the_worker_s_first_index_moves_its_stage_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    cursor: str,
+    stage: str,
+    settled: str,
+    batches: list[str],
+) -> None:
+    """The run's first watermark ends the worker's first index at the commit it pinned,
+    wherever its cursor stood: its `indexing` stage settles from the coverage, and a
+    stage the worker's index does not write is left to its writer."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state |= {
+        "backfill_cursor:index": cursor,
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index:120:5:0:0:",
+        "bootstrap_stage": stage,
+    }
+    assert _backfill() == 0
+    assert plan["batches"] == batches and plan["edges"] == 1
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["bootstrap_stage"] == settled
+
+
+def test_a_sample_cut_in_its_edge_pass_leaves_a_cursor_a_full_run_resumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A full run takes headers first: a sample is cut from that order, so the file its
+    cursor counts is the one the full run would have indexed first."""
+    store, plan = _harness(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)
+
+    async def _tree(*_a: object) -> tuple[list[str], list[str]]:
+        return ["a.cpp", "z.h"], ["a.cpp", "z.h"]
+
+    monkeypatch.setattr(code_backfill, "_tree_paths_with_coverage", _tree)
+    plan["fail_edges"] = True
+    with pytest.raises(_Interrupted):
+        _backfill(limit=1)
+    assert store.state["backfill_cursor:index"] == "1"
+    plan["fail_edges"] = False
+    assert _backfill() == 0
+    assert plan["batches"] == ["z.h", "a.cpp"]
+    assert store.state["git_head"] == "f" * 40
+
+
+def test_a_full_run_after_a_completed_sample_moves_the_worker_s_stage_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A sample that completes clears the cursor, and writes no watermark: the full run
+    after it still ends the worker's first index, which its stage alone shows."""
+    store, plan = _harness(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)
+
+    async def _tree(*_a: object) -> tuple[list[str], list[str]]:
+        return ["a.cpp", "z.h"], ["a.cpp", "z.h"]
+
+    monkeypatch.setattr(code_backfill, "_tree_paths_with_coverage", _tree)
+    store.state |= {
+        "backfill_cursor:index": "1",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index",
+        "bootstrap_stage": "indexing",
+    }
+    assert _backfill(limit=1) == 0
+    assert store.state["backfill_cursor:index"] == "" and "git_head" not in store.state
+    assert _backfill() == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["bootstrap_stage"] == "ready"
+
+
+def test_a_sample_keeps_the_whole_tree_s_edge_pass_owed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A sample resolves its own files' edges only. Stopped before it clears its cursor,
+    it leaves the worker's cursor at the end of the tree: the full run after it indexes
+    nothing, so the owed pass is what still resolves the other files."""
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store.state |= {
+        "backfill_cursor:index": "2",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index",
+        "bootstrap_stage": "indexing",
+    }
+    set_state = store.set_state
+
+    async def stops_at_the_cursor(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        if key == "backfill_cursor:index" and not value:
+            raise _Interrupted("cursor")
+        await set_state(org, ns, key, value, **k)
+
+    store.set_state = stops_at_the_cursor  # type: ignore[method-assign]
+    with pytest.raises(_Interrupted):
+        _backfill(limit=1)
+    assert store.state["backfill_edges_owed:index"] == "first-index"
+    store.set_state = set_state  # type: ignore[method-assign]
+    passes = plan["edges"]
+    assert _backfill() == 0
+    assert plan["batches"] == [] and plan["edges"] == passes + 1
+    assert store.state["git_head"] == "f" * 40
+
+
+def test_a_run_reads_the_cursor_a_force_push_reset_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker started the first index over at the tip; a replica that has not seen
+    the reset still holds the old cursor, which would skip every file of the new tree."""
+    from server.core.ch import sequential_reads_active
+
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store.state |= {
+        "backfill_cursor:index": "",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index",
+    }
+    get_state = store.get_state
+
+    async def lagging(org: str, ns: str, key: str) -> str:
+        if key == "backfill_cursor:index" and not sequential_reads_active():
+            return "2"
+        return await get_state(org, ns, key)
+
+    store.get_state = lagging  # type: ignore[method-assign]
+    assert _backfill() == 0
+    assert plan["batches"] == ["a.py"]
+    assert store.state["git_head"] == "f" * 40
 
 
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(

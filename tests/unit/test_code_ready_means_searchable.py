@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.code.app.index import bootstrap as bs
+from server.code.app.index import edge_pass
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, not_ran
+from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -123,6 +127,9 @@ class _Repo:
     async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
         return self.cov
 
+    async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
+        return []
+
 
 def _cfg() -> Any:
     return repo_config(
@@ -160,8 +167,8 @@ def _wire(
 
     async def ingest_file(repo: Any, org: str, ns: str, **kw: Any) -> Any:
         calls.append(kw)
-        embedded = 1 if kw["embedder"] is not None and provider_answers else 0
-        return SimpleNamespace(embedded=embedded, embed_stubs=1 - embedded)
+        embedded = 1 if kw.get("embedder") is not None and provider_answers else 0
+        return SimpleNamespace(embedded=embedded, embed_stubs=1 - embedded, error="")
 
     async def stamps(repo: Any, org: str, ns: str) -> None:
         repo.state["stamps"] = "recorded"
@@ -202,25 +209,581 @@ def test_a_slice_stores_stubs_for_the_fake_provider(monkeypatch: pytest.MonkeyPa
     assert calls and all(c["embedder"] is None for c in calls)
 
 
-def test_bootstrap_repairs_python_bindings_before_advancing_the_cursor(
+def _passes(calls: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """The paths indexed and the paths whose edges alone were resolved, in order."""
+    edges = [c["path"] for c in calls if c.get("edges_only")]
+    return [c["path"] for c in calls if not c.get("edges_only")], edges
+
+
+def test_the_edge_pass_runs_in_slices_before_the_watermark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index import dependents
-
-    _wire(monkeypatch, ["reader.py", "provider.py"], _Real())
+    paths = ["a.cpp", "b.cpp", "c.cpp"]
+    calls = _wire(monkeypatch, paths, _Real())
     repo = _Repo()
-    checked: list[set[str]] = []
 
-    async def repair(_repo, _org, _ns, *, delta, **kwargs):
-        assert kwargs["closure_enabled"] is False
-        checked.append(delta.touched_paths)
-        assert repo.state.get(bs.CURSOR_KEY, "") == ("1" if len(checked) == 2 else "")
-        return None, dependents.DependentsResult()
+    async def step() -> dict[str, Any]:
+        return await bs.index_slice(_cfg(), repo, "f" * 40, max_files=2)
 
-    monkeypatch.setattr(dependents, "run_for_commit", repair)
+    asyncio.run(step())
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == "first-index"
+    # The last file is indexed; the pass's remaining file goes to the edge pass.
+    progress = asyncio.run(step())
+    assert progress == {
+        "done": 3,
+        "total": 3,
+        "stage": "indexing",
+        "edges_done": 1,
+        "edges_resolved": 1,
+    }
+    assert _passes(calls) == (paths, ["a.cpp"])
+    detail = {"done": 3, "total": 3, "edges_done": 1, "errors": 0}
+    assert repo.stages[-1] == ("indexing", detail)
+    assert "git_head" not in repo.state
+    # A CLI run that resumes here reads the pass as owed and the index as done.
+    assert repo.state[bs.CURSOR_KEY] == "3"
+    assert repo.state[edge_pass.EDGES_OWED_KEY].startswith("first-index:1:")
+    progress = asyncio.run(step())
+    assert progress["stage"] == "ready"
+    assert _passes(calls) == (paths, paths)
+    assert repo.state["git_head"] == "f" * 40
+    assert repo.state[bs.CURSOR_KEY] == repo.state[edge_pass.EDGES_OWED_KEY] == ""
+
+
+def test_an_edge_slice_neither_picks_a_reuse_source_nor_an_embedder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The edge pass embeds nothing: its slices spend none of the budget on the search
+    for a sibling to reuse vectors from."""
+
+    async def reuse_source(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("an edge slice looked for a reuse source")
+
+    _wire(monkeypatch, ["a.cpp"], _Real())
+    monkeypatch.setattr(bs, "reuse_source", reuse_source)
+    monkeypatch.setattr(bs, "bootstrap_embedder", lambda: pytest.fail("embedder picked"))
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "1"
+    assert asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))["stage"] == "ready"
+
+
+def test_an_edge_pass_past_the_budget_is_partial_and_starts_no_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _wire(monkeypatch, ["a.cpp"], _Real())
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "1"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=0.0))
+    assert progress["stage"] == "indexing" and progress["partial"] is True
+    assert calls == [] and "git_head" not in repo.state
+
+
+def test_files_indexed_after_the_edge_pass_began_start_it_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new file can define what a resolved one uses."""
+    calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "1", edge_pass.EDGES_OWED_KEY: "first-index:1:5:0:0:"}
+    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert _passes(calls) == (["b.cpp"], ["a.cpp", "b.cpp"])
+
+
+def test_a_pass_another_builder_recorded_is_run_from_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "2", edge_pass.EDGES_OWED_KEY: "workers"}
+    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert _passes(calls) == ([], ["a.cpp", "b.cpp"])
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == ""
+
+
+def _python(
+    monkeypatch: pytest.MonkeyPatch,
+    repo: _Repo,
+    paths: list[str],
+    below: Any,
+    on_live: Any = lambda: None,
+) -> list[int]:
+    """`paths` are the live Python files; `below(call number)` answers which are below a
+    rewritten class, and `on_live()` runs when the live paths are read. Returns the
+    version each read asked from."""
+    asked: list[int] = []
+
+    async def live(*_a: Any) -> list[str]:
+        on_live()
+        return paths if sequential_reads_active() else []  # a replica behind the index
+
+    async def read(_repo: Any, _o: str, _n: str, python: set[str], since: int) -> list[str]:
+        asked.append(since)
+        return below(len(asked))
+
+    monkeypatch.setattr(repo, "live_paths_for_lang", live)
+    monkeypatch.setattr(edge_pass, "below_rewritten_classes", read)
+    return asked
+
+
+def test_an_edge_slice_that_died_keeps_the_version_its_subclasses_are_found_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = ["a.py", "b.py"]
+    _wire(monkeypatch, paths, _Real())
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+
+    def below(n: int) -> list[str]:
+        if n == 1:
+            raise RuntimeError("the process went away")
+        return []
+
+    asked = _python(monkeypatch, repo, paths, below)
+    with pytest.raises(RuntimeError):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert "git_head" not in repo.state
+    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert asked[0] == asked[1] and repo.state["git_head"]
+
+
+def test_the_files_below_rewritten_classes_are_resolved_again_within_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = [f"{c}.py" for c in "abcde"]
+    calls = _wire(monkeypatch, paths, _Real())
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "5"
+    wrote = [paths[1:]]  # the round that takes every subclass ends the pass's work
+
+    def below(_n: int) -> list[str]:
+        owed = repo.state[edge_pass.EDGES_OWED_KEY].split(":")
+        return wrote[0] if owed[3] == "0" else []
+
+    asked = _python(monkeypatch, repo, paths, below)
+    sizes = []
+    for _ in range(10):
+        before = len(calls)
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+        sizes.append(len(calls) - before)
+        if "git_head" in repo.state:
+            break
+    # Five files, then the four below, two a pass: none twice in its step, none left out.
+    assert _passes(calls) == ([], paths + paths[1:])
+    assert max(sizes) == 2 and repo.state["git_head"]
+    assert asked[-1] > asked[0]  # the second round reads from the first one's start
+
+
+def test_the_budget_stops_the_files_below_rewritten_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _wire(monkeypatch, ["a.py"], _Real())
+    repo = _Repo()
+    owed = "first-index:1:5:0:0:"
+    repo.state |= {bs.CURSOR_KEY: "1", edge_pass.EDGES_OWED_KEY: owed}
+    _python(monkeypatch, repo, ["a.py"], lambda _n: ["a.py"])
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=0.0))
+    assert progress["partial"] is True and calls == []
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == owed and "git_head" not in repo.state
+
+
+def test_a_failed_file_is_tried_again_after_the_budget_ran_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    clock = [0.0]
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        clock[0] = 10.0  # the budget runs out inside the first round
+        if path == "a.cpp":
+            raise RuntimeError("read timed out")
+        return SimpleNamespace(error="")
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    # the process clock: the slice rounds and the edge pass both read it
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
+    # the pass moves past it for good, so it gets its second try, as in the backfill
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert progress["edge_errors"] == 1 and progress["edges_done"] == 2
+
+
+@pytest.mark.parametrize(("failures", "errors"), [(1, 0), (2, 1)])
+def test_a_file_that_fails_in_the_edge_pass_is_tried_again_then_reported(
+    monkeypatch: pytest.MonkeyPatch, failures: int, errors: int
+) -> None:
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        if path == "a.cpp" and tried.count(path) <= failures:
+            raise RuntimeError("read timed out")
+        return SimpleNamespace(error="")
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert progress.get("edge_errors", 0) == errors
+    assert progress["stage"] == "ready"  # a file that always fails does not hold the index
+
+
+def test_a_file_whose_edge_extraction_returned_an_error_is_tried_again_then_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ingest_file` returns a parse or extraction failure in its stats, not raised."""
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        error = "edges: parse failed" if path == "a.cpp" else ""
+        return SimpleNamespace(error=error, skipped=False)
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert progress["edge_errors"] == 1
+
+
+def test_a_parse_the_edge_pass_declines_is_neither_tried_again_nor_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file whose parse fails is skipped with its error: the index phase kept it as a
+    success, and its live edges stay as they are."""
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        error = "parse: grammar failed" if path == "a.cpp" else ""
+        return SimpleNamespace(error=error, skipped=bool(error))
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "b.cpp"]
+    assert progress.get("edge_errors", 0) == 0
+    assert progress["stage"] == "ready"
+
+
+def _parse_fails(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """Every parse `ingest_file` makes raises `error`."""
+    from server.code.app.index import ingest_parse
+
+    def parse(path: str, source: bytes) -> Any:
+        raise error
+
+    monkeypatch.setattr(ingest_parse, "_parser_for", lambda path, lang: parse)
+
+
+_PARSES_THAT_MAY_PASS = [
+    pytest.param(lambda: ParseTimeout("no answer", ran=False), id="timeout-not-ran"),
+    pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), id="lock"),
+    pytest.param(lambda: not_ran(RuntimeError("the parse process failed")), id="not-ran"),
+]
+
+
+@pytest.mark.parametrize("error", _PARSES_THAT_MAY_PASS)
+def test_an_edge_pass_parse_that_did_not_run_is_tried_again_then_reported(
+    monkeypatch: pytest.MonkeyPatch, error: Any
+) -> None:
+    """The index phase parsed the file; a later parse may pass where the edge pass's
+    could not run, so the file is retried and counted rather than kept with its old
+    edges."""
+    from server.code.app.index import ingest as ing
+
+    real = ing.ingest_file
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    _parse_fails(monkeypatch, error())
+    tried: list[str] = []
+
+    async def ingest_file(repo: Any, o: str, n: str, *, path: str, **kw: Any) -> Any:
+        tried.append(path)
+        if path == "a.cpp" and kw.get("edges_only"):
+            return await real(repo, o, n, path=path, **kw)
+        return SimpleNamespace(error="", skipped=False)
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert progress["edge_errors"] == 1
+    assert progress["stage"] == "ready"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), id="timeout"),
+        pytest.param(lambda: ValueError("grammar failed"), id="ran"),
+    ],
+)
+def test_an_edge_pass_parse_that_ran_and_failed_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, error: Any
+) -> None:
+    """A parse that ran and failed, including one that ran past its limit, fails the same
+    way again: the file keeps its live edges and is neither retried nor reported."""
+    from server.code.app.index import ingest as ing
+
+    real = ing.ingest_file
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    _parse_fails(monkeypatch, error())
+    tried: list[str] = []
+
+    async def ingest_file(repo: Any, o: str, n: str, *, path: str, **kw: Any) -> Any:
+        tried.append(path)
+        if path == "a.cpp" and kw.get("edges_only"):
+            return await real(repo, o, n, path=path, **kw)
+        return SimpleNamespace(error="", skipped=False)
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "b.cpp"]
+    assert progress.get("edge_errors", 0) == 0
+    assert progress["stage"] == "ready"
+
+
+class _LaggingRepo(_Repo):
+    """A replica behind this process's writes answers the reads that are not sequential."""
+
+    def __init__(self, stale: dict[str, str]) -> None:
+        super().__init__()
+        self.stale = stale
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        if key in self.stale and not sequential_reads_active():
+            return self.stale[key]
+        return await super().get_state(org, ns, key)
+
+
+def test_a_first_index_started_over_reads_its_reset_cursor_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A force-push dropped the pinned commit: a replica that still holds the old cursor
+    would make the slice skip the new tree's files and resolve their edges alone."""
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return False
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    calls = _wire(monkeypatch, ["a.cpp"], _Real())
+    repo = _LaggingRepo({bs.CURSOR_KEY: "1"})
+    repo.state |= {bs.HEAD_KEY: "c" * 40, bs.CURSOR_KEY: "1"}
+    head = asyncio.run(bs.first_index_head(_cfg(), repo, "f" * 40))
+    asyncio.run(bs.index_slice(_cfg(), repo, head))
+    assert _passes(calls) == (["a.cpp"], ["a.cpp"])
+    assert repo.state["git_head"] == "f" * 40
+
+
+@pytest.mark.parametrize("start", ["queued", "cloning"])
+def test_a_first_index_stopped_after_its_watermark_leaves_a_stage_the_next_pass_settles(
+    monkeypatch: pytest.MonkeyPatch, start: str
+) -> None:
+    """A one-file entry finishes both phases in one slice; the pass stops while it
+    clears the edge pass's position, after the watermark."""
+    _wire(monkeypatch, ["a.cpp"], _Real())
+
+    class _Stops(_Repo):
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == edge_pass.EDGES_OWED_KEY and not value and "git_head" in self.state:
+                raise TimeoutError("cleanup timed out")
+            await super().set_state(org, ns, key, value, detail)
+
+    repo = _Stops(embeddable=1, embedded=1)
+    repo.state[bs.STAGE_KEY] = start
+    with pytest.raises(TimeoutError):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+    assert repo.state["git_head"] == "f" * 40
+    assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == "ready"
+
+
+def test_rows_a_failed_write_left_out_keep_the_edge_pass_where_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import round_reads
+
+    _wire(monkeypatch, ["a.cpp"], _Real())
+
+    async def leave(reads: Any, *_exc: Any) -> None:
+        reads.unwritten = {"code_edges": 3}
+
+    monkeypatch.setattr(round_reads.RoundReads, "__aexit__", leave)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "1"
+    with pytest.raises(RuntimeError, match="left rows out"):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert repo.state[edge_pass.EDGES_OWED_KEY].startswith("first-index:0:")
+    assert "git_head" not in repo.state
+
+
+def test_the_reason_another_builder_recorded_outlives_an_edge_slice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later CLI run may decline a pass, but not one recorded by side-by-side workers."""
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "2", edge_pass.EDGES_OWED_KEY: "workers"}
     asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=1))
-    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=1))
-    assert checked == [{"reader.py"}, {"provider.py"}]
+    owed = repo.state[edge_pass.EDGES_OWED_KEY]
+    assert owed.startswith("workers:1:") and edge_pass.owed_reason(owed) == "workers"
+
+
+@pytest.mark.parametrize("contained", [True, False])
+def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
+    monkeypatch: pytest.MonkeyPatch, contained: bool
+) -> None:
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return contained
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    repo = _Repo()
+    repo.state[bs.HEAD_KEY] = "c" * 40  # a sample run's: it counts no file
+    assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
+    repo.state |= {bs.HEAD_KEY: "", bs.CURSOR_KEY: "3"}  # an N-1 slice, at no pinned commit
+    assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
+    assert repo.state[bs.CURSOR_KEY] == ""  # it counted a tree no row names
+    owed = "first-index:7:5:0:0:"
+    repo.state |= {edge_pass.EDGES_OWED_KEY: owed, bs.CURSOR_KEY: "9"}
+    head = asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
+    assert head == repo.state[bs.HEAD_KEY] == ("a" if contained else "b") * 40
+    # Another tree: the cursor and the position counted files of the one that is gone.
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if contained else "first-index")
+    assert repo.state[bs.CURSOR_KEY] == ("9" if contained else "")
+
+
+def test_a_cursor_an_older_build_left_starts_the_first_index_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An N-1 slice indexed `b.cpp` at a commit no row names, then the branch gained
+    `a.cpp` before it: resumed at its cursor, the index would take `a.cpp`'s edges alone
+    and set a watermark with no rows for it."""
+    calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "1"
+    for _ in range(2):
+        head = asyncio.run(bs.first_index_head(_cfg(), repo, "f" * 40))
+        asyncio.run(bs.index_slice(_cfg(), repo, head))
+        if "git_head" in repo.state:
+            break
+    assert _passes(calls) == (["a.cpp", "b.cpp"], ["a.cpp", "b.cpp"])
+    assert repo.state["git_head"] == "f" * 40
+
+
+@pytest.mark.parametrize("slow", ["live paths", "walk"])
+def test_a_discovery_that_spends_the_budget_still_resolves_a_round_each_slice(
+    monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    """Finding the files below rewritten classes reads from the first page in every
+    slice; a discovery query that alone outlasts the budget must not stop every slice
+    before its first file."""
+    paths = ["a.py", "b.py", "c.py"]
+    calls = _wire(monkeypatch, paths, _Real())
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "3", edge_pass.EDGES_OWED_KEY: "first-index:3:5:0:0:"}
+
+    def spend(step: str) -> None:
+        if step == slow:
+            clock[0] = 6.0  # six seconds of a five-second budget
+
+    def below(_n: int) -> list[str]:
+        spend("walk")
+        owed = repo.state[edge_pass.EDGES_OWED_KEY].split(":")
+        return ["b.py", "c.py"] if owed[3] == "0" else []
+
+    asked = _python(monkeypatch, repo, paths, below, on_live=lambda: spend("live paths"))
+    for _ in range(3):
+        clock[0] = 0.0  # the next pass
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
+        if "git_head" in repo.state:
+            break
+    assert _passes(calls)[1] == ["b.py", "c.py"]  # one round a slice
+    assert len(asked) == 3  # a cut slice walks once; the last walks again to end the round
+    assert repo.state["git_head"] == "f" * 40
+
+
+def test_a_pass_that_starts_a_first_index_over_counts_its_files_from_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A force-push dropped the pinned commit: the cursor the pass counts from is the
+    one the re-pin reset, not the one the old tree left."""
+    import contextlib
+
+    from server.code.app.index import gitrepo, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return False
+
+    async def index_slice(_cfg: Any, _repo: Any, _head: str, **_kw: Any) -> dict[str, Any]:
+        return {"stage": "indexing", "done": 400, "total": 1000}
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(bs, "index_slice", index_slice)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 400)
+    monkeypatch.setattr(ingest_pass, "git_text_source", lambda *_a: contextlib.nullcontext())
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "800", bs.HEAD_KEY: "a" * 40}
+    plan = RepoPass(_cfg(), repo, "b" * 40, "", True, bootstrap=True)
+    result = CodeIngestResult()
+    asyncio.run(ingest_pass._bootstrap_leg(plan, result, SimpleNamespace(stop_after=None)))
+    assert result.bootstrap_files == result.files_done == result.files_planned == 400
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_first_index_keeps_its_commit_when_git_cannot_answer(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Only a commit the branch no longer holds starts the index over; a mirror git
+    could not read for a commit it holds fails the pass, which asks again next time."""
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> None:
+        return None
+
+    async def has_commit(_git_dir: str, _sha: str) -> bool:
+        return held
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(gitrepo, "has_commit", has_commit)
+    repo = _Repo()
+    owed = "first-index:7:5:0:0:"
+    repo.state |= {bs.CURSOR_KEY: "800", bs.HEAD_KEY: "a" * 40, edge_pass.EDGES_OWED_KEY: owed}
+    if held:
+        with pytest.raises(RuntimeError, match="cannot tell"):
+            asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
+    else:  # a re-clone after a history rewrite: the commit is gone
+        assert asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40)) == "b" * 40
+    assert repo.state[bs.HEAD_KEY] == ("a" if held else "b") * 40
+    assert repo.state[bs.CURSOR_KEY] == ("800" if held else "")
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if held else "first-index")
 
 
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:

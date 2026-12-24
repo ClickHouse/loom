@@ -165,9 +165,10 @@ async def test_a_full_run_is_handed_the_commit_s_whole_listing(
     # the indexed paths are under the prefixes, headers first; the listing is whole
     assert await _backfill_paths(cfg, full, "c" * 40) == (["src/a.h", "src/a.py"], tree)
     assert "prefixes leave 1 of 3 files outside the index: docs/ 1" in capsys.readouterr().out
-    # a sample and a repair say nothing about the files they leave out
+    # a sample, cut after the headers go first, and a repair say nothing about the files
+    # they leave out
     sample = argparse.Namespace(limit=1)
-    assert await _backfill_paths(cfg, sample, "c" * 40) == (["src/a.py"], None)
+    assert await _backfill_paths(cfg, sample, "c" * 40) == (["src/a.h"], None)
     listed = tmp_path / "repair.txt"
     listed.write_text("src/a.py\ndocs/guide.md\n")
     repair = argparse.Namespace(limit=0, paths_file=str(listed))

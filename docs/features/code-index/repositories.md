@@ -94,7 +94,11 @@ port and path, however the remote is written (letter case, a trailing `.git`, a 
 other than GitHub, GitLab and Bitbucket, has a mirror of its own, and each org that
 indexes a repository keeps its own mirror of it. The worker builds the first index
 `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` (400) files per pass with a cursor, so a restart
-resumes. `code.repos` reports progress in `stage` and `stage_detail`:
+resumes. Once every file is indexed it resolves each file's edges again, at the same files
+per pass, so a call to a file indexed later binds; the entry stays in `indexing` until
+then, with the files resolved so far in `edges_done`. The first index is built at the
+commit the branch was at when it began; commits that land meanwhile are indexed right
+after it. `code.repos` reports progress in `stage` and `stage_detail`:
 
 ```mermaid
 flowchart LR

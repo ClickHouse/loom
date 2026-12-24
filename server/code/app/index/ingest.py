@@ -35,7 +35,7 @@ from server.code.app.index.ingest_headers import forget_header
 from server.code.app.index.ingest_parse import (
     _facets_ride_symbols,
     _statement_records_on,
-    parse_for_ingest,
+    parse_with_outcome,
 )
 from server.code.app.index.ingest_reconcile import (
     _maybe_write_call_guards,
@@ -167,11 +167,11 @@ async def ingest_file(
     callee_stoplist: frozenset[str] = frozenset(),
     stages: frozenset[str] | None = None,
     live_content_hash: str = "",
-    parsed: tuple[ParsedFile | None, str] | None = None,
+    parsed: tuple[ParsedFile | None, str, bool] | None = None,
 ) -> FileIngestStats:
     """Ingest one file at one commit: chunks (+embeddings), treesitter symbols,
     name-resolved edges; tombstone rows that disappeared. `parsed` is the `(ParsedFile,
-    error)` a round's `parse_for_round` already produced for this source, so a batched
+    error, ran)` a round's `parse_for_round` already produced for this source, so a batched
     file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
@@ -185,19 +185,20 @@ async def ingest_file(
     finds nothing to write in any stage writes no file row either and reports
     `identical=True`; registration facts, written with the symbol stage, do not count.
 
-    `context_callees` (default "off") adds the
-    callee outline to a function chunk's context text and lexemes: "calls" names what
-    the unit calls, "calls_callers" also who calls it, read from `callers_namespace`
-    (default: this namespace) BEFORE this file's own edges are reconciled — the outline
-    is a retrieval aid derived from the index as it stands, never a reason to re-embed a
-    kept row (caller churn would re-embed the corpus). `callee_stoplist` is a df cap the
-    caller computed over its corpus.
+    `context_callees` (default "off") adds the callee outline to a function chunk's
+    context text and lexemes: "calls" names what the unit calls, "calls_callers" also
+    who calls it, read from `callers_namespace` (default: this namespace) BEFORE this
+    file's own edges are reconciled — the outline is a retrieval aid derived from the
+    index as it stands, never a reason to re-embed a kept row (caller churn would
+    re-embed the corpus). `callee_stoplist` is a df cap the caller computed over its
+    corpus.
 
     `edges_only` is the dependents path: the file's CONTENT did not change this commit,
     only the name table it resolves against, so chunks, symbols and the file row are
     left alone (no reads, no embedding, no description) and just edges + declined sites
-    are re-derived and key-diffed. A file whose parse degrades in this mode writes
-    nothing: a parser fault must not retire edges the last full ingest derived."""
+    are re-derived and key-diffed. A degraded parse writes nothing here, so a parser
+    fault never retires the edges the last full ingest derived; it is `skipped` when it
+    ran (even past its limit: the source fails again), else retried and counted."""
     stats = FileIngestStats(path=path, edges_only=edges_only)
     rules = denylist if denylist is not None else default_denylist()
     refused, declared_only = await _refused(
@@ -214,15 +215,15 @@ async def ingest_file(
     if refused:
         return stats
 
-    pf, stats.error = (
-        parsed if parsed is not None else await asyncio.to_thread(parse_for_ingest, path, source)
+    pf, stats.error, ran = (
+        parsed if parsed is not None else await asyncio.to_thread(parse_with_outcome, path, source)
     )
     if pf is None:
         stats.skipped = True
         return stats
     if edges_only:
         if stats.error:
-            stats.skipped = True
+            stats.skipped = ran
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats

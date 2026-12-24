@@ -536,7 +536,11 @@ def test_an_edge_batch_that_fails_a_write_stops_the_run_and_a_resume_runs_the_pa
     events = _events(first_log)
     assert sorted(e["first"] for e in events if e["event"] == "edges") == ["f0.py", "f75.py"]
     state = {e["key"]: e["value"] for e in events if e["event"] == "state"}
-    assert state == {"backfill_edges_owed:index": "workers", "backfill_cursor:index": "600"}
+    assert state == {
+        "backfill_edges_owed:index": "workers",
+        "backfill_cursor:index": "600",
+        "backfill_head:index": "f" * 40,  # the commit a worker resumes the cursor at
+    }
     resume, resume_log = _spawn(tmp_path, 1, files=600)
     resume.join(120)
     assert resume.exitcode == 0

@@ -726,6 +726,48 @@ async def test_edges_only_writes_nothing_when_the_parse_degrades(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_edges_only_keeps_the_live_edges_when_the_extraction_fails(monkeypatch) -> None:
+    """An extraction that fails returns no edges: applied, it would retire every edge the
+    last ingest derived for content that did not change."""
+    from server.code.app.index import ingest_edges
+
+    async def _boom(*_a, **_k):
+        raise RuntimeError("name table read timed out")
+
+    monkeypatch.setattr(ingest_edges, "_edge_names", _boom)
+    from server.code.domain.extract.treesitter import parse_cpp
+
+    ids = {s.name: s.id for s in parse_cpp("src/a.cpp", _SRC).symbols}
+    live = {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "from_symbol_id": ids["g"],
+        "to_symbol_id": ids["f"],
+        "path": "src/a.cpp",
+        "line": 2,
+        "from_qualified_name": "g",
+        "to_qualified_name": "f",
+        "confidence": 1.0,
+        "indexed_commit": "a" * 40,
+        "created_at": None,
+    }
+    repo = _IngestRepo(existing_edges=[live], table={"h": [("idH", "DB::h", "function")]})
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha=SHA,
+        embedding_model="m",
+        embedder=None,
+        edges_only=True,
+    )
+    assert stats.error.startswith("edges") and stats.edges_tombstoned == 0
+    assert repo.inserts == []  # no tombstone for the live edge
+
+
+@pytest.mark.asyncio
 async def test_the_guard_walk_of_a_re_extraction_leaves_the_loop_running() -> None:
     """The guard derivation walks the whole parse, so it is a large file's CPU share of
     the re-extraction. The walk runs in a worker thread: it holds for a task on the

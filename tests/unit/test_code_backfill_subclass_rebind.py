@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill
+from server.code.app.index import edge_pass
 from server.code.store.index import CodeRepo, version_now
 from server.code.store.index import edges as edge_store
 from server.core.ch import sequential_reads_active
@@ -89,7 +90,7 @@ class _Store:
         return sorted(c for c in found if c[0] > after)[: edge_store.INHERITS_WRITTEN_PAGE]
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
-        assert lang == "python"
+        assert lang == "python" and sequential_reads_active()
         return sorted({path for path, _c, _b in CLASSES} | {"expressions.py"})
 
     async def edges_for_symbols(
@@ -255,7 +256,7 @@ async def test_the_second_resolution_stops_after_its_rounds_while_another_writer
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each round asks again from its own stamp; while another writer keeps adding
-    `inherits` rows below the pass's classes, the rounds stop at `_REBIND_ROUNDS`."""
+    `inherits` rows below the pass's classes, the rounds stop at `REBIND_ROUNDS`."""
     store = _indexed()
     rounds: list[list[str]] = []
 
@@ -268,7 +269,7 @@ async def test_the_second_resolution_stops_after_its_rounds_while_another_writer
 
     run = _run(store)
     run.edge_batch = edge_batch
-    monkeypatch.setattr(code_backfill, "_REBIND_ROUNDS", 2)
+    monkeypatch.setattr(edge_pass, "REBIND_ROUNDS", 2)
 
     await code_backfill._rebind_subclasses(run, None, set(PATHS), 0, size=10)
 

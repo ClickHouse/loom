@@ -17993,6 +17993,29 @@ in ClickHouse as before.
      `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
      check this rule.
 
+765. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
+     `backfill_head:index` in `loom.code_index_state`, no migration): once every file is
+     indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
+     neither the pass nor the pinned commit: it takes the cursor at the end as done and
+     writes `git_head` at the branch tip. Such an entry keeps the edges every N-1 first
+     index has, and N does not run the pass after the watermark. Its files stay as at the
+     pinned commit until content reconciliation re-ingests the ones that changed since, and
+     the pinned-commit row stays until N's `loom code backfill` clears it. The owed row
+     stays, so a full `loom code backfill` of either build runs the pass. An N-1
+     `loom code backfill` reads N's position as an owed pass and runs it whole. One that
+     declines it with `--no-edges-second-pass` clears the row, also where N recorded
+     `workers` with a position. An N-1 `loom code backfill` ignores the pinned commit: it
+     resumes N's cursor on the tip's files, so files before the cursor that changed or were
+     added since the pin keep their pinned content or stay out until content reconciliation
+     re-ingests them. A cursor N-1 left with no pin counted a tree no row names: N's worker
+     and N's `loom code backfill` start that first index over at the tip rather than resume
+     it. N's full `loom code backfill` also pins its commit beside a watermark; N-1 reads
+     no pin there and resumes such a cursor on whatever tree it runs at, as N-1 resumes any
+     later backfill's cursor, so a stopped N run is best rerun from N. While both builds
+     serve, an N-1 slice beside N's pin still advances the cursor on the tip's files; files
+     it leaves out of the pinned tree are re-ingested by content reconciliation after the
+     watermark.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

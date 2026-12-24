@@ -1575,8 +1575,8 @@ class CodeSettings(BaseModel):
     # Active self-service entries per org (branches count); past it the add
     # refuses with a message.
     code_self_service_max_repos: int = 20
-    # Files indexed per pass while a new entry's initial index builds; the
-    # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
+    # Files indexed, or their edges resolved, per pass while a new entry's initial
+    # index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.

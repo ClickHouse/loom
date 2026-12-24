@@ -1077,7 +1077,7 @@
         "code_bootstrap_files_per_pass": {
           "default": 400,
           "type": "integer",
-          "description": "Files indexed per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate)."
+          "description": "Files indexed, or their edges resolved, per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate)."
         },
         "code_bootstrap_mirror_refresh_s": {
           "default": 5.0,

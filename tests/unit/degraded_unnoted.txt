@@ -54,6 +54,7 @@ server/code/app/index/bootstrap.py::mirror_job::1                               
 server/code/app/index/bootstrap.py::mirror_job::timeout::1                             noted_by_caller  # history_dir answers the gap no_git_mirror: cloning; a failed clone is noted
 server/code/app/index/bootstrap.py::reuse_source::1                                  full_answer_fallback  # the vector source is the entry the branch was added from; the rows are the same
 server/code/app/index/denylist.py::_show_text::1                                       logged_only_nonanswer  # the denylist the ingest and the code-link pass load
+server/code/app/index/edge_pass.py::_Resolver._one::1                                  logged_only_nonanswer  # the first index's edge pass
 server/code/app/index/egress.py::EgressProxy._tunnel::timeout::1                       logged_only_nonanswer  # a job's egress proxy drops a silent CONNECT; the git job fails, its caller reports it
 server/code/app/index/egress.py::EgressProxy._tunnel::timeout::2                       logged_only_nonanswer  # a job's egress proxy answers 502 to the job; the git job fails, its caller reports it
 server/code/app/index/egress.py::EgressProxy.handle::timeout::1                        logged_only_nonanswer  # a job's egress proxy at its tunnel cap: the git job fails and its caller reports it

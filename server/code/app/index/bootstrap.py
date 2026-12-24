@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from server.code.app.index.edge_pass import EDGES_OWED_KEY, edges_slice, owe_edge_pass
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
@@ -57,6 +58,9 @@ from server.settings import settings
 logger = logging.getLogger("loom.code_index.bootstrap")
 
 CURSOR_KEY = "backfill_cursor:index"
+# The commit the worker's first index reads in every pass; the commit walk takes what the
+# branch gained since.
+HEAD_KEY = "backfill_head:index"
 # Stages during which the entry is still being built (the recovery worker
 # takes its larger batch, status reads shorten their count cache).
 BUILDING_STAGES = frozenset({"queued", "cloning", "indexing", "embedding"})
@@ -696,6 +700,37 @@ async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
     return True
 
 
+async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
+    """The commit a first index is built at: the tip of its first pass, kept while the
+    branch contains it. The cursor and the edge pass count files of one tree, and a tree
+    that grew with the branch could restart the edge pass for ever. After a force-push
+    dropped the commit, `tip` takes its place and the index starts over: the files the
+    cursor passed are those of another tree. A cursor with no pin beside it, left by an
+    N-1 build, counted the files of a tree no row names, so it starts over too. A pin
+    with no cursor beside it counts no file and is replaced by the tip."""
+    from server.code.app.index import gitrepo
+
+    org, ns = cfg.org, cfg.namespace
+    # Every read of the pin, the cursor and the owed pass is sequential: a replica that
+    # has not seen a reset would hand back the cursor of the tree it replaced.
+    with sequential_reads():
+        pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    if not cursor:
+        pinned = ""  # it counts no file: a sample run or a stopped one left it
+    contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False
+    if contained:
+        return pinned
+    if contained is None and await gitrepo.has_commit(cfg.git_dir, pinned):
+        # git could not answer for a commit the mirror holds: the next pass asks again
+        raise RuntimeError(f"cannot tell whether the branch still contains {pinned[:12]}")
+    await owe_edge_pass(repo, org, ns)
+    if cursor:
+        await repo.set_state(org, ns, CURSOR_KEY, "")
+    await repo.set_state(org, ns, HEAD_KEY, tip)
+    return tip
+
+
 async def index_slice(
     cfg: Any,
     repo: Any,
@@ -704,9 +739,10 @@ async def index_slice(
     max_files: int | None = None,
     stop_after: float | None = None,
 ) -> dict[str, Any]:
-    """Index the next ``max_files`` paths of ``head``; on the last slice set the
-    git_head watermark and the extractor stamps and mark the entry ready.
-    Returns the progress it wrote.
+    """Index the next ``max_files`` paths of ``head``; once every path is indexed, resolve
+    their edges again against the finished name table (`edge_pass.edges_slice`), then set
+    the git_head watermark and the extractor stamps and mark the entry ready.
+    ``max_files`` bounds the two steps of a pass together. Returns the progress it wrote.
 
     The slice goes in rounds of `code_ingest_round_files` (the per-file resolution reads
     served round-wide); `stop_after` (a monotonic instant) is checked before every round
@@ -721,20 +757,22 @@ async def index_slice(
     org, ns = cfg.org, cfg.namespace
     limit = max_files or settings.code_bootstrap_files_per_pass
     paths = headers_first(await gitrepo.ls_tree(cfg.git_dir, head, cfg.path_prefixes))
-    cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    with sequential_reads():
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
-    if start >= total:
-        await _finish(repo, org, ns, head, total)
-        return {"done": total, "total": total, "stage": "ready"}
-
     model_name = get_embedder().model_name
-    embedder = bootstrap_embedder()
-    reuse_from = await reuse_source(cfg, repo, head, embedder=embedder, stop_after=stop_after)
+    slice_paths = paths[start : start + limit]
+    # An edge slice (no path left to index) embeds nothing: no embedder, no reuse source.
+    embedder = bootstrap_embedder() if slice_paths else None
+    reuse_from = (
+        await reuse_source(cfg, repo, head, embedder=embedder, stop_after=stop_after)
+        if slice_paths
+        else ""
+    )
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
     sem = asyncio.Semaphore(4)
     counters = {"files": 0, "errors": 0, "embedded": 0, "embed_stubs": 0}
-    slice_paths = paths[start : start + limit]
 
     async def _source(path: str) -> tuple[str, bytes | None]:
         async with sem:
@@ -779,6 +817,8 @@ async def index_slice(
                 counters["errors"] += 1
                 logger.warning("bootstrap: %s %s: %s", cfg.label, path, e)
 
+    if slice_paths:
+        await owe_edge_pass(repo, org, ns)
     started = time.monotonic()
     attempted, partial = await _slice_rounds(
         repo,
@@ -791,15 +831,14 @@ async def index_slice(
         stop_after=stop_after,
     )
     done = start + attempted
-    await _repair_slice_bindings(
-        cfg, repo, head, slice_paths[:attempted], model_name, denylist, stop_after
-    )
-    await repo.set_state(org, ns, CURSOR_KEY, str(done))
+    if slice_paths:
+        await repo.set_state(org, ns, CURSOR_KEY, str(done))
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await _finish(repo, org, ns, head, total)
-        return {"done": total, "total": total, "stage": stage}
+        return await _edges_then_finish(
+            cfg, repo, head, paths, limit - attempted, model_name, denylist, stop_after
+        )
     await set_stage(
         repo,
         org,
@@ -821,49 +860,52 @@ async def index_slice(
     }
 
 
-async def _repair_slice_bindings(
+async def _edges_then_finish(
     cfg: Any,
     repo: Any,
     head: str,
     paths: list[str],
+    limit: int,
     embedding_model: str,
     denylist: Any,
     stop_after: float | None,
-) -> None:
-    """A provider indexed in this slice can resolve readers from earlier slices."""
-    if not settings.code_ingest_dependents_enabled:
-        return
-    from server.code.app.index import gitrepo
-    from server.code.app.index.dependents import CommitDelta, run_for_commit
-    from server.code.app.index.ingest import ingest_file
-    from server.code.app.index.round_reads import rounds
-
-    python_paths = [path for path in paths if path.endswith((".py", ".pyi"))]
-    remaining = settings.code_ingest_dependents_max_files
-    for batch in rounds(python_paths, 1000):
-        if stop_after is not None and time.monotonic() >= stop_after:
-            remaining = 0
-        _, repaired = await run_for_commit(
+) -> dict[str, Any]:
+    """Every path is indexed: the next slice of the edge pass, and the end of the first
+    index once it has resolved them all. Returns the progress written."""
+    org, ns, total = cfg.org, cfg.namespace, len(paths)
+    edges = await edges_slice(
+        cfg,
+        repo,
+        head,
+        paths,
+        limit=limit,
+        embedding_model=embedding_model,
+        denylist=denylist,
+        stop_after=stop_after,
+    )
+    if edges.finished:
+        stage = await _finish(repo, org, ns, head, total)
+    else:
+        stage = "indexing"
+        await set_stage(
             repo,
-            cfg.org,
-            cfg.namespace,
-            delta=CommitDelta(touched_paths=set(batch)),
-            commit_sha=head,
-            git_dir=cfg.git_dir,
-            show_file=gitrepo.show_file,
-            ingest_file=ingest_file,
-            embedding_model=embedding_model,
-            dependents_enabled=True,
-            closure_enabled=False,
-            max_files=remaining,
-            pending_max=settings.code_ingest_dependents_pending_max,
-            closure_max_names=settings.code_closure_repair_max_names,
-            closure_max_sites=settings.code_closure_repair_max_sites,
-            denylist=denylist,
-            stop_after=stop_after,
+            org,
+            ns,
+            stage,
+            done=total,
+            total=total,
+            edges_done=edges.done,
+            errors=edges.errors,
         )
-        if repaired is not None:
-            remaining = max(0, remaining - repaired.candidates)
+    return {
+        "done": total,
+        "total": total,
+        "stage": stage,
+        "edges_done": edges.done,
+        "edges_resolved": edges.resolved,
+        **({"edge_errors": edges.errors} if edges.errors else {}),
+        **({"partial": True} if edges.partial else {}),
+    }
 
 
 async def _slice_rounds(
@@ -876,9 +918,11 @@ async def _slice_rounds(
     one: Any,
     denylist: Any,
     stop_after: float | None,
+    edges_only: bool = False,
 ) -> tuple[int, bool]:
     """The slice in rounds of `code_ingest_round_files`, the budget checked before each;
-    returns (paths attempted, cut by the budget)."""
+    returns (paths attempted, cut by the budget). With `edges_only`, rows a failed write
+    left out raise: no later heal re-derives the edges of a file that did not change."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     size = round_size()
@@ -892,9 +936,11 @@ async def _slice_rounds(
         sources = {p: src for p, src in found.items() if src is not None}
         async with RoundReads(repo, org, ns) as reads:
             if size > 0:
-                await reads.prefetch(sources, denylist)
+                await reads.prefetch(sources, denylist, edges_only=edges_only)
             # A held file ends the round, its peers cancelled before the reads close.
             await gather_or_cancel(*(one(reads, p, sources[p]) for p in batch if p in sources))
+        if edges_only and reads.unwritten:
+            raise RuntimeError(f"edge pass: failed writes left rows out: {reads.unwritten}")
     return attempted, partial
 
 
@@ -945,11 +991,17 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
 
 
 async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
-    """The last slice: watermark, stamps, then `ready` when the vector leg
-    already covers the chunks (a slice embedded inline), else `embedding`
-    with the coverage; `maybe_finish_embedding` moves it on later."""
+    """Every edge resolved: `embedding`, the watermark, the stamps, then `ready` when
+    the vector leg already covers the chunks (a slice embedded inline), else `embedding`
+    with the coverage; `maybe_finish_embedding` moves it on later. The stage is written
+    before the watermark, as a full backfill writes it: a pass that stops after the
+    watermark leaves a stage the next pass settles, since no slice runs beside a
+    watermark."""
+    await set_stage(repo, org, ns, "embedding", total=total, head=head[:12])
     await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
     await repo.set_state(org, ns, CURSOR_KEY, "")
+    await repo.set_state(org, ns, EDGES_OWED_KEY, "")
+    await repo.set_state(org, ns, HEAD_KEY, "")
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
     logger.info(
@@ -988,20 +1040,23 @@ async def enter_embedding(repo: Any, org: str, ns: str, *, configured: bool = Fa
     """A full backfill has ended its index phase: an entry still `queued` is `embedding`
     from here, and so is a `configured` entry still `cloning`: the backfill indexed it
     from its own checkout, so no worker pass clones it or moves it on, while the worker
-    clones and builds a registry entry itself and owns its `cloning` stage. Written BEFORE
-    the first watermark, so a run that ends after the watermark leaves a stage
+    clones and builds a registry entry itself and owns its `cloning` stage. An `indexing`
+    stage, which only the worker's first index writes, is moved on too: the watermark
+    ends that index, and a slice a worker pass planned before the watermark landed can
+    still write it afterwards. Written BEFORE the watermark, so a run that ends after
+    the watermark leaves a stage
     `maybe_finish_embedding` finishes for a registry entry, and a rerun of the full
-    backfill settles for a configured one; a `queued` entry with a watermark and no such write
-    is what an older build's `--limit` sample leaves, and no pass may certify it. Any other
-    stage is left to its writer. Returns whether the entry is `embedding` now, moved here
-    or already there.
+    backfill settles for a configured one; a `queued` entry with a watermark and no such
+    write is what an older build's `--limit` sample leaves, and no pass may certify it.
+    Any other stage is left to its writer. Returns whether the entry is `embedding` now,
+    moved here or already there.
 
     The stage is read with sequential consistency: a replica that has not seen the
     `queued` row of a new entry yet answers with no stage, the run would then write the
     watermark over it, and no pass moves a `queued` entry that has a watermark."""
     with sequential_reads():
         stage = await repo.get_state(org, ns, STAGE_KEY)
-    if stage == "queued" or (configured and stage == "cloning"):
+    if stage in ("queued", "indexing") or (configured and stage == "cloning"):
         await set_stage(repo, org, ns, "embedding")
         return True
     return bool(stage == "embedding")

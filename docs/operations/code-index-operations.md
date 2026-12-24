@@ -534,9 +534,14 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample, which writes no first watermark and never moves a `queued` entry on.
-  A run of the whole tree moves a `queued` entry to `embedding` before it writes the first
-  watermark, then to `ready` once the vectors cover the chunks, read with sequential
-  consistency as the worker's pass reads them; a run that finds the entry already
+  A sample takes the first files of a full run's order, headers first, so a full run or
+  the worker resumes the cursor a stopped sample leaves. A sample that runs to its end
+  clears its cursor.
+  A run of the whole tree moves a `queued` entry, or one the worker's first index left
+  `indexing`, to `embedding` before it writes the watermark (a worker slice that was
+  already under way can write `indexing` after it; the next full run settles it), then
+  to `ready` once the vectors cover the chunks, read with sequential consistency as the
+  worker's pass reads them; a run that finds the entry already
   `embedding` settles it the same way, and if a run ends in between, the next worker pass
   finishes it. An entry an older build's `--limit` run left `queued`
   with a watermark stays `queued` until a run of the whole tree settles it.
@@ -586,8 +591,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   another file's inherited members reads the `inherits` edges the pass has rewritten so
   far, which one process reads in tree order and the workers in the order they finish,
   so a few such edges can carry another confidence (the same edge, its target found by
-  another rule). A later `loom code backfill` that finds the pass owed runs it; the
-  server's own first index does not. Each worker parses in its own child, so the run holds up to N
+  another rule). A later `loom code backfill` that finds the pass owed runs it, as
+  does the server's own first index. Each worker parses in its own child, so the run holds up to N
   times the parse memory (`LOOM_CODE_PARSE_MEMORY_MB`) plus one server process per
   worker. Stopping the command (SIGTERM or Ctrl-C, to the command or its whole process
   group) or killing it stops every worker inside its batch before the worker retires,
@@ -650,12 +655,38 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   again.
   The run records that it owes the pass before its first batch and clears the record
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
-  after an interrupted pass, still runs it. A file that fails in the pass, or in that
-  second resolution, is named on stderr and counted in `errors`, once for each of the
-  index phase, the pass and the rounds of the second resolution it fails in. It does not keep the pass
-  owed, whatever made it fail (its own content, or a read that timed out) and also when
-  the errors make the command exit 1. A full rerun runs the pass again, as
-  `--edges-second-pass` does on any run; a rerun with `--no-edges-second-pass` skips it.
+  after an interrupted pass, still runs it. A `--limit` sample never clears it: its pass
+  resolved the sample's files only, so the next full run runs the whole pass. A file
+  whose parse ran and failed in the pass, including one that ran past its limit, is
+  skipped and keeps its edges, as the index phase kept it. Any other file that fails in
+  the pass, or in that second resolution, is named on stderr and counted in `errors`,
+  once for each of the index phase, the pass and the rounds of the second resolution it
+  fails in: a parse that could not run, an extraction that failed, a read that timed
+  out. It does not keep the pass owed, whatever made it fail, and also when the errors
+  make the command exit 1. A full rerun runs the pass again, as `--edges-second-pass`
+  does on any run; a rerun with `--no-edges-second-pass` skips it.
+  The `code_ingest` worker's first index of a self-service entry ends with the same pass,
+  so both builders store the same edges for a commit, but for the confidence of a few
+  inherited calls (see `--workers` above) and for the edges that bind to rows of a tree
+  a force-push dropped, which stay live until content reconciliation retires them
+  ([symbols and edges](../architecture/code-index-architecture.md#symbols-and-edges)).
+  It records the pass under the same key, so before the watermark either builder
+  finishes what the other left: a run without `--commit` that resumes the worker's first
+  index indexes the commit the worker pinned while the branch contains it, and the commit
+  walk indexes what landed since; after a force-push it starts the first index over at
+  the tip. When git cannot tell whether the branch contains the pinned commit, the run
+  prints `backfill refused: …`, indexes nothing and exits 1. A run with `--commit` starts
+  the first index over at that commit when its cursor counted another pinned commit.
+  Every full run pins its commit the same way, beside a watermark too, so the worker
+  resumes a first index's cursor there and a rerun resumes a cursor only at its pinned
+  commit. Once the watermark is written the worker does not run an owed pass;
+  `loom code backfill` does. A run beside a watermark drops a cursor pinned at another
+  commit, or at none, and indexes every file of its own commit. A run stopped after
+  its watermark but before it cleared its pin and cursor leaves both: a rerun at the
+  pinned commit resumes at the end and publishes again. A rerun at a pin the commit walk
+  has since passed drops that end cursor and indexes every file instead; if it stops
+  part way, the next rerun resumes its cursor. The worker tries a file that fails in
+  the pass once more, then reports it in the errors of the `code_ingest` pass.
   `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their
   directory agrees on.
 - A failed insert of rows the index phase buffered, for example one that ran past
@@ -686,7 +717,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - **The worker does not start a first index for a configured entry.** An entry without a
   `git_head` watermark is skipped with the note "run `loom code backfill` first". (It
   does build self-service first indexes, `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` files per
-  pass.)
+  pass, each file once to index it and once to resolve its edges.)
 
 Then:
 
