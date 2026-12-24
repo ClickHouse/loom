@@ -1195,14 +1195,20 @@ only by `loom code compact --table code_chunks --apply`.
 A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
 and a tombstone is the newest row of its key. Once per
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
-twin rows and live keys, and when the rows reach `LOOM_CODE_COMPACT_MIN_RATIO` times the
-keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It copies
-each live key whose newest row is older than the interval to one version past the cutoff,
-then deletes every row up to the cutoff, in one lightweight `DELETE` with a constant
-predicate, which replicated engines accept. The rows written within the interval are left
-alone. A dropped key's older version may show in the shortlist until every part has taken
-the delete; the rerank drops it, since it re-reads each key's newest version on
-`code_chunks`.
+twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
+keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It
+records the time first, so a failed purge waits an interval. It copies each key whose
+newest twin row is live and older than the interval, and which `code_chunks` also serves,
+to one version past the cutoff, then deletes every row up to the cutoff in one lightweight
+`DELETE`. The delete's predicate is constant, which replicated engines accept, and it
+reaches the parts one at a time after it returns: until then a dropped key's older version
+may show in the shortlist, the rerank drops it, since it re-reads each key on
+`code_chunks`, and a copy made meanwhile skips it for the same reason. The rows written
+within the interval are left alone; the interval is at least a pass deadline
+(`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), the longest a pass holds a row it built before it
+inserts it. A twin fill (`loom code vector-twin`) that lands between a purge's copy and its
+delete loses those rows to the delete, and the next fill writes them again. An entry
+another Loom instance indexes runs no pass here, so its twin is not purged.
 
 ## Compiler tier: SCIP
 

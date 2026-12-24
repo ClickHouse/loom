@@ -5,9 +5,10 @@ and big parts rarely merge, so a namespace's twin keeps every copy of a key and 
 the index has dropped. The vector leg's shortlist reads all of them under FINAL to answer
 the live ones. Once per `code_twin_purge_interval_seconds` per namespace, the pass counts
 each configured twin's rows and live keys, and when the rows reach
-`code_compact_min_ratio` times the keys it purges the rows FINAL no longer serves
-(`prefix_twin.purge_sql`), up to the version one interval back: a pass builds its rows
-well inside an interval, so no row a pass is still writing is touched.
+`code_twin_purge_min_ratio` times the keys it purges the rows FINAL no longer serves
+(`prefix_twin.purge_sql`), up to the version one interval back. A pass inserts the rows it
+builds before its deadline, and the interval is at least that long, so no row a pass is
+still writing is touched.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from server.code.store.index.prefix_twin import is_prefix_twin
+from server.core.ch import statement_timeout
 from server.core.vectors.code_tables import mapping
 from server.settings import settings
 
@@ -36,10 +38,10 @@ async def maybe_purge(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """Purge each configured twin of `cfg`'s namespace that needs it when the last check
-    is an interval old, and record when (`code_index_state` key `twin_purge`, the Unix
-    seconds). A failed purge is a pass error and leaves the time as it was, so the next
-    pass tries again. `head` and `budget` are the steady-state steps' arguments; the
+    """Purge each configured twin of `cfg`'s namespace that needs it when the last attempt
+    is an interval old. The time is recorded first (`code_index_state` key `twin_purge`, the
+    Unix seconds), so a purge that fails is a pass error and is tried again an interval
+    later, not on every pass. `head` and `budget` are the steady-state steps' arguments; the
     purge is two statements and takes no budget."""
     interval = settings.code_twin_purge_interval_seconds
     labels = [label for label in mapping() if is_prefix_twin(label)]
@@ -50,11 +52,21 @@ async def maybe_purge(
         now = time.time()
         if last and now - float(last) < interval:
             return
-        cutoff = time.time_ns() - interval * 1_000_000_000
-        ratio = settings.code_compact_min_ratio
-        for label in labels:
-            await repo.purge_twin(cfg.org, cfg.namespace, label, cutoff, ratio)
         await repo.set_state(cfg.org, cfg.namespace, STATE_KEY, str(int(now)))
-    except Exception as e:  # the twin keeps its rows; the pass goes on
+        cutoff = int((now - interval) * 1e9)
+        ratio = settings.code_twin_purge_min_ratio
+        # The copy rewrites every live row of the namespace's twin, which can take longer
+        # than a write's deadline.
+        with statement_timeout(settings.code_compaction_timeout_s):
+            for label in labels:
+                counted = await repo.purge_twin(cfg.org, cfg.namespace, label, cutoff, ratio)
+                if counted is not None:
+                    logger.info(
+                        "code_ingest: purged twin %s of %s: %d rows over %d live keys",
+                        label,
+                        cfg.label,
+                        *counted,
+                    )
+    except Exception as e:  # the next purge drops what a failed one copied
         result.errors.append(f"{cfg.label}: {STATE_KEY}: {type(e).__name__}: {e}")
         logger.exception("code_ingest: twin purge failed for %s", cfg.label)

@@ -404,6 +404,14 @@ and needs free disk about the size of the table, and where there is less the ser
 it and the command reports the error. Compact it in an announced window. Bulk passes compact
 on their own after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
 
+A merge keeps the newest row of every key, so a prefix twin also keeps a tombstone for each
+chunk the index dropped. The ingest pass purges a namespace's twin every
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours; 0 turns it off) once its rows reach
+`LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each live chunk's row and
+removes the rest with a lightweight `DELETE`, logged as `purged twin`. A failed purge is a
+pass error, retried an interval later
+([embeddings and vector tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
+
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy
 into a twin table, check it, swap with `EXCHANGE TABLES` and keep the old table for

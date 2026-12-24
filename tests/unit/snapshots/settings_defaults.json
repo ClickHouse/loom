@@ -536,6 +536,7 @@
  "code_tier_failing_warn_passes": 3,
  "code_trace_log_enabled": true,
  "code_twin_purge_interval_seconds": 21600,
+ "code_twin_purge_min_ratio": 1.5,
  "code_unit_risk_max_age_s": 864000,
  "code_vector_tables": "",
  "compliance_export_max_bytes": 2147483648,

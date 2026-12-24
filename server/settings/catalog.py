@@ -1810,6 +1810,19 @@ class CodeSettings(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_twin_purge_interval(self) -> CodeSettings:
+        """A purge's cutoff is one interval back. Were the interval shorter than a pass, a
+        row the pass built before the cutoff and inserted after the purge's copy would lose
+        to the copy, or go with the delete."""
+        interval = self.code_twin_purge_interval_seconds
+        if 0 < interval < self.code_ingest_max_pass_seconds:
+            raise ValueError(
+                "LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS must be 0 or at least "
+                "LOOM_CODE_INGEST_MAX_PASS_SECONDS"
+            )
+        return self
+
     # --- open-PR fill ---
     # Open-PR rows per pass whose head_sha / base_sha / files the PR-history
     # worker fills from the mirror; rows the mirror lacks fall back to GitHub
@@ -1926,13 +1939,15 @@ class CodeSettings(BaseModel):
     # 0 = off; loom.code_chunks is compacted only by the CLI.
     code_compact_after_bulk_rows: int = 10_000
     # Copies per key (active rows / distinct keys) at which a code vector table
-    # is OPTIMIZE ... FINAL'd, and rows per live key at which the ingest pass purges a
-    # namespace's prefix twin.
+    # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
-    # Seconds between the ingest pass's checks of a namespace's prefix twin; a purge drops
-    # the rows FINAL no longer serves (older copies, dropped keys) up to this long ago.
-    # 0 = off.
+    # Seconds between the ingest pass's purges of a namespace's prefix twin, which drop the
+    # rows FINAL no longer serves (older copies, dropped keys) written up to this long ago.
+    # 0 = off; otherwise at least `code_ingest_max_pass_seconds`, the longest a pass holds a
+    # row it built before it inserts it.
     code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
+    # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+    code_twin_purge_min_ratio: float = Field(default=1.5, gt=1.0)
     # --- an index another Loom instance ships ---
     # Take the index another Loom instance ships for an entry whose `indexer` is `external`
     # (code.paths_ingest). Off: the operation refuses every part.
