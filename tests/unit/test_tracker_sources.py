@@ -15,6 +15,7 @@ import server.tracker.domain.namespaces as qn
 import server.tracker.domain.sources as qs
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+from server.core import remote_ch
 from server.settings import settings
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import COLUMNS_READ
@@ -176,9 +177,7 @@ async def test_client_connects_to_the_sources_endpoint(monkeypatch) -> None:
         captured.update(kw)
         return object()
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _fake)
+    monkeypatch.setattr(remote_ch, "driver_client", _fake)
     await qi._get_client("clickstack")
     assert captured["host"] == "cs.example" and captured["database"] == "loom_qa"
     assert captured["username"] == "cs_ro" and captured["password"] == "s3cret"

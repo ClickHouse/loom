@@ -823,9 +823,10 @@ and stores nothing when a check fails:
 2. **TLS.** Plain HTTP only to a loopback address.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
-   it. The driver's exception type and ClickHouse's code pick one of three fixed
-   sentences; the driver's text, which can name the login and the address, is never
-   logged or answered.
+   it. The client follows no redirect: one fails the statement, and nothing is sent to
+   the address it names. The driver's exception type and ClickHouse's code pick one of
+   three fixed sentences; the driver's text, which can name the login and the address,
+   is never logged or answered.
 4. **Read only** (items 4 to 10, `server/live/app/checklist.py`), on the login's
    connection: `readonly` and `allow_ddl`, the pinned limits, the grants, the
    quota, the settings every statement sends, and a read of each object. A setting is

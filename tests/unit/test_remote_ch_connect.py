@@ -1,38 +1,45 @@
-"""The one client builder for another ClickHouse sends `readonly = 2` by default and none
-when asked, opens no session, and fixes no transport setting on the client; a failure
-against such a ClickHouse is read from the driver's exception type and code, never its
-text."""
+"""The read-only client of another ClickHouse sends `readonly = 2` by default and none
+when asked, opens no session, fixes no transport setting on the client, and uses TLS when
+asked or on a port the driver's factory reads as a TLS port; a failure against such a
+ClickHouse is read from the driver's exception type and code, never its text."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
-import clickhouse_connect
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
+from server.core import remote_ch
 from server.core.remote_ch import connect, failure
 
 
 @pytest.fixture
 def built(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The arguments of each driver client `connect` built, in place of the driver's
+    class: the stand-in opens no connection."""
     calls: list[dict[str, Any]] = []
 
-    async def get_async_client(**kwargs: Any) -> object:
-        calls.append(kwargs)
-        return object()
+    class Client:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            self._backend = SimpleNamespace(_new_session=None)
 
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", get_async_client)
+        async def __aenter__(self) -> Client:
+            return self
+
+    monkeypatch.setattr(remote_ch, "AsyncClient", Client)
     return calls
 
 
-async def _connect(**kw: Any) -> None:
+async def _connect(*, port: int = 8443, secure: bool = True, **kw: Any) -> None:
     await connect(
         "db.example.com",
         address="203.0.113.10",
-        port=8443,
-        secure=True,
+        port=port,
+        secure=secure,
         database="default",
         user="reader",
         password="p",
@@ -55,6 +62,17 @@ async def test_readonly_none_sends_none(built: list[dict[str, Any]]) -> None:
     await _connect(readonly=None)
     assert built[0]["settings"] == {}
     assert "transport_settings" not in built[0]
+
+
+@pytest.mark.parametrize(
+    ("secure", "port", "interface"),
+    [(True, 9440, "https"), (False, 8443, "https"), (False, 443, "https"), (False, 8123, "http")],
+)
+async def test_tls_is_read_from_the_flag_and_the_port(
+    built: list[dict[str, Any]], secure: bool, port: int, interface: str
+) -> None:
+    await _connect(secure=secure, port=port)
+    assert built[0]["interface"] == interface and built[0]["port"] == port
 
 
 def _transport_error(cause: BaseException) -> OperationalError:

@@ -1,12 +1,68 @@
-"""Read-only ClickHouse connections pinned to a vetted address, and why one failed."""
+"""ClickHouse connections pinned to a vetted address, and why one failed."""
 
 from typing import Any, Literal
 
 import aiohttp
+from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core.schema.preflight import AUTH_FAILED
 from server.settings import settings
+
+
+def _hold_sessions(client: AsyncClient, *, direct: bool) -> None:
+    """Make every request of `client` go to the address the client was built for: sent
+    with `allow_redirects=False`, and with no proxy when `direct`. The driver has an
+    option for neither and sends through aiohttp, which follows a redirect unless the
+    request says otherwise. So the request method of each session is wrapped where the
+    driver opens one, at start-up and each time it replaces its connections, which it
+    does by itself once they reach their age. A driver without that factory raises here,
+    and `tests/unit/test_remote_ch_follows_no_redirect.py` fails for one that sends
+    another way."""
+    backend = client._backend
+    open_session = backend._new_session
+
+    def held() -> aiohttp.ClientSession:
+        session = open_session()
+        request = session._request
+
+        async def send(method: str, str_or_url: Any, **kwargs: Any) -> aiohttp.ClientResponse:
+            kwargs.update(allow_redirects=False)
+            if direct:
+                kwargs.update(proxy=None)
+            return await request(method, str_or_url, **kwargs)
+
+        session._request = send  # type: ignore[method-assign]
+        return session
+
+    backend._new_session = held  # type: ignore[method-assign]
+
+
+async def driver_client(
+    *, host: str, port: int, secure: bool, server_host_name: str | None = None, **arguments: Any
+) -> AsyncClient:
+    """The one constructor of a clickhouse-connect client for a ClickHouse that is not the
+    deployment's own (a tracker host, a query-history source, a live source, a record
+    database). It takes the arguments of the driver's factory and builds what the factory
+    builds, except that the client's requests go to `host` and no further. A redirect is
+    an answer with its status, which fails the statement: the address it names passed no
+    host check. With a `server_host_name`, `host` is a vetted address, and a plain
+    connection to it goes through no proxy the environment names: the proxy would read
+    the credential and reach the address from its own network."""
+    # As the driver's factory reads them: TLS when asked for and on its two TLS ports, and
+    # no session unless the caller asks for one.
+    tls = bool(secure) or int(port) in (443, 8443)
+    client = AsyncClient(
+        interface="https" if tls else "http",
+        host=host,
+        port=int(port),
+        server_host_name=server_host_name,
+        **{"autogenerate_session_id": False, **arguments},
+    )
+    # The factory sends a client's start-up statements before it returns the client. This
+    # builds the class, holds its sessions, and then enters it, which sends them.
+    _hold_sessions(client, direct=server_host_name is not None and not tls)
+    return await client.__aenter__()
 
 
 async def connect(
@@ -23,7 +79,7 @@ async def connect(
     query_settings: dict[str, Any] | None = None,
     readonly: int | None = 2,
 ) -> Any:
-    """The one clickhouse-connect client builder for another ClickHouse (a tracker host,
+    """The read-only clickhouse-connect client of another ClickHouse (a tracker host,
     a query-history source, a live source). With a vetted `address` the client connects
     to it and keeps `host` as the Host header, TLS SNI and the certificate name, so a DNS
     answer that changes after the vet cannot point it elsewhere; with none it connects by
@@ -32,12 +88,10 @@ async def connect(
     SELECT only, no DDL and no writes, but lets a statement set settings: `readonly = 1`
     also refuses the `remoteSecure` table function a tracker host's `version_history` and
     `checks` views are built on ("Cannot execute query in readonly mode")."""
-    import clickhouse_connect
-
     settings_ = dict(query_settings or {})
     if readonly is not None:
         settings_ = {"readonly": readonly, **settings_}
-    return await clickhouse_connect.get_async_client(
+    return await driver_client(
         host=address or host,
         server_host_name=host if address else None,
         port=int(port),
@@ -67,7 +121,7 @@ def failure(e: BaseException) -> Literal["auth", "unreachable"] | None:
         return "auth"
     # The driver raises OperationalError from its transport's error for an address with no
     # route, a refused or dropped connection, a failed TLS handshake and a timeout. A
-    # proxy's status and the server's own states have no such cause.
+    # proxy's status, a redirect and the server's own states have no such cause.
     if isinstance(e, OperationalError) and isinstance(
         e.__cause__, aiohttp.ClientConnectionError | TimeoutError
     ):

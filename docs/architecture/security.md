@@ -159,9 +159,14 @@ answers a redirect to another of the store's hosts is read there once, without t
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
 configure the address it redirects to. The cloud credential refresh follows no redirect:
-one fails the refresh as a credential service that cannot be reached does. The rule does not
-cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver and the object store.
+one fails the refresh as a credential service that cannot be reached does. A client of
+another ClickHouse (a tracker host, a query-history source, a live source, a record
+database) follows none either: `server/core/remote_ch.py` builds each one, a redirect
+fails the statement as any status that is no success does, and a plain connection to a
+vetted address goes through no proxy the environment names. The rule does not cover the
+download of pinned model files, which holds no credential and checks each file by hash,
+or the senders inside libraries, such as the object store and the database driver's
+clients of the deployment's own ClickHouse.
 `tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
 commands, the extractor and the source worker for a sender that asks otherwise.
 

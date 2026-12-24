@@ -1,0 +1,219 @@
+"""A client of another ClickHouse sends each request to the address it was built for. A
+redirect is an answer with its status, which fails the statement as any status without a
+ClickHouse code does, and no request goes to the address it names: at start-up, for a
+statement, for a ping, and on a session the driver opens later. A plain connection to a
+vetted address reaches it through no proxy the environment names."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from aiohttp import web
+from clickhouse_connect.driver.exceptions import DatabaseError
+
+from server.core.ch import ExternalCHClient
+from server.core.remote_ch import connect, failure
+
+_REDIRECTS = (301, 302, 303, 307, 308)
+# Where the `Location` of a redirect points: the second server, the answering server's
+# own address with another path, and a path alone.
+_LOCATIONS = ("another host", "the same host", "a relative path")
+_EVERY_REDIRECT = pytest.mark.parametrize(
+    ("status", "to"), [(status, to) for status in _REDIRECTS for to in _LOCATIONS]
+)
+# The registered name: a client pinned to an address never looks it up.
+_HOST = "db.example.test"
+_PASSWORD = "made-up-password"
+# One request as a server got it: its method, its path, whether it carried an
+# `Authorization` header, and its body.
+_Got = tuple[str, str, bool, bytes]
+
+
+@dataclass
+class _Stage:
+    """Two servers on loopback ports. `first` stands for the registered host: it answers
+    as a ClickHouse does at start-up until `redirecting` is set, and from then on every
+    request with `status` and a `Location` that points where `to` says. `second` stands
+    for the address a redirect names and answers 200. Each keeps what reached it."""
+
+    status: int
+    to: str
+    redirecting: bool
+    first: int = 0
+    second: int = 0
+    at_first: list[_Got] = field(default_factory=list)
+    at_second: list[_Got] = field(default_factory=list)
+
+    def location(self) -> str:
+        return {
+            "another host": f"http://127.0.0.1:{self.second}/elsewhere",
+            "the same host": f"http://127.0.0.1:{self.first}/elsewhere",
+            "a relative path": "/elsewhere",
+        }[self.to]
+
+    def followed(self) -> list[_Got]:
+        """The requests a followed redirect sent: each that reached the second server,
+        and each for the path a `Location` adds at the first."""
+        return self.at_second + [got for got in self.at_first if got[1] == "/elsewhere"]
+
+
+async def _got(request: web.Request) -> _Got:
+    return request.method, request.path, "Authorization" in request.headers, await request.read()
+
+
+@asynccontextmanager
+async def _listening(answer: Callable[[_Got], web.Response]) -> AsyncIterator[int]:
+    """A server on a loopback port the system picks, closed on exit: its port."""
+
+    async def handle(request: web.Request) -> web.Response:
+        return answer(await _got(request))
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        yield runner.addresses[0][1]
+    finally:
+        await runner.cleanup()
+
+
+@asynccontextmanager
+async def _stage(status: int, to: str, *, redirecting: bool = False) -> AsyncIterator[_Stage]:
+    stage = _Stage(status, to, redirecting)
+
+    def first(got: _Got) -> web.Response:
+        stage.at_first.append(got)
+        if stage.redirecting and got[1] != "/elsewhere":
+            return web.Response(status=stage.status, headers={"Location": stage.location()})
+        # The driver reads the version and the time zone first; an empty answer is a
+        # statement with no rows.
+        if got[3].startswith(b"SELECT version(), timezone()"):
+            return web.Response(text="25.1.1.1\tUTC\n")
+        return web.Response()
+
+    def second(got: _Got) -> web.Response:
+        stage.at_second.append(got)
+        return web.Response()
+
+    async with _listening(first) as stage.first, _listening(second) as stage.second:
+        yield stage
+
+
+async def _connect(stage: _Stage) -> Any:
+    """A client of the first server, built as a live source's is: pinned to the vetted
+    address, plain on loopback, sending no `readonly`."""
+    return await connect(
+        _HOST,
+        address="127.0.0.1",
+        port=stage.first,
+        secure=False,
+        database="default",
+        user="reader",
+        password=_PASSWORD,
+        client_name="loom-test",
+        send_receive_timeout=30,
+        readonly=None,
+    )
+
+
+@asynccontextmanager
+async def _client(stage: _Stage) -> AsyncIterator[Any]:
+    client = await _connect(stage)
+    try:
+        yield client
+    finally:
+        await client.close()
+
+
+async def _error(sent: Awaitable[Any]) -> BaseException | None:
+    """What `sent` raised, None when it was answered."""
+    try:
+        await sent
+    except Exception as e:  # noqa: BLE001 — the case asserts on the class
+        return e
+    return None
+
+
+def _statement(client: Any) -> Awaitable[Any]:
+    """The statement a live source's login sends."""
+    return client.raw_query("SELECT version() AS v", fmt="JSONEachRow")
+
+
+@_EVERY_REDIRECT
+async def test_a_redirect_at_start_up_is_not_followed(status: int, to: str) -> None:
+    async with _stage(status, to, redirecting=True) as stage:
+        with pytest.raises(DatabaseError) as refused:
+            await _connect(stage)
+    assert stage.followed() == []
+    # The first statement reached the vetted address once, with the credential.
+    assert [got[:3] for got in stage.at_first] == [("POST", "/", True)]
+    # A caller reads it as it reads any status that is not ClickHouse's own.
+    assert failure(refused.value) is None
+
+
+@_EVERY_REDIRECT
+async def test_a_redirected_statement_is_not_followed(status: int, to: str) -> None:
+    async with _stage(status, to) as stage, _client(stage) as client:
+        stage.redirecting = True
+        error = await _error(_statement(client))
+        reached = await client.ping()
+    assert stage.followed() == []
+    assert isinstance(error, DatabaseError) and failure(error) is None
+    assert reached is False
+
+
+@_EVERY_REDIRECT
+async def test_a_session_the_driver_opens_later_follows_no_redirect(status: int, to: str) -> None:
+    async with _stage(status, to) as stage, _client(stage) as client:
+        opened_first = client._session
+        # What the driver also does by itself once its connections reach their age.
+        await client.close_connections()
+        assert client._session is not opened_first
+        stage.redirecting = True
+        error = await _error(_statement(client))
+    assert stage.followed() == []
+    assert isinstance(error, DatabaseError) and failure(error) is None
+
+
+@pytest.mark.parametrize("status", _REDIRECTS)
+async def test_a_record_database_client_follows_no_redirect(status: int) -> None:
+    async with _stage(status, "another host", redirecting=True) as stage:
+        record = ExternalCHClient(
+            host=_HOST,
+            address="127.0.0.1",
+            port=stage.first,
+            secure=False,
+            database="record",
+            username="writer",
+            password=_PASSWORD,
+        )
+        with pytest.raises(DatabaseError):
+            await record.connect()
+    assert stage.followed() == []
+    assert [got[:3] for got in stage.at_first] == [("POST", "/", True)]
+
+
+async def test_a_plain_connection_to_a_vetted_address_goes_through_no_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def read(stage: _Stage) -> None:
+        async with _client(stage) as client:
+            await _statement(client)
+
+    async with _stage(307, "another host") as stage:
+        # The second server stands for the proxy: a client that used it would send it
+        # every request, credential included.
+        for name in ("http_proxy", "no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{stage.second}")
+        error = await _error(read(stage))
+    assert stage.at_second == []
+    assert error is None
+    assert stage.at_first[-1][:3] == ("POST", "/", True)
+    assert b"SELECT version() AS v" in stage.at_first[-1][3]
