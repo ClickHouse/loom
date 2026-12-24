@@ -775,18 +775,34 @@ in ClickHouse as before.
     no `pg_knowledge.delete` step and leaves the scope's heads. Its tombstone stamps the
     rows at their version, and at a tie N serves ClickHouse's copy, so the document
     reads as deleted; after a purge the first N read finds no ClickHouse row at the
-    head's version and nothing owed, and deletes the head instead of serving it. A
+    head's version and nothing owed, and answers as for a missing document; the head
+    stays until the erasure is run again with N (step 11). A
     delivery still owed or parked when N-1 erases its scope stays, and N's delivery
     worker publishes it again; an erased document's text stays in its head. Once N-1
     stops serving, run again with N every erasure that completed while an N-1 replica
     served since N first served, a rollback's included, before an operator retries a
-    parked delivery ([upgrade procedure](../operations/upgrades.md#upgrade-procedure),
-    step 11). N refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
+    parked delivery or runs
+    `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
+    head ClickHouse holds no row of except that of a document whose privacy removal is
+    purged
+    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11). N
+    refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
     `loom.documents` or `loom.chunks`; while an N-1 replica leads the
     `retention_reconcile` pass it applies a namespace's `retention_days` to both again
     and N's next pass removes it, so a document whose rows age out in that window is
-    gone from ClickHouse, and the first N read of it drops its head as a purged one.
+    gone from ClickHouse, reads as missing, and keeps its head until
+    `loom reconcile --restored clickhouse --point <time> --apply` publishes it again. With
+    no store restored the point is the current time: no erasure completed after it, so
+    the command runs none again, and it publishes every head ClickHouse holds at an
+    older version or not at all, except the head of a document whose privacy removal is
+    purged. The applied command also ends every connected account
+    and crawl source of the deployment, as it does after a restore: each owner connects
+    again and an administrator registers each crawl source again
+    ([connected-account authority after a restore](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
+    It asks every document vector index to be built again, and searches scan until each
+    is ready. It runs with every process stopped, as
+    [restoring one store](../operations/backup-and-recovery.md#restoring-one-store) says.
     N-1's originals sweep and user erasure read `loom.documents` alone, so while N-1
     runs them they may delete an original only an unpublished N commit names (any owed
     or parked one for a user erasure; for the sweep, one whose original is older than
@@ -18044,6 +18060,7 @@ in ClickHouse as before.
      the fleet runs N. `tests/unit/test_backport_rules.py` and
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
+
 766. **Agent findings: a record schema's link** (`389_memory_schema_link.sql`: the column
      `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
      `loom.record_schemas.link_json`; `findings.FINDINGS_MIGRATION`; wire change): N
@@ -18140,7 +18157,36 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-769. **A handler's `HTTPException` is recorded by its status and code on both
+769. **A namespace can deny grouping by person facets**
+     (`390_namespace_facet_person_grouping.sql`, and the namespace registry's
+     `158_namespace_facet_person_grouping.sql` under the Postgres authority;
+     `facet_grouping.FACET_GROUPING_MIGRATION`): a namespace gains
+     `facet_person_grouping`, `allow` by default. Under the ClickHouse authority N-1's
+     `namespace.register` writes the row without the column, which reads `allow` again,
+     and N-1 counts and groups by a person field wherever it serves. So N changes the
+     setting only once `machines.fleet_at` says every live replica runs the migration:
+     until then the call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) and writes nothing. Under the Postgres authority an N-1 write
+     keeps the stored value, since its upsert names only the columns it knows. N reads a
+     row N-1 wrote, which holds the default, as `allow`, and N's `registry_row` and the
+     take-back's kept columns carry the stored value on every other write. N-1 ignores the
+     field and names it in `ignored_args`; `APPLIED_FIELDS` names it on both ops, told by
+     `ignored_args` alone, so the SDKs raise their not-applied error and
+     `loom namespace set` exits 1. A `collection.settings_set` that sends the field alone
+     sends no setting N-1 knows, so N-1 refuses it with a 422
+     (`supply at least one collection setting`) and stores nothing. N-1's `namespace.get`
+     and `collection.list` do not serve the field, so the dashboard shows the row
+     read-only. N's refusal, 422 `person_grouping_denied`, is a reason N-1 never sends; a
+     client that receives it stops counting person fields. A rollback leaves the column,
+     which N-1 neither serves nor enforces: after it, N-1 counts person fields in a
+     namespace that denies them, and under the ClickHouse authority an N-1 write resets
+     the setting to `allow`, so an administrator sets `deny` again once N serves.
+     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit rows,
+     and the mixed-version gate checks that N-1 names the field in `ignored_args`, that N
+     refuses a change while N-1 serves and that N stores it once N-1 stops
+     (`person_grouping_waits_for_the_fleet`).
+
+770. **A handler's `HTTPException` is recorded by its status and code on both
      transports** (no migration, no statement; the stored form is `error` in the `args`
      map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
      a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
@@ -18335,6 +18381,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   Each is a process of its build with its server's environment that refreshes the
   sealing root as that build's servers do, the base build reading from ClickHouse whether
   the fleet seals under it (`sealed_values_across`, rule 658);
+- a base build without the person grouping column names `facet_person_grouping` in
+  `ignored_args` of `namespace.register` and stores nothing; while it serves, this build
+  refuses a change of the field with a 503 `rollout_incomplete` and a 30-second retry and
+  stores nothing, and once it stops, this build stores the change
+  (`person_grouping_waits_for_the_fleet`, rule 769; skipped where the base build has the
+  column);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, which the Python SDK built with that audience

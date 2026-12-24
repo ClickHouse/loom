@@ -94,13 +94,14 @@ async def _as(auth: AuthInfo, call: Any, *, noted_before: bool = False) -> Any:
 
 @pytest.fixture
 def collection_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The page's own reads (labels, take-up, rules, archive, opt-outs) answer nothing."""
+    """The page's own reads (labels, take-up, rules, archive and person grouping, opt-outs)
+    answer nothing."""
 
     async def nothing(*_: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(namespaces_repo, "labels", nothing)
-    for read in ("_in_sessions", "_page_rules", "_page_lifecycles", "_page_opt_outs"):
+    for read in ("_in_sessions", "_page_rules", "_page_settings", "_page_opt_outs"):
         monkeypatch.setattr(collections, read, nothing)
 
 

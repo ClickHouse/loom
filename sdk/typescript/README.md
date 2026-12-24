@@ -35,7 +35,7 @@ const pack = new Datapack("dev", "local", {
 });
 const bot = pack.agent("assistant");
 
-// write: dedup, conflict detection and bitemporal validity are the server's job
+// write: dedup, conflict detection and validity dates are the server's job
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],

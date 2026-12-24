@@ -348,6 +348,9 @@ export interface NamespaceInfo {
   archived_down_rank_factor?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
+  /** "deny" when facet counts and group-by on person facets are refused here; absent from a
+   *  server that does not keep the setting. */
+  facet_person_grouping?: PersonGrouping | null;
   created_at: string;
   updated_at: string;
 }
@@ -378,6 +381,9 @@ export interface AttributionPreview {
   preview_sha256: string;
 }
 
+/** Whether reads may count or group by a namespace's person facets. */
+export type PersonGrouping = "allow" | "deny";
+
 /** The settings a namespace (`namespace.register`) and a collection
  *  (`collection.settings_set`) both take, each sent only when set, and the dry run and
  *  confirmation of a change the server previews. */
@@ -388,6 +394,7 @@ export interface SharedSettingsFields {
   preferred_namespaces?: string[];
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
+  facet_person_grouping?: PersonGrouping;
   dry_run?: boolean;
   preview_sha256?: string;
 }
@@ -398,6 +405,7 @@ const SHARED_SETTINGS = Object.keys({
   preferred_namespaces: 1,
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
+  facet_person_grouping: 1,
   dry_run: 1,
   preview_sha256: 1,
 } satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
