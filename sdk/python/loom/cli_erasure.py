@@ -46,6 +46,7 @@ from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
+from loom.cli_erasure_saga import DERIVED_NOUNS
 from loom.erasure import CHAT_KIND
 from loom.errors import LoomError
 
@@ -511,9 +512,59 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     for b in blocks:
         lines += _code_lines(b, limit)
         lines += [_mirror_line(b, m) for m in b.get("mirrors") or []]
+    for b in blocks:
+        lines += _derived_lines(b, limit)
+    if derived_line := answer.get("derived_line"):
+        lines.append(_line(derived_line))
     changes = [c for b in blocks for c in b.get("changes") or []]
     if changes:
         lines.append(f"Changes since the earlier preview: {'; '.join(_line(c) for c in changes)}")
+    return lines
+
+
+def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
+    """The block's rows built from the person's items that quote or name them, each with
+    its kind, address, basis and link, then those in the erasure's reach it does not list
+    and those outside its reach, counted."""
+    ns = _line(block.get("namespace"))
+    rows = block.get("derived_rows") or []
+    lines: list[str] = []
+    if rows:
+        kinds = [str(r.get("kind")) for r in rows]
+        by_kind = ", ".join(
+            _plural(kinds.count(k), *nouns) for k, nouns in DERIVED_NOUNS.items() if k in kinds
+        )
+        lines.append(f"{ns}: derived records built from this person's items ({by_kind}):")
+        listed = [
+            "  "
+            + " · ".join(
+                [
+                    DERIVED_NOUNS.get(str(r.get("kind")), (str(r.get("kind")), ""))[0],
+                    f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
+                    "quotes them" if r.get("basis") == "quotes" else "names them",
+                    _escaped(r.get("path")),
+                    _escaped(r.get("summary")),
+                ]
+            )
+            for r in rows
+        ]
+        lines += _capped(listed, limit, "derived records")
+    if more := int(block.get("derived_more") or 0):
+        what = _plural(
+            more, "more derived record quotes or names", "more derived records quote or name"
+        )
+        them = "it" if more == 1 else "them"
+        lines.append(
+            f"{ns}: {what} this person than Loom lists (past the 500 of each kind, or where "
+            f"you cannot read {them}); an erasure judges {them} too."
+        )
+    if outside := int(block.get("derived_outside_scope") or 0):
+        lines.append(
+            f"{_plural(outside, 'derived record that quotes', 'derived records that quote')} or "
+            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
+            "in namespaces this erasure does not reach: only an org admin's erasure can change "
+            f"{'it' if outside == 1 else 'them'}."
+        )
     return lines
 
 

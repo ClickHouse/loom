@@ -22,7 +22,7 @@ from server.core.ch_params import chunks, fitting
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import ValidationError
 from server.identity.app import namespace_ontology
-from server.identity.app.namespace_ontology import OntologySnapshot
+from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.relation_map import Forms, RelationMap, Resolved, stored_form
 from server.identity.domain.relations import RelationDef, RelationIndex
 from server.memory.api.models_facts import (

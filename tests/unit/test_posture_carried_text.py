@@ -203,6 +203,9 @@ class _Tracker:
     """Pull request 7 of a tracker, its title naming the tracker, and the one issue its
     lexical leg finds; its vector table holds no row."""
 
+    async def reads_loom(self) -> bool:
+        return False
+
     async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
         return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
 

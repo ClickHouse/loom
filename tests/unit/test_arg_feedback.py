@@ -768,6 +768,12 @@ _WIDE_KEY = "\U0001f600" * 170 + "\n"
         (("filter", "a\nb"), "Field required", "filter.'a\\nb': Field required"),
         (("rules",), "no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
         (("filter", _WIDE_KEY), "Field required", f"filter.{_WIDE_KEY!r}: Field required"),
+        # One character more is past the bound: the key is not shown.
+        (
+            ("filter", "\U0001f600" + _WIDE_KEY),
+            "Field required",
+            "filter.(name not shown): Field required",
+        ),
         (("rules",), "é" * 499 + "\n", "rules: (name not shown)"),
         (
             ("filter", "team\u3164al\ufe0fpha"),
@@ -782,6 +788,7 @@ _WIDE_KEY = "\U0001f600" * 170 + "\n"
         "a-line-break-in-a-key",
         "a-line-break-in-the-message",
         "a-key-of-wide-characters",
+        "a-key-past-the-listed-bound",
         "a-message-that-cannot-be-listed",
         "a-key-that-renders-as-nothing",
         "a-message-that-renders-as-nothing",

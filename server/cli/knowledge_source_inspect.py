@@ -118,8 +118,13 @@ INSPECT_SECTIONS = (
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
     ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
+    ("missing_scopes", "", ("feature", "scope")),
 )
-CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
+CHECK_SECTIONS = (
+    ("sample", "", ()),
+    ("channels", "", ("id", "name", "status")),
+    ("missing_scopes", "", ("feature", "scope")),
+)
 # The transport's keys of an answer, never a line of the source: `_call` words them on
 # standard error after the text.
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")

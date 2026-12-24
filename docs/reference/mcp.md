@@ -1105,7 +1105,7 @@ The default listing is 9 tools, 22,679 bytes (22.7 KB) and 5,669 tokens. The bud
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
 | `readonly`, `standard` | 47 | 58,548 | 58.5 | 14,637 |
 | `assistant`, `standard` | 37 | 67,602 | 67.6 | 16,900 |
-| `all`, `standard` | 80 | 123,610 | 123.6 | 30,902 |
+| `all`, `standard` | 80 | 123,606 | 123.6 | 30,901 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,410 | 30.4 | 7,602 |
 | `coding+context`, `standard` | 26 | 51,831 | 51.8 | 12,957 |
@@ -1119,16 +1119,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
 | `readonly`, `compact` | 47 | 45,496 | 45.5 | 11,374 |
 | `assistant`, `compact` | 37 | 54,284 | 54.3 | 13,571 |
-| `all`, `compact` | 80 | 91,076 | 91.1 | 22,769 |
+| `all`, `compact` | 80 | 91,098 | 91.1 | 22,774 |
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 521,348 | 521.3 | 130,337 |
+| `all`, `full` | 80 | 522,917 | 522.9 | 130,729 |
 | `coding+tracker`, `standard` | 34 | 53,685 | 53.7 | 13,421 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,482 | 146.5 | 36,620 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,478 | 146.5 | 36,619 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,420 | 81.4 | 20,355 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,274 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,517 | 147.5 | 36,879 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,513 | 147.5 | 36,878 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
 
@@ -1225,6 +1225,40 @@ its section heading is empty or the quote has an `offset_text`; the quote's
 `recording_file` stays. `explain: true` keeps every one of these fields and the
 default `next`. HTTP and the SDKs carry every field on every hit, each passage's author
 with its time and link.
+
+A document hit, a `knowledge.get` answer and each item of a read of several documents
+leaves out its [label](../architecture/security.md#result-labels) where it says no more
+than the default: `audience_label: "members"`, `machine_authored: false` and the item's
+`_meta`, whose label the tool result's `_meta` carries. When a `loom_search` knowledge
+section, or a `knowledge.search` answer, holds two or more hits and each carries the same
+label other than `members`, it is stated once as the section's `audience_label` and left
+off the hits; a hit that names none reads the section's label, or `members` when the
+section names none. A `knowledge.search` answer whose `live` section serves an item keeps
+the label on each hit: stated on the answer, it would read as the live items' label too,
+and they carry none. Under `explain: true`, and on the assistant toolset, each hit and
+fetched document keeps every label field but its `_meta`.
+
+### Result `_meta`
+
+A `loom_search` result, and a `loom_fetch` or `loom_op` result of `knowledge.search` or
+`knowledge.get` that holds a document, sets the tool result's `_meta.ifc`, beside
+`content` and `structuredContent`:
+
+| Field              | Meaning                                                                                                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept.                                                                            |
+| `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                                                |
+| `machine_authored` | True when a program wrote any of them.                                                                                                                                       |
+| `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: `ref` (a hit's, or the fetched `source_uri`), `namespace`, and the three. |
+| `unlabelled`       | How many other items the reply serves with no label: memories and private notes, conversation, profile and tracker items, and live hits and rows.                            |
+
+Each label is read from the full answer, so it holds what lean rendering left out, and
+`items` lists only what the reply budget kept, whatever `fields` and `format` make of the
+hits sent. An item that carries no label, from an answer a build that does not label
+stored, is listed `unknown`. The reply budget measures `content` and `structuredContent`
+alone, so `_meta` never cuts a reply. A result with no document hit, such as one that
+serves only memory or live items, and a `knowledge.get` that found no document, carries no
+`ifc`.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where

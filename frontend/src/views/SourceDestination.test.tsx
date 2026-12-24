@@ -6,7 +6,8 @@
 // first reads are read again while a replica has not caught up. Member access to a tracker's
 // private teams is offered where the pick's source list offers it, a statement given for one
 // pick is given again for the next, and one that names the readers is given again after Add
-// found other readers.
+// could not confirm the readers. After such an Add the focus moves to that statement, else to
+// Check, else to the destination's Retry, else to the select.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -311,7 +312,7 @@ const GITHUB_ASKED = {
     fireEvent.change(screen.getByRole("textbox", { name: /^App ID/ }), { target: { value: "12345" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Installation ID" }), { target: { value: "42" } });
     fireEvent.change(screen.getByLabelText(/^App private key/), {
-      target: { value: "-----BEGIN PRIVATE KEY-----a2V5-----END PRIVATE KEY-----" },
+      target: { value: "-----BEGIN PRIVATE KEY-----a2V5...a2V5-----END PRIVATE KEY-----" },
     });
     fireEvent.change(screen.getByRole("textbox", { name: /^Repositories/ }), { target: { value: "acme/secret" } });
   },
@@ -504,9 +505,11 @@ describe("the add-source dialog's destination", () => {
       ).toBe(true),
     );
     expect(addButton()).toBeDisabled();
-    // Check waits for the audience too: it is unread until Retry answers.
+    // Check waits for the audience too: it is unread until Retry answers, so Retry has the focus.
     expect(checkButton()).toBeDisabled();
-    await userEvent.click(within(described()).getByRole("button", { name: "Retry" }));
+    const retry = within(described()).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+    await userEvent.click(retry);
     await check();
     // A refused read is worded as one, and adds nothing either.
     api.listGrants.mockRejectedValueOnce(new ApiError({ status: 403, code: "FORBIDDEN", message: "not a member" }));
@@ -518,6 +521,10 @@ describe("the add-source dialog's destination", () => {
           .some((a) => /^Nothing was added\. Who can see Team library isn't shown to you:/.test(a.textContent ?? "")),
       ).toBe(true),
     );
+    // A refused read offers no Retry, and Check waits for the audience: the select has the focus.
+    expect(within(described()).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(checkButton()).toBeDisabled();
+    await waitFor(() => expect(select()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
   });
@@ -547,6 +554,7 @@ describe("the add-source dialog's destination", () => {
     await waitFor(() => expect(alerts()).toContain(said));
     expect(screen.queryByText(/changed since the check/)).toBeNull();
     expect(addButton()).toBeDisabled();
+    await waitFor(() => expect(checkButton()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
     // A parent the check found unread is the same audience at Add: that Add goes through.
@@ -570,8 +578,10 @@ describe("the add-source dialog's destination", () => {
       parentUnread(error);
       await userEvent.click(addButton());
       await waitFor(() => expect(alerts()).toContain(said));
-      expect(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION })).not.toBeChecked();
+      const statement = screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION });
+      expect(statement).not.toBeChecked();
       expect(checkButton()).toBeDisabled();
+      await waitFor(() => expect(statement).toHaveFocus());
       // Given again for the readers read now, it is sent with the next check and the add.
       await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
       await checkThere(2);
@@ -600,6 +610,7 @@ describe("the add-source dialog's destination", () => {
       parentUnread(error);
       await userEvent.click(addButton());
       await waitFor(() => expect(alerts()).toContain(said));
+      await waitFor(() => expect(checkButton()).toHaveFocus());
       // The next check asks for it again before Add.
       await checkThere(2);
       const box = await screen.findByRole("checkbox", { name: GITHUB_ASKED.statement });
