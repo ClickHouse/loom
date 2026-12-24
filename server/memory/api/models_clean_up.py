@@ -7,9 +7,10 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from server.memory.domain.clean_up import Group
+from server.operations.reply_shape import ReplyResume
 
 
-class MemoryCleanUpInput(BaseModel):
+class MemoryCleanUpInput(ReplyResume):
     """The memories of a namespace to consider removing, and why; it changes nothing.
 
     Three groups: `misleading` (reported as misleading at least twice and more often than
