@@ -356,6 +356,14 @@ whose copies are deleted once
 [the admin-set period](../guides/slack-channels.md#when-the-token-is-revoked) has run).
 `no_access` names the items the source's turns could not read: a GitHub source's
 repositories that are `no_access`, 20 at most, and `[]` for any other source.
+To a caller that is an admin of the source's namespace, `failing` and `sample` also count
+and list, after the sync failures, the sources whose latest
+[archive import](../architecture/document-sources.md#archive-import) failed within a week
+with nothing decided on the source since, with `status` `archive_import_failed`; a new dry
+run clears one. That list is read once every 30 seconds per org and filtered for each caller,
+under its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a read that fails is named in `degraded` as
+`archive_imports_unread` and is not tried again for 30 seconds, and the sync failures still
+answer.
 Beside them, `notice_waiting` counts the org's Slack sources whose oldest followed
 channel has waited `LOOM_KNOWLEDGE_SOURCE_PENDING_NOTICE_INCIDENT_DAYS` (3) or longer
 for [its notice](../guides/slack-channels.md#follow-channels-by-name), and

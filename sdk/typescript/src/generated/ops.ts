@@ -13230,6 +13230,10 @@ export interface KnowledgeSourceImportArchiveInput {
   until?: string | null;
   /** Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. Writes no document. */
   dry_run?: boolean;
+  /** The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. */
+  confirm?: string;
+  /** The preview_sha256 of the source's unexpired previewed job, which the confirm starts. */
+  preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;
 }
@@ -13247,10 +13251,14 @@ export interface KnowledgeSourceArchiveImport {
   paused_reason?: string;
   /** Who started the job with a dry run. */
   requested_by?: string;
+  /** Who confirmed the preview; '' before a confirm. */
+  confirmed_by?: string;
   /** Who cancelled the job; '' when nobody did. */
   cancelled_by?: string;
   /** When the dry run recorded the job, ISO UTC. */
   created_at?: string;
+  /** When the preview was confirmed, ISO UTC; '' before a confirm. */
+  confirmed_at?: string;
   /** When the job's work started, ISO UTC; '' before. */
   started_at?: string;
   /** When the job ended, ISO UTC; '' while it is open. */
@@ -13263,6 +13271,8 @@ export interface KnowledgeSourceArchiveImport {
   preview_expires_at?: string;
   /** The job's counts so far. */
   counts?: ArchiveCountsOut;
+  /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
+  changed_channels?: string[];
 }
 
 export interface ArchiveCountsOut {
@@ -13316,7 +13326,7 @@ export interface ArchiveChannelCountOut {
 export interface KnowledgeSourceImportArchiveOutput {
   /** The source name. */
   name: string;
-  /** The job the call recorded or stopped. */
+  /** The job the call recorded, confirmed or stopped. */
   job: KnowledgeSourceArchiveImport;
   /** When the source's next turn may start, ISO UTC; '' when none was requested. */
   starts_after?: string;

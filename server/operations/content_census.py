@@ -760,6 +760,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_archive_import:ArchiveCountsOut.not_read": "count",
     "server.knowledge.api.models_archive_import:ArchiveCountsOut.skipped": "count",
     "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.cancelled_by": "id",
+    "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.changed_channels": "id",
+    "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.confirmed_by": "id",
     "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.requested_by": "id",
     "server.knowledge.api.models_archive_import:KnowledgeSourceImportArchiveOutput.starts_after": "time",
     "server.knowledge.api.models_catalog:CardLifecycle.preferred": "id",

@@ -53,7 +53,10 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
   stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
-  and `max_parts` (beside an N-1 with the table, at once);
+  and `max_parts` (beside an N-1 with the table, at once); an N-1 with the op but no
+  confirm refuses a confirm 422 `UNKNOWN_ARGUMENT` with `preview_sha256` in
+  `ignored_args`, so it writes nothing (skipped where N-1 has no such op or knows the
+  confirm);
 - while N-1 serves without the recording scope's marker migration, N answers a
   `knowledge.source.add` of a recording source that reads people (`config.scope:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
@@ -1145,6 +1148,7 @@ class Scenario:
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
+        self.archive_confirm_waits_for_its_fields()
         self.recording_scope_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
@@ -2136,6 +2140,33 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def archive_confirm_waits_for_its_fields(self) -> None:
+        """A confirm that reaches a base build with the import op but no confirm starts
+        nothing: that build's transport refuses a write sent a `preview_sha256` it has no
+        field for (422 `UNKNOWN_ARGUMENT`, the key in `ignored_args`) before its handler
+        runs, so the job stays previewed until a replica that confirms answers. Skipped
+        where the base build has no such op, or knows the confirm."""
+        model = self.builds["N-1"].tree / "server" / "knowledge" / "api"
+        model = model / "models_archive_import.py"
+        # The input's own field: the job a dry run answers has a preview_sha256 already.
+        if not model.exists() or "\n    confirm: str" in model.read_text():
+            print("  skip  archive import confirm: N-1 has no import op, or confirms")
+            return
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-chat",
+            "confirm": "gate-chat",
+            "preview_sha256": "0" * 64,
+        }
+        status, detail = self.answer("N-1", "knowledge.source.import_archive", body)
+        self.check(
+            (status, detail.get("code")) == (422, "UNKNOWN_ARGUMENT")
+            and "preview_sha256" in (detail.get("ignored_args") or []),
+            "N-1 refuses an archive import confirm it has no field for with 422 "
+            "UNKNOWN_ARGUMENT naming preview_sha256",
+        )
 
     def recording_scope_waits_for_the_fleet(self) -> None:
         """N stores no recording source that reads people while a replica of a base build

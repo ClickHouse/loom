@@ -1118,6 +1118,67 @@ def test_n_adds_no_recording_source_by_scope_until_every_process_runs_the_migrat
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+# A base build's archive import models: a job that answers a preview hash, and an input
+# that takes a confirm.
+_ARCHIVE_JOB = 'class Job(BaseModel):\n    preview_sha256: str = Field("")\n'
+_ARCHIVE_CONFIRMS = _ARCHIVE_JOB + 'class Input(BaseModel):\n    confirm: str = Field("")\n'
+_CONFIRM_REFUSED = (
+    422,
+    {"code": "UNKNOWN_ARGUMENT", "ignored_args": ["confirm", "preview_sha256"]},
+)
+
+
+@pytest.mark.parametrize(
+    ("models", "base", "asked", "failures"),
+    [
+        pytest.param(_ARCHIVE_JOB, _CONFIRM_REFUSED, True, 0, id="refused-by-a-build-without-it"),
+        pytest.param(_ARCHIVE_JOB, (409, {"code": "PRECONDITION_FAILED"}), True, 1, id="served"),
+        pytest.param(
+            _ARCHIVE_JOB,
+            (422, {"code": "UNKNOWN_ARGUMENT", "ignored_args": []}),
+            True,
+            1,
+            id="unnamed",
+        ),
+        pytest.param(_ARCHIVE_CONFIRMS, _CONFIRM_REFUSED, False, 0, id="base-confirms"),
+        pytest.param(None, _CONFIRM_REFUSED, False, 0, id="base-without-the-op"),
+    ],
+)
+def test_a_confirm_reaching_a_base_build_without_it_starts_nothing(
+    tmp_path,
+    models: str | None,
+    base: tuple[int, dict[str, object]],
+    asked: bool,
+    failures: int,
+) -> None:
+    """Fails when the check is skipped beside a base build whose job answers a preview hash
+    but whose input takes no confirm, when it runs beside one that takes a confirm, or
+    when such a base build's answer to a confirm is anything but 422 `UNKNOWN_ARGUMENT`
+    naming preview_sha256."""
+    if models is not None:
+        path = tmp_path / "server" / "knowledge" / "api" / "models_archive_import.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(models)
+    sent: list[dict[str, object]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op) == ("N-1", "knowledge.source.import_archive")
+        sent.append(body)
+        return base
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.archive_confirm_waits_for_its_fields()
+
+    assert len(scenario.failures) == failures, scenario.failures
+    assert bool(sent) == asked
+    if sent:
+        assert sent[0]["confirm"] == "gate-chat" and sent[0]["preview_sha256"] == "0" * 64
+
+
 @pytest.mark.parametrize(
     ("known", "old_serves", "old_status", "failures"),
     [

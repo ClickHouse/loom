@@ -90,7 +90,12 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, ifc, leases, org_quota
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    QuotaExceededError,
+    SecretRefusedError,
+    ValidationError,
+)
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
@@ -120,6 +125,7 @@ from server.knowledge.domain.slack_archive import (
     ArchiveUser,
     Judged,
     SkipReason,
+    WriteOutcome,
 )
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
@@ -2517,7 +2523,7 @@ async def _write_thread(
     )
 
 
-def _reply_count(messages: list[dict[str, Any]]) -> int:
+def _reply_count(messages: Sequence[Mapping[str, Any]]) -> int:
     return _count(messages[0].get("reply_count")) or max(len(messages) - 1, 0)
 
 
@@ -2535,7 +2541,7 @@ async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
     return t.cutoff()
 
 
-def _within[M: Mapping[str, Any]](messages: list[M], cutoff: datetime | None) -> list[M]:
+def _within[M: Mapping[str, Any]](messages: Sequence[M], cutoff: datetime | None) -> Sequence[M]:
     """A thread's messages at or after `cutoff`, all of them without one; one whose time
     does not parse stays for the render to judge."""
     if cutoff is None:
@@ -2568,7 +2574,7 @@ def _empty_cause(
 async def _render(
     t: _Turn,
     cid: str,
-    messages: list[dict[str, Any]],
+    messages: Sequence[Mapping[str, Any]],
     item_type: str,
     thread_ts: str,
     *,
@@ -2710,7 +2716,7 @@ async def _day_item(
     )
 
 
-def _day_file(t: _Turn, cid: str, d: date, messages: list[dict[str, Any]]) -> dict[str, Any]:
+def _day_file(t: _Turn, cid: str, d: date, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """A channel-day's listing item over the messages it writes."""
     message_ts, _ = slack_domain.shape(messages)
     return {
@@ -3186,6 +3192,7 @@ def _metadata(
     read_at: datetime,
     reply_count: int,
     listing_sha256: str,
+    import_job: str,
 ) -> dict[str, Any]:
     """A written item's metadata: ids, counts and keys, never text. The write adds the
     thread starter's display name (`source_author`) from `f`."""
@@ -3203,6 +3210,8 @@ def _metadata(
         "source_listing_sha256": listing_sha256,
         "read_at": sync.stamp_of(read_at),
         "text_sha256": h,
+        # A live write leaves it out, so the address is live sync's from then on.
+        **({"source_import_job": import_job} if import_job else {}),
     }
 
 
@@ -3238,10 +3247,75 @@ async def _write(
     ):
         return "unchanged"
     await sync.require_current(t.src)
+    out = _outgoing(
+        t,
+        f,
+        uri,
+        rendered,
+        h=h,
+        read_at=read_at,
+        reply_count=reply_count,
+        listing_sha256=listing_sha256,
+        reactions=reactions,
+    )
+    cut = prior is not None and _holds_past(prior, cutoff)
+    try:
+        if cut:  # a purge that cannot be owed writes nothing: the thread waits
+            await _owe_purge(t, uri)
+        written = await _write_item(t, out)
+    except ChecksRequiredError as e:
+        return sync.hold_for_checks(f, t.result, e)
+    except ValidationError as e:
+        code = e.to_detail().get("code") or "invalid"
+        return sync.give_up(f, t.result, f"write_refused:{code}")
+    except (sync.SourceGone, leases.LeaseLost):
+        raise
+    except Exception as e:  # noqa: BLE001 — one item's write must not stop the others
+        log.warning("slack write of %s failed: %s", address_sha256(uri), type(e).__name__)
+        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
+    if written and prior and not cut and _lost_by(prior, rendered):
+        await _queue_purge(t, uri)
+    return sync.counted(t.result, written)
+
+
+@dataclass(frozen=True, slots=True)
+class _Outgoing:
+    """A thread or channel-day as its write sends it: the listing item it is written from,
+    the document with its turn map and metadata, its description and a mirrored copy's
+    access list."""
+
+    f: dict[str, Any]
+    item: DiscussionItem
+    description: str
+    lists: _Permissions
+
+
+def _outgoing(
+    t: _Turn,
+    f: dict[str, Any],
+    uri: str,
+    rendered: Rendered,
+    *,
+    h: str,
+    read_at: datetime,
+    reply_count: int,
+    listing_sha256: str,
+    reactions: tuple[str, ...] = (),
+    import_job: str = "",
+) -> _Outgoing:
+    """The write of a rendered thread or channel-day, composed with no I/O; `import_job`
+    names the archive import it is written for, '' for a live write."""
     a = slack_domain.parse_address(uri)
     assert a is not None
     metadata = _metadata(
-        t, a, rendered, h=h, read_at=read_at, reply_count=reply_count, listing_sha256=listing_sha256
+        t,
+        a,
+        rendered,
+        h=h,
+        read_at=read_at,
+        reply_count=reply_count,
+        listing_sha256=listing_sha256,
+        import_job=import_job,
     )
     meta = slack_domain.rendered_meta(
         rendered,
@@ -3257,47 +3331,36 @@ async def _write(
     kind = "Slack thread" if a.thread_ts else "Slack messages"
     # A thread was created with its parent, which retention's cut may leave out.
     created = (slack_domain.parse_ts(a.thread_ts) if a.thread_ts else None) or rendered.first_at
-    cut = prior is not None and _holds_past(prior, cutoff)
-    try:
-        if cut:  # a purge that cannot be owed writes nothing: the thread waits
-            await _owe_purge(t, uri)
-        written = await discussion_writes.write_item(
-            t.src,
-            {
-                **f,
-                "createdTime": created.isoformat(),
-                "author": rendered.author,
-                "channel_name": t.name(a.channel_id),
-            },
-            item,
-            ingested_format="slack",
-            description=f"{kind} in #{t.name(a.channel_id)}",
-            **t.lists(a.channel_id),
-        )
-    except ChecksRequiredError as e:
-        return sync.hold_for_checks(f, t.result, e)
-    except ValidationError as e:
-        code = e.to_detail().get("code") or "invalid"
-        return sync.give_up(f, t.result, f"write_refused:{code}")
-    except (sync.SourceGone, leases.LeaseLost):
-        raise
-    except Exception as e:  # noqa: BLE001 — one item's write must not stop the others
-        log.warning("slack write of %s failed: %s", address_sha256(uri), type(e).__name__)
-        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
+    sent = {
+        **f,
+        "createdTime": created.isoformat(),
+        "author": rendered.author,
+        "channel_name": t.name(a.channel_id),
+    }
+    description = f"{kind} in #{t.name(a.channel_id)}"
+    return _Outgoing(sent, item, description, t.lists(a.channel_id))
+
+
+async def _write_item(t: _Turn, out: _Outgoing) -> bool:
+    """One composed thread or channel-day written (`discussion_writes.write_item`), and
+    noted in the turn's stored copies; False when the write stored nothing. Its refusals
+    and failures go to the caller."""
+    f, item, uri = out.f, out.item, out.item.meta.address
+    written = await discussion_writes.write_item(
+        t.src, f, item, ingested_format="slack", description=out.description, **out.lists
+    )
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.
-        row = _row_of(f, uri, metadata)
+        row = _row_of(f, uri, item.metadata)
         t.stored[str(f["id"])] = row
         if row["import_job"]:
             t.archived.add(uri)
         else:
             t.archived.discard(uri)  # a live write owns the address from now on
-    if written and prior and not cut and _lost_by(prior, rendered):
-        await _queue_purge(t, uri)
-    return sync.counted(t.result, written)
+    return written
 
 
-def _row_of(f: dict[str, Any], uri: str, metadata: dict[str, Any]) -> dict[str, str]:
+def _row_of(f: Mapping[str, Any], uri: str, metadata: Mapping[str, Any]) -> dict[str, str]:
     """A written item as `store.every_copy` reads it back."""
     return {
         "source_uri": uri,
@@ -3850,20 +3913,23 @@ async def _archive_leg(t: _Turn) -> None:
     if not await archive_leg.leg_open():
         return
     with query_tag("knowledge.archive_import.leg"):
-        await archive_leg.run_leg(_ArchiveSide(t, t.src, t.auth.team_id))
+        side = _ArchiveSide(t, t.src, t.auth.team_id, archive_leg.ARCHIVE_DOCUMENTS_PER_TURN)
+        await archive_leg.run_leg(side)
 
 
 @dataclass(slots=True)
 class _ArchiveSide:
     """An archive import's view of one turn (`archive_leg.ArchiveTurn`): the statuses the
-    turn probed, the copies it read at its start, and live sync's rules with no side
-    effect. It asks the upstream nothing but the author names a rule compares. What it
-    builds or reads for a job (the copies by address, the org's room) waits for the leg
-    to take one on, so a turn with no job pays for none."""
+    turn probed, the copies it read at its start, live sync's rules with no side effect,
+    and its write of a thread or channel-day. It asks the upstream nothing but the author
+    names a rule compares or a document shows. What it builds or reads for a job (the
+    copies by address, the org's room) waits for the leg to take one on, so a turn with
+    no job pays for none."""
 
     t: _Turn
     src: KnowledgeSource
     team_id: str
+    left: int  # the writes the leg may still try this turn; never the pass's document bound
     copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
     # The org's documents room, read when the leg first asks for room; None: no limit.
     org_room: int | None | sync._Unread = sync._Unread.UNREAD
@@ -3928,8 +3994,9 @@ class _ArchiveSide:
         self.t.run.leg_time.left -= self.budget.elapsed()
 
     def stopping(self) -> bool:
-        """The pass's leg time or its own end; the pass's document bound is the live legs'."""
-        return self.budget.exhausted()
+        """The pass's leg time or its own end, or the leg's own writes spent; the pass's
+        document bound is the live legs'."""
+        return self.left <= 0 or self.budget.exhausted()
 
     def seed_users(self, users: Mapping[str, ArchiveUser]) -> None:
         """The export's names, in the order and bound a member lookup shows them."""
@@ -3977,7 +4044,7 @@ class _ArchiveSide:
                 return Judged("opted_out")
         rewrites = t.gate.controls.rewrites_threads(t.src.kind)
         cutoff = t.cutoff() if rewrites and not t.held.covers(t.src.name, item.uri) else None
-        kept = tuple(_within(list(item.messages), cutoff))
+        kept = tuple(_within(item.messages, cutoff))
         dropped: dict[SkipReason, int] = {}
         if lost := len(item.messages) - len(kept):
             dropped["retention"] = lost
@@ -4092,6 +4159,81 @@ class _ArchiveSide:
             )
             return False
         return bool(found.refused)
+
+    async def write(
+        self, channel_id: str, item: ArchiveItem, judged: Judged, *, job_id: str
+    ) -> WriteOutcome:
+        """`judged.kept` written at the item's address as live sync composes the address's
+        document, by the same write, marked with `job_id` in `source_import_job`. The head
+        is read first, as the write itself reads it: a copy this job wrote counts as
+        written with no second write (a resumed day file), any other copy holds the
+        address, and another writer's refuses it. A write the store or the source's rules
+        refuse is counted by its reason, and the turn's errors go on."""
+        t = self.t
+        with sequential_reads():  # a replica behind this job's last write would say free
+            head = await documents.get_one(t.src.org, t.ns, item.uri)
+        if head is not None:
+            if not sync.ours(t.src, head):
+                return "write_refused"
+            held = str(json_object(head.metadata).get("source_import_job") or "")
+            if held == job_id:
+                return "written"
+            return "already_imported" if held else "exists_live"
+        f, rendered, replies, listing = await self._composed(channel_id, item, judged)
+        if rendered is None:
+            return "write_refused"
+        await sync.require_current(t.src)
+        out = _outgoing(
+            t,
+            f,
+            item.uri,
+            rendered,
+            h=_hash(f, rendered),
+            read_at=t.now,
+            reply_count=replies,
+            listing_sha256=listing,
+            import_job=job_id,
+        )
+        self.left -= 1
+        try:
+            written = await _write_item(t, out)
+        except SecretRefusedError:
+            return "secret_refused"
+        except QuotaExceededError:
+            self.org_room = 0  # the org reached its limit since the leg read it
+            return "source_full"
+        except (ChecksRequiredError, ValidationError):
+            return "write_refused"
+        if not written:
+            return "write_refused"
+        if self.copies is not None:  # read by `held` before any write
+            self.copies[item.uri] = job_id
+        t.result.changed += 1
+        if isinstance(t.result.room, int):
+            t.result.room -= 1
+        return "written"
+
+    async def _composed(
+        self, cid: str, item: ArchiveItem, judged: Judged
+    ) -> tuple[dict[str, Any], Rendered | None, int, str]:
+        """The item as live sync composes it: its listing item, its render, its reply
+        count and its listing key. A thread renders its messages from retention's cut on,
+        its root's writer its author, as a thread's write does; a channel-day renders the
+        messages the judge kept."""
+        t = self.t
+        if item.kind == "thread":
+            f = _thread_item(t, cid, item.thread_ts, str(judged.kept[-1]["ts"]))
+            cutoff = await _rewrite_cutoff(t, item.uri)
+            rendered = await _render(
+                t, cid, item.messages, "slack_thread", item.thread_ts, cutoff=cutoff
+            )
+            return f, rendered, _reply_count(item.messages), ""
+        kept = judged.kept
+        f = _day_file(t, cid, item.day, kept)
+        rendered = await _render(t, cid, kept, "slack_channel_day", "")
+        # A name not read is looked up again by a later listing, as a live day's is.
+        failed = slack_domain.mentioned(kept) & t.users.failed
+        return f, rendered, 0, "" if failed else slack_domain.listing_sha256(f["name"], kept)
 
     async def request_turn(self) -> None:
         # Imported here: push setups import the source ops this module's callers import.
