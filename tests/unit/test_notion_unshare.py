@@ -309,6 +309,78 @@ def test_a_source_whose_rounds_outlast_the_bound_is_overdue_until_the_next_round
     assert minutes == [0, 0, 0, 0, 15, 0, 15, 30, 45, 0, 15, 30, 45, 0, 15, 30]
 
 
+def test_pages_whose_retirement_waits_on_a_hold_take_no_lookup_after_their_first(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Three of the four stored pages unshared under a legal hold: a pass looks up one of
+    # them, and its retirement waits on the hold.
+    held = [oid(2), oid(3), oid(4)]
+    uris = {world.uri(i) for i in held}
+    deferred: dict[str, str] = {}
+
+    async def holds(org: str, ns: str, addresses: Any, **_: Any) -> dict[str, tuple[int, ...]]:
+        return {uri: (1,) for uri in addresses if uri in uris}
+
+    async def defer(org: str, ns: str, docs: Any, *, decided: Any, **_: Any) -> int:
+        deferred.update(dict.fromkeys(docs, decided.mechanism))
+        return len(docs)
+
+    async def waiting(org: str, ns: str, **_: Any) -> set[str]:
+        return set(deferred)
+
+    monkeypatch.setattr(source_sync.legal_holds, "held_documents", holds)
+    monkeypatch.setattr(source_sync.document_removals, "defer_restorable", defer)
+    monkeypatch.setattr(source_sync.document_removals, "deferred_uris", waiting)
+    world.unshared.update(held)
+    world.ledger.clear()
+    _turns(world, 2)
+    assert deferred == {world.uri(oid(2)): "lookup"} and world.removals == []
+    _turns(world, 4)
+    assert _lookups(world) == held and deferred == dict.fromkeys(uris, "lookup")
+    # Decided: no later pass asks for them, leaves them to the next or falls past the
+    # bound for them, and the hold keeps their copies.
+    world.ledger.clear()
+    assert _overdue_each_turn(world, 8) == [0] * 8
+    assert _lookups(world) == [] and _pass(world)["deferred"] == 0
+    assert set(held) <= world.written() and world.removals == []
+
+
+def test_a_page_the_store_keeps_failing_holds_back_no_other_page(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missed: list[int] = []
+    monkeypatch.setattr(metrics, "record_unshare_bound_missed", missed.append)
+    t0 = world.now
+    stuck, gone = oid(4), oid(2)
+    world.unshared.add(stuck)
+    world.answers[f"/pages/{stuck}"] = httpx.Response(503)
+    _turns(world, 3)
+    # Asked again by each turn of its pass until the next pass is due.
+    assert (_pass(world)["step"], _pass(world)["missing"]) == ("lookup", [stuck])
+    _turns(world, 1)
+    left = _pass(world)
+    # Then left to a later pass, the bound counting for it from the pass before.
+    assert left["step"] == "done" and "missing" not in left
+    assert left["failing"] == {stuck: t0.isoformat()}
+    # A page unshared now has the next pass's lookup, and leaves within the bound.
+    world.unshared.add(gone)
+    unshared_at = world.now
+    while gone in world.written():
+        _turns(world, 1)
+    assert world.now - unshared_at <= timedelta(seconds=BOUND)
+    assert missed == [] and stuck in world.written()
+    # The source is past its bound for the page it could not decide, which shows as left.
+    assert kind.unshare_overdue_s(UnsharePass.of(_pass(world)), BOUND, world.now) == 900
+    shown = kind.unshare_shown(world.detail(), BOUND, world.now)
+    assert shown is not None and shown["deferred"] == 1
+    # Once the store answers it, it is retired, counted late from its own time.
+    del world.answers[f"/pages/{stuck}"]
+    while stuck in world.written():
+        _turns(world, 1)
+    assert missed == [1] and "failing" not in _pass(world)
+    assert kind.unshare_overdue_s(UnsharePass.of(_pass(world)), BOUND, world.now) == 0
+
+
 def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     world: Workspace,
 ) -> None:
@@ -644,6 +716,9 @@ def test_a_stored_pass_reads_back_whatever_the_state_holds() -> None:
     assert (odd.step, odd.missing, odd.pages) == ("lookup", ["a"], 2)
     # A field of another type than the pass writes starts a fresh pass.
     assert UnsharePass.of({"step": "lookup", "pages": "x"}) == UnsharePass()
+    left = UnsharePass.of({"failing": {"a": "2026-12-15T11:00:00+00:00", "b": 3}})
+    assert left.failing == {"a": "2026-12-15T11:00:00+00:00"} and "a" in left.state()["failing"]
+    assert "failing" not in UnsharePass().state()
     now = datetime(2026, 12, 15, 12, tzinfo=UTC)
     # Due half a bound after the last pass started, however long ago it ended.
     done = UnsharePass(
@@ -654,6 +729,10 @@ def test_a_stored_pass_reads_back_whatever_the_state_holds() -> None:
     assert kind.unshare_due(done, BOUND, now + timedelta(minutes=1))
     assert kind.unshare_due(dataclasses.replace(done, step="pages"), BOUND, now)
     assert kind.unshare_overdue_s(done, BOUND, now + timedelta(minutes=32)) == 60
+    # A page a pass left undecided counts from its own time, when that is earlier.
+    failing = {"a": (now - timedelta(minutes=59)).isoformat()}
+    left_one = dataclasses.replace(done, failing=failing)
+    assert kind.unshare_overdue_s(left_one, BOUND, now + timedelta(minutes=2)) == 60
 
 
 def test_the_option_takes_15_minutes_to_7_days_and_every_entry_answers_it() -> None:

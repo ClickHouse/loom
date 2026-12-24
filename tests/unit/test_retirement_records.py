@@ -424,7 +424,7 @@ def test_a_caller_s_own_mechanism_replaces_the_listing_s_for_what_its_lookup_con
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     files = ((GONE, "f-gone"), (MOVED, "f-moved"), (KEPT, "f-kept"))
     turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
-    whole, _ = asyncio.run(
+    retired = asyncio.run(
         source_sync.retire_absent(
             _source(), LISTED, gone, run(), turn, mechanism_of=lambda file_id: "rule"
         )
@@ -433,7 +433,7 @@ def test_a_caller_s_own_mechanism_replaces_the_listing_s_for_what_its_lookup_con
     recorded = {r["source_uri"]: _decided(r) for rows in inserts for r in rows}
     assert recorded == {GONE: Decided("rule"), MOVED: Decided("lookup")}
     # Every document judged was decided, and what follows in the turn leaves the retired.
-    assert whole is True and turn.addresses_touched == {GONE, MOVED}
+    assert retired.whole is True and turn.addresses_touched == {GONE, MOVED}
 
 
 @pytest.mark.parametrize("end", ["stop", "pass_bound", "holds_unread"])
@@ -459,8 +459,8 @@ def test_retire_absent_answers_false_when_it_left_a_document_undecided(
     turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
     # The pass bound leaves room for the first document alone.
     bounded = run(left=1 if end == "pass_bound" else 100)
-    whole, _ = asyncio.run(source_sync.retire_absent(_source(), LISTED, gone, bounded, turn))
-    assert whole is False
+    retired = asyncio.run(source_sync.retire_absent(_source(), LISTED, gone, bounded, turn))
+    assert retired.whole is False
     assert deletes.deleted == ([GONE] if end == "pass_bound" else [])
 
 

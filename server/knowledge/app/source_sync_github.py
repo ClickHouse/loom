@@ -1126,7 +1126,7 @@ async def _retire(
     ordered = sorted(candidates, key=lambda f: (candidates[f] == "lookup", f))
     lookups = _Lookups(inst, states, result, candidates)
     removed, deferred = result.removed, result.deferred
-    whole, _ = await sync.retire_absent(
+    retired = await sync.retire_absent(
         src,
         {copy["file_id"]: copy["source_uri"] for copy in listed},
         lookups.gone,
@@ -1145,7 +1145,7 @@ async def _retire(
             result.deferred - deferred,
             " ".join(f"{k}={v}" for k, v in sorted(lookups.answers.items())) or "none",
         )
-    return candidates.keys() if whole else lookups.decided
+    return candidates.keys() if retired.whole else lookups.decided
 
 
 @dataclass

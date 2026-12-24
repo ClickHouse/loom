@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, NamedTuple, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -2547,6 +2547,18 @@ async def _items_visible(
     return True
 
 
+class Retired(NamedTuple):
+    """What `retire_absent` decided of the documents it judged."""
+
+    # Every one was decided: False when unread holds decided none, or when the pass bound
+    # or a stop `gone` answered ended the lookups early.
+    whole: bool
+    # The file ids of those it decided without asking `gone`: listed at their address, at
+    # an address the turn wrote or retired, or deferred under a hold already; none when
+    # unread holds or document heads retired nothing.
+    decided_unasked: set[str]
+
+
 async def retire_absent(
     src: KnowledgeSource,
     listed: dict[str, str],
@@ -2557,7 +2569,7 @@ async def retire_absent(
     copies: Sequence[dict[str, str]] | None = None,
     mechanism_of: Callable[[str], Mechanism] | None = None,
     mark_cut: bool = True,
-) -> tuple[bool, set[str]]:
+) -> Retired:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
     item's id to its address; `copies` are the documents judged, those of the part of
@@ -2582,19 +2594,15 @@ async def retire_absent(
     as it bounds the lookups. The pass's bound reached ends the lookups and marks the turn
     cut, unless `mark_cut` is False: a caller that keeps its own place among its candidates
     resumes there, and the turn keeps its stamp. A stop asked for ends them
-    (`PassStopped`). The addresses retired join `turn.addresses_touched`. Answers whether
-    every document judged was decided, False when unread holds decided none, or when the
-    pass bound or a stop `gone` answered ended the lookups early; and the file ids of the
-    documents judged that it decided without asking `gone`: listed at their address, at an
-    address the turn wrote or retired, or deferred under a hold already; none when unread
-    holds or document heads retired nothing."""
+    (`PassStopped`). The addresses retired join `turn.addresses_touched`. Answers what it
+    decided (`Retired`)."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await turn_holds(src, turn)
     if held is None:
-        return False, set()
+        return Retired(False, set())
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2616,7 +2624,7 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return False, set()
+        return Retired(False, set())
     settled = {doc["file_id"] for doc in docs} - {doc["file_id"] for doc in absent}
     decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
@@ -2653,7 +2661,7 @@ async def retire_absent(
             continue
         doomed.setdefault(decided, []).append(uri)
     await _retire_doomed(src, doomed, run, turn)
-    return whole, settled
+    return Retired(whole, settled)
 
 
 async def _retire_doomed(
@@ -4988,6 +4996,7 @@ __all__ = [
     "NoPromptTurn",
     "Pass",
     "PassResult",
+    "Retired",
     "SourceGone",
     "TurnResult",
     "capped",

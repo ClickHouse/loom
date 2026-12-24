@@ -1001,7 +1001,7 @@ export interface KnowledgeSourceUnshare {
   /** What sets that smallest bound: the sync turns, or the rate budget for the pages an id
    *  pass lists. */
   binds: UnshareBinds;
-  /** Stored pages the search missed past the last pass's lookups, left to a later pass. */
+  /** Stored pages left to a later pass: past the last pass's lookups, or whose lookups kept failing. */
   deferred: number;
   /** Pages retired more than the bound after the pass before started. */
   missed: number;

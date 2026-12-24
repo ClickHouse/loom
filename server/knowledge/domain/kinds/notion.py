@@ -434,8 +434,13 @@ class UnsharePass:
     pages: int = 0
     smallest_bound_s: int = 0
     # Stored pages the search missed past the lookups of the pass that listed last, left to
-    # a later pass.
+    # a later pass, those in `failing` apart.
     deferred: int = 0
+    # Stored pages whose lookups kept failing until the next pass was due, which the pass
+    # ended without deciding and left to a later one. Each maps to what the bound was
+    # counted from when it was left (`decided_since`), from which the bound counts for it
+    # until a lookup or a listing decides it.
+    failing: dict[str, str] = field(default_factory=dict)
     # While pages wait, the passes look them up in rounds: a round starts after the page
     # `round_from` and ends in the pass whose lookups reach it again, which starts the next
     # round (`starts_round`, set when its listing ends). Each page was then looked up or
@@ -447,7 +452,8 @@ class UnsharePass:
     # to end, or before one has, the start of the pass before the first that left pages;
     # '' with none waiting.
     deferred_since: str = ""
-    # Pages retired more than the bound after `since`, all passes counted.
+    # Pages retired more than the bound after what it counts from for them, all passes
+    # counted.
     missed: int = 0
     # When the source is past its bound (`since` plus the bound as the last turn read it);
     # '' before any pass.
@@ -458,25 +464,39 @@ class UnsharePass:
         """A stored pass with its non-string ids dropped; a fresh pass when the value is not a
         mapping, a field has another type, or the step is unknown."""
         if isinstance(raw, Mapping):
-            raw = {
-                k: [i for i in v if isinstance(i, str)] if isinstance(v, list) else v
-                for k, v in raw.items()
-            }
+            raw = {k: _ids(v) for k, v in raw.items()}
         found = _read(cls(), raw)
         return found if found.step in UNSHARE_STEPS else cls()
 
     def state(self) -> dict[str, Any]:
-        """The pass as the sync state keeps it, an empty list of ids left out."""
-        return {k: v for k, v in asdict(self).items() if v != []}
+        """The pass as the sync state keeps it, an empty list or map of ids left out."""
+        return {k: v for k, v in asdict(self).items() if v not in ([], {})}
 
     def since(self) -> datetime | None:
-        """What the bound is counted from: `deferred_since` while pages a pass left wait,
-        else the start of the last pass to end, else the first's start."""
+        """What the bound is counted from: the earliest of `decided_since` and the times of
+        the pages a pass left undecided (`failing`)."""
+        left = (parse_iso_aware(at) for at in self.failing.values())
+        return min((at for at in (self.decided_since(), *left) if at is not None), default=None)
+
+    def decided_since(self) -> datetime | None:
+        """What the bound is counted from for every stored page but those in `failing`:
+        `deferred_since` while pages a pass left wait, else the start of the last pass to
+        end, else the first's start."""
         return (
             parse_iso_aware(self.deferred_since)
             or parse_iso_aware(self.covered_from)
             or parse_iso_aware(self.started_at)
         )
+
+
+def _ids(value: Any) -> Any:
+    """A stored list of ids, or map of ids to times, with its non-string entries dropped;
+    any other value as it is."""
+    if isinstance(value, list):
+        return [i for i in value if isinstance(i, str)]
+    if isinstance(value, Mapping):
+        return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)}
+    return value
 
 
 def unshare_due(p: UnsharePass, bound_s: int, now: datetime) -> bool:
@@ -497,7 +517,8 @@ def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict
     """What a reader sees of a source's id pass: the bound, when the last pass ended and how
     long ago (None before one did), the page ids its listing returned, the stored pages, the
     smallest bound the source holds for them and what sets it, the pages left to a later
-    pass and the retirements counted past the bound; None for a source with none."""
+    pass (whether past a pass's lookups or because they kept failing) and the retirements
+    counted past the bound; None for a source with none."""
     raw = state.get(UNSHARE)
     if not isinstance(raw, Mapping):
         return None
@@ -511,7 +532,7 @@ def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict
         "pages": p.pages,
         "smallest_bound_s": p.smallest_bound_s,
         "binds": unshare_binds(p.smallest_bound_s),
-        "deferred": p.deferred,
+        "deferred": p.deferred + len(p.failing),
         "missed": p.missed,
     }
 

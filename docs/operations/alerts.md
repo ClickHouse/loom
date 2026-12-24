@@ -575,9 +575,9 @@ Causes and remedies:
 
 A `notion` source that holds its own token is past its unshare bound
 (`kind_options.unshare_bound_s`), for 15 minutes: its last id pass started more than the
-bound ago, or pages a pass left to a later one have waited past it (gauge
-`loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it of the furthest
-source), or a pass retired pages more than the bound after that time (counter
+bound ago, or pages a pass left to a later one have waited past it, those whose lookups
+kept failing among them (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds
+past it of the furthest source), or a pass retired pages more than the bound after that time (counter
 `loom.knowledge.unshare_bound_missed`, any increase within an hour). A page unshared from
 the integration in that time may have been served past the bound
 ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
@@ -623,12 +623,15 @@ Causes and remedies:
    Sources, or `loom knowledge source list` within one namespace, shows its `status`,
    `last_synced_at` and any `dependency_hold`; the remedies are those of
    [LoomSourceSyncBehind](#loomsourcesyncbehind).
-6. A lookup that fails on every turn: a pass is not done until each of its lookups is
-   decided, so while the store keeps failing one page the pass stays on its lookups,
-   lists nothing new, and the source falls past its bound. The workers' INFO line of the
-   pass's lookups (`id pass lookups: failed=<n>`, with the source's id) counts the
-   failures each turn. The pass goes on once the store answers that page: not found, in
-   the trash or archived retires it, and found or refused keeps it.
+6. A lookup that fails on every turn: a pass asks a failed lookup again each turn until
+   the next pass is due, then leaves the page to a later pass, which counts in the
+   `deferred` pages of `inspect`. The bound counts for that page from what it counted
+   from when the pass left it, so the source falls past its bound while the store keeps
+   failing it; the other pages are still looked up and retired within the bound. The
+   workers' INFO line of the pass's lookups (`id pass lookups: failed=<n>`, with the
+   source's id) counts the failures each turn. The source is back inside its bound once
+   the store answers that page: not found, in the trash or archived retires it (counted
+   past the bound), and found or refused keeps it.
 
 ## LoomRecordingDiscoveryStalled
 

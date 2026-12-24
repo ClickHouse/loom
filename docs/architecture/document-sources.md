@@ -4946,12 +4946,14 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   its unshare bound after the last one started. A workspace turn runs it after the edits
   are read and before the generation; a page turn, after its listing and before a full
   listing's retirement. It keeps its state under the sync state's `unshare` key (step,
-  search cursor, the pages left to look up, counts and times) and, while its listing
-  spans turns, the stored pages the search listed in the `unshare_seen` map. It lists the
+  search cursor, the pages left to look up, those whose lookups kept failing with the
+  time the bound counts from for each, counts and times) and, while its listing spans
+  turns, the stored pages the search listed in the `unshare_seen` map. It lists the
   search's page ids, then looks up each stored page the search did not return: only a
   lookup that answers not found, in the trash or archived retires, recorded as decided by
-  `lookup`. Absence from the search retires nothing. A page it retires from a workspace
-  source leaves `child_pages`, so the next generation does not read it. A rate limit or
+  `lookup`. Absence from the search retires nothing, and a page whose retirement waits
+  on a legal hold is not looked up again. A page it retires from a workspace source
+  leaves `child_pages`, so the next generation does not read it. A rate limit or
   the end of the pass's time stops the pass alone, and the turn keeps what its own
   reading completed
   ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
