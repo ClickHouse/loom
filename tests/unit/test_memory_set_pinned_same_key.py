@@ -200,45 +200,54 @@ async def test_memory_set_goes_above_a_head_written_ahead_of_this_clock(monkeypa
     assert out.version == rows[0]["version"] == ahead + 2
 
 
-# What a conditional write changes over the head it read, with the lock action that covers
-# it: its recheck time, its expiry, its value.
+# What a conditional write changes over the head it read, the lock action that covers it,
+# and what the version it writes holds once nothing refuses it.
 _CHANGES = [
-    ({"clear_recheck": True}, "expire"),
-    ({"ttl_seconds": 3600}, "expire"),
-    ({"value": "Release branches are cut on Fridays"}, "value"),
+    ({"clear_recheck": True}, "expire", lambda row: row["recheck_at"] is None),
+    ({"ttl_seconds": 3600}, "expire", lambda row: row["expires_at"] is not None),
+    (
+        {"value": "Release branches are cut on Fridays"},
+        "value",
+        lambda row: row["content_sha256"] == sha256_value("Release branches are cut on Fridays"),
+    ),
 ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("change", "action"), _CHANGES)
+@pytest.mark.parametrize(("change", "action", "written"), _CHANGES)
 @pytest.mark.parametrize(
     ("first", "reread", "refused"),
     [
-        (False, False, False),
-        (True, True, True),
+        ("open", "open", False),
+        ("locked", "locked", True),
         # the lock lands between the guards' read and the precondition's strong reread
-        (False, True, True),
-        # the lock goes between them: the guards' read refuses it first
-        (True, False, True),
+        ("open", "locked", True),
+        # the lock is lifted between them: the guards' read refuses it first
+        ("locked", "lifted", True),
     ],
 )
 async def test_a_conditional_write_changes_only_what_the_head_it_is_built_over_permits(
     monkeypatch: pytest.MonkeyPatch,
     change: dict[str, Any],
     action: str,
-    first: bool,
-    reread: bool,
+    written: Any,
+    first: str,
+    reread: str,
     refused: bool,
 ) -> None:
     due = _row(pinned=False, recheck_at=_NOW + timedelta(days=7))
-    locked = due.model_copy(
-        update={"version": due.version + 1, "lock_mode": "read_only", "locked_by": "human:a"}
-    )
+    lock = {"lock_mode": "read_only", "locked_by": "human:a"}
+    heads = {
+        "open": due,
+        "locked": due.model_copy(update={"version": due.version + 1, **lock}),
+        # memory.unlock writes the next version, with no lock
+        "lifted": due.model_copy(update={"version": due.version + 2}),
+    }
     ch = _wire(monkeypatch, due)
-    heads = [locked if first else due, locked if reread else due]
+    reads = [heads[first], heads[reread]]
 
     async def _head(*_: Any, **__: Any) -> MemoryRow:
-        return heads.pop(0) if len(heads) > 1 else heads[0]
+        return reads.pop(0) if len(reads) > 1 else reads[0]
 
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     write = _set(_OLD, if_match_sha256=_mw.served_sha256(due)).model_copy(update=change)
@@ -248,7 +257,7 @@ async def test_a_conditional_write_changes_only_what_the_head_it_is_built_over_p
 
     if not refused:
         await write_mod.handle_memory_set(write)
-        assert rows()
+        assert rows() and written(rows()[0])
         return
     with pytest.raises(HTTPException) as e:
         await write_mod.handle_memory_set(write)
