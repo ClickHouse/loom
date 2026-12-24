@@ -1431,6 +1431,7 @@ async def _retiring_pass(
     at_target: tuple[str, ...] = (),
     links: dict[str, str] | None = None,
     stops: bool = False,
+    stop: str = "",
 ) -> tuple[
     AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
 ]:
@@ -1451,8 +1452,8 @@ async def _retiring_pass(
     writes as `apply:` and the deleted paths, and as `apply_delta` does it empties the
     marks of the paths it applies or deletes, and the rows of those it deletes, and marks
     each skipped one at its commit. The pass ends with no error, or with one where `stops`
-    (a stop the test patched in). The repository, the applies, and the harness calls
-    (base, modules)."""
+    (a stop the test patched in) or where it stops at `stop` (`_stop_a_pass`). The
+    repository, the applies, and the harness calls (base, modules)."""
     from server.code.app.index import gitrepo, scip_delta
 
     applies: list[tuple[str, list[str], list[str], list[str]]] = []
@@ -1567,9 +1568,11 @@ async def _retiring_pass(
     repo.scip_revision_marks.return_value = {}
     repo.set_states.side_effect = set_states
     p1, p2 = _patched(repo, [_Cfg()])
-    with p1, p2:
+    with p1, p2, monkeypatch.context() as stopped:
+        if stop:
+            _stop_a_pass(stopped, repo, stop)
         res = await w.run_pass()
-    assert bool(res.errors) is stops, res.errors
+    assert bool(res.errors) is (stops or bool(stop)), res.errors
     return repo, applies, calls
 
 
@@ -2298,22 +2301,20 @@ async def test_a_retried_module_the_window_takes_out_stays_owed_until_the_pass_s
     assert json.loads(state["scip_commit_go_retry"]) == {"svc": a}
     assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{a}"}
     state["git_head"] = c
-    with monkeypatch.context() as stopped:
-        stopped.setattr(w, "_move_watermark", AsyncMock(side_effect=TimeoutError("move")))
-        await _retiring_pass(
-            monkeypatch,
-            Path(tempfile.mkdtemp(dir=tmp_path)),
-            state,
-            dirs=[""],
-            changed=["svc/go.mod"],
-            tracked=["go.mod", "main.go", "svc/old.go"],
-            rows=rows,
-            outputs={".": "broken"},
-            stops=True,
-        )
+    await _retiring_pass(
+        monkeypatch,
+        Path(tempfile.mkdtemp(dir=tmp_path)),
+        state,
+        dirs=[""],
+        changed=["svc/go.mod"],
+        tracked=["go.mod", "main.go", "svc/old.go"],
+        rows=rows,
+        outputs={".": "broken"},
+        stop="move",
+    )
     assert state["scip_commit_go"] == b
+    assert json.loads(state["scip_commit_go_retry"]) == {".": b, "svc": a}
     assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{a}"}
-    owed_after_stop = json.loads(state["scip_commit_go_retry"])
     state["git_head"] = d
     runs = []
     for _ in range(2):
@@ -2329,14 +2330,72 @@ async def test_a_retried_module_the_window_takes_out_stays_owed_until_the_pass_s
         )
         runs.append((calls, applies))
     assert _marks(state) == {"scip_stale:go:svc/old.go": ""}
-    assert owed_after_stop == {".": b, "svc": a}
     assert runs == [([(a, ["svc"]), (b, ["."])], [(d, ["svc/old.go"], [], [])]), ([], [])]
     assert state["scip_commit_go"] == d
     assert state["scip_commit_go_retry"] == ""
 
 
 @pytest.mark.asyncio
-async def test_a_retried_root_that_gives_its_files_to_an_added_module_stays_owed_until_it_builds(
+async def test_a_retried_module_the_window_takes_out_outlives_a_stop_after_the_move_landed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The root holds `svc/old.go` at `a`. `b` adds `svc/go.mod`: `svc` fails from `a`, the
+    file is marked unbuilt from there, and the pass moves to `b`. `c` takes `svc/go.mod` out
+    again, and the root, which the window hands the file on to, fails: the pass's move
+    lands, and the pass stops at the end of the unbuilt marks, before its write of the key,
+    which still owes `svc` from `a` beside the root from `b`. The next pass, at `c` too,
+    reads that entry as one another pass wrote: no window from the moved watermark takes
+    `svc/go.mod` out, so the root, which holds the file marked from `a` and which the key
+    owes from `b`, runs in full in `svc`'s place. Its delta applies the file, which ends
+    the mark, the key is left empty, and the pass after it finds the tier current."""
+    a, b, c = (n * 40 for n in "abc")
+    state = {"git_head": b, "scip_commit_go": a}
+    rows = {"main.go", "svc/old.go"}
+    no_svc = {"dirs": [""], "tracked": ["go.mod", "main.go", "svc/old.go"]}
+    await _retiring_pass(
+        monkeypatch,
+        Path(tempfile.mkdtemp(dir=tmp_path)),
+        state,
+        dirs=["", "svc"],
+        changed=["svc/go.mod"],
+        tracked=["go.mod", "main.go", "svc/go.mod", "svc/old.go"],
+        rows=rows,
+        outputs={"svc": "broken"},
+    )
+    state["git_head"] = c
+    await _retiring_pass(
+        monkeypatch,
+        Path(tempfile.mkdtemp(dir=tmp_path)),
+        state,
+        changed=["svc/go.mod"],
+        rows=rows,
+        outputs={".": "broken"},
+        stop="end",
+        **no_svc,
+    )
+    assert state["scip_commit_go"] == c
+    assert json.loads(state["scip_commit_go_retry"]) == {".": b, "svc": a}
+    assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{a}"}
+    runs = []
+    for _ in range(2):
+        _, applies, calls = await _retiring_pass(
+            monkeypatch,
+            Path(tempfile.mkdtemp(dir=tmp_path)),
+            state,
+            changed=[],
+            rows=rows,
+            outputs={("--full", "."): {"files": ["main.go", "svc/old.go"]}},
+            **no_svc,
+        )
+        runs.append((calls, applies))
+    assert runs == [([("--full", ["."])], [(c, ["main.go", "svc/old.go"], [], [])]), ([], [])]
+    assert _marks(state) == {"scip_stale:go:svc/old.go": ""}
+    assert state["scip_commit_go"] == c
+    assert state["scip_commit_go_retry"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_retried_root_that_gives_its_files_to_an_added_module_stays_owed_until_the_pass_s_move_lands(
     monkeypatch, tmp_path: Path
 ) -> None:
     """`svc` holds `svc/old.go` at `a`. `b` takes `svc/go.mod` out: the window hands the
@@ -2364,22 +2423,20 @@ async def test_a_retried_root_that_gives_its_files_to_an_added_module_stays_owed
     assert json.loads(state["scip_commit_go_retry"]) == {".": a}
     assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{a}"}
     state["git_head"] = c
-    with monkeypatch.context() as stopped:
-        stopped.setattr(w, "_move_watermark", AsyncMock(side_effect=TimeoutError("move")))
-        _, _, calls = await _retiring_pass(
-            monkeypatch,
-            Path(tempfile.mkdtemp(dir=tmp_path)),
-            state,
-            changed=["svc/go.mod"],
-            changed_from={a: []},
-            rows=rows,
-            outputs={".": "skip", "svc": "broken"},
-            stops=True,
-            **with_svc,
-        )
+    _, _, calls = await _retiring_pass(
+        monkeypatch,
+        Path(tempfile.mkdtemp(dir=tmp_path)),
+        state,
+        changed=["svc/go.mod"],
+        changed_from={a: []},
+        rows=rows,
+        outputs={".": "skip", "svc": "broken"},
+        stop="move",
+        **with_svc,
+    )
     assert calls == [(a, ["."]), (b, ["svc"])]
     assert state["scip_commit_go"] == b
-    owed_after_stop = json.loads(state["scip_commit_go_retry"])
+    assert json.loads(state["scip_commit_go_retry"]) == {".": a, "svc": b}
     state["git_head"] = d
     runs = []
     for _ in range(2):
@@ -2395,7 +2452,6 @@ async def test_a_retried_root_that_gives_its_files_to_an_added_module_stays_owed
         )
         runs.append((calls, applies))
     assert _marks(state) == {"scip_stale:go:svc/old.go": ""}
-    assert owed_after_stop == {".": a, "svc": b}
     assert runs == [([(a, ["."])], [(d, ["svc/old.go"], [], [])]), ([], [])]
     assert state["scip_commit_go"] == d
     assert state["scip_commit_go_retry"] == ""
