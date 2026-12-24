@@ -313,7 +313,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `identifier_chase_added` | `int` | Memories the identifier-chase hops added to the window. |
 | `premise_conflict` | `str` | The question's premise checked against PINNED or human-VERIFIED memories in the window (LOOM_MEMORY_ASK_PREMISE_CHECK). |
 | `premise_note` | `str` | One line naming the presupposition and what the trusted memory records; empty when no conflict was found. |
-| `premise_verdict` | `str` | The synthesizer's premise verdict (supported / unsupported / ""). |
+| `premise_verdict` | `str` | The synthesizer's premise verdict on the served answer (supported / unsupported / ""). |
 | `attribution_note` | `str` | "fired" when the computed attribution note rode the synthesis call, "" otherwise. |
 | `depth` | `Literal['', 'excerpt', 'raw']` | Reading depth that produced the answer: "excerpt" = fact excerpts only, "raw" = the source turns behind the selected facts were opened too. |
 | `deep_fired` | `bool` | True when the deep-evidence pass ran (see `deep_reason`), even if it opened no source text. |
