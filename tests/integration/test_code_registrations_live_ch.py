@@ -23,7 +23,7 @@ from server.code.app.symbol import handle_code_callers, handle_code_symbol
 from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES, UNREAD
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import RepoConfig, set_registry_repos
-from server.code.store.index import CodeRepo, build_row, rows
+from server.code.store.index import CodeRepo, build_row
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.store import steps_memory
@@ -150,8 +150,8 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
 
 
 async def _created(org: str, ns: str, path: str, *, tombstones: bool) -> dict[Any, int]:
-    """The `created_at` of each of `path`'s live rows, or of its tombstones, in epoch
-    seconds, by fact."""
+    """The `created_at` of every version of `path`'s rows without a tombstone, or of its
+    tombstones, in epoch seconds, by fact."""
     rows = await get_client().query_all(
         "SELECT role, key, line, ordinal, toUnixTimestamp(created_at) AS created "
         "FROM loom.code_registrations WHERE org = {org:String} AND namespace = {ns:String} "
@@ -174,7 +174,7 @@ async def test_a_row_carries_the_time_it_was_written_and_its_tombstone_keeps_it(
     # insert, or again when its tombstone is built, would read later.
     written_at = naive_utc_now_seconds() - timedelta(hours=1)
     with monkeypatch.context() as m:
-        m.setattr(rows, "_now", lambda: written_at)
+        m.setattr("server.code.store.index.rows._now", lambda: written_at)
         await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
     stamp = int(written_at.replace(tzinfo=UTC).timestamp())
     facts = [*_expected(SOURCE, FIRST, call_line=7), _second(FIRST)]
