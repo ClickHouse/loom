@@ -276,9 +276,8 @@ class _MemoryRelatedHit(DecisionTrustOptional):
     # The stored names the row shares with the source entities' clusters.
     shared_entities: Annotated[list[str], CONTENT]
     # The row's class when it was copied from outside Loom (`imported` or `external`), so
-    # over MCP its excerpt, type and shared names are fenced as data; '' otherwise. When the
-    # source memory was copied (the answer's `source_class`), every row names its class,
-    # so one written in Loom is not read as the source's.
+    # over MCP its excerpt, type and shared names are fenced as data; '' otherwise. Under a
+    # copied source (the answer's `source_class`) a row that names none is fenced too.
     source_class: str = ""
 
 

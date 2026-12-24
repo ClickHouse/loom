@@ -978,11 +978,11 @@ def _fenced_list(label: str, items: list[str]) -> list[str]:
 def test_a_related_read_fences_a_copied_memory_s_excerpt_and_entity_names(
     source_class: str,
 ) -> None:
-    """`memory.related` names the class of the source memory and of each related one. The
-    entity names of a copied source and the excerpt, type and shared names of a copied
-    hit are fenced. Under a copied source every hit names its class, so one written in
-    Loom is served as it is; under a source written in Loom a hit names only a copied
-    class, and the MCP lean shape drops the empty one."""
+    """`memory.related` names the copied class of the source memory and of each related
+    one, and none for one written in Loom, which the MCP lean shape drops. The entity
+    names of a copied source and the excerpt, type and shared names of a copied hit are
+    fenced. Under a copied source a hit written in Loom names no class and is fenced as
+    the source is; under a source written in Loom it is served as it is."""
     from server.memory.api.models_graph import MemoryRelatedOutput, _MemoryRelatedHit
 
     def hit(cls: str) -> _MemoryRelatedHit:
@@ -1003,18 +1003,20 @@ def test_a_related_read_fences_a_copied_memory_s_excerpt_and_entity_names(
         }
 
     copied = MemoryRelatedOutput(
-        results=[hit(source_class), hit("asserted")],
+        results=[hit(source_class), hit("")],
         source_entities=["acme", _SAID],
         source_class=source_class,
     ).model_dump(mode="json")
-    theirs, ours = copied["results"]
-    assert fence_untrusted(copied, NONCE) == (
-        copied
+    lean = lean_results.lean(copied)
+    theirs, ours = lean["results"]
+    assert "source_class" not in ours
+    assert fence_untrusted(lean, NONCE) == (
+        lean
         | {
             "source_entities": _fenced_list("source_entities", ["acme", _SAID]),
-            "results": [fenced_hit(theirs), ours],
+            "results": [fenced_hit(theirs), fenced_hit(ours)],
         },
-        6,
+        10,
     )
     own = MemoryRelatedOutput(
         results=[hit(source_class), hit("")], source_entities=["acme"]
@@ -1110,10 +1112,16 @@ def test_a_digest_drawn_from_a_copied_memory_is_fenced_on_digests_outline_and_ba
 ) -> None:
     """A session digest repeats its memories word for word and names the strictest class
     of them: `memory.digests` fences a copied digest's text and key facts, and
-    `memory.outline` its headline. An outline's hubs and communities and a backlink's
-    shared names are entity names drawn from memories, each named by the strictest class
-    of the rows they come from, and a resting document's title by the document's class.
-    What names no copied class is served as it is."""
+    `memory.outline` its headline. A backlink's shared names are names its memory's rows
+    hold, named by the strictest class of them, and a resting document's title by the
+    document's class. What names no copied class is served as it is. An outline's hub
+    names and community labels are names the entity graph holds, which keeps no class of
+    them, so they are fenced whatever the outline's class, as is the community label of
+    `namespace.taxonomy`."""
+    from server.identity.api.models_namespace_catalog import (
+        NamespaceTaxonomyOutput,
+        _TaxonomyCommunity,
+    )
     from server.memory.api.models_decision import RestingDocumentOut
     from server.memory.api.models_temporal import (
         MemoryBacklinksOutput,
@@ -1142,16 +1150,31 @@ def test_a_digest_drawn_from_a_copied_memory_is_fenced_on_digests_outline_and_ba
 
     outline = MemoryOutlineOutput(
         sessions=[_OutlineSession(session_id="s", headline=_SAID, source_class=c) for c in classes],
-        hubs=[_OutlineHub(entity=_SAID, degree=3, source_class=c) for c in classes],
-        communities=[
-            _OutlineCommunity(community_id=0, label=_SAID, source_class=c) for c in classes
-        ],
+        hubs=[_OutlineHub(entity=_SAID, degree=3)],
+        communities=[_OutlineCommunity(community_id=0, label=_SAID)],
     ).model_dump(mode="json")
-    fenced_outline = {
-        key: [outline[key][0] | {field: _fenced(field, _SAID)}, outline[key][1]]
-        for key, field in (("sessions", "headline"), ("hubs", "entity"), ("communities", "label"))
-    }
-    assert fence_untrusted(outline, NONCE) == (outline | fenced_outline, 3)
+    sessions = outline["sessions"]
+    assert fence_untrusted(outline, NONCE) == (
+        outline
+        | {
+            "sessions": [sessions[0] | {"headline": _fenced("headline", _SAID)}, sessions[1]],
+            "hubs": [outline["hubs"][0] | {"entity": _fenced("entity", _SAID)}],
+            "communities": [outline["communities"][0] | {"label": _fenced("label", _SAID)}],
+        },
+        3,
+    )
+    taxonomy = NamespaceTaxonomyOutput(
+        tags=[],
+        entities=[],
+        memory_count=0,
+        memory_types=[],
+        communities=[_TaxonomyCommunity(community_id=0, label=_SAID, size=3)],
+    ).model_dump(mode="json")
+    (community,) = taxonomy["communities"]
+    assert fence_untrusted(taxonomy, NONCE) == (
+        taxonomy | {"communities": [community | {"label": _fenced("label", _SAID)}]},
+        1,
+    )
 
     backlinks = MemoryBacklinksOutput(
         memory_key="decision:deploy",

@@ -84,21 +84,17 @@ class _OutlineSession(BaseModel):
 
 
 class _OutlineHub(BaseModel):
+    # Fenced over MCP whatever its class: a name the graph holds, which keeps no class.
     entity: Annotated[str, CONTENT]
     degree: int = 0
-    # `imported` or `external` when a row of the namespace was copied from outside Loom,
-    # deleted or not: an entity's name is drawn from the rows that name it and the graph
-    # keeps no class, so over MCP the name is fenced as data; '' otherwise.
-    source_class: str = ""
 
 
 class _OutlineCommunity(BaseModel):
     community_id: int
+    # Fenced over MCP as a hub's name is: the community's highest-degree entity.
     label: Annotated[str, CONTENT] = ""
     size: int = 0
     computed_at: str = ""
-    # As a hub's (`_OutlineHub.source_class`): the label is its highest-degree entity.
-    source_class: str = ""
 
 
 class MemoryOutlineOutput(AudienceEcho):

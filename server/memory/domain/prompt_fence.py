@@ -223,7 +223,10 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # was mined from (its words, speaker and title, the turns around it, the item's title and
 # topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that
 # document's upstream wrote, while the decision row names its own class (a mined row is
-# `derived`), not the document's.
+# `derived`), not the document's; and an outline's hub entities and community labels
+# (`_OutlineHub.entity`, `_OutlineCommunity.label`, and the same label on
+# `namespace.taxonomy`), names the entity graph holds as the memories that named them wrote
+# them, which it keeps no class of, as `entity_via`.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -235,6 +238,8 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
+    "hubs": frozenset({"entity"}),
+    "communities": frozenset({"label"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -334,11 +339,8 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "lost": frozenset({"name"}),
     # the start of a stored memory a write was compared with (`MemorySetPeer`)
     "peers": frozenset({"excerpt"}),
-    # a session digest's first sentence on an outline (`_OutlineSession`), and an
-    # outline's hub and community, entity names drawn from the namespace's rows
+    # a session digest's first sentence on an outline (`_OutlineSession`)
     "sessions": frozenset({"headline"}),
-    "hubs": frozenset({"entity"}),
-    "communities": frozenset({"label"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {

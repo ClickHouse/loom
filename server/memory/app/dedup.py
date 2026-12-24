@@ -54,7 +54,7 @@ from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
-from server.memory.domain.provenance import copied_from, fenced_class
+from server.memory.domain.provenance import copied_from
 from server.memory.store import pg_memory, protection_gate
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
@@ -561,7 +561,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
             content_excerpt=r["content_excerpt"],
             overlap_count=int(r["overlap_count"]),
             shared_entities=list(r["shared_entities"]),
-            source_class=_related_class(str(r.get("source_class") or ""), source_class),
+            source_class=copied_from(str(r.get("source_class") or "")),
         )
         for r in rows
     ]
@@ -578,13 +578,6 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         reason="",
         identity=block or None,
     )
-
-
-def _related_class(stored: str, source_class: str) -> str:
-    """The class a related row names: its copied class (`provenance.copied_from`), or,
-    under a copied source (`source_class`), its class whatever it is, which the fence reads
-    in place of the source's."""
-    return fenced_class(stored) if source_class else copied_from(stored)
 
 
 async def handle_memory_dedup_collapse(

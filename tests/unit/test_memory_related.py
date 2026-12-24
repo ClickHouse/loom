@@ -277,19 +277,13 @@ async def test_a_cluster_counts_once_and_a_hidden_entity_shares_nothing(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("source", "served", "hits"),
-    [
-        # Loom's own source: a hit names its class only when it is copied.
-        ("asserted", "", ["", "imported", "external", "imported"]),
-        # A copied source: every hit names its class, so a Loom hit is not fenced by
-        # the source's class, and a hit with no stored class reads as copied.
-        ("external", "external", ["asserted", "imported", "external", "imported"]),
-        ("", "imported", ["asserted", "imported", "external", "imported"]),
-    ],
+    ("source", "served"), [("asserted", ""), ("external", "external"), ("", "imported")]
 )
 async def test_related_names_the_class_of_the_source_and_of_each_hit(
-    monkeypatch: pytest.MonkeyPatch, source: str, served: str, hits: list[str]
+    monkeypatch: pytest.MonkeyPatch, source: str, served: str
 ) -> None:
+    """The source and each hit name their copied class, a missing one read as copied, and
+    none when written in Loom, whatever the source's class."""
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryRelatedInput
     from server.memory.app.dedup import handle_memory_related
@@ -307,4 +301,4 @@ async def test_related_names_the_class_of_the_source_and_of_each_hit(
         MemoryRelatedInput(org="o", namespace="n", agent="a", memory_key="src")
     )
     assert out.source_class == served
-    assert [h.source_class for h in out.results] == hits
+    assert [h.source_class for h in out.results] == ["", "imported", "external", "imported"]

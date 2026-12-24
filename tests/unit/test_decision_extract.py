@@ -1979,6 +1979,44 @@ async def test_the_restatement_search_makes_no_model_call(monkeypatch) -> None:
     assert world.recorded
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("declared", "stored"), [("external", "external"), (None, "derived")])
+async def test_the_restatement_search_names_the_class_of_the_decision_it_restates(
+    monkeypatch, declared, stored
+) -> None:
+    """The restatement search's query is the mined decision's text, so its trace row
+    stores the decision's class: a copied document's decision is fenced in the trace log.
+    Fails when the search is sent with no class, which the log reads as a caller's own
+    query."""
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app import conflicts, decision_extract, search
+
+    seen: list[Any] = []
+
+    async def mem_search(inp):
+        seen.append(inp)
+        return SimpleNamespace(results=[])
+
+    async def floor(*_a, **_k):
+        return 0.9, "default"
+
+    monkeypatch.setattr(search, "handle_memory_search", mem_search)
+    monkeypatch.setattr(conflicts, "resolve_conflict_floor", floor)
+    inp = DecisionRecordInput(
+        org="o",
+        namespace="n",
+        agent="extractor",
+        category="deploy",
+        scenario="Roll back or hotfix?",
+        reasoning="The hotfix is untested.",
+        outcome="Roll back",
+        source_class=declared,
+    )
+    assert await decision_extract._frozen_restatement("o", "n", "decision:k", inp) is None
+    (sent,) = seen
+    assert sent._query_class == stored
+
 def _cut(cap: int) -> str:
     return (
         f"reply cut at the token limit ({cap}); lower --window-chars "

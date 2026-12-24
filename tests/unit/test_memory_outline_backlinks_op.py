@@ -37,10 +37,11 @@ class _RoutedCH:
 
 @pytest.fixture
 def qualified_outline_sources(monkeypatch):
-    """Outline formatting receives qualified rows; source proof has separate cases."""
+    """Outline formatting receives qualified rows, each with the class the source check
+    names (`""` unless the row names one); source proof has separate cases."""
 
     async def qualified(ch, rows, **kwargs):
-        return rows
+        return [{"source_class": "", **r} for r in rows]
 
     monkeypatch.setattr("server.memory.store.summary_sources.current_summary_sources", qualified)
 
@@ -72,6 +73,7 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
                     "kf": 3,
                     "df": 7,
                     "d": datetime(2025, 9, 3),
+                    "source_class": "external",
                 },
                 {
                     "session_id": "ns:s2",
@@ -96,10 +98,8 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
             ],
             "memory_type = 'profile'": [{"chars": 512}],
             "GROUP BY memory_type": [
-                {"memory_type": "semantic", "c": 120, "classes": ["asserted", "imported"]},
-                {"memory_type": "preference", "c": 6, "classes": ["asserted"]},
-                # every row of the type deleted: no count, its class still counts
-                {"memory_type": "episodic", "c": 0, "classes": ["external"]},
+                {"memory_type": "semantic", "c": 120},
+                {"memory_type": "preference", "c": 6},
             ],
         }
     )
@@ -115,14 +115,8 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
     assert [h.entity for h in out.hubs] == ["parish", "ottawa"]
     assert out.communities[0].label == "parish" and out.communities[0].size == 9
     assert out.profile_chars == 512
-    # an entity name is drawn from the namespace's rows, the graph keeps no class: the
-    # hubs and communities take the strictest class of every row, a deleted one included
-    assert {h.source_class for h in out.hubs} == {"imported"}
-    assert out.communities[0].source_class == "imported"
-    # a digest the source check named no class for reads as copied
-    assert s0.source_class == "imported"
-    [(by_type_sql, _)] = [(sql, p) for sql, p in ch.calls if "GROUP BY memory_type" in sql]
-    assert "groupUniqArray(source_class)" in by_type_sql
+    # the session names the class the source check gave its digest
+    assert s0.source_class == "external"
     # the digest page asked for one more row than the limit, to know it was cut
     digest_call = next(p for sql, p in ch.calls if "summary_text" in sql)
     assert digest_call["lim"] == 2
@@ -205,6 +199,9 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
     assert [r.source_class for r in out.related] == ["external", "", "imported"]
     [(keys_sql, keys_params)] = [(sql, p) for sql, p in ch.calls if "{keys:" in sql]
     assert keys_params["keys"] == ["user_gone", "user_parish_role", "user_retreat"]
+    # the caller's org and namespace bind the read, as every other read of the answer
+    assert (keys_params["org"], keys_params["ns"]) == ("o", "n")
+    assert "org = {org:String} AND namespace = {ns:String}" in keys_sql
     assert "FINAL" not in keys_sql
     assert all(p.get("k") == "user_pref" for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
@@ -213,6 +210,90 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
     assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+
+
+@pytest.mark.asyncio
+async def test_the_classes_of_many_long_keys_are_read_a_form_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keys a backlink lists can pass one form field's bytes (`ch_params.FIELD_BYTES`)
+    together: the classes are read a field's worth at a time and merged."""
+    from server.core import ch_params
+
+    keys = [f"k{i:03}-" + "x" * 1000 for i in range(200)]
+    ch = _RoutedCH(
+        {
+            "loom.entity_edge_memories": [{"memory_key": k, "shared": ["parish"]} for k in keys],
+        }
+    )
+    read: list[list[str]] = []
+
+    async def query_all(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        if "{keys:" not in sql:
+            return await _RoutedCH.query_all(ch, sql, params)
+        part = list((params or {})["keys"])
+        read.append(part)
+        return [{"memory_key": k, "classes": ["external"]} for k in part]
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await cur.handle_memory_backlinks(
+        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k", limit=200)
+    )
+    assert len(read) > 1 and [k for part in read for k in part] == sorted(keys)
+    assert all(ch_params.rendered_width(part) <= ch_params.FIELD_BYTES for part in read)
+    assert {r.source_class for r in out.related} == {"external"} and len(out.related) == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_an_outline_session_names_the_class_of_the_memories_its_digest_repeats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The outline reads its sessions through the digest source check, which names the
+    class of the memories each digest repeats: copied when one is, or names none."""
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    classes = {"s0": "external", "s1": "asserted", "s2": ""}
+    rows = [
+        {
+            "session_id": session,
+            "agent": "a",
+            "user_id": "-",
+            "summary_text": f"digest {session}",
+            "key_facts": [f"digest {session}"],
+            "derived_from": ["k1"],
+            "created_at": datetime(2026, 9, 12),
+            "d": datetime(2026, 9, 12),
+        }
+        for session in classes
+    ]
+    heads = [
+        _row(
+            namespace="n",
+            agent="a",
+            session_id=session,
+            memory_key="k1",
+            value=f"digest {session}",
+            source_class=cls,
+        )
+        for session, cls in classes.items()
+    ]
+
+    async def read(keys, **kwargs):
+        return {identity_key(r): r for r in heads if identity_key(r) in keys}
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
+    monkeypatch.setattr(
+        "server.core.ch.get_client", lambda: _RoutedCH({"coalesce(valid_at, created_at)": rows})
+    )
+    out = await cur.handle_memory_outline(MemoryOutlineInput(org="o", namespace="n", agent="a"))
+    assert [(s.session_id, s.source_class) for s in out.sessions] == [
+        ("s0", "external"),
+        ("s1", ""),
+        ("s2", "imported"),
+    ]
 
 
 @pytest.mark.asyncio
