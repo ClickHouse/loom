@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -495,6 +495,13 @@ def _deleted_meanwhile(key: str) -> HTTPException:
     )
 
 
+# The one evidence entry of a decision's edges, which carry no explanation, as a kind
+# record's edges carry none: an edge names no class, so a copied decision's words there
+# would be served unfenced on the memory at its other end, and an edge's text has no user
+# to erase it by. The decision's text is read at its key.
+_EDGE_EVIDENCE: Final = "decision.record"
+
+
 def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
     """The confidence and run of a decision's edges: the call's."""
     return {
@@ -503,11 +510,10 @@ def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
     }
 
 
-async def _link_causes(
-    input: DecisionRecordInput, key: str, outcome: str, evidence: list[str]
-) -> int:
+async def _link_causes(input: DecisionRecordInput, key: str) -> int:
     """Write the `caused` and `influenced` edges into the decision; how many were written.
-    A failed one is logged and skipped."""
+    A failed one is logged and skipped. No text of the decision on the edge
+    (`_EDGE_EVIDENCE`)."""
     from server.memory.app.ops import handle_memory_link
 
     edges = 0
@@ -515,15 +521,14 @@ async def _link_causes(
         for src in dict.fromkeys(k.strip() for k in keys if k and k.strip()):
             if src == key:
                 continue
-            why = f"{src} {rel} the decision {outcome[:120]!r}"
             link = edge_input(
                 input.org,
                 input.namespace,
                 from_key=src,
                 to_key=key,
                 relation=rel,
-                explanation=why,
-                evidence=evidence,
+                explanation="",
+                evidence=[_EDGE_EVIDENCE],
                 **_edge_options(input),
             )
             try:
@@ -615,8 +620,6 @@ async def handle_decision_record(
     written = await _record(input, key, payload, tags, entities)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
-    evidence = [f"decision.record: {payload['scenario'][:200]}"]
-    outcome = payload["outcome"][:120]
     failed = await link_structural(
         input.org,
         input.namespace,
@@ -624,12 +627,12 @@ async def handle_decision_record(
         depends_on,
         "depends_on",
         op="decision.record",
-        explanation=lambda dep: f"the decision {outcome!r} rests on {dep}",
-        evidence=evidence,
+        explanation=lambda _: "",
+        evidence=[_EDGE_EVIDENCE],
         live=check.live,
         **_edge_options(input),
     )
-    edges = await _link_causes(input, key, payload["outcome"], evidence)
+    edges = await _link_causes(input, key)
     if failed:
         resting = await _resting(input.org, input.namespace, revised)
         sentence, fields = _resting_detail(key, resting)
