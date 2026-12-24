@@ -6,19 +6,21 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core import label_scope, pg, pg_lease
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import ValidationError
 from server.core.past_time import resolve_instants
+from server.knowledge.domain.findings import loads_link
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
     MemoryRecordConflictsInput,
@@ -40,6 +42,7 @@ from server.memory.api.models_records import (
     RecordFieldInput,
     SchemaFieldInput,
     SchemaFieldOutput,
+    SchemaLinkInput,
 )
 from server.memory.app import record_publish
 from server.memory.app.decisions import parse_record_json
@@ -64,7 +67,11 @@ from server.memory.store import (
     record_schemas,
     supersede_active_record,
 )
+from server.memory.store import records as record_store
 from server.memory.store.record_query import _build_record_query, active_record_tally
+
+if TYPE_CHECKING:
+    from server.knowledge.app.findings import Finding
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +134,45 @@ def _stamped_author(body_value: str) -> str:
     return writer_actor(fallback=body_value)
 
 
+async def schema_row(org: str, namespace: str, name: str) -> dict[str, Any] | None:
+    """The name's schema unless tombstoned, with its status and its declared link
+    (`link_json`), from whichever store holds record schemas."""
+    return await _schema_by_name(org, namespace, name)
+
+
+class RecordHead(NamedTuple):
+    """A key's newest active record, with its writer, as a finding reads it."""
+
+    namespace: str
+    schema_name: str
+    memory_key: str
+    record_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    record_json: str
+
+
+async def key_heads(
+    org: str, keys: Sequence[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], RecordHead]:
+    """The newest active record of each (namespace, schema_name, memory_key) of `keys`,
+    with its writer, from whichever store holds record heads; a key with none is absent."""
+    return {
+        (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
+            r["namespace"],
+            r["schema_name"],
+            r["memory_key"],
+            r["rid"],
+            r["identity_agent"],
+            r["user_id"],
+            r["session_id"],
+            r["record_json"],
+        )
+        for r in await record_store.key_heads(org, keys)
+    }
+
+
 async def handle_memory_schema_register(
     input: MemorySchemaRegisterInput,
 ) -> MemorySchemaRegisterOutput:
@@ -135,12 +181,28 @@ async def handle_memory_schema_register(
     return _registered(input, schema)
 
 
+async def _link_json(input: MemorySchemaRegisterInput) -> str:
+    """The stored form of the schema's declared link, its title field chosen; '' for none.
+    The link is checked (422), then that every live replica stores it (503); the caller
+    checks the fields first (`_validate_schema_fields`)."""
+    if input.link is None:
+        return ""
+    # Imported here: the findings module reads record heads and schemas through this one.
+    from server.knowledge.app import findings
+
+    link = await findings.check_link(
+        input.org, input.namespace, input.name, input.link, input.fields
+    )
+    return link.json()
+
+
 async def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
-    """The schema's `loom.memory_schemas` row under a new schema id, and its field rows;
-    400 on a field it cannot have. The fields are checked on a worker thread: the
-    patterns of one declaration can take seconds to compile, and the event loop serves
-    other requests between two of them."""
+    """The schema's `loom.memory_schemas` row under a new schema id, with its declared link
+    (`_link_json`), and its field rows; 400 on a field it cannot have. The fields are
+    checked on a worker thread, before the link: the patterns of one declaration can take
+    seconds to compile, and the event loop serves other requests between two of them."""
     await asyncio.to_thread(_validate_schema_fields, input.fields)
+    link_json = await _link_json(input)
     now = naive_utc_now()
     schema_id = str(uuid.uuid4())
     version = next_version()
@@ -151,6 +213,7 @@ async def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.Schem
         "name": input.name,
         "description": input.description,
         "status": input.status,
+        "link_json": link_json,
         "version": version,
         "created_at": now,
         "created_by": _stamped_author(input.created_by),
@@ -251,9 +314,26 @@ async def handle_memory_schema_list(
                     )
                     for f in row["fields"]
                 ],
+                link=_link_view(str(row.get("link_json") or "")),
             )
         )
     return MemorySchemaListOutput(schemas=schemas)
+
+
+def _link_view(link_json: str) -> SchemaLinkInput | None:
+    """A stored link as `memory_schema.list` serves it; None for none, or for one this
+    build cannot read or whose names exceed this build's bounds."""
+    link = loads_link(link_json)
+    if link is None:
+        return None
+    try:
+        return SchemaLinkInput(
+            relation=link.relation,
+            address_field=link.address_field,
+            title_field=link.title_field or None,
+        )
+    except PydanticValidationError:
+        return None
 
 
 async def handle_memory_schema_propose(
@@ -617,14 +697,21 @@ async def write_record(
     after their row. A send that fails after the commit raises PublicationPending, unless
     `raise_pending` is False: then the write answers its record and the publish loop sends
     the job."""
-    schema_id, field_defs, field_map = await _active_schema(
+    schema_id, field_defs, field_map, link_json = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
     _check_record_fields(input, field_defs, field_map)
 
     memory_key, key_source = _record_key(input, field_defs)
+    finding = None
+    if link_json:
+        # Imported here: the findings module reads record heads and schemas through this one.
+        from server.knowledge.app import findings
+
+        # Every check of the link runs before the write: a refusal stores nothing.
+        finding = await findings.prepare(input, link_json, memory_key)
     if pg.enabled():
-        return await _write_in_postgres(
+        out = await _write_in_postgres(
             input,
             schema_id=schema_id,
             field_map=field_map,
@@ -633,6 +720,7 @@ async def write_record(
             retire_unless_live=retire_unless_live,
             raise_pending=raise_pending,
         )
+        return await _linked(out, finding)
 
     ch = get_client()
     prior = (
@@ -697,13 +785,29 @@ async def write_record(
     await get_client().insert("loom.memory_record_fields", rows)
     if fold.conflict_rows:
         await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
-    return _write_output(
+    out = _write_output(
         fold,
         record_id=record_id,
         field_count=len(rows),
         memory_key=memory_key,
         key_source=key_source,
     )
+    return await _linked(out, finding)
+
+
+async def _linked(out: MemoryRecordWriteOutput, finding: Finding | None) -> MemoryRecordWriteOutput:
+    """`out` with the link its stored record asserts (`finding`, from `findings.prepare`).
+    The record stands whatever the link write answers, so each of its refusals says the
+    record is stored and that writing it again links it."""
+    if finding is None:
+        return out
+    from server.knowledge.app import findings
+
+    try:
+        out.finding = await findings.record_written(finding, record_id=out.record_id)
+    except Exception as e:  # the record is stored: every refusal must say so
+        raise findings.unlinked(e) from e
+    return out
 
 
 def _write_output(
@@ -887,7 +991,7 @@ async def write_closed_record(input: MemoryRecordWriteInput) -> str:
     validity and its field rows, at `next_version()`; it supersedes nothing. Its fields are
     checked as `write_record` checks them. A closed version lives in ClickHouse under
     either memory authority. Answers the record id."""
-    schema_id, field_defs, field_map = await _active_schema(
+    schema_id, field_defs, field_map, _link = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
     _check_record_fields(input, field_defs, field_map)
@@ -914,9 +1018,9 @@ async def write_closed_record(input: MemoryRecordWriteInput) -> str:
 
 async def _active_schema(
     org: str, namespace: str, name: str
-) -> tuple[str, list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """The active schema `name`: its id, its fields and the fields by name; 404 when the
-    namespace holds no active schema of that name."""
+) -> tuple[str, list[dict[str, Any]], dict[str, dict[str, Any]], str]:
+    """The active schema `name`: its id, its fields, the fields by name and its declared
+    link ('' for none); 404 when the namespace holds no active schema of that name."""
     schema = await _schema_by_name(org, namespace, name)
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
@@ -924,7 +1028,8 @@ async def _active_schema(
             detail={"code": "SCHEMA_NOT_FOUND", "message": f"schema {name!r} not active"},
         )
     field_defs = await _schema_fields(org, namespace, schema)
-    return str(schema["schema_id"]), field_defs, {str(f["field_name"]): f for f in field_defs}
+    by_name = {str(f["field_name"]): f for f in field_defs}
+    return str(schema["schema_id"]), field_defs, by_name, str(schema.get("link_json") or "")
 
 
 class Unset(Enum):
@@ -1052,7 +1157,7 @@ async def restamp_records(
     of its own; a caller that sets a status serialises its writes of the key."""
     if not changes:
         return 0
-    _schema_id, field_defs, field_map = await _active_schema(org, namespace, schema)
+    _schema_id, field_defs, field_map, _link = await _active_schema(org, namespace, schema)
     stored, active, fields = await record_rewrites.stored(
         org, namespace, schema, memory_key, changes, field_map
     )

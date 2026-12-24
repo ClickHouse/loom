@@ -22,6 +22,13 @@ export interface SchemaField {
   identity: boolean;
 }
 
+/** Mirrors `server/memory/api/models_records.py::SchemaLinkInput`. */
+export interface SchemaLink {
+  relation: string;
+  address_field: string;
+  title_field: string | null;
+}
+
 /** Mirrors `server/memory/api/models_records.py::MemorySchemaSummary`. */
 export interface RecordSchema {
   schema_id: string;
@@ -30,6 +37,8 @@ export interface RecordSchema {
   /** `active`, `proposed` until an admin decides, or `rejected`. */
   status: string;
   fields: SchemaField[];
+  /** The link each record of the schema asserts from the item it names; null for none. */
+  link?: SchemaLink | null;
 }
 
 export async function listRecordSchemas(id: Scope, opts: RequestOpts = {}): Promise<{ schemas: RecordSchema[] }> {

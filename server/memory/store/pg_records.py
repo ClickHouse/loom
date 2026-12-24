@@ -809,6 +809,25 @@ async def head(
     return None if row is None else _times(row)
 
 
+async def key_heads(org: str, keys: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    """The newest head of each (namespace, schema_name, memory_key) of `keys`, across
+    namespaces: its record id, writer and JSON. A key with none, or one Postgres cannot
+    store, is absent."""
+    wanted = sorted({k for k in keys if not pg.unstorable(list(k))})
+    if not wanted or not _storable(org):
+        return []
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (namespace, schema_name, memory_key) namespace, schema_name, "
+        "memory_key, record_id::text AS rid, identity_agent, user_id, session_id, record_json "
+        "FROM loom.records WHERE org = $1 AND (namespace, schema_name, memory_key) "
+        "IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])) "
+        "ORDER BY namespace, schema_name, memory_key, version DESC",
+        org,
+        *([k[i] for k in wanted] for i in range(3)),
+    )
+    return [dict(r) for r in rows]
+
+
 async def writer_records(
     org: str, namespace: str, schema_name: str, writers: Sequence[tuple[str, str, str, str]]
 ) -> list[dict[str, Any]]:

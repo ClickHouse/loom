@@ -567,10 +567,11 @@ def _jvm_lang(rel: str) -> str:
 def _jvm_scope(rel: str, path_prefix: str = "") -> str:
     """A JVM document's scope as its language's fast-tier lane spells it. Java: the path
     dotted (`_jvm_module_scope`), a root-level file undotted. Kotlin and Scala:
-    `dotted_scope`, `root.` in front of an undotted scope."""
+    `dotted_scope`, the top level's name `/` (`name_scope.TOP_LEVEL_SCOPE`) and a `.` in
+    front of an undotted scope (`/.Main` for `Main.kt`)."""
     scope = _jvm_module_scope(rel, path_prefix)
     if _jvm_lang(rel) != "java" and "." not in scope:
-        return f"root.{scope}"
+        return f"/.{scope}"
     return scope
 
 

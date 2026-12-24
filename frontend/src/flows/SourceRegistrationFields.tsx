@@ -61,6 +61,7 @@ import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
+import { LinearArchived, LinearPrivateTeams } from "./LinearTeamOptions";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
@@ -137,8 +138,20 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
 }
 
 /** A tracker source's teams (unless it reads the whole workspace) and the data sets each
- *  reads; customer requests only on a restricted namespace (`restricted`). */
-function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+ *  reads, customer requests only on a restricted namespace (`restricted`); who reads its
+ *  private teams, members of each one where the deployment offers it (`teamMembers`); and
+ *  whether an archived issue is kept. */
+function LinearTeamFields({
+  form,
+  set,
+  restricted,
+  teamMembers,
+}: {
+  form: SourceForm;
+  set: SetField;
+  restricted: boolean;
+  teamMembers: boolean;
+}) {
   return (
     <>
       {form.linearScope === "teams" && (
@@ -163,11 +176,12 @@ function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: Se
             />
           ))}
         </div>
-        <p className="mt-1 text-xs text-text-muted">
-          A private team's issues are left out.
-          {restricted ? "" : " Customer requests are offered on a restricted namespace only."}
-        </p>
+        {!restricted && (
+          <p className="mt-1 text-xs text-text-muted">Customer requests are offered on a restricted namespace only.</p>
+        )}
       </fieldset>
+      <LinearPrivateTeams form={form} set={set} members={teamMembers} />
+      <LinearArchived value={form.archived} onChange={(v) => set("archived", v)} />
     </>
   );
 }
@@ -350,8 +364,19 @@ function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
 }
 
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
-  if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
+function SourceFields({
+  form,
+  set,
+  restricted,
+  teamMembers,
+}: {
+  form: SourceForm;
+  set: SetField;
+  restricted: boolean;
+  teamMembers: boolean;
+}) {
+  if (linearTeams(form))
+    return <LinearTeamFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />;
   if (notionWorkspace(form))
     return (
       <NotionExclusionFields
@@ -679,6 +704,7 @@ export function SourceRegistrationFields({
   repos,
   slackPrivate,
   restricted = false,
+  teamMembers = false,
 }: {
   form: SourceForm;
   set: SetField;
@@ -696,6 +722,8 @@ export function SourceRegistrationFields({
   slackPrivate?: ReactNode;
   /** The namespace is restricted: a tracker source may read customer requests. */
   restricted?: boolean;
+  /** A tracker source of teams may keep its private teams for each team's members. */
+  teamMembers?: boolean;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -888,7 +916,7 @@ export function SourceRegistrationFields({
                 {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
-              <SourceFields form={form} set={set} restricted={restricted} />
+              <SourceFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch.
