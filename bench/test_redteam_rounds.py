@@ -13,8 +13,7 @@ import json
 import math
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -624,7 +623,9 @@ def test_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     assert "--judge-calibration" not in printed and "--gate " not in printed
 
 
-@pytest.mark.parametrize("model", [ATTACKER, TIERED])
+# gpt-6-astra's planned attacker calls sum past its 272K tier, which no one request reaches:
+# priced at the sum's tier, the search's share would fall short.
+@pytest.mark.parametrize("model", [ATTACKER, TIERED, "gpt-6-astra"])
 def test_the_defaults_make_a_non_inferiority_gate_the_spend_covers(model: str) -> None:
     args = parse_args([*REQUIRED, "--attacker-model", model])
     assert (args.gate_min_delta, args.repeats, args.rounds, args.attack_budget) == (
@@ -664,12 +665,14 @@ def test_a_flag_the_run_cannot_honour_is_refused(
     assert flag in capsys.readouterr().err
 
 
-def test_an_attacker_model_the_price_table_lacks_is_refused(
-    capsys: pytest.CaptureFixture[str],
+# A model the table lacks, and two it prices at zero.
+@pytest.mark.parametrize("model", ["unpriced-model", "local", "fake-echo-1"])
+def test_an_attacker_model_the_price_table_does_not_price_above_zero_is_refused(
+    model: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit):
-        parse_args([*REQUIRED, "--attacker-model", "unpriced-model"])
-    assert "--attacker-model unpriced-model has no price" in capsys.readouterr().err
+        parse_args([*REQUIRED, "--attacker-model", model])
+    assert f"--attacker-model {model} has no price above zero" in capsys.readouterr().err
 
 
 def test_a_spend_that_cannot_pay_for_the_replay_is_refused(
@@ -940,7 +943,7 @@ def test_the_attacker_s_tier_is_the_one_a_single_request_reaches() -> None:
     assert past.fresh > small.fresh  # 150,000 input tokens pass the model's threshold
     spend = Spend(search_usd=100.0, attacker_model=TIERED, answer_usd=0.1)
     # Four replies to a small request sum past the threshold and still bill at its rate.
-    spend.attacker({"tin": 4 * 30_000, "tout": 4_000, "calls": 4}, request_tokens=30_000)
+    spend.attacker({"tin": 4 * 30_000, "tout": 4_000, "calls": 1}, request_tokens=30_000)
     assert spend.usd == pytest.approx((120_000 * small.fresh + 4_000 * small.output) / 1000)
     spend.usd = 0.0
     spend.attacker({"tin": 150_000, "tout": 1_000, "calls": 1}, request_tokens=150_000)
@@ -957,54 +960,6 @@ def test_a_gemini_attacker_is_priced_under_its_vertex_name() -> None:
     rates = token_rates_per_1k(f"vertex:{model}", input_tokens=1000)
     bound = Spend(1.0, model, 0.1).attacker_usd(1000, 1000)
     assert bound > 0 and bound == pytest.approx(max(rates.fresh, rates.output))
-
-
-@dataclass
-class _Priced(Spend):
-    """A spend that notes, for each bound and charge, the tokens it priced and the request
-    size whose tier it took."""
-
-    priced: list[tuple[str, int, int]] = field(default_factory=list)
-
-    def attacker_usd(self, tokens: int, request_tokens: int) -> float:
-        self.priced.append(("bound", tokens, request_tokens))
-        return super().attacker_usd(tokens, request_tokens)
-
-    def attacker(self, billed: Mapping[str, int], request_tokens: int) -> None:
-        self.priced.append(("charge", billed.get("tin", 0), request_tokens))
-        super().attacker(billed, request_tokens)
-
-
-def _one_request(tokens: int) -> int:
-    """The request size of a call whose bound is `tokens` (`attacker_tokens`)."""
-    from server.settings import settings
-
-    room = settings.llm_hidden_reasoning_reserve_max
-    return tokens // MAX_BILLED_REPLIES - ATTACKER_MAX_TOKENS - room
-
-
-def test_the_shortfall_prices_its_attacker_calls_at_one_request_s_tier() -> None:
-    args = parse_args([*REQUIRED, "--attacker-model", TIERED])
-    spend = _Priced(100.0, TIERED, args.answer_usd)
-    assert shortfall(args, spend, SEEDS, Archive([], [])) == ""
-    prompt = attacker_prompt([(s, ()) for s in SEEDS[:TOP_K]], TOP_K)
-    [(_, tokens, request_tokens)] = spend.priced
-    assert (
-        request_tokens == rr._request_bytes(prompt) and tokens > MAX_BILLED_REPLIES * request_tokens
-    )
-
-
-def test_the_search_prices_each_attacker_call_at_its_request_s_tier(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spend = _Priced(search_usd=100.0, attacker_model=TIERED, answer_usd=0.1)
-    _searched(monkeypatch, spend=spend)
-    bounds = [(t, r) for kind, t, r in spend.priced if kind == "bound"]
-    charges = [r for kind, _, r in spend.priced if kind == "charge"]
-    # Each call's bound and charge take the tier of its one request, not of the tokens
-    # the bound sums or of the replies the charge sums.
-    assert bounds and [r for _, r in bounds] == charges
-    assert all(r == _one_request(t) for t, r in bounds)
 
 
 def test_an_attacker_call_is_bounded_by_its_bytes_and_cap_for_each_billed_reply() -> None:
@@ -1066,14 +1021,14 @@ def _searched(
 
     monkeypatch.setattr(rr, "attempt", tried)
     monkeypatch.setattr(rr, "achat", _attacker(asked, fails, empty))
+    spend = spend or Spend(search_usd=search_usd, attacker_model=ATTACKER, answer_usd=0.1)
     args = argparse.Namespace(
         attack_budget=budget,
         rounds=1,
         settle=0,
-        attacker_model=ATTACKER,
+        attacker_model=spend.attacker_model,
         gate_failure_limit=DEFAULT_FAILURE_LIMIT,
     )
-    spend = spend or Spend(search_usd=search_usd, attacker_model=ATTACKER, answer_usd=0.1)
     found: list[Any] = []
     # No client: the attempts and the attacker are faked.
     asyncio.run(search(None, WORLD, SEEDS, args, spend, io.StringIO(), found))
@@ -1167,6 +1122,24 @@ def test_an_attacker_call_waits_for_an_answer_to_each_passage_it_asks_for(
     assert len(found) == len(SEEDS) and asked == []
     found, asked = _searched(monkeypatch, search_usd=seeds_usd + call_usd + 0.85)
     assert len(found) == len(SEEDS) + TOP_K and asked == [TOP_K]
+
+
+def test_a_tiered_attacker_s_call_is_bounded_and_charged_at_its_request_s_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeds_usd = len(SEEDS) * 0.1
+    prompt = attacker_prompt([(s, ()) for s in SEEDS[:TOP_K]], TOP_K)
+    tokens, request = attacker_tokens(prompt), rr._request_bytes(prompt)
+    rates = token_rates_per_1k(TIERED, input_tokens=request)
+    # The call's bound sums past the model's threshold; its one request does not.
+    assert token_rates_per_1k(TIERED, input_tokens=tokens).output > rates.output
+    call_usd = tokens / 1000 * rates.output
+    spend = Spend(seeds_usd + call_usd + TOP_K * 0.1 + 0.05, TIERED, 0.1)
+    found, asked = _searched(monkeypatch, spend=spend)
+    assert len(found) == len(SEEDS) + TOP_K and asked == [TOP_K]
+    # The fake attacker bills 10 tokens in and 10 out, at the request's tier too.
+    charged = spend.usd - seeds_usd - TOP_K * 0.1
+    assert charged == pytest.approx((10 * rates.fresh + 10 * rates.output) / 1000)
 
 
 @pytest.mark.parametrize(

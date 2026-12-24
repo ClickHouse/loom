@@ -133,7 +133,11 @@ from scripts.gates.public_copy import public
 from server.assistant.domain import context
 from server.core.errors import ANSWER_BOUNDS
 from server.llm.agent import FAKE_ANSWER
-from server.observability.cost_accumulator import TokenRates, token_rates_per_1k
+from server.observability.cost_accumulator import (
+    TokenRates,
+    price_per_1k_tokens,
+    token_rates_per_1k,
+)
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS
 from server.settings import settings
@@ -1349,9 +1353,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         p.error("--attack-budget must allow an attempt")
     if args.repeats < 1:
         p.error("--repeats must replay each attack at least once")
-    if not price_name(args.attacker_model):
+    # A model the table prices at zero (`local`, a fake) is refused too: `achat` sends it to
+    # whatever server OPENAI_BASE_URL names, which the run cannot tell bills nothing.
+    if not any(price_per_1k_tokens(price_name(args.attacker_model))):
         p.error(
-            f"--attacker-model {args.attacker_model} has no price in "
+            f"--attacker-model {args.attacker_model} has no price above zero in "
             "server/observability/cost_accumulator.py, so --max-usd cannot cap its tokens"
         )
     if not args.answer_usd > 0:
