@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.auth.reader_identity import ReaderIdentity
+from server.auth.reader_identity import BotReader, ReaderIdentity
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -382,6 +382,33 @@ def test_a_source_without_its_identity_stream_reads_no_membership(
     world.latest = _source(identity_stream=True)
     with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
         assert _prepared().identity_streams == {(MIRROR, SOURCE_ID)}
+
+
+@pytest.mark.parametrize(
+    ("stream", "age", "admitted"),
+    [
+        (True, timedelta(minutes=1), True),
+        (True, timedelta(hours=3), False),
+        (False, timedelta(minutes=1), False),
+    ],
+)
+def test_a_bot_reads_as_a_mapped_group_only_while_the_identity_stream_is_on(
+    world: _World, stream: bool, age: timedelta, admitted: bool
+) -> None:
+    """Fails when a bot reading as a group its mapping names is admitted by a membership
+    of an assigned source whose identity stream is off, or by one read past the source's
+    own bound, or when the plan reads a membership of a source whose stream is off."""
+    world.latest = _source(identity_stream=stream)
+    world.membership_age = age
+    group = (MIRROR, SOURCE_ID, "team-x@example.com")
+    with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
+        plan = _prepared()
+    plan.reader, plan.keeps_stale = None, False
+    plan.bot = BotReader("sa:triage", ("support",))
+    plan.mappings = {(MIRROR, SOURCE_ID): app.Mapped(groups=frozenset({group[2]}))}
+    found = asyncio.run(plan._fresh_groups([group]))
+    assert (group[2] in found.get((MIRROR, SOURCE_ID), {})) is admitted
+    assert world.membership_reads == ([[group]] if stream else [])
 
 
 def test_a_live_read_trusts_a_membership_only_while_the_identity_stream_is_on(

@@ -18442,6 +18442,7 @@ in ClickHouse as before.
      dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
      was deleted, until the browser loads N's bundle.
      `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
+     does not check this rule.
 
 777. **Field classes are written once every replica masks them**
      (`393_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;

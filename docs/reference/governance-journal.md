@@ -145,8 +145,11 @@ burst raised with the rate cut records both.
 | `loom.delegation_consents` | `kind` | `per_value` (admin_group widening, opt_out restrictive, person widening; another value unclassified) | org | `delegation.admin_consent.set` (admin_group), `delegation.grant` (person) | 351 |
 | `loom.delegation_consents` | `ns_roles` | `set_diff` (an added item widens) | org | `delegation.grant` | 335 |
 | `loom.delegation_consents` | `revoked` | `flag_on_restrictive` | org | `delegation.grant` | 335 |
+| `loom.knowledge_group_members` | a row whose `group` is `''` | `presence` (set restricts) | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_group_members` | `deleted` | `flag_on_restrictive` | namespace | `knowledge.source.sync_now` | 279 |
+| `loom.knowledge_group_members` | `deleted` of a row whose `group` is `''` | `flag_off_restrictive` | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_group_members` | `members` | `set_diff` (an added item widens) | namespace | `knowledge.source.sync_now` | 279 |
+| `loom.knowledge_group_members` | `members` of a row whose `group` is `''` | `set_diff` (an added item restricts) | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_source_rules` | the row | `presence` (set restricts; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`, `author`, `label`, `container`, `path_prefix`, `min_length`) | namespace | `knowledge.source.set_rules` | 279 |
 | `loom.knowledge_source_rules` | `removed_at` | `presence` (set widens; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`, `author`, `label`, `container`, `path_prefix`, `min_length`) | namespace | `knowledge.source.set_rules` | 279 |
 | `loom.knowledge_sources` | `access` | `per_value` (mirrored restrictive, namespace widening, observed restrictive; another value unclassified) | namespace | `knowledge.source.update` | 279 |

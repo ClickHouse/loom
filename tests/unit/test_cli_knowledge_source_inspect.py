@@ -358,6 +358,13 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
     withheld = _plain(sync=KnowledgeSourceSync(copies_withheld=0))
     assert _shown(monkeypatch, capsys, withheld) == [*defaults, "sync:", "  copies_withheld: 0"]
 
+    # `identity_stream: false` is every source whose worker reads no users and groups.
+    streamed = _plain(identity_stream=True, identity_kind="employee")
+    assert _shown(monkeypatch, capsys, streamed) == [
+        *defaults,
+        "identity_stream: yes",
+        "identity_kind: employee",
+    ]
     rule = KnowledgeSourceAccessRule(reader_policy="unavailable", stores_copy=False)
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
