@@ -689,7 +689,7 @@ def test_a_definition_hands_the_sent_files_whose_registrations_it_could_not_read
     repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when code.symbol stops handing the sent tree's unread files to the
-    registration lookup, which notes them (`sent_registrations_unread`): the index's
+    registration lookup, which notes them (`overlay_registrations_unread`): the index's
     registrations of such a file answer for a text the request replaced, and nothing in
     `degraded` says so."""
     from server.code.app.registrations import SeedRegistrations

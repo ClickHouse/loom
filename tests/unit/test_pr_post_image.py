@@ -2744,8 +2744,9 @@ def test_a_hop_hands_the_sent_files_whose_registrations_it_could_not_read_to_the
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a hop stops handing the overlay's unread files to the registration
-    lookup, which notes them (`sent_registrations_unread`): the index's registrations of
-    such a file answer for a text the request replaced, and nothing in `degraded` says so."""
+    lookup, which notes them (`overlay_registrations_unread`): the index's registrations
+    of such a file answer for a text the overlay replaced, and nothing in `degraded` says
+    so."""
     from server.code.app.registrations import SeedRegistrations
     from server.code.app.symbol import graph
 

@@ -614,11 +614,11 @@ async def test_an_answer_that_keeps_a_sent_file_s_index_rows_says_so(
     assert (await _of(_Repo(files), function)).facts and noted == []
     found = await _of(_Repo(files), function, unread=["a.c"])
     assert found.facts, "the index's rows answer"
-    assert noted == [("code_index", "sent_registrations_unread")]
+    assert noted == [("code_index", "overlay_registrations_unread")]
     # with the facts off nothing is looked up, so no index row is served in the text's place
     monkeypatch.setattr(settings, "code_registration_facts", False)
     assert await _of(_Repo(files), function, unread=["a.c"]) == SeedRegistrations()
-    assert noted == [("code_index", "sent_registrations_unread")]
+    assert noted == [("code_index", "overlay_registrations_unread")]
 
 
 @pytest.mark.parametrize(
