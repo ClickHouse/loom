@@ -155,7 +155,6 @@ WORKER_LEG = "worker-backfill"
 # The legs that need no loaded corpus: each runs alone, against a server on the local
 # embedder with sign-in on.
 STANDALONE = frozenset({WORKER_LEG})
-WORKER_BATCH = 500  # the most entries one put_batch carries
 WORKER_WORDS = 600  # words a document; the row reports the windows a document took
 WORKER_HARD_STOP = 2.0  # the leg gives up at this many times its bar
 TURN_MARGIN_S = 30.0  # a turn commits this long before its claim ends
@@ -589,7 +588,8 @@ class Run:
     # `--analyst-ch-url`), whose replicas' query logs the analyst leg reads.
     serving_ch: tuple[Any, ...] = ()
     analyst_ch: tuple[Any, ...] = ()
-    worker_batch: int = WORKER_BATCH  # entries a put_batch of the worker-backfill leg carries
+    # Entries a put_batch of the worker-backfill leg carries; None: the most the op takes.
+    worker_batch: int | None = None
 
 
 Reads = dict[str, Any]
@@ -1256,17 +1256,18 @@ def analyst_isolation(run: Run, keep: Keep) -> dict[str, Any]:
 # --- the worker-backfill leg -----------------------------------------------------------
 
 
-def worker_server(base_url: str) -> dict[str, Any]:
+def worker_server(base_url: str, tokens: Tokens) -> dict[str, Any]:
     """The build and embedder of the server under test, refusing one the worker-backfill
     leg cannot measure: its embedder must be the local one, which calls no provider, and
-    sign-in must be on, since a worker subject is a token's subject."""
+    sign-in must be on (`tokens`, from `bench_tokens`), since a worker subject is a
+    token's subject."""
     health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
     model = str(health.get("embedding_model") or "")
     if model != "local" and not model.startswith("local:"):
         raise SystemExit(
             f"the server embeds with {model!r}: start it with LOOM_EMBEDDING_MODEL=local"
         )
-    if not auth_on(base_url):
+    if not tokens.on:
         raise SystemExit("the server runs with sign-in off: the leg's worker is a token's subject")
     return {"build": health.get("build_commit"), "embedding_model": model}
 
@@ -1321,6 +1322,9 @@ def worker_setup(run: Run) -> WorkerSetup | str:
         "max_documents": run.shape.worker_docs,
     }
     with httpx.Client(base_url=run.base_url, timeout=60) as http:
+        # Not `bench_namespaces.register_body`: its bench class and kind would move the
+        # run onto the bench buckets and ClickHouse priority, and the leg measures the
+        # default ones.
         made = {"org": ORG, "namespace": ns, "owner_email": "bench-admin"}
         raise_for_status(http.post("/v1/namespace.register", json=made, headers=run.tokens.ops))
         assign = "knowledge.source.worker_assign"
@@ -1375,14 +1379,17 @@ class WorkerTurn:
 
 class WorkerBackfill:
     """The worker subject's backfill: claimed turns of the source, each sending the next
-    documents in put_batch calls of `run.worker_batch` entries until all are stored, a
-    call or an entry is refused, or the hard stop at `WORKER_HARD_STOP` times the bar.
-    Every call goes through one client, whose 429 answers `bench._http.post` waits out
-    and this counts."""
+    documents in put_batch calls of `run.worker_batch` entries (by default the most the op
+    takes) until all are stored, a call or an entry is refused, or the hard stop at
+    `WORKER_HARD_STOP` times the bar. Every call goes through one client, whose 429
+    answers `bench._http.post` waits out and this counts."""
 
     def __init__(self, run: Run, setup: WorkerSetup) -> None:
+        from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
+
         self.run = run
         self.setup = setup
+        self.batch = run.worker_batch or BATCH_ENTRIES_MAX
         self.http = httpx.Client(base_url=run.base_url, event_hooks={"response": [self._answered]})
         self.docs = run.shape.worker_docs
         self.since = time.time()  # the documents' modified times count back from here
@@ -1449,7 +1456,7 @@ class WorkerBackfill:
         # secret the server keeps only as a digest.
         key = hashlib.sha256(claim.encode()).hexdigest()[:32]
         while self.stored < self.docs and not self.halted and time.monotonic() < ends:
-            last = min(self.stored + self.run.worker_batch, self.docs)
+            last = min(self.stored + self.batch, self.docs)
             entries = [worker_document(i, self.since, self.docs) for i in range(self.stored, last)]
             waited, sent_at = self.waited_s, time.monotonic()
             # A 5xx is sent again under the same key, which the replay cache answers.
@@ -1532,57 +1539,86 @@ def live_copies(ch: Any, namespace: str) -> tuple[int, int, int]:
     return int(live), int(searchable), int(counted)
 
 
-def turn_reads(ch: Any, turn: WorkerTurn) -> dict[str, int]:
-    """The put_batch statements of `turn`'s window in system.query_log, and the rows they
-    read."""
-    n, rows = ch.query(
-        "SELECT count(), sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' "
-        "AND startsWith(log_comment, {op:String}) "
-        "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
-        "AND fromUnixTimestamp64Micro({b:Int64})",
+def turn_reads(ch: Any, turns: list[WorkerTurn]) -> list[dict[str, int]]:
+    """Each turn's put_batch statements in system.query_log, and the rows they read: one
+    read over the run's span, bounded on the log's `(event_date, event_time)` key, that
+    gives each statement to the turn whose window holds it."""
+    if not turns:
+        return []
+    starts = [int(t.started * 1e6) for t in turns]
+    ends = [int(t.ended * 1e6) for t in turns]
+    found = ch.query(
+        """
+SELECT arrayFirstIndex(
+         (a, b) -> toUnixTimestamp64Micro(event_time_microseconds) BETWEEN a AND b,
+         {starts:Array(Int64)}, {ends:Array(Int64)}) AS turn,
+       count(), sum(read_rows)
+FROM system.query_log
+WHERE event_date >= toDate(toDateTime({lo:UInt32}))
+  AND event_date <= toDate(toDateTime({hi:UInt32}))
+  AND event_time >= toDateTime({lo:UInt32}) AND event_time <= toDateTime({hi:UInt32})
+  AND type = 'QueryFinish' AND startsWith(log_comment, {op:String}) AND turn > 0
+GROUP BY turn""",
         parameters={
             "op": PUT_BATCH + " ",
-            "a": int(turn.started * 1e6),
-            "b": int(turn.ended * 1e6),
+            "starts": starts,
+            "ends": ends,
+            "lo": starts[0] // 10**6,
+            "hi": -(-ends[-1] // 10**6),
         },
-    ).result_rows[0]
-    return {"statements": int(n), "rows_read": int(rows or 0)}
+    ).result_rows
+    reads = [{"statements": 0, "rows_read": 0} for _ in turns]
+    for k, n, read_rows in found:
+        reads[k - 1] = {"statements": int(n), "rows_read": int(read_rows or 0)}
+    return reads
 
 
-def store_counts(run: Run, namespace: str, turns: list[WorkerTurn]) -> dict[str, Any]:
-    """What ClickHouse holds after the leg: the live and searchable copies, the live
-    windows a copy, and each turn's put_batch statements and the rows they read. A store
-    the harness cannot reach is named under `unread`, and the turns keep their times."""
-    rows = [
-        {"claim_seq": k, "seconds": round(t.ended - t.started, 1), "batches": t.batches}
-        for k, t in enumerate(turns, 1)
-    ]
+def store_counts(
+    run: Run, namespace: str, turns: list[WorkerTurn], entries: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """What ClickHouse holds after the leg: the put_batch statements of each of `turns`
+    and the rows they read, added to its entry in `entries`, then the live and searchable
+    copies and the live windows a copy. Each read the store refuses is named under
+    `unread` with why, and leaves the others standing."""
+    counts: dict[str, Any] = {}
     try:
         ch = run.ch or ch_client(run.env)
+    except Exception as e:  # noqa: BLE001 — the leg's own timings stand without the store
+        return {"unread": dict.fromkeys(("query_log", "copies"), type(e).__name__)}
+    unread: dict[str, str] = {}
+    try:
         flush_logs(ch, log="query_log")
-    except Exception as e:  # noqa: BLE001 — the leg's own measurements stand without the store
-        return {"turns": rows, "unread": type(e).__name__}
-    for row, turn in zip(rows, turns, strict=True):
-        row.update(turn_reads(ch, turn))
-    read = [row["rows_read"] for row in rows]
-    live, searchable, windows = live_copies(ch, namespace)
-    return {
-        "live_copies": live,
-        "searchable": searchable,
-        "windows_per_document": round(windows / live, 2) if live else 0.0,
-        "turns": rows,
-        "rows_read_per_turn": {
-            "max": max(read, default=0),
-            "mean": round(statistics.fmean(read)) if read else 0,
-        },
-    }
+        reads = turn_reads(ch, turns)
+    except Exception as e:  # noqa: BLE001 — a refused log read must not skip the copy count
+        unread["query_log"] = type(e).__name__
+    else:
+        for entry, read in zip(entries, reads, strict=True):
+            entry.update(read)
+        read_rows = [read["rows_read"] for read in reads]
+        counts["rows_read_per_turn"] = {
+            "max": max(read_rows, default=0),
+            "mean": round(statistics.fmean(read_rows)) if read_rows else 0,
+        }
+    try:
+        live, searchable, windows = live_copies(ch, namespace)
+    except Exception as e:  # noqa: BLE001 — a refused copy count misses, the row stands
+        unread["copies"] = type(e).__name__
+    else:
+        counts.update(
+            live_copies=live,
+            searchable=searchable,
+            windows_per_document=round(windows / live, 2) if live else 0.0,
+        )
+    if unread:
+        counts["unread"] = unread
+    return counts
 
 
-def worker_backfill(run: Run, _keep: Keep) -> dict[str, Any]:
+def worker_backfill(run: Run, keep: Keep) -> dict[str, Any]:
     """A worker subject's backfill of `shape.worker_docs` documents through put_batch at
     the default write bucket, held to `shape.worker_bar_s`: its rate, each call's time,
     the rows each turn's statements read and the live, searchable copies it left, counted
-    in ClickHouse, since a batch the replay cache answered twice wrote once."""
+    in ClickHouse, since a `stored` answer does not prove a live, embedded window."""
     from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS
     from server.settings.catalog import OP_BUDGETS_P99_MS
 
@@ -1594,7 +1630,6 @@ def worker_backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     fill.backfill()
     if fill.not_built:
         return {"not_built": fill.not_built}
-    counts = store_counts(run, setup.namespace, fill.turns)
     docs, bar_s = run.shape.worker_docs, run.shape.worker_bar_s
     p50, p99 = _pct(fill.seconds, 0.50), _pct(fill.seconds, 0.99)
     budget_s = OP_BUDGETS_P99_MS[PUT_BATCH] / 1000
@@ -1606,24 +1641,21 @@ def worker_backfill(run: Run, _keep: Keep) -> dict[str, Any]:
         misses.append(f"the hard stop: stored {fill.stored:,} of {docs:,}")
     if fill.elapsed_s > bar_s:
         misses.append(f"stored {fill.stored:,} in {fill.elapsed_s:,.0f} s, over {bar_s:,.0f} s")
-    if "unread" in counts:
-        misses.append(f"the copies were not counted: {counts['unread']}")
-    elif min(counts["live_copies"], counts["searchable"]) < docs:
-        misses.append(
-            f"{counts['live_copies']:,} live copies, {counts['searchable']:,} of them "
-            f"searchable, of {docs:,}"
-        )
     if p99 > budget_s:
         misses.append(f"the put_batch p99 {p99:.1f} s is over the op's {budget_s:g} s budget")
     pace = {"stored": fill.stored, "docs_per_hour": fill.rate()}
+    turns = [
+        {"claim_seq": k, "seconds": round(t.ended - t.started, 1), "batches": t.batches}
+        for k, t in enumerate(fill.turns, 1)
+    ]
     print(
         f"{WORKER_LEG}: stored {fill.stored:,} in {fill.elapsed_s:,.0f} s, {fill.rate():,} an "
         f"hour; put_batch p50 {p50:.1f} s, p99 {p99:.1f} s",
         flush=True,
     )
-    return {
+    row = {
         "documents": docs,
-        "batch": run.worker_batch,
+        "batch": fill.batch,
         "stored": fill.stored,
         "elapsed_s": round(fill.elapsed_s, 1),
         "docs_per_hour": fill.rate(),
@@ -1637,14 +1669,24 @@ def worker_backfill(run: Run, _keep: Keep) -> dict[str, Any]:
             "max": round(max(fill.seconds, default=0.0), 2),
         },
         "waits_429": fill.waits,
-        **counts,
+        "turns": turns,
         "limits": {
             tier: {"capacity": limits[WRITE_CLASS].capacity, "rate": limits[WRITE_CLASS].rate}
             for tier, limits in (("namespace", DEFAULT_LIMITS), ("org", DEFAULT_ORG_LIMITS))
         },
         "window_settings": windows,
-        "misses": misses,
     }
+    # Saved before ClickHouse is read, so a run cut short there keeps its timings.
+    keep({**row, "misses": [*misses, "the copies were not counted"]})
+    counts = store_counts(run, setup.namespace, fill.turns, turns)
+    if "copies" in counts.get("unread", {}):
+        misses.append(f"the copies were not counted: {counts['unread']['copies']}")
+    elif min(counts["live_copies"], counts["searchable"]) < docs:
+        misses.append(
+            f"{counts['live_copies']:,} live copies, {counts['searchable']:,} of them "
+            f"searchable, of {docs:,}"
+        )
+    return {**row, **counts, "misses": misses}
 
 
 SPECIAL: dict[str, Callable[[Run, Keep], dict[str, Any]]] = {
@@ -1790,17 +1832,24 @@ def host() -> dict[str, Any]:
 
 def worker_main(args: argparse.Namespace, env: dict[str, str], base_url: str) -> int:
     """A run of the legs that load no corpus, which run alone."""
+    from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
+
     if set(args.leg) - STANDALONE:
         raise SystemExit(
             f"{WORKER_LEG} runs alone: it needs a server on the local embedder with sign-in "
             "on; run the other legs in another call"
         )
+    if args.worker_batch is not None and not 1 <= args.worker_batch <= BATCH_ENTRIES_MAX:
+        raise SystemExit(
+            f"--worker-batch takes 1 to {BATCH_ENTRIES_MAX} entries, the most a put_batch carries"
+        )
     shape = SIZES[args.size]
     out = args.out or f"bench/out/documents_scale/{WORKER_LEG}-{shape.name}.json"
-    # The local embedder runs on the server's cores: on one host they are these.
-    result = {"size": shape.name, "server": worker_server(base_url), "host": host(), "legs": {}}
-    _save(out, result)
     tokens = bench_tokens(base_url)
+    server = worker_server(base_url, tokens)
+    # The local embedder runs on the server's cores: on one host they are these.
+    result = {"size": shape.name, "server": server, "host": host(), "legs": {}}
+    _save(out, result)
     run = Run(
         base_url,
         env,
@@ -1834,8 +1883,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--worker-batch",
         type=int,
-        default=WORKER_BATCH,
-        help=f"entries a put_batch of {WORKER_LEG} carries",
+        help=f"entries a put_batch of {WORKER_LEG} carries; default: the most the op takes",
     )
     g = p.add_argument_group("the analyst-isolation leg")
     g.add_argument(

@@ -1074,16 +1074,8 @@ not computed from the writer's reads alone.
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
 of 500 entries take 200 calls and a commit a turn, which fit in that hour, where 100,000
 puts would not. The `worker-backfill` leg of `bench/documents_scale.py` measures whether
-one source on one process stores them in under an hour, against a server on the local
-embedder. A
-worker subject backfills a fresh namespace one claimed turn after another, each turn
-committing 30 seconds before its claim ends, and the leg records documents an hour, each
-call's time at p50 and p99 against the op's 60-second budget, the rows each turn's
-statements read and the window settings the server ran with, and counts the live,
-searchable copies in ClickHouse. It misses past the hour, on an entry answered other than
-`stored` or `unchanged`, and on a server without a window setting for every content class
-([worker backfill](../benchmarks/results.md#worker-backfill)). The run deletes nothing:
-`namespace.delete` removes its namespace from a shared store.
+one source on one process stores them in under an hour against a server on the local
+embedder ([worker backfill](../benchmarks/results.md#worker-backfill)).
 
 **What Loom holds.** `stored` answers a page of the source's own key range in address
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is

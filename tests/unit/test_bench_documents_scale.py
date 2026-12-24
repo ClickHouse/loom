@@ -20,7 +20,10 @@ from pydantic import BaseModel
 from bench import documents_scale as ds
 from bench.documents_scale_corpus import CorpusSpec
 from bench.scale_load import flush_logs
+from server.identity.api.models import NamespaceRegisterInput
+from server.insights.app.admin_models import RatelimitSetInput, SettingsListInput
 from server.knowledge.api.models_source_worker import (
+    BATCH_ENTRIES_MAX,
     KnowledgeSourceWorkerBatchEntry,
     KnowledgeSourceWorkerBatchResult,
     KnowledgeSourceWorkerClaimInput,
@@ -694,9 +697,10 @@ def _ok(answer: BaseModel) -> httpx.Response:
 
 
 class _Server:
-    """A server for the worker-backfill leg on `clock`. A worker call is decoded with its
-    op's input model and answered with its output model: a body the model refuses, or one
-    that names a field the model does not declare, answers 422 VALIDATION_FAILED. A put
+    """A server for the worker-backfill leg on `clock`. Each call is decoded with its op's
+    input model, and a worker call answered with its output model: a body the model
+    refuses, or one that names a field the model does not declare, answers 422
+    VALIDATION_FAILED, and an op it does not serve, or one in `unserved`, 404. A put
     stores a new document while the source holds fewer than its assignment's
     `max_documents` (`cap` in its place when set), and answers `over_cap` past it,
     `unchanged` for a document it holds, and for one in `failing` `failed` with that code,
@@ -711,6 +715,7 @@ class _Server:
         self.settings: dict[str, Any] = {**_CLASS_WINDOWS, ds.STRIDE_SHARE: 0.82}
         self.strip: tuple[str, ...] = ()  # fields dropped from the leg's bodies and entries
         self.refuse: list[httpx.Response] = []
+        self.unserved: set[str] = set()
         self.failing: dict[str, str] = {}
         self.cap: int | None = None
         self.room = 0
@@ -737,6 +742,14 @@ class _Server:
             )
 
     def _answer(self, op: str, body: dict[str, Any]) -> httpx.Response:
+        if op in self.unserved:
+            return httpx.Response(404, json={"detail": "Not Found"})
+        if op == "namespace.register":
+            _decoded(NamespaceRegisterInput, body)
+            return httpx.Response(200, json={"ok": True})
+        if op == "admin/ratelimit.set":
+            _decoded(RatelimitSetInput, body)
+            return httpx.Response(200, json={"ok": True})
         if op == "knowledge.source.worker_assign":
             assigned = _decoded(KnowledgeSourceWorkerAssignInput, body)
             self.room = self.cap or assigned.max_documents
@@ -761,9 +774,10 @@ class _Server:
             _decoded(KnowledgeSourceWorkerCommitInput, body)
             return _ok(KnowledgeSourceWorkerCommitOutput(status="ok"))
         if op == "admin/settings.list":
+            _decoded(SettingsListInput, body)
             rows = [{"name": name, "value": value} for name, value in self.settings.items()]
             return httpx.Response(200, json={"settings": rows})
-        return httpx.Response(200, json={"ok": True})  # namespace.register, ratelimit.set
+        return httpx.Response(404, json={"detail": "Not Found"})
 
     def _put_batch(self, body: dict[str, Any]) -> httpx.Response:
         if self.refuse:
@@ -796,19 +810,29 @@ class _Server:
 class _Copies:
     """The harness's ClickHouse after a leg on `server`: each document the server holds is
     a live copy with three embedded windows, and a turn's put_batch statements are two
-    that read 1,000 rows."""
+    that read 1,000 rows. A read named in `refused` (`flush`, `query_log`, `copies`)
+    raises."""
 
     def __init__(self, server: _Server) -> None:
         self.server = server
         self.commands: list[str] = []
+        self.refused: set[str] = set()
+
+    def _refuse(self, read: str) -> None:
+        if read in self.refused:
+            raise PermissionError(read)
 
     def command(self, sql: str, **_kw: Any) -> None:
+        self._refuse("flush")
         self.commands.append(sql)
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
         held = len(self.server.held)
         if "system.query_log" in sql:
-            return _Result([(2, 1000)])
+            self._refuse("query_log")
+            turns = len((parameters or {})["starts"])
+            return _Result([(k, 2, 1000) for k in range(1, turns + 1)])
+        self._refuse("copies")
         if "countIf(" in sql:
             return _Result([(held, held)])
         return _Result([(3 * held,)])
@@ -840,7 +864,7 @@ _TOKENS = ds.Tokens(ops={"Authorization": "Bearer ops"}, admin={"Authorization":
 
 
 def _worker_run(
-    server: _Server, docs: int = 1_200, bar_s: float = 3600.0, batch: int = 500
+    server: _Server, docs: int = 1_200, bar_s: float = 3600.0, batch: int | None = None
 ) -> ds.Run:
     shape = replace(ds.SIZES["fifth"], worker_docs=docs, worker_bar_s=bar_s)
     return replace(_run(), shape=shape, ch=_Copies(server), tokens=_TOKENS, worker_batch=batch)
@@ -860,14 +884,19 @@ def test_worker_backfill_stores_every_document_in_batches_of_500(server: _Server
     server.turn_s = 50
     row = _backfill_row(server, docs=1_200)
     assert row["misses"] == []
-    assert row["batches"] == {500: 2, 200: 1}
+    # By default a batch carries the most entries the op takes.
+    assert (row["batch"], row["batches"]) == (BATCH_ENTRIES_MAX, {500: 2, 200: 1})
     assert [c["listing"] for c in _commits(server)] == ["partial", "complete"]
     assert (row["stored"], row["live_copies"], row["searchable"]) == (1_200, 1_200, 1_200)
     pace = {"stored": 1_200, "docs_per_hour": 1_200 * 3600 // 30}
     assert row["docs_per_hour"] == pace["docs_per_hour"]
     assert row["per_source"] == {"corpus": pace} and row["per_process"] == {"server": pace}
-    assert [t["batches"] for t in row["turns"]] == [2, 1]
+    assert [{**t, "seconds": 0} for t in row["turns"]] == [
+        {"claim_seq": k, "seconds": 0, "batches": b, "statements": 2, "rows_read": 1000}
+        for k, b in ((1, 2), (2, 1))
+    ]
     assert row["rows_read_per_turn"] == {"max": 1000, "mean": 1000}
+    assert "unread" not in row
     assert row["windows_per_document"] == 3.0
     assert row["window_settings"] == server.settings
     assert row["limits"]["namespace"] == {"capacity": 40, "rate": 0.5}
@@ -919,6 +948,55 @@ def test_worker_backfill_is_not_built_without_put_batch(server: _Server) -> None
     row = _backfill_row(server)
     assert row == {"not_built": "the server does not offer put_batch"}
     assert server.calls(ds.PUT_BATCH) == []
+
+
+def test_worker_backfill_is_not_built_without_worker_assign(server: _Server) -> None:
+    server.unserved = {"knowledge.source.worker_assign"}
+    row = _backfill_row(server)
+    assert row == {"not_built": "the server does not serve knowledge.source.worker_assign"}
+    assert server.calls("knowledge.source.worker.claim") == []
+
+
+def test_an_unreachable_store_keeps_the_row_and_misses_on_the_copies(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreachable(env: dict[str, str]) -> Any:
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(ds, "ch_client", unreachable)
+    server.turn_s = 50
+    server.batch_s = lambda _n: 10.0
+    kept: list[dict[str, Any]] = []
+    row = ds.worker_backfill(replace(_worker_run(server), ch=None), kept.append)
+    reason = "ConnectionRefusedError"
+    assert row["unread"] == {"query_log": reason, "copies": reason}
+    assert [(t["claim_seq"], t["batches"]) for t in row["turns"]] == [(1, 2), (2, 1)]
+    assert all(isinstance(t["seconds"], float) for t in row["turns"])
+    assert (row["stored"], row["batches"]) == (1_200, {500: 2, 200: 1})
+    assert row["misses"] == [f"the copies were not counted: {reason}"]
+    # The timings were saved before the store was read, as a row that has not passed.
+    (before,) = kept
+    assert before["turns"] == row["turns"] and before["elapsed_s"] == row["elapsed_s"]
+    assert before["misses"] == ["the copies were not counted"]
+
+
+@pytest.mark.parametrize("refused", [{"flush"}, {"query_log"}])
+def test_a_refused_log_read_still_counts_the_copies(server: _Server, refused: set[str]) -> None:
+    run = _worker_run(server, docs=500)
+    run.ch.refused = refused
+    row = ds.worker_backfill(run, lambda _row: None)
+    assert row["unread"] == {"query_log": "PermissionError"}
+    assert (row["live_copies"], row["searchable"], row["misses"]) == (500, 500, [])
+    assert "rows_read_per_turn" not in row and "statements" not in row["turns"][0]
+
+
+def test_a_refused_copy_count_misses_and_keeps_the_turn_reads(server: _Server) -> None:
+    run = _worker_run(server, docs=500)
+    run.ch.refused = {"copies"}
+    row = ds.worker_backfill(run, lambda _row: None)
+    assert row["unread"] == {"copies": "PermissionError"}
+    assert row["turns"][0]["rows_read"] == 1000
+    assert row["misses"] == ["the copies were not counted: PermissionError"]
 
 
 def test_a_failed_entry_is_a_miss_and_stops_the_turn(server: _Server) -> None:
@@ -1086,15 +1164,21 @@ def test_a_server_on_another_embedder_is_refused_by_the_worker_leg(
     # The leg is free only on the local embedder: a fake one would also measure nothing.
     health = {"embedding_model": "fake-ngram-3072", "build_commit": "b"}
     monkeypatch.setattr(ds.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
-    monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout: httpx.Response(401))
     with pytest.raises(SystemExit, match="LOOM_EMBEDDING_MODEL=local"):
-        ds.worker_server("http://x")
+        ds.worker_server("http://x", _TOKENS)
     health["embedding_model"] = "local:bge-small"
-    assert ds.worker_server("http://x") == {"build": "b", "embedding_model": "local:bge-small"}
-    # The worker is a token's subject: a server with sign-in off cannot tell it apart.
-    monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout: httpx.Response(200))
+    served = {"build": "b", "embedding_model": "local:bge-small"}
+    assert ds.worker_server("http://x", _TOKENS) == served
+    # The worker is a token's subject: a server with sign-in off has no tokens to mint.
     with pytest.raises(SystemExit, match="sign-in off"):
-        ds.worker_server("http://x")
+        ds.worker_server("http://x", ds.Tokens())
+
+
+@pytest.mark.parametrize("batch", [0, BATCH_ENTRIES_MAX + 1])
+def test_a_batch_the_op_cannot_take_is_refused_before_the_run(tmp_path: Any, batch: int) -> None:
+    argv = ["--size", "fifth", "--base-url", "http://x", "--env", str(tmp_path / "none")]
+    with pytest.raises(SystemExit, match=f"--worker-batch takes 1 to {BATCH_ENTRIES_MAX}"):
+        ds.main([*argv, "--leg", "worker-backfill", "--worker-batch", str(batch)])
 
 
 def test_the_default_run_leaves_the_standalone_leg_out(
