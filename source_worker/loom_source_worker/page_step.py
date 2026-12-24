@@ -29,7 +29,7 @@ from .sync_types import ReaderCode, ReaderError
 log = logging.getLogger(__name__)
 
 # The longest pause between two tries; the pauses run 1, 2, 4, 8, then 16 s.
-PAUSE_MAX_S: Final = 16
+MAX_PAUSE_S: Final = 16
 # The failures a smaller page may answer: no answer in time, an upstream error, and an
 # answer larger than a call may hold.
 STEP_CODES: Final[frozenset[ReaderCode]] = frozenset(
@@ -73,8 +73,8 @@ def smaller(size: int, floor: int) -> int:
 
 def pause_s(tries: int) -> int:
     """The pause before the next try after `tries` tries asked again: 1 s, doubling up to
-    PAUSE_MAX_S."""
-    return min(1 << tries, PAUSE_MAX_S)
+    MAX_PAUSE_S."""
+    return min(1 << tries, MAX_PAUSE_S)
 
 
 async def call_stepping[T](

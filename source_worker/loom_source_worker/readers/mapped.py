@@ -9,21 +9,21 @@ no credential and no organization: its binder is its whole reach. A call that ch
 a result cut short and a result the mapping cannot read all refuse; none becomes a
 partial document.
 
-Every call ends by its own deadline, `call_timeout_s` after it starts and never past
-the step's. A step of the turn (a page of the listing, a fetch, a removal check) may
-make more than one call: the pages of a listing level, and the follow-ups of a fetch.
-The turn's share of its upstream budget allows a step's first call, and the reader
-awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
-mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
-its `concurrency` in flight, so the slower of the two holds, and a call's deadline
-starts once its wait is over. A call whose wait would reach the step's deadline is not
-sent (`sync_types.StepSpent`). A service's protocol session sends requests of its own
-beside the calls, its opening and tool listing, so it spaces and ends each of its
-requests itself, and the reader ends a call through it by the step's deadline alone
-(`Binder.spaces_requests`). A reader class holds one `Spacing` for every reader and
-session it builds, so the pace holds across the readers of a turn, its live checks and
-live operations included, across the turns a service runs at once, and from one turn
-to the next.
+Every call ends by its own deadline, `call_timeout_s` after it starts and never past the
+step's. A step of the turn (a page of the listing, a fetch, a removal check) may make
+more than one call: the pages of a listing level, a listing page asked again smaller
+(`page_step.call_stepping`), and the follow-ups of a fetch. The turn's share of its
+upstream budget allows a step's first call, and the reader awaits `before_call` before
+each call after it (`sync_types.CallsPerStep`). The mapping's `pacing` spaces every call
+at the upstream's own rate as well, with at most its `concurrency` in flight, so the
+slower of the two holds, and a call's deadline starts once its wait is over. A call
+whose wait would reach the step's deadline is not sent (`sync_types.StepSpent`). A
+service's protocol session sends requests of its own beside the calls, its opening and
+tool listing, so it spaces and ends each of its requests itself, and the reader ends a
+call through it by the step's deadline alone (`Binder.spaces_requests`). A reader class
+holds one `Spacing` for every reader and session it builds, so the pace holds across the
+readers of a turn, its live checks and live operations included, across the turns a
+service runs at once, and from one turn to the next.
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -707,11 +707,11 @@ class MappedReader:
         listing = self._mapping.listing
         expired = listing.expired_cursor if listing is not None and position else None
 
-        async def ask(size: int) -> Reply:
+        async def ask(page_size: int) -> Reply:
             if pagination is not None:
-                sent["page_size"] = size
+                sent["page_size"] = page_size
             if style == "page_number":
-                sent["page"] = start // size + 1
+                sent["page"] = start // page_size + 1
             reply = await self._call(lister.call, sent, deadline, link=link)
             refuse(self._mapping, reply, expired=expired)
             return reply
@@ -720,7 +720,7 @@ class MappedReader:
             # Verified apart from the page: a smaller page does not answer a failure of
             # the verification, and the level would keep the smaller size for nothing.
             await self._verify(deadline)
-            reply, size = await call_stepping(
+            reply, asked = await call_stepping(
                 ask,
                 size=self._sizes.get(depth, declared),
                 step=self._step,
@@ -729,23 +729,23 @@ class MappedReader:
                 sleep=self._spacing.sleep,
                 resizable=not link,
             )
-            if size < declared:
-                self._sizes[depth] = size
+            if asked < declared:
+                self._sizes[depth] = asked
         else:
-            reply, size = await ask(declared), declared
+            reply, asked = await ask(declared), declared
         value = _value(reply, lister.result)
         listed = at(value, lister.items_path)
         if not isinstance(listed, list):
             raise ReaderError("protocol")
         following: str | None = None
-        ended = not listed or (lister.sized and len(listed) < size)
+        ended = not listed or (lister.sized and len(listed) < asked)
         if style == "cursor":
             following = next_cursor(value, lister.next_cursor_path) or None
         elif style == "offset" and not ended:
             following = str(sent["offset"] + len(listed))
         elif style == "page_number":
-            listed = listed[start % size :]
-            if size < declared:
+            listed = listed[start % asked :]
+            if asked < declared:
                 read = start + len(listed)
                 following = None if ended else str(read // declared + 1)
                 if following is not None:
@@ -1171,7 +1171,7 @@ def bound_reader(
 ) -> MappedReader:
     """The reader of the source `binding` names, through `mapping` over `binder`, with
     `now` as its clock (`MappedReader`): a listed source lists its one container item,
-    and a selected one reads its items, and a failing listing page is asked again as the
+    and a selected one reads its items. A failing listing page is asked again as the
     claim's page step says. A source whose selection the mapping does not serve is
     `mapping_changed`."""
     listed = {"listed": True, "selected": False}.get(binding.selection)

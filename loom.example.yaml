@@ -4555,8 +4555,8 @@ settings:
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
-  # error or no answer, a source worker's mapped listing included; at this size a
-  # failing page is asked again at the same size. [live]
+  # error or no answer, or, in a source worker's mapped listing, an answer too large to
+  # read; at this size a failing page is asked again at the same size. [live]
   # knowledge_page_size_floor: 1
 
   # Times one failing listing page is asked again, each at half the size before and

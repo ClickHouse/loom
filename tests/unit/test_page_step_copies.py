@@ -87,7 +87,7 @@ def test_both_copies_step_through_the_same_sizes_and_pauses(
     size, after another pause, or another number of times than the server's."""
     server = _server_steps(monkeypatch, size, floor, retries)
     assert _worker_steps(worker, size, floor, retries) == server
-    assert worker.PAUSE_MAX_S == page_step.MAX_PAUSE_S
+    assert worker.MAX_PAUSE_S == page_step.MAX_PAUSE_S
 
 
 def _bounds(model: type[BaseModel], field: str) -> tuple[int, int]:

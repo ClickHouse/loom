@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 from loom_source_worker.page_step import (
+    MAX_PAUSE_S,
     NO_STEP,
-    PAUSE_MAX_S,
     STEP_CODES,
     PageStep,
     call_stepping,
@@ -82,7 +82,7 @@ def test_a_size_halves_down_to_the_floor() -> None:
 
 def test_the_pauses_double_up_to_their_bound() -> None:
     assert [pause_s(tries) for tries in range(7)] == [1, 2, 4, 8, 16, 16, 16]
-    assert pause_s(10) == PAUSE_MAX_S
+    assert pause_s(10) == MAX_PAUSE_S
 
 
 async def test_a_page_that_answers_is_asked_once() -> None:

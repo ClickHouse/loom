@@ -1523,7 +1523,8 @@ async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str)
 
 @pytest.mark.parametrize(
     ("raised", "committed"),
-    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")] + [("denied", "protocol")],
+    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")]
+    + [("denied", "protocol"), ("too_large", "protocol")],
 )
 async def test_a_refused_binding_or_a_failed_listing_is_the_turns_error(
     raised: str, committed: str

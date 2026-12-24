@@ -584,7 +584,8 @@ the mapping is refused. The profile takes no other key.
 **Deadlines.** Every call ends by its own deadline, never past the step's: in a service
 worker `call_timeout_seconds` (30 by default) after it starts, and beside a host
 `HostLimits.call_timeout_s` (30 seconds by default). Beside a host the tool listing runs
-inside the turn's first call, under that call's deadline. A service's protocol session
+inside the turn's first call, under that call's deadline, or ahead of a listing page
+that sends its page size, under a deadline of its own. A service's protocol session
 gives each of its requests that deadline instead, the requests that open it and list its
 tools included, and none of them past the step's. Over HTTP the deadline covers the
 connection, the answer's headers and every piece of its body. A call cut by it raises
@@ -616,7 +617,8 @@ rate-limit headers alone to the server.
 
 **Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
 make more than one call: the pages of the levels above the documents', a restart after
-an expired cursor, and the follow-ups of a fetch.
+an expired cursor, a listing page asked again smaller ([page size](#page-size)), and the
+follow-ups of a fetch.
 
 - **The share.** The turn's share of the upstream budget allows the step's first call.
   The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
@@ -656,7 +658,8 @@ an expired cursor, and the follow-ups of a fetch.
   share, a slow answer, the calls of another turn of the profile) does not count, as a
   turn it does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
-  turn's first call. A service's protocol session sends requests of its own beside the
+  turn's first call, unless that call is a listing page that sends its page size: the
+  listing then runs before the page's slot, under a call's timeout. A service's protocol session sends requests of its own beside the
   calls, so it spaces each of its requests by the pacing in the reader's place. The
   requests that open the session and list its tools keep that rate too: each waits for
   its start before its deadline starts, and one whose wait would reach the step's
