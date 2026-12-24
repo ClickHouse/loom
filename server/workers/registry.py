@@ -646,6 +646,19 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on: pairs name-only entity mentions and records that share a name or a reused
+    # key with candidate records, as suggestions for a namespace admin; it writes once
+    # every live replica holds the suggestion table. A pass that left a namespace a full
+    # window, or stopped at its deadline, is followed by the next one after the behind
+    # interval.
+    _Worker(
+        "entity_resolution",
+        "server.memory.workers.entity_resolution",
+        None,
+        "knowledge_entity_resolution_interval_seconds",
+        behind_interval="knowledge_entity_resolution_behind_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -1606,6 +1619,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "entity_redecide": _picks(
         "server.memory.store.entity_identity.next_namespace",
         "server.memory.app.entity_redecide._Pass",
+    ),
+    "entity_resolution": _picks(
+        "server.identity.store.ontology.next_entity_namespace",
+        "server.memory.app.entity_suggest_pass.run",
     ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(

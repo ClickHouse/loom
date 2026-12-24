@@ -1368,7 +1368,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.move_to_team": ("sdk_method",),
+    "memory.move_to_team": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.outcome": (
         "sdk_method",
         "dashboard",

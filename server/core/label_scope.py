@@ -886,6 +886,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.entity_edge_rows",
                 "loom.entity_edges",
                 "loom.entity_name_keys",
+                "loom.entity_pairs",
                 "loom.entity_summaries",
                 "loom.entity_triple_memories",
                 "loom.entity_triple_rows",

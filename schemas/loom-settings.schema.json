@@ -4278,6 +4278,34 @@
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
+        "knowledge_entity_name_candidates_max": {
+          "default": 4,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Suggestions a name-only entity mention gets at most, 1 to 10, best name score first."
+        },
+        "knowledge_entity_resolution_behind_interval_seconds": {
+          "default": 15,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the entity suggestion pass waits, instead of its interval, after a pass that left a namespace a full window or stopped at its deadline (1 to 300)."
+        },
+        "knowledge_entity_resolution_interval_seconds": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between entity suggestion passes, 60 to 86,400."
+        },
+        "knowledge_entity_suggestions_max": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest open suggestion is dropped and counted."
+        },
         "knowledge_extractor_matches_per_item_max": {
           "default": 500,
           "maximum": 10000,

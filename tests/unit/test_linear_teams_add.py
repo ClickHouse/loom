@@ -102,10 +102,10 @@ CUSTOMER = [{"type": "team", "id": "t1", "include": ["issues", "customer_request
 def test_customer_requests_need_a_restricted_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     _restricted(monkeypatch, False)
     with pytest.raises(BadConfigError, match="only on a restricted namespace") as refused:
-        asyncio.run(app._require_customer_requests("acme", "eng", CUSTOMER))
+        asyncio.run(app._require_customer_requests("acme", "eng", "linear", CUSTOMER))
     assert refused.value.extra["reason"] == "namespace_not_restricted"
     _restricted(monkeypatch, True)
-    asyncio.run(app._require_customer_requests("acme", "eng", CUSTOMER))
+    asyncio.run(app._require_customer_requests("acme", "eng", "linear", CUSTOMER))
 
 
 def test_an_unread_classification_refuses_customer_requests(
@@ -113,7 +113,7 @@ def test_an_unread_classification_refuses_customer_requests(
 ) -> None:
     _restricted(monkeypatch, None)
     with pytest.raises(BackendUnavailableError, match="classification unavailable"):
-        asyncio.run(app._require_customer_requests("acme", "eng", CUSTOMER))
+        asyncio.run(app._require_customer_requests("acme", "eng", "linear", CUSTOMER))
 
 
 def test_items_without_customer_requests_read_no_classification(
@@ -121,7 +121,7 @@ def test_items_without_customer_requests_read_no_classification(
 ) -> None:
     asked = _restricted(monkeypatch, None)
     items = [{"type": "team", "id": "t1"}, {"type": "workspace"}, {"id": "p1"}]
-    asyncio.run(app._require_customer_requests("acme", "eng", items))
+    asyncio.run(app._require_customer_requests("acme", "eng", "linear", items))
     assert asked == []
 
 

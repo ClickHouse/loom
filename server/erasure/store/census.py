@@ -556,6 +556,17 @@ _CENSUS: tuple[Substrate, ...] = (
     # erasure reaches them, so no record holds a person's contact, and the writer stores
     # a pipeline's own actor only, never a principal.
     Substrate("loom.entity_records", None, "entity_records.delete", None, sequential=True),
+    # Entity pairs: the suggestions the entity pass writes and the decisions namespace
+    # admins make on entity addresses. A namespace erasure deletes them; a user's replaces
+    # the user as the principal that decided or revoked, empties their words, and the
+    # decision stays in force.
+    Substrate(
+        "loom.entity_pairs",
+        DECISION_PERSON,
+        "entity_pairs.delete",
+        "entity.erase_person",
+        sequential=True,
+    ),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(
         "loom.entity_vectors",

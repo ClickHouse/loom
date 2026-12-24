@@ -45,6 +45,27 @@ def test_only_the_unjudged_login_result_marks_a_run_unjudged() -> None:
     assert checks.judged(refused) == (refused, False)
 
 
+@pytest.mark.parametrize(
+    ("address", "off_loopback"),
+    [
+        ("127.0.0.1", False),
+        ("::1", False),
+        ("::ffff:127.0.0.1", False),
+        ("203.0.113.10", True),
+        ("2001:db8::1", True),
+        ("::ffff:203.0.113.10", True),
+    ],
+)
+def test_a_plain_connection_is_judged_by_the_ipv4_address_an_ipv6_one_carries(
+    address: str, off_loopback: bool
+) -> None:
+    """An IPv4 address carried in an IPv6 one is judged as the IPv4 address. Python
+    releases answer `is_loopback` differently for the carrier of a loopback one, so on a
+    release that answers False the case fails for a rule that reads the carrier."""
+    assert checks.plain_off_loopback(False, address) is off_loopback
+    assert checks.plain_off_loopback(True, address) is False
+
+
 def test_stored_items_read_back_as_results() -> None:
     results = [*_OK, result("golden", True, operation="by_day", subject="db.events")]
     stored = json.dumps(checks.items_of(results, login="reader"))

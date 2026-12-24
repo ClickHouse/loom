@@ -871,12 +871,14 @@ async def test_more_documents_than_a_call_reads_are_refused_at_the_card_write(
         ),
     ],
 )
+@pytest.mark.parametrize("address", ["docs/a.md", f"catalog://{NS}/team-chat"])
 async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card_write(
-    world: CardWorld, probes: list[str], arguments: dict[str, Any], problem: str
+    world: CardWorld, probes: list[str], arguments: dict[str, Any], problem: str, address: str
 ) -> None:
     """Fails when a card stores a `knowledge.get` call of one document whose turns,
-    `lines`, `chars` or `machine_authored` the handler refuses before any read."""
-    call = {"op": "knowledge.get", "arguments": {"source_uri": "docs/a.md", **arguments}}
+    `lines`, `chars` or `machine_authored` the handler refuses: a document's read before
+    it reads, a card's answer once it reads the card."""
+    call = {"op": "knowledge.get", "arguments": {"source_uri": address, **arguments}}
     with pytest.raises(BadConfigError) as e:
         await catalog_admin.update_card(
             world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])

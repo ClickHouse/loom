@@ -13,8 +13,10 @@ import { fileURLToPath } from "node:url";
 import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { addShown, clearShown, shown } from "../lib/shown-records.mjs";
+import { cleanedUp } from "./hook-session.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
+import { settled } from "./mode-session.mjs";
 import { noIds } from "./recalled-block.mjs";
 
 const LAUNCHER = fileURLToPath(new URL("../hooks/loom-record.mjs", import.meta.url));
@@ -53,12 +55,18 @@ async function fixture(t, response = pack(), switches = {}) {
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    // On Windows the capture process can still hold the directory.
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  });
+  t.after(() =>
+    cleanedUp(
+      // The capture process outlives the hook, and on Windows holds the directory it runs in.
+      () => settled(tmp, () => requests.length),
+      async () => {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+        // Node 22's rmSync does not try a busy directory again.
+        await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      },
+    ),
+  );
   const env = hostEnv({
     PATH: process.env.PATH,
     HOME: tmp,

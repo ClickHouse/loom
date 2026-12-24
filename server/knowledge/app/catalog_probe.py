@@ -329,12 +329,10 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
 
 
 def check_before_read(payload: BaseModel) -> None:
-    """Raise ValidationError for a `knowledge.get` input its handler refuses before any
-    read, recording no budget shape: `document_reads.check_items`, `check_fresh`,
-    `fetch_projection` and, for an address that is no card of the namespace,
+    """Raise ValidationError for a `knowledge.get` input its handler refuses before it
+    reads any document, recording no budget shape: `document_reads.check_items`,
+    `check_fresh`, `fetch_projection` and, for a call that names no `items`,
     `check_document`."""
-    from server.knowledge.app import catalog_fetch  # catalog_fetch imports this module
-
     if not isinstance(payload, KnowledgeGetInput):
         return
     document_reads.check_items(payload)
@@ -344,9 +342,9 @@ def check_before_read(payload: BaseModel) -> None:
     except ValidationError as e:
         # The projection's message lists the names sent; this one names the argument alone.
         raise ValidationError(_UNKNOWN_FIELD) from e
-    # The handler reads a card of the namespace the reader is shown without this check, so
-    # a card's address is left to it.
-    if payload.items is None and catalog_fetch.card_of(payload) is None:
+    # The handler answers a shown card's address without this check, and the card's answer
+    # refuses everything the check refuses (`document_reads._card_answer`).
+    if payload.items is None:
         past = payload.known_as_of is not None or payload.revision is not None
         document_reads.check_document(payload, past=past)
 

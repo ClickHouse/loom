@@ -201,6 +201,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_communities": ("gap", "memory"),
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
     "entity_records": ("builder", "test_repository_column_sets_match_schema.py"),
+    "entity_pairs": ("builder", "test_repository_column_sets_match_schema.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_name_keys": (
