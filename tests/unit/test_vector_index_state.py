@@ -799,6 +799,39 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
     assert sent == [(pg_state.WRITE_RESET, ("o", ["b"], {"reason": "x"}, ""))]
 
 
+async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A derived shadow is scanned beside its target, never indexed, clustered or copied:
+    each state writer refuses one before any statement, on either authority, and the copy
+    back-fill's walk lists none."""
+    sent: list[str] = []
+
+    class _Client:
+        async def execute(self, sql: str, **_: Any) -> None:
+            sent.append(sql)
+
+    async def pg_write(*args: Any, **_: Any) -> None:
+        sent.append("postgres")
+
+    monkeypatch.setattr(index_state, "_default_client", _Client)
+    for name in ("write_build", "write_method", "write_slot"):
+        monkeypatch.setattr(pg_state, name, pg_write)
+    shadow = "docs~derived"
+    for authority in (False, True):
+        monkeypatch.setattr(index_state, "in_postgres", lambda spec, on=authority: on)
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_build(
+                DOCUMENT_INDEX, "o", shadow, vi.BUILDING, detail="{}", actor="a"
+            )
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_method(DOCUMENT_INDEX, "o", shadow, vi.HNSW, actor="a")
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_slot(
+                DOCUMENT_INDEX, "o", shadow, "copy/documents", vi.READY, detail="{}", actor="a"
+            )
+    assert sent == []
+    assert "NOT match(namespace, '^.+~derived$')" in vi.COPY_NAMESPACES
+
+
 async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

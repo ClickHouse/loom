@@ -223,6 +223,30 @@ async def test_an_entry_stored_beside_a_set_that_failed_is_announced(store: _CH)
     assert len(labels._known_sets) == 0 and len(labels._known_removals) == 0
 
 
+async def test_a_set_stored_beside_a_removal_that_failed_is_announced(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry finds the set live and stores nothing, so the write that stored it moves
+    its watermark and drops this process's sets of the shadow, or no reader entitled to
+    the row the retry stores would see it until the cache lapsed."""
+    dropped: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        labels.namespace_labels, "drop_shadow_sets", lambda org, s: dropped.append((org, s))
+    )
+    store.fail = {"loom.label_removals"}
+    label = _label(("r1#0",), ("e1#0:everyone",))
+    with pytest.raises(DerivationPendingError):
+        await labels.record_write(ORG, "c", label, actor="sa:x")
+    assert store.tables() == ["loom.label_sets"]
+    assert store.moved == [(ORG, "label_sets")]  # type: ignore[attr-defined]
+    assert dropped == [(ORG, "c~derived")]
+    assert len(labels._known_sets) == 0 and len(labels._known_removals) == 0
+    store.fail = set()
+    await labels.record_write(ORG, "c", label, actor="sa:x")
+    assert store.tables() == ["loom.label_removals", "loom.label_sets"]
+    assert store.moved == [(ORG, "label_sets"), (ORG, "label_removals")]  # type: ignore[attr-defined]
+
+
 async def test_unreadable_label_state_is_derivation_pending(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

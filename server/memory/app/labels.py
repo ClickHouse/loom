@@ -585,27 +585,25 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
     writes: list[Awaitable[Any]] = [_write_removals(org, target, new_keys, actor)]
     if new_set:
         writes.append(_write_set(org, shadow, label, actor))
-    # Both inserts run to their end: an entry stored beside a set that failed is still
-    # announced, since the retry finds it live and stores nothing.
+    # Both inserts run to their end, and what either stored is announced when the other
+    # failed: the retry finds a stored set live and stores nothing, so it never announces
+    # it. Every process reads the summary again at its next poll, and the sets.
     done = await asyncio.gather(*writes, return_exceptions=True)
     stored = not isinstance(done[0], BaseException)
-    set_stored = new_set and done[1] is True
     try:
-        # Every process reads the summary again at its next poll, and the sets.
         lacked = live is not None and any(k not in live for k in new_keys)
         if done[0] is True or (stored and lacked):
             await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
+        if new_set and done[1] is True:
+            await grant_cache.changed(org, kind=namespace_labels.SETS)
+            namespace_labels.drop_shadow_sets(org, shadow)
         for result in done:
             if isinstance(result, BaseException):
                 raise result
-        if set_stored:
-            await grant_cache.changed(org, kind=namespace_labels.SETS)
     except Exception as e:  # any failure: an entry not stored stores no row, the caller retries
         raise DerivationPendingError(LABEL_STATE_TEXT) from e
     if new_set:
         _known_sets.put(set_key, True)
-    if set_stored:
-        namespace_labels.drop_shadow_sets(org, shadow)
     for k in new_keys:
         _known_removals.put((org, target, incarnation, k), True)
 

@@ -698,7 +698,9 @@ async def _set_entries(
     for attempt in (0, 1):
         try:
             sets = await namespace_labels.shadow_sets(org, wanted)
-        except Exception as e:
+        except (
+            Exception
+        ) as e:  # unread sets fail the record (`_failed`), never record fewer entries
             raise namespace_labels.LabelStateUnavailable() from e
         missing: dict[str, set[int]] = {}
         for shadow, ids in wanted.items():

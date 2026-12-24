@@ -3,7 +3,8 @@ first.
 
 Each chunk row that carries a vector has a row in `loom.chunk_ivf`, the narrow coded
 copy of its vector (`server/knowledge/domain/vector_copy.py`), whatever its namespace's
-search method. A namespace whose document vector search method is `hnsw` also has a row
+search method, except in a derived shadow, which a search only scans
+(`vector_copy.holds`). A namespace whose document vector search method is `hnsw` also has a row
 in `loom.chunk_vectors` for each live chunk of the serving model. A live chunk with no
 copy or index row is a chunk a read of those tables misses, so the order is fixed here,
 for the three ways a chunk becomes live: a batch insert, a copy (a move's, a re-flag's
@@ -216,14 +217,15 @@ async def _assigned(rows: list[ChunkInsertRow]) -> dict[tuple[str, str, str], iv
 
 
 async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
-    """Insert a chunk batch: first its copy rows, each with its cluster in a clustered
-    namespace (`_assigned`), then the index rows of its namespaces
+    """Insert a chunk batch: first its copy rows, none of a derived shadow's, each with its
+    cluster in a clustered namespace (`_assigned`), then the index rows of its namespaces
     whose method is `hnsw` (the rows of the serving document model, at the width the
     index is declared for), then the chunks."""
     if not rows:
         return 0
-    if await _copy_on((r["org"], r["namespace"]) for r in rows):
-        copies = vector_copy.copy_rows(rows, clusters=await _assigned(rows))
+    copied = [r for r in rows if vector_copy.holds(r["namespace"])]
+    if copied and await _copy_on((r["org"], r["namespace"]) for r in copied):
+        copies = vector_copy.copy_rows(copied, clusters=await _assigned(copied))
         if copies:
             async with _copy_write({c["namespace"] for c in copies}):
                 await vector_copy_repo.insert_copy_rows(copies)
@@ -262,7 +264,7 @@ async def copy_revision(
     re-flagged with `flags` (`chunks.copy_revision`): its copy rows first, then its
     index rows when that namespace's method is `hnsw`. Whether every chunk landed."""
     stamp = await _target_stamp(org, to_namespace)
-    if await _copy_on([(org, to_namespace)]):
+    if vector_copy.holds(to_namespace) and await _copy_on([(org, to_namespace)]):
         async with _copy_write([to_namespace]):
             await vector_copy_repo.copy_revision_rows(
                 org,
@@ -318,7 +320,7 @@ async def copy_revisions(
     if not moves:
         return True
     stamp = await _target_stamp(org, namespace)
-    if await _copy_on([(org, namespace)]):
+    if vector_copy.holds(namespace) and await _copy_on([(org, namespace)]):
         async with _copy_write([namespace]):
             await vector_copy_repo.copy_revisions_rows(org, namespace, moves, stamp=stamp)
     width = await _width_of_index(org, namespace)

@@ -508,7 +508,7 @@ async def _summary(org: str) -> tuple[Removal, ...] | None:
     """The org's removal entries as this process holds them (`_load_removals`)."""
     try:
         return await grant_cache.org_value(REMOVALS, org, _load_removals)
-    except Exception as e:
+    except Exception as e:  # an unread summary is never taken as empty: each caller fails closed
         raise LabelStateUnavailable() from e
 
 

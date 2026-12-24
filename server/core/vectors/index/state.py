@@ -632,7 +632,9 @@ async def write_slot(
 ) -> None:
     """The namespace's `slot` row, newer than the one it holds, in the layers of
     `write_build`: an `ivf` build's `generation`, `copy` and `table` rows. A slot of
-    the index's own (`vi.SLOTS`) has its own writer, and is refused here."""
+    the index's own (`vi.SLOTS`) has its own writer, and is refused here, and so is a
+    derived shadow (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_slot(
             org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -675,8 +677,9 @@ async def clear_slots(
 
 
 def _refuse_shadow(namespace: str) -> None:
-    """A derived shadow is searched by scan and never indexed: with no state, no index
-    copy holds one of its rows, so none mixes into its target's index."""
+    """A derived shadow is searched by scan and never indexed, clustered or copied: with no
+    state, no index, cluster or copy holds one of its rows, so none mixes into its
+    target's."""
     if naming.is_shadow(namespace):
         raise ValueError(f"no index state for a derived shadow: {namespace}")
 

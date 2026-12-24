@@ -154,7 +154,6 @@ async def get_by_key(
     fresh: bool = False,
     strong: bool = False,
     include_expired: bool = True,
-    stored_only: bool = False,
 ) -> MemoryRow | None:
     """Return the active memory at this identity + key, or None.
 
@@ -162,8 +161,7 @@ async def get_by_key(
     (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
     one, the newest first within each, so an op that names a key and no agent acts on
     the row a read serves, not on a namesake a resolve retired after it. The key is read
-    over the namespace and the shadow rows the request may read, picked in the same order;
-    `stored_only=True` reads the namespace alone, the head a write stored there continues.
+    over the namespace and the shadow rows the request may read, picked in the same order.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
@@ -194,7 +192,6 @@ async def get_by_key(
         fresh=fresh,
         strong=strong,
         include_expired=include_expired,
-        stored_only=stored_only,
     )
 
 
@@ -238,7 +235,6 @@ async def _get_by_key(
     strong: bool,
     include_usage_totals: bool = False,
     include_expired: bool = True,
-    stored_only: bool = False,
 ) -> MemoryRow | None:
     """`get_by_key`'s read; `for_write` leaves out no row (`get_by_key_for_write`)."""
     ch = ch or _default_client()
@@ -256,7 +252,6 @@ async def _get_by_key(
             for_write=for_write,
             include_tombstoned=include_tombstoned,
             include_expired=include_expired,
-            stored_only=stored_only,
         )
         if head is None:
             return None
@@ -266,8 +261,6 @@ async def _get_by_key(
         label = label_scope.every_row(identity.namespace)
     else:
         label = await label_scope.scope(identity.org, [identity.namespace])
-        if stored_only:
-            label = label_scope.without_shadows(label)
     tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
     if not include_expired:
         tomb_clause += " AND (expires_at IS NULL OR expires_at > now())"

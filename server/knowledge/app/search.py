@@ -368,8 +368,9 @@ async def hybrid_search(
     clusters through those, those read through their complete copy through it, and
     every other namespace by the scan of `loom.chunks`, all at once; their lists merge
     by distance, which each computes exactly from the same stored values. No index,
-    cluster or copy holds a shadow's chunks, so the readable shadows of the namespaces
-    read through them are scanned beside (`_shadow_scan`). An index, clustered or copy
+    cluster or copy holds a shadow's chunks (`vector_copy.holds`), and their statements
+    name none, so the readable shadows of the namespaces read through them are scanned
+    beside them (`_shadow_scan`), each chunk once. An index, clustered or copy
     read that fails or cannot fill its page is answered by the scan of its namespaces,
     their shadows included, and so is a namespace whose coded copy the clustered read
     found emptied. What ranked the leg is recorded for the request

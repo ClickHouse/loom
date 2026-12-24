@@ -521,8 +521,9 @@ label set stored or made live again moves the org's `label_sets` watermark, and 
 entry stored, made live again, or found live where this process's summary lacked it moves
 the `label_removals` watermark, so every process reads the sets and the summary again.
 Both inserts run to their end: when either fails the write is refused 503
-`derivation_pending` and nothing of it is stored, and an entry stored beside a failed set
-still moves its watermark; an entry whose row was not stored only adds a predicate. A
+`derivation_pending` and nothing of it is stored, and a set or an entry stored beside the
+other's failure still moves its watermark, since the retry finds it live and stores
+nothing; an entry whose row was not stored only adds a predicate. A
 write stores them once it is judged, right before its row: a `memory.set` or `memory.pin`
 after its review, quota, precondition, blacklist and conflict check, a `knowledge.upsert`
 once the write is judged and prepared, so a refused write leaves none.
@@ -559,10 +560,13 @@ write that sends `replaces` is refused 422, and a write the review would hold as
 refused 403 `review_required`, since no reviewer of the target reads a draft stored apart.
 A labelled `memory.set` the review rule would hold as a proposal, or that sends `proposed`,
 is refused 403 `review_required` for the same reason.
-No index state is kept for a shadow (`state.write_build` and `write_method` refuse one), so
-no index, cluster or copy holds its rows: a shadow is searched by scan, and a knowledge
-search that reads a target through its index, clusters or copy scans the target's
-readable shadow beside it (`search._shadow_scan`). A search under a narrowed audience
+No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
+`write_method` and `write_slot` refuse one, a chunk write takes no copy row of a shadow's
+chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index, cluster
+or copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
+target through its index, clusters or copy, whose statements name no shadow, scans the
+target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
+reads its shadow in the same statement, so each shadow chunk is ranked once. A search under a narrowed audience
 leaves out the shadow of each namespace the audience cuts with that namespace. A shadow
 counts as restricted (`authz.may_be_restricted`).
 

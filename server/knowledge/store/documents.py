@@ -2195,8 +2195,9 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "protected_by",
     "protected_at",
     "protected_channel",
-    # The row's label: a write in a shadow is a derived row's, whose label this build
-    # cannot compute, so it keeps the one it replaces.
+    # The row's label: `knowledge.upsert` sets the one it computed, and every other write
+    # (a sync, a mirror pass, a metadata edit, a delete) computes none, so it keeps the
+    # one of the row it replaces.
     *label_scope.HEAD_COLUMNS,
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
