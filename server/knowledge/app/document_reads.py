@@ -1181,10 +1181,10 @@ async def _current_answer(
             draft_id=input.draft_id,
         )
     )
-    # The own document is read beside the plan, which marks the call mirrored whichever
-    # document answers. Under Postgres both take a pooled connection, so they run in turn.
+    # The own document is read beside the plan, which is awaited first whichever document
+    # answers: it marks the call mirrored. Under Postgres both take a pooled connection, so
+    # they run in turn.
     own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
-    held_task: asyncio.Task[dict[str, HeldSet]] | None = None
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
         own = await own_task if own_task is not None else await _ordinary_get_row(input)
@@ -1192,10 +1192,6 @@ async def _current_answer(
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
-        if own is not None:  # a mirrored copy is held by none
-            held_task = asyncio.create_task(
-                legal_holds.admin_held_sets(input.org, [input.namespace])
-            )
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         # The turn map is read beside the marks or the replacers, and a live document's
         # source evidence beside the marks, not after them.
@@ -1229,10 +1225,8 @@ async def _current_answer(
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
-        if held_task is not None:
-            output.on_hold, output.hold_ids = legal_holds.document_hold_fields(
-                (await held_task).get(input.namespace), output.source_uri, output.tags or ()
-            )
+        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+            await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         if row is not None:  # from where the row is stored: a copy's mirror, a shadow
             await item_labels.label_answer(input.org, output, row.namespace)
         output._projection = keep  # before the graph and the page are measured
@@ -1245,7 +1239,6 @@ async def _current_answer(
         _drop(rules_task)
         _drop(drafts_task)
         _drop(own_task)
-        _drop(held_task)
 
 
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
