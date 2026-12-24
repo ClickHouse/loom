@@ -14,8 +14,7 @@ and any token's write claim (`ns_write`), must also reach it, so a join never ta
 token past the claim it was minted with.
 
 `authorize_op` is the transports' gate; `assert_own_row` is the handlers'
-second check, once the row is known (`assert_own_unread_row` for a row the caller may
-not read).
+second check, once the row is known.
 """
 
 from __future__ import annotations
@@ -214,27 +213,5 @@ def assert_own_row(existing: Any, *, op: str, hidden: bool = False) -> None:
                 f"Instead: {'; or '.join(hint['next'])}."
             ),
             "hint": hint,
-        },
-    )
-
-
-def assert_own_unread_row(row: Any, key: str, *, op: str) -> None:
-    """`assert_own_row` for a row the caller may not read, such as a head another label
-    set wrote under the key: the refusal names the key the caller sent and nothing of the
-    row, no author, kind or namespace."""
-    if row is None or not _member_write.get() or _written_by_caller(row):
-        return
-    from fastapi import HTTPException
-
-    raise HTTPException(
-        status_code=403,
-        detail={
-            "code": "AUTH_INSUFFICIENT",
-            "message": (
-                f"{op}: {key!r} holds a row another principal wrote; a member of this code "
-                "namespace may change only the rows they wrote. Store the rule under its "
-                "own key."
-            ),
-            "memory_key": key,
         },
     )

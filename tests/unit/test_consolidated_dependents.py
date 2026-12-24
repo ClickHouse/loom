@@ -5,6 +5,7 @@ on both tables."""
 
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -14,10 +15,12 @@ from typing import Any
 
 import pytest
 
-from server.core import rmt_carry
+from server.core import label_scope, rmt_carry
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle, pg_memory, pg_publish
 from server.memory.store.rows import identity_key
+
+_SHADOW = "ns~derived"
 
 
 class _CH:
@@ -55,8 +58,19 @@ def _head(
 
 
 def _scan(*heads: memory_repo.MemoryRow) -> list[dict[str, Any]]:
-    """Either store's answer to the dependents read: each summary's key and tags."""
-    cols = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "tags")
+    """Either store's answer to the dependents read: each summary's key, tags and label
+    columns."""
+    cols = (
+        "org",
+        "namespace",
+        "agent",
+        "user_id",
+        "session_id",
+        "memory_key",
+        "tags",
+        "label_set_id",
+        "reach_removed",
+    )
     return [{c: getattr(h, c) for c in cols} for h in heads]
 
 
@@ -119,11 +133,16 @@ async def test_dependents_are_found_by_the_src_tag_with_their_sources() -> None:
     summary = _head("m1", "s:a", ["k1", "k2"])
     ch.all_answers.append(_scan(summary))
     deps = await memory_repo.consolidated_dependents_of("o", "ns", "k1", ch=ch)
-    assert deps == {identity_key(summary): frozenset({"k1", "k2"})}
+    assert deps == {identity_key(summary): _scan(summary)[0]}
     [(sql, params)] = ch.calls
-    assert "SELECT org, namespace, agent, user_id, session_id, memory_key, tags" in sql
+    assert (
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, tags, label_set_id, "
+        "reach_removed" in sql
+    )
     assert "has(tags, 'consolidated') AND has(tags, {srctag:String})" in sql
     assert params["srctag"] == "src:k1" and "select_sequential_consistency = 1" in sql
+    # A summary built from a key under either of its names is the key's.
+    assert params["names"] == ["ns", "ns~derived"]
 
 
 @pytest.mark.asyncio
@@ -161,6 +180,95 @@ async def test_delete_tombstones_orphaned_summaries_and_downgrades_the_rest(
     assert out.documented == [False, True]
     # the downgrade copies only the vectors of its head's own hash
     assert out.of_content == {"s:k1_k2": "a" * 64}
+
+
+# A request that reads the namespace and label set 3 of its derived shadow.
+_SERVED = functools.partial(
+    label_scope.admits, scope=label_scope.LabelScope(targets=("ns",), shadows={_SHADOW: (3,)})
+)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["alone", "beside hidden rows"])
+@pytest.mark.asyncio
+async def test_a_scoped_judgement_counts_what_its_caller_reads_and_judges_every_source(
+    monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a summary is judged on the sources its deleter reads: a summary whose
+    other source lives on in a version the deleter cannot read would be tombstoned by one
+    deleter and downgraded by another. Every summary is judged on every live source
+    version under either name; the counts take the summaries the caller reads alone."""
+    read = _head("m1", "s:read", ["k1", "k2"])
+    unread = _head("m2", "s:unread", ["k1", "k2"]).model_copy(
+        update={"namespace": _SHADOW, "label_set_id": 7}
+    )
+    ch = _CH()
+    ch.all_answers.append(_scan(read, *([unread] if hidden else [])))
+    # k2's only live version is one the caller cannot read
+    ch.all_answers.append([{"memory_key": "k2"}] if hidden else [])
+    out = _wire(monkeypatch, read, unread)
+    counts = await memory_repo.downgrade_consolidated_dependents(
+        "o", "ns", "k1", ch=ch, served=_SERVED
+    )
+    assert counts == ((0, 1) if hidden else (1, 0))
+    written = {
+        r["memory_id"]: ("tombstoned" if r["tombstoned_at"] else r["status"]) for r in out.rows
+    }
+    assert written == ({"m1": "conflicted", "m2": "conflicted"} if hidden else {"m1": "tombstoned"})
+    live_sql, live_params = ch.calls[1]
+    assert "SELECT DISTINCT memory_key FROM loom.memory FINAL" in live_sql
+    assert (
+        live_params["names"] == ["ns", _SHADOW] and "select_sequential_consistency = 1" in live_sql
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_judgement_that_leaves_served_summaries_writes_only_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a delete that answered as for a missing key changes a summary its caller
+    reads, which would tell the caller the key held a version it could not read. The
+    summaries it cannot read are judged as any delete judges them, and none is counted."""
+    read = _head("m1", "s:read", ["k1"])
+    unread = _head("m2", "s:unread", ["k1"]).model_copy(
+        update={"namespace": _SHADOW, "label_set_id": 7}
+    )
+    ch = _CH()
+    ch.all_answers.append(_scan(read, unread))
+    out = _wire(monkeypatch, read, unread)
+    counts = await memory_repo.downgrade_consolidated_dependents(
+        "o", "ns", "k1", ch=ch, served=_SERVED, leave_served=True
+    )
+    assert counts == (0, 0)
+    assert [(r["memory_id"], r["tombstoned_at"] is not None) for r in out.rows] == [("m2", True)]
+    _, live_params = ch.calls[1]
+    assert live_params["keys"] == ["k1"]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_scoped_judgement_reads_the_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+    held = _head("m1", "s:x", ["k1", "k2"])
+
+    async def _heads(org, ns, key):
+        return _scan(held)
+
+    async def _live(org, ns, keys):
+        asked.append((org, ns, list(keys)))
+        return {"k2"}
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "consolidated_heads", _heads)
+    monkeypatch.setattr(pg_memory, "live_keys", _live)
+    out = _wire(monkeypatch, held)
+    ch = _CH()  # answers nothing: ClickHouse is not read
+    counts = await memory_repo.downgrade_consolidated_dependents(
+        "o", "ns", "k1", ch=ch, served=_SERVED
+    )
+    assert counts == (0, 1)
+    assert asked == [("o", ["ns", _SHADOW], ["k1", "k2"])]
+    assert ch.calls == [] and out.rows[0]["status"] == "conflicted"
 
 
 @pytest.mark.asyncio
@@ -316,7 +424,9 @@ async def test_under_postgres_the_summaries_and_their_sources_are_read_on_the_au
     out = _wire(monkeypatch, held)
     ch = _CH()  # answers nothing: ClickHouse is not read
     assert await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch) == (0, 1)
-    assert asked == [("heads", "o", "ns", "k1"), ("live", "o", "ns", ["k1", "k2"])]
+    # The summaries and their sources under the namespace and its derived shadow.
+    names = ["ns", "ns~derived"]
+    assert asked == [("heads", "o", names, "k1"), ("live", "o", names, ["k1", "k2"])]
     assert ch.calls == [] and out.rows[0]["status"] == "conflicted"
 
 

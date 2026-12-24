@@ -1990,8 +1990,11 @@ the merge read it. When that key holds a live row the merge did not read, or ano
 cluster of the same pass took it, the summary takes a key of the cluster's own (the
 model's key and a hash of the merged ids); when that is taken too, the cluster is
 recorded as failed (`key_taken`), as it is when the summary cannot be embedded
-(`embed_failed`) or repeats a value a forget or an erasure refused (`forgotten`), such as a
-merged row's value when a delete removed that row after the read. A summary written over a
+(`embed_failed`), when the label state of a summary of labelled rows cannot be stored
+(`label_pending`), when the summary's label, the union of the merged rows' labels, names
+more namespaces than `LOOM_WRITE_LABEL_MAX_NAMESPACES` and than each merged row's label
+(`label_too_wide`), or when it repeats a value a forget or an erasure refused (`forgotten`),
+such as a merged row's value when a delete removed that row after the read. A summary written over a
 merged row's key tombstones that row's verbatim chunks; a `high` summary never takes a
 merged row's key, so that row is tombstoned with its vectors. A failed fence on the
 summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
@@ -3904,6 +3907,14 @@ Every write that creates or changes memory leaves one hash-only row in `loom.aud
 hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
 row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
+
+One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
+leaves on the key's version under the other name of a target and its derived shadow
+(`handlers.tombstone_unannounced`, `source_trace` `superseded:label` or `deleted:label`).
+A key is one logical row across both names, and the op's own row records its change. A
+row for that version would name one the caller may not be served, as a webhook would.
+Under the Postgres authority the tombstone's commit writes the `memory.revision` row every
+committed version has ([labels](labels.md#one-current-version-per-key)).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage
 failure reports that the memory was written and returns `BACKEND_UNAVAILABLE`; safety

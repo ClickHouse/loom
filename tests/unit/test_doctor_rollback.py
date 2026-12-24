@@ -1,0 +1,455 @@
+"""`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
+writers or labelled state exist, and never passes on a store it could not read. The
+registered bots come from the store that holds the registry, and a writer's age from
+ClickHouse's clock."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Any
+
+import pytest
+
+from server.cli import doctor, doctor_rollback
+from server.cli.doctor import FAIL, PASS, WARN
+from server.core import instances, pg
+from server.core.label_scope import LABEL_READER_MIGRATION, LABELLED_TABLES, WRITE_LABELS_MIGRATION
+from server.settings import settings
+from tests.unit import clickhouse_local
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl
+
+BETWEEN = LABEL_READER_MIGRATION + 1  # a target that reads labels and does not write them
+BELOW = LABEL_READER_MIGRATION - 1
+
+
+class FakeCH:
+    """Answers each doctor statement by what it reads."""
+
+    def __init__(
+        self,
+        *,
+        bots: list[dict[str, Any]] | None = None,
+        ledger: list[dict[str, Any]] | None = None,
+        audit: list[dict[str, Any]] | None = None,
+        shadow: int = 0,
+        removed: int = 0,
+        defaults: int = 0,
+        broken: str = "",
+    ) -> None:
+        self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
+        self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
+        self.tables: list[str] = []
+        self.sent: list[str] = []
+
+    def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.sent.append(sql)
+        if self.broken and self.broken in sql:
+            raise ConnectionError("connection refused")
+        if "machine_identities" in sql:
+            return self.bots
+        if "agent_events" in sql:
+            return self.ledger
+        if "audit_log" in sql:
+            return self.audit
+        if "namespace_label_settings" in sql:
+            return [{"n": self.defaults}]
+        self.tables.append(sql.rsplit("FROM ", 1)[1].strip())
+        assert params["suffix"] == "~derived"
+        shadow = self.shadow if not self.tables[1:] else 0
+        return [{"shadow_rows": shadow, "reach_removed_rows": self.removed if shadow else 0}]
+
+
+def _lines(target: int, ch: FakeCH, **kw: Any) -> dict[str, tuple[str, str]]:
+    out = doctor_rollback.rollback_checks(target, query=ch, bots=lambda: ch.bots, **kw)
+    return {name: (grade, detail) for name, grade, detail in out}
+
+
+def _bot(name: str, **cols: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "name": name,
+        "ns_roles": [["notes", "writer"], ["docs", "viewer"]],
+        "companion_writer": "",
+        "declares_derivation": 0,
+        "platform_admin": 0,
+        **cols,
+    }
+
+
+def test_a_target_at_or_above_the_label_release_checks_nothing_more() -> None:
+    lines = _lines(WRITE_LABELS_MIGRATION, FakeCH(bots=[_bot("x")]))
+    assert list(lines) == ["rollback_target"]
+    assert lines["rollback_target"][0] == PASS
+
+
+def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:
+    lines = _lines(BETWEEN, FakeCH(bots=[_bot("x")]))
+    assert lines["rollback_bot_writers"][0] == PASS
+    grade, detail = lines["rollback_registered_writers"]
+    assert grade == WARN
+    assert "loom bot disable --name x" in detail
+    assert (
+        "loom bot create --name x --org acme --namespace-role notes=writer "
+        "--namespace-role docs=viewer --replace"
+    ) in detail
+    assert "--companion-writer" not in detail and "--declares-derivation" not in detail
+    assert "rollback_label_state" not in lines
+
+
+def test_the_recreate_command_keeps_the_label_flags() -> None:
+    bot = _bot("x", companion_writer="y", declares_derivation=1)
+    detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
+    assert "--companion-writer y --declares-derivation --replace" in detail
+
+
+def test_the_recreate_command_keeps_every_setting_of_the_registry_row() -> None:
+    """Fails when the printed command leaves out a setting the registry row holds away
+    from `loom bot create`'s default: the bot re-created from it would come back with a
+    wider token lifetime, another CI trust or no delegation. Its key is a file the
+    registry does not hold, so the line asks for it beside the command."""
+    bot = _bot(
+        "ci",
+        issuer="https://ci.example.com",
+        audience="loom",
+        claims={"repository": "acme/app", "ref": "refs/heads/*"},
+        jwks_uri="https://ci.example.com/keys",
+        max_token_s=600,
+        agent_claim="agent_id",
+        max_agents=50,
+        max_access_token_s=900,
+        acting_for="strict",
+        delegation="consented",
+        redirect_uris=["https://app.example.com/back"],
+        has_key=1,
+    )
+    detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
+    assert (
+        "`loom bot create --name ci --org acme --namespace-role notes=writer "
+        "--namespace-role docs=viewer --issuer https://ci.example.com --audience loom "
+        "--jwks-uri https://ci.example.com/keys --max-token-age 600 --agent-claim agent_id "
+        "--max-agents 50 --max-access-token-ttl 900 --acting-for strict "
+        "--delegation consented --claim 'ref=refs/heads/*' --claim repository=acme/app "
+        "--redirect-uri https://app.example.com/back --replace` plus `--public-key` and "
+        "its public key file"
+    ) in detail
+    plain = _bot("x", acting_for="", max_token_s=3600, max_access_token_s=3600, max_agents=1000)
+    detail = _lines(BETWEEN, FakeCH(bots=[plain]))["rollback_registered_writers"][1]
+    assert "--namespace-role docs=viewer --replace`, and its jobs" in detail
+
+
+def test_a_platform_admin_is_listed_with_its_flag() -> None:
+    bot = _bot("root", ns_roles=[], platform_admin=1)
+    detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
+    assert "loom bot create --name root --org acme --platform-admin --replace" in detail
+
+
+def test_bots_past_the_read_are_counted() -> None:
+    bots = [_bot(f"b{i:03d}", total=130) for i in range(100)]
+    detail = _lines(BETWEEN, FakeCH(bots=bots))["rollback_registered_writers"][1]
+    assert detail.startswith("130 registered bot(s) can write")
+    assert "b019:" in detail and "b020:" not in detail and "and 110 more" in detail
+
+
+def test_on_clickhouse_the_registry_is_read_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = FakeCH(bots=[_bot("x")])
+    assert doctor_rollback._registered_bots(ch) == [_bot("x")]
+    (sql,) = ch.sent
+    assert "platform_admin = 1 OR" in sql and "count() OVER ()" in sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_bot_that_cannot_write_is_not_a_registered_writer() -> None:
+    """Fails when a read-only bot, whose every role is held at viewer, or a grants-only
+    bot, refused every call but a grant change, is listed as a writer to pause."""
+    seed = (
+        "INSERT INTO loom.machine_identities (name, org, ns_roles, active, version, "
+        "read_only, grants_only) VALUES "
+        "('writes', 'acme', [('notes', 'writer')], 1, 1, 0, 0), "
+        "('reads', 'acme', [('notes', 'writer')], 1, 1, 1, 0), "
+        "('grants', 'acme', [('notes', 'admin')], 1, 1, 0, 1)"
+    )
+    rows = clickhouse_local.run(
+        [ddl("machine_identities"), seed], doctor_rollback._REGISTERED_WRITERS
+    )
+    assert [(r["name"], int(r["total"])) for r in rows] == [("writes", 1)]
+
+
+def test_under_postgres_the_registry_is_read_from_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Conn:
+        async def fetch(self, sql: str) -> list[dict[str, Any]]:
+            assert "jsonb_array_elements(ns_roles)" in sql and "platform_admin OR" in sql
+            assert "NOT read_only AND NOT grants_only" in sql
+            return [_bot("x", ns_roles='[["notes", "writer"]]', claims='{"ref": "main"}')]
+
+    def pg_read(read: Any) -> Any:
+        import asyncio
+
+        return asyncio.run(read(Conn()))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
+    ch = FakeCH(bots=[_bot("stale")])
+    (bot,) = doctor_rollback._registered_bots(ch)
+    assert (bot["name"], bot["ns_roles"], bot["claims"]) == (
+        "x",
+        [["notes", "writer"]],
+        {"ref": "main"},
+    )
+    assert ch.sent == []  # the ClickHouse copy is never read
+
+
+def test_an_unread_registry_lists_no_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unread() -> list[dict[str, Any]]:
+        raise ConnectionError("connection refused")
+
+    out = doctor_rollback.rollback_checks(BETWEEN, query=FakeCH(), bots=unread)
+    lines = {name: (grade, detail) for name, grade, detail in out}
+    grade, detail = lines["rollback_registered_writers"]
+    assert grade == WARN and "could not read the registered bots" in detail
+    assert "loom bot create" not in detail
+
+
+def test_a_ledger_writer_inside_the_quiet_period_fails_by_name() -> None:
+    ch = FakeCH(ledger=[{"org": "acme", "writer": "bot:x", "age_ms": 30_000}])
+    grade, detail = _lines(BETWEEN, ch)["rollback_bot_writers"]
+    assert grade == FAIL
+    assert "bot:x" in detail and "600 seconds" in detail
+    # The age is ClickHouse's: a skewed operator clock never makes a writer quiet.
+    writers = [sql for sql in ch.sent if "agent_events" in sql or "audit_log" in sql]
+    assert len(writers) == 2
+    assert all("toUnixTimestamp64Milli(now64(3)) - " in sql for sql in writers)
+
+
+def test_an_audit_row_alone_fails_too() -> None:
+    ch = FakeCH(audit=[{"org": "acme", "writer": "process:sa:y", "age_ms": 1_000}])
+    grade, detail = _lines(BETWEEN, ch)["rollback_bot_writers"]
+    assert grade == FAIL and "sa:y" in detail
+
+
+def test_a_writer_in_the_ledger_and_the_audit_rows_is_one_writer() -> None:
+    """Fails when the ledger's subject and the audit row's actor, the subject with its
+    kind's prefix, are two writers: one bot is counted and named twice."""
+    ch = FakeCH(
+        ledger=[{"org": "acme", "writer": "sa:x", "age_ms": 30_000}],
+        audit=[{"org": "acme", "writer": "process:sa:x", "age_ms": 1_000}],
+    )
+    grade, detail = _lines(BETWEEN, ch)["rollback_bot_writers"]
+    assert grade == FAIL and detail.startswith("1 bot writer(s)")
+    assert "sa:x" in detail and "process:" not in detail
+
+
+def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:
+    ch = FakeCH(ledger=[{"org": "acme", "writer": "bot:x", "age_ms": 3_600_000}])
+    lines = _lines(BETWEEN, ch, quiet_s=600)
+    assert lines["rollback_bot_writers"][0] == PASS
+    grade, detail = lines["rollback_recent_writers"]
+    assert grade == WARN and "bot:x" in detail
+
+
+def test_a_quiet_period_longer_than_the_window_reads_back_as_far() -> None:
+    """Fails when the writers are read over the shorter window alone: a bot that wrote
+    inside the quiet period but before the window is never seen, and the check passes."""
+    ch = FakeCH(ledger=[{"org": "acme", "writer": "bot:x", "age_ms": 1_000_000}])
+    seen: list[int] = []
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "window" in params:
+            seen.append(params["window"])
+        return ch(sql, params)
+
+    out = doctor_rollback.rollback_checks(
+        BETWEEN, quiet_s=7_200, window_s=600, query=query, bots=lambda: []
+    )
+    lines = {name: (grade, detail) for name, grade, detail in out}
+    assert seen and set(seen) == {7_200}
+    grade, detail = lines["rollback_bot_writers"]
+    assert grade == FAIL and "bot:x" in detail
+
+
+def test_more_than_twenty_writers_are_counted_past_the_names() -> None:
+    rows = [{"org": "acme", "writer": f"bot:{i:02d}", "age_ms": 0} for i in range(23)]
+    detail = _lines(BETWEEN, FakeCH(ledger=rows))["rollback_bot_writers"][1]
+    assert "bot:19" in detail and "bot:20" not in detail and "and 3 more" in detail
+
+
+def test_a_writer_read_cut_at_its_row_limit_counts_at_least() -> None:
+    """Fails when a read that stopped at its row limit is counted as every writer: more
+    wrote than it read, and the line would undercount them as an exact number."""
+    rows = [{"org": "acme", "writer": f"bot:{i:03d}", "age_ms": i} for i in range(100)]
+    lines = _lines(BETWEEN, FakeCH(ledger=rows))
+    assert lines["rollback_bot_writers"][1].startswith("at least 100 bot writer(s)")
+    # The newest are read first: a cut past the quiet period leaves its count exact,
+    # and the writers before the window are a lower bound.
+    older = [{"org": "acme", "writer": "bot:old", "age_ms": 3_600_000}]
+    lines = _lines(BETWEEN, FakeCH(ledger=rows[:99] + older))
+    assert lines["rollback_bot_writers"][1].startswith("99 bot writer(s)")
+    assert lines["rollback_recent_writers"][1].startswith("at least 1 bot writer(s)")
+    whole = _lines(BETWEEN, FakeCH(ledger=rows[:99]))["rollback_bot_writers"][1]
+    assert whole.startswith("99 bot writer(s)")
+
+
+def test_below_the_reader_release_a_shadow_row_fails_with_its_count() -> None:
+    ch = FakeCH(shadow=1)
+    grade, detail = _lines(BELOW, ch)["rollback_label_state"]
+    assert grade == FAIL and detail.startswith("1 shadow row(s)")
+    assert sorted(ch.tables) == sorted(LABELLED_TABLES)
+
+
+def test_below_the_reader_release_a_default_label_fails() -> None:
+    grade, detail = _lines(BELOW, FakeCH(defaults=1))["rollback_label_state"]
+    assert grade == FAIL and "1 namespace default label(s)" in detail
+
+
+def test_below_the_reader_release_no_labelled_state_passes() -> None:
+    assert _lines(BELOW, FakeCH())["rollback_label_state"][0] == PASS
+
+
+@pytest.mark.parametrize("broken", ["agent_events", "audit_log"])
+def test_an_unread_writer_store_fails(broken: str) -> None:
+    grade, detail = _lines(BETWEEN, FakeCH(broken=broken))["rollback_bot_writers"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+def test_an_unread_label_state_fails() -> None:
+    grade, _ = _lines(BELOW, FakeCH(broken="namespace_label_settings"))["rollback_label_state"]
+    assert grade == FAIL
+
+
+def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a statement goes to ClickHouse without `FORMAT JSONEachRow`: its answer is
+    tab-separated, and every line reads 'could not read'."""
+    ch = FakeCH()
+    sent: list[str] = []
+    waits: dict[str, float] = {}
+
+    def answer(
+        _settings: Any, sql: str, params: dict[str, Any], *, timeout_s: float
+    ) -> list[dict[str, Any]]:
+        sent.append(sql)
+        waits[sql] = timeout_s
+        return ch(sql.removesuffix(" FORMAT JSONEachRow"), params)
+
+    monkeypatch.setattr(doctor_rollback, "_doctor_ch_query", answer)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    lines = doctor_rollback.rollback_checks(BELOW)
+    assert sent and all(sql.endswith(" FORMAT JSONEachRow") for sql in sent)
+    assert not [line for line in lines if "could not read" in line[2]]
+    # The bot writers' reads cover weeks of the ledger and the audit rows, and the labelled
+    # state reads every row of a table: they wait longer than the registry read.
+    scans = [sql for sql in sent if "machine_identities" not in sql]
+    assert len(scans) == len(sent) - 1
+    assert all(waits[sql] == doctor_rollback.SCAN_TIMEOUT_S for sql in scans)
+    assert all(waits[sql] == 10.0 for sql in sent if sql not in scans)
+
+
+def test_a_target_above_this_build_is_no_rollback() -> None:
+    lines = _lines(10_000, FakeCH())
+    assert lines == {"rollback_target": (FAIL, lines["rollback_target"][1])}
+
+
+def test_json_carries_the_schema_version_and_the_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda _roles: [])
+    monkeypatch.setattr(doctor, "_doctor_problems", list)
+    monkeypatch.setattr(
+        doctor_rollback,
+        "rollback_checks",
+        lambda target, *, quiet_s, window_s: [("rollback_target", PASS, f"{target} {quiet_s}")],
+    )
+    args = argparse.Namespace(rollback_to=BETWEEN, quiet_s=60, writers_window_s=600, json=True)
+    assert doctor._cmd_doctor(args) == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["schema_version"] == instances.schema_version()
+    assert body["checks"] == [{"name": "rollback_target", "grade": PASS, "detail": f"{BETWEEN} 60"}]
+
+
+def test_a_rollback_check_keeps_the_run_reads_durability_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The doctor's own lines run beside the rollback lines: two ClickHouse replicas of the
+    run reads warn, naming the shape."""
+    from server.observability.problems import RUN_READS_TWO_REPLICAS
+
+    def ch_query(_settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert "run_reads" in sql
+        return [{"engine": "ReplicatedMergeTree", "replicas": 2}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(doctor, "_doctor_ch_query", ch_query)
+    monkeypatch.setattr(
+        doctor,
+        "_run_doctor_checks",
+        lambda _roles: [doctor._doctor_run_reads_durability_check(settings)],
+    )
+    monkeypatch.setattr(doctor, "_doctor_problems", list)
+    monkeypatch.setattr(
+        doctor_rollback,
+        "rollback_checks",
+        lambda target, *, quiet_s, window_s: [("rollback_target", PASS, str(target))],
+    )
+    args = argparse.Namespace(rollback_to=BETWEEN, quiet_s=60, writers_window_s=600, json=True)
+    assert doctor._cmd_doctor(args) == 0
+    checks = {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+    assert checks["run_reads_durability"]["grade"] == WARN
+    assert checks["run_reads_durability"]["detail"] == RUN_READS_TWO_REPLICAS
+    assert "two ClickHouse replicas" in RUN_READS_TWO_REPLICAS
+    assert checks["rollback_target"]["grade"] == PASS
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--rollback-to", "340", "--quiet-s", "59"],
+        ["--rollback-to", "340", "--quiet-s", "86401"],
+        ["--rollback-to", "340", "--writers-window-s", "599"],
+        ["--rollback-to", "340", "--writers-window-s", "2592001"],
+        ["--rollback-to", "x"],
+    ],
+)
+def test_flags_out_of_range_exit_2(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser()
+    doctor._add_doctor_flags(parser)
+    with pytest.raises(SystemExit) as exited:
+        parser.parse_args(argv)
+    assert exited.value.code == 2
+
+
+def test_flag_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    parser = argparse.ArgumentParser()
+    doctor._add_doctor_flags(parser)
+    args = parser.parse_args(["--rollback-to", "340"])
+    asked: list[tuple[int, int]] = []
+
+    def checks(_target: int, *, quiet_s: int, window_s: int) -> list[Any]:
+        asked.append((quiet_s, window_s))
+        return []
+
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda _roles: [])
+    monkeypatch.setattr(doctor, "_doctor_problems", list)
+    monkeypatch.setattr(doctor_rollback, "rollback_checks", checks)
+    args.json = True
+    assert doctor._cmd_doctor(args) == 0
+    assert asked == [(600, 86_400)]
+
+
+@pytest.mark.parametrize("argv", [["--quiet-s", "600"], ["--writers-window-s", "3600"]])
+def test_a_rollback_flag_without_a_rollback_target_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    """Fails when the flag is accepted and ignored: the operator reads a doctor run with no
+    rollback line as a passed rollback check."""
+    parser = argparse.ArgumentParser()
+    doctor._add_doctor_flags(parser)
+    args = parser.parse_args([*argv, "--json"])
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda _roles: [])
+    monkeypatch.setattr(doctor, "_doctor_problems", list)
+    assert doctor._cmd_doctor(args) == 1
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert [(c["name"], c["grade"]) for c in checks] == [("rollback_flags", FAIL)]

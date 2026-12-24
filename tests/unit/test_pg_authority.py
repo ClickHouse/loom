@@ -7872,7 +7872,8 @@ def _sweep_heads(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": m, "namespace": "n"} for m in matched]
+            # every match served: the caller reads the namespace whole
+            return [{"memory_id": m, "namespace": "n", "served": 1} for m in matched]
 
     return _CH(), written, retired
 
@@ -7917,7 +7918,7 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     pages = {None: parked, ("n", 10): [park(11, "m9")]}
     afters: list[Any] = []
 
-    async def _parked(org: str, ns: str, *, after: Any, limit: int) -> list[Any]:
+    async def _parked(org: str, names: list[str], *, after: Any, limit: int) -> list[Any]:
         afters.append(after)
         return pages[after][:limit]
 
@@ -7970,12 +7971,13 @@ async def test_a_clickhouse_sweep_tombstones_what_clickhouse_matched(
     assert result.tombstoned == 1
 
 
-@pytest.mark.parametrize(("scope", "waited"), [("namespace", ["n"]), ("org", None)])
+@pytest.mark.parametrize(("scope", "waited"), [("namespace", ["n", "n~derived"]), ("org", None)])
 async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
     monkeypatch: pytest.MonkeyPatch, scope: str, waited: list[str] | None
 ) -> None:
-    """A namespace pattern waits for its namespace's memory rows, an org pattern for every
-    namespace of the org, and reads the parked heads of that scope."""
+    """A namespace pattern waits for the memory rows of its namespace and the namespace's
+    derived shadow, an org pattern for every namespace of the org, and reads the parked
+    heads of that scope."""
     from server.memory.app import blacklist_sweep
     from server.memory.app.search import pg_validation
 
@@ -7986,8 +7988,8 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         admitted.append((namespaces, owed))
         return False
 
-    async def _parked(org: str, ns: str | None, *, after: Any, limit: int) -> list[Any]:
-        parked.append(ns)
+    async def _parked(org: str, names: list[str] | None, *, after: Any, limit: int) -> list[Any]:
+        parked.append(names)
         return []
 
     class _CH:
@@ -8007,7 +8009,7 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         ch=_CH(),
     )
     assert admitted == [(waited, pg_memory.MEMORY_ROW)]
-    assert parked == [None if waited is None else "n"]
+    assert parked == [waited]
 
 
 async def test_a_sweep_that_stops_answers_what_it_tombstoned(

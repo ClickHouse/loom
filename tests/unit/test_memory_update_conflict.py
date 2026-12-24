@@ -121,7 +121,9 @@ def wired(monkeypatch: pytest.MonkeyPatch):
 
         monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
 
-        async def _namespaces_of_id(_org: str, memory_id: str, *, strong: bool) -> list[str]:
+        async def _namespaces_of_id(
+            _org: str, memory_id: str, *, strong: bool, own_actor: str = ""
+        ) -> list[str]:
             assert strong  # the update acts on the holder it finds
             return [row.namespace] if memory_id == row.memory_id else []
 
@@ -1058,3 +1060,42 @@ async def test_a_merge_or_duplicate_verdict_probes_nothing(
     wired(verdict, row=_row(status="active"))
     out = await update_mod.handle_memory_update(_input())
     assert out.duplicate_of == _ID_P and probes == []
+
+
+@pytest.mark.asyncio
+async def test_a_revision_of_a_shadow_row_is_judged_on_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revision of a row stored in the derived shadow reads its write config,
+    or judges its peers, on the shadow's name: a shadow holds no configuration, and its
+    peers are the target's rows and the shadow rows the request reads."""
+    import asyncio
+
+    from server.memory.domain.conflicts import WriteConfig
+
+    configs: list[str] = []
+    checks: list[str] = []
+
+    def start(org: str, namespace: str, *_a: Any) -> Any:
+        configs.append(namespace)
+        fut = asyncio.get_running_loop().create_future()
+        fut.set_result(WriteConfig())
+        return fut
+
+    async def check(**kw: Any) -> ConflictResult:
+        checks.append(kw["namespace"])
+        return ConflictResult(verdict="clear", peers=[])
+
+    monkeypatch.setattr(cf, "start_write_config", start)
+    monkeypatch.setattr(cf, "check_on_commit", check)
+    row = _row(namespace="personal~derived", status="active", conflict_with=[])
+    cfg_task = update_mod._cf_start_write_config("test", row, True)
+    await update_mod._update_conflict_check(
+        _input(),
+        row,
+        serialized_value='"v"',
+        embedding=[0.1],
+        cfg_task=cfg_task,
+        op="memory.update_by_id",
+    )
+    assert (configs, checks) == (["personal"], ["personal"])

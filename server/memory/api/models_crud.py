@@ -933,6 +933,9 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # graph facts (`graph_holders.states_graph_facts`), the row it stored or, on a merge,
     # the writer's own row; its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: the label the write stored, or would store: its own with the replaced version's
+    # added (`labels.stored_label`), which the answer names.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):
@@ -1003,10 +1006,11 @@ class MemoryDeleteOutput(BaseModel):
     # named no user (under the `*` agent with a session named, in that session); "" when a
     # row was deleted.
     next: str = ""
-    # Consolidated summaries built from this row (tag `src:<key>`): retired
+    # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
-    # Summaries built from this row that keep a live source: set to `conflicted`.
+    # Summaries you can read built from this key that keep a live source: set to
+    # `conflicted`.
     dependents_downgraded: int = 0
 
 
@@ -1020,10 +1024,11 @@ class MemoryDeleteVersionOutput(BaseModel):
     # "version_changed" when the live row no longer carries `version`, or moved on while
     # the delete ran (its tombstone then stays in the key's history, under the newer row).
     reason: str = ""
-    # Consolidated summaries built from this row (tag `src:<key>`): retired
+    # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
-    # Summaries built from this row that keep a live source: set to `conflicted`.
+    # Summaries you can read built from this key that keep a live source: set to
+    # `conflicted`.
     dependents_downgraded: int = 0
 
 
