@@ -7415,6 +7415,46 @@ def test_a_tombstone_only_a_clear_asked_for_removed_no_type(tmp_path: Path) -> N
     assert "unproven" not in entry
 
 
+def test_a_delete_call_proves_its_tombstone_under_the_derived_shadow() -> None:
+    """A memory.delete names the target and tombstones the version it is served under the
+    target or its derived shadow, and its audit row is the target's: the export asks for
+    the target's calls of a shadow's tombstone, which one proves. A clear tombstones under
+    the name it names alone, so the target's clear proves no shadow's tombstone."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    later = at + timedelta(seconds=1)
+
+    def tombstone(key: str) -> dict[str, Any]:
+        return {
+            "namespace": "n~derived",
+            "agent": "a",
+            "user_id": "u",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_id": f"m-{key}",
+            "version": 7,
+            "swept": "",
+            "tombstoned_at": at,
+            "source_trace": "",
+            "memory_type": "semantic",
+        }
+
+    who = {"namespace": "n", "user_id": "u", "agent": "a", "session_id": "-"}
+    ch = RecordingCH()
+    ch.on(
+        "event_type = 'memory.delete'",
+        [who | {"memory_key": "deleted", "calls": [(later, True, True, "7", "a", "-")]}],
+    )
+    clear = {"namespace": "n", "user_id": "*", "agent": "*"}
+    ch.on("event_type = 'memory.clear'", [clear | {"calls": [(later, int(at.timestamp()), 7)]}])
+    entries = asyncio.run(restore_carry._proved(ch, "o", [tombstone("deleted"), tombstone("c")]))
+    assert [(e["memory_key"], e.get("unproven")) for e in entries] == [
+        ("deleted", None),
+        ("c", True),
+    ]
+    (asked,) = [c for c in ch.calls if "event_type = 'memory.delete'" in c.sql]
+    assert asked.params["keys"] == [("n", "u", "c"), ("n", "u", "deleted")]
+
+
 @pytest.mark.skipif(
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",

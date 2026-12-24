@@ -1675,8 +1675,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   stamps all its tombstones with its start and records each page's refusals as it writes
   them). A tombstone a sweep, a `memory.delete_version` or an apply wrote names its own
   removal. Any other is a delete when the store's audit log holds a call that asked for
-  it, from the tombstone's second on: a `memory.delete` naming its namespace, user and
-  key, or a `memory.clear` of its namespace whose user and agent, where it names them, are
+  it, from the tombstone's second on: a `memory.delete` naming its namespace, the target
+  of a derived shadow for a tombstone in the shadow, its user and key, or a
+  `memory.clear` of its namespace whose user and agent, where it names them, are
   the tombstone's, and whose audit row names the tombstone's second and its version, or
   the one below. A clear tombstones only the heads it read at its start, each at its own
   version or one above, and with its start's second: a tombstone of a value written after

@@ -166,7 +166,10 @@ _NAMED_DELETES = (
 # returned, after its tombstones, and its subject names the call's input. A delete looks
 # for its key under the call's own agent and session, then, when that holds no live row,
 # under any of its user's (`handle_memory_delete`); `*` names any, and a session `-` any
-# under an agent `*`. A clear names a user, an agent or both, and any where it leaves one
+# under an agent `*`. A delete names the target and removes the version it is served under
+# the target or its derived shadow: a tombstone under either name is the target's calls'.
+# A clear tombstones under the name it names alone (`bulk_tombstone_scope`), which is no
+# shadow. A clear names a user, an agent or both, and any where it leaves one
 # out or names `*`: `*` stands for any here, '' for the empty name. They prove a tombstone that no
 # mark names was a removal its writer asked for (`_proofs`): a refusal names its identity
 # and a value, never a key, and no time ties it to a key (a clear stamps every tombstone
@@ -1544,11 +1547,12 @@ async def _proofs(
     tombstone that a mark names (`_marked`) is a delete as it is read. Any other one, a
     move's own included, the refusal of its value matched may be an expiry's or a
     supersession's, which keep the value a delete of another key refused: it is a delete
-    when a call of its writer's asked for it, a `memory.delete` naming its key (`_called`)
-    at or after its second, or a `memory.clear` of a scope that holds its identity whose
-    row names the tombstone's second and version (`_cleared`), and is `unproven`
-    otherwise. The audit log's retention bounds the calls it holds; a delete no
-    op call made (the extraction's forget, a procedure's supersession) has none."""
+    when a call of its writer's asked for it, a `memory.delete` naming its key under its
+    target, whichever name it is stored under (`_called`), at or after its second, or a
+    `memory.clear` of a scope that holds its identity whose row names the tombstone's
+    second and version (`_cleared`), and is `unproven` otherwise. The audit log's
+    retention bounds the calls it holds; a delete no op call made (the extraction's
+    forget, a procedure's supersession) has none."""
     page: list[dict[str, Any]] = []
     async for r in _spooled(deletes):
         page.append(r)
@@ -1577,13 +1581,16 @@ _UserKey = tuple[str, str, str]  # (namespace, user, key)
 
 async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`_proofs` of one page, its calls read at once."""
+    from server.core.naming import target_of
     from server.core.repo_base import query_all_sliced
 
     asked = [r for r in page if not _marked(r)]
     deletes: dict[_UserKey, list[_Call]] = {}
     cleared: dict[tuple[str, str, str], list[_Clear]] = {}
     if asked:
-        named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
+        named = {
+            (target_of(str(r["namespace"])), str(r["user_id"]), str(r["memory_key"])) for r in asked
+        }
         params = {"org": org, "keys": sorted(named)}
         for c in await query_all_sliced(ch, _DELETE_CALLS, params, "keys"):
             key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
@@ -1600,7 +1607,7 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         '' for none."""
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
-        key: _UserKey = (ns, user, str(r["memory_key"]))
+        key: _UserKey = (target_of(ns), user, str(r["memory_key"]))
         if _called(r, at, deletes.get(key, []), named_only=named_only):
             return "memory.delete"
         calls = [c for u in ("*", user) for a in ("*", agent) for c in cleared.get((ns, u, a), [])]
