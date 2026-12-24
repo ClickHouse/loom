@@ -9,15 +9,15 @@ build copies what was there before into the plane's staging table, waits for its
 merges, has ClickHouse build its graphs there, checks them on the namespace's own
 vectors, and only then moves its parts into the index table, copies what writes put in
 meanwhile, and calls the index ready. It drops the partitions when the index is turned
-off, erased or stale. It is the only writer of the `build`
-slot, and a `ready` row it wrote in the last ten minutes is the one thing that says an
-index is whole: a pass that cannot read the fleet, the state or the parts writes none.
-The row says so of the reset, the model and the width it names (`IndexState.names`),
-so a reset written beside it, before or after, leaves a row that vouches for nothing.
+off, erased or stale. It is the only writer of the `build` slot, and a `ready` row it
+wrote in the last ten minutes is the one thing that says an index is whole: a pass
+that cannot read the fleet, the state or the parts writes none. The row says so of the
+reset, the model and the width it names (`IndexState.names`), so a reset written
+beside it, before or after, leaves a row that vouches for nothing.
 
 Every decision is made from rows: the state table, the `build` row's `detail` (the
-phase, the cursor, the counts) and ClickHouse's own clock, which computes every age.
-Nothing is kept between passes, so another process continues a build where the row
+phase, the cursor, the counts) and the state store's own clock, which computes every
+age. Nothing is kept between passes, so another process continues a build where the row
 says it is. Two passes that overlap are harmless: the fill copies only rows the index
 lacks, a partition drop of an empty partition does nothing, and a row two fills both
 inserted fails the uniqueness check, which starts the build again. A pass that was
@@ -66,11 +66,11 @@ A namespace's turn, by its `build` row:
   graph meanwhile. Each pass reads its parts into the figures the row keeps of it.
   Searches read the scan from then until `ready`.
 - `held`: the checks again, in a pass that has time for them: the room other indexes
-  take can come back. A held build that fits goes on to the recall check in a free
-  build slot, and stays held while none is free. A row that a build of the release
-  before this one wrote as failed for the index cache is read as held. The graph of
-  the build it replaces keeps serving for an audit period from the build's start, as
-  for any build.
+  take can come back. A held build that fits takes a free build slot and resumes the
+  phase it was held in, asking for its graphs or checking their recall, and stays held
+  while no slot is free. A row that a build of the release before this one wrote as
+  failed for the index cache is read as held. The graph of the build it replaces keeps
+  serving for an audit period from the build's start, as for any build.
 - `ready`: verify. A process below the migration that beat since the stamp starts
   the build again once it is gone. A stamp older than ten minutes goes back to the
   catch-up walk before the row says `ready` again. Otherwise the pass reads the
@@ -165,6 +165,11 @@ _STAGED_PARTS = "staged_parts"
 # partition seen with every graph built leaves the map: ClickHouse also drops a
 # finished mutation from the list in time (`finished_mutations_to_keep`).
 _ASKED = "asked"
+# ClickHouse's clock right before the build dropped its staging partitions
+# (`staging.clock`): the graphs' mutations it reads are the ones created since, on the
+# clock that stamps them whichever store holds the state. An earlier build's mutations
+# of the same partitions came before it.
+_MUTATIONS_SINCE = "mutations_since"
 # The `build` rows whose partitions may hold index rows: a build begun from one drops
 # them, and one begun from any other value has none to drop.
 _HOLDS_PARTITIONS = (vi.BUILDING, vi.HELD, vi.READY, vi.FAILED)
@@ -177,6 +182,7 @@ _PROGRESS_KEYS = (
     _WALK_FROM,
     _STAGED_PARTS,
     _ASKED,
+    _MUTATIONS_SINCE,
     vi.STAGING,
     vi.GRAPH,
 )
@@ -194,7 +200,8 @@ WAITING_FLEET = "waiting_fleet"
 # The audit events of a build: it moved searches to its graph, or it failed.
 METHOD_SERVING_EVENT = "vector_index.method_serving"
 BUILD_FAILED_EVENT = "vector_index.build_failed"
-# The times of a `build` row's `detail`, each written by ClickHouse from its own clock.
+# The times of a `build` row's `detail`, each written by the state store from its own
+# clock: ClickHouse's, or Postgres's under the Postgres authority.
 _TIMES = (vi.FILL_STARTED_AT, *vi.BUILD_TIMES)
 
 # A source row's key in a namespace's index, as the store gives it. The build passes
@@ -560,8 +567,8 @@ async def _drop_partitions(
 
 
 class _Turn:
-    """One namespace's turn: the `detail` it is changing and the times ClickHouse is to
-    stamp into it with the next write."""
+    """One namespace's turn: the `detail` it is changing and the times the state store
+    is to stamp into it with the next write."""
 
     def __init__(self, state: IndexState, env: Pass) -> None:
         self.state, self.env = state, env
@@ -829,10 +836,12 @@ async def _queue(turn: _Turn, limit: str) -> str:
 
 async def _hold(turn: _Turn, limit: str) -> str:
     """Hold the build behind `limit`, the setting its graphs would pass or, once they
-    fit, the one whose slots are taken: nothing is dropped, writers keep copying into
-    its partitions, searches keep their scan, and each pass takes the checks again.
-    Nothing is written when the row already names `limit` and the graphs' figure: an
-    observed figure, or a model changed by merges, is always written."""
+    fit, the one whose slots are taken: nothing is dropped, the staging rows stay,
+    writers keep copying into the index table, and searches read the graph a worn
+    index's rebuild replaces until the build stops serving it, the scan otherwise. Each
+    pass takes the checks again in the phase the build was held in. Nothing is written
+    when the row already names `limit` and the graphs' figure: an observed figure, or a
+    model changed by merges, is always written."""
     state = turn.state
     turn.detail.update({"reason": vi.REASON_BUDGET, vi.LIMIT: limit})
     if state.build == vi.HELD and all(
@@ -916,8 +925,9 @@ async def _build(turn: _Turn) -> str:
             return "waiting"  # a search may still read the index under the state it holds
         if await index_state.fill_wait_seconds(turn.plane.spec, org, [namespace]) > 0:
             return "waiting"  # a fill statement that read a row may still commit
+        since = await staging.clock()
         await _drop_for_build(turn)
-        d.update({"phase": vi.PHASE_FILL, _CURSOR: ""})
+        d.update({"phase": vi.PHASE_FILL, _CURSOR: "", _MUTATIONS_SINCE: since})
         turn.stamps.append(vi.DROPPED_AT)
     if d.get("phase") == vi.PHASE_FILL:
         done = await _walk(turn, vi.BUILDING, staged=True)
@@ -1065,18 +1075,18 @@ async def _staged_parts(turn: _Turn) -> dict[str, Any]:
 
 async def _materialize(turn: _Turn) -> str | None:
     """Wait until every part of the staging table holds its graph; None once each does
-    and the build is at `verify`. A mutation that failed for good (`staging.
-    materialize_state`) fails the build, and so does a partition asked for its graphs
-    (`_ASKED`) that lists no mutation but those listed when it was asked: ClickHouse
-    dropped a killed one. A partition whose own parts lack their graph with no mutation
-    of this build under way, because it was never sent or a merge since left a part
-    without one, is asked again; a partition whose parts all hold theirs is not,
-    whatever the others' mutations do. The mutations are read before the parts, so one
-    that ends between the two reads is seen under way, never done beside a part it had
-    not built yet. The row is written when the asked partitions change."""
+    and the build is at `verify`. The build's mutations are the ones ClickHouse created
+    since it dropped its staging partitions (`_MUTATIONS_SINCE`). One that failed for
+    good (`staging.materialize_state`) fails the build, and so does a partition asked
+    for its graphs (`_ASKED`) that lists no mutation but those listed when it was asked:
+    ClickHouse dropped a killed one. A partition whose own parts lack their graph with
+    no mutation of this build under way, because it was never sent or a merge since
+    left a part without one, is asked again; a partition whose parts all hold theirs is
+    not, whatever the others' mutations do. The mutations are read before the parts, so
+    one that ends between the two reads is seen under way, never done beside a part it
+    had not built yet. The row is written when the asked partitions change."""
     d, spec = turn.detail, turn.plane.spec
-    org, namespace = turn.scope
-    since = str(turn.state.detail.get(vi.STARTED_AT) or "")
+    since = str(d.get(_MUTATIONS_SINCE) or "")
     ids = await _staged_ids(turn)
     states = {pid: await staging.materialize_state(spec, pid, since=since) for pid in ids}
     lacking = (await staging.parts(spec, ids))["lacking"]
@@ -1091,25 +1101,19 @@ async def _materialize(turn: _Turn) -> str | None:
         if not failure and listed is not None and set(state["ids"]) <= set(listed):
             failure = staging.KILLED
         if failure:
-            log.warning(
-                "vector index build %s/%s: the graphs' mutation failed: %s",
-                log_value(org),
-                log_value(namespace),
-                log_value(failure[:200]),
-            )
-            return await _fail(turn, vi.MATERIALIZE_FAILED)
+            return await _fail(turn, vi.MATERIALIZE_FAILED, cause=failure)
         if not state["ids"] or state["done"]:
             await _ask(turn, pid, state["ids"])
     return "waiting" if asked == sent else await turn.write(vi.BUILDING)
 
 
 async def _verify_staging(turn: _Turn) -> str | None:
-    """Check the staging table's graphs: their loaded bytes within the memory budget and
-    the org's share (`_admit`), then their recall against the exact scan. None once recall reaches
-    `RECALL_FLOOR` and the build is at `replace`; under it the build fails, and the
-    graph it was to replace keeps serving for an audit period from the build's start
-    (`_vouch`). A merge that left a part without its graph
-    sends the build back to `materialize`."""
+    """Check the staging table's graphs: their loaded bytes within the memory budget
+    and the org's share (`_admit`), then their recall against the exact scan. None once
+    recall reaches `RECALL_FLOOR` and the build is at `replace`; under it the build
+    fails, and the graph it was to replace keeps serving for an audit period from the
+    build's start (`_vouch`). A merge that left a part without its graph sends the
+    build back to `materialize`."""
     env, d = turn.env, turn.detail
     parts = await _staged_parts(turn)
     if parts["lacking"]:
@@ -1199,10 +1203,10 @@ async def _load_probe(turn: _Turn) -> str:
     )
 
 
-async def _fail(turn: _Turn, reason: str) -> str:
-    """Write the build as failed for `reason`, count it (`failed_builds`), drop its
-    staging rows and record the failure in the audit log. A graph the build was to
-    replace keeps serving."""
+async def _fail(turn: _Turn, reason: str, *, cause: str = "") -> str:
+    """Write the build as failed for `reason`, count it (`failed_builds`), log it with
+    the `cause` ClickHouse gave, drop its staging rows and record the failure in the
+    audit log. A graph the build was to replace keeps serving."""
     plane, d = turn.plane, turn.detail
     org, namespace = turn.scope
     d["reason"] = reason
@@ -1210,10 +1214,11 @@ async def _fail(turn: _Turn, reason: str) -> str:
     with _FAILED_LOCK:
         _FAILED[(plane.spec.index_name, reason)] += 1
     log.warning(
-        "vector index build %s/%s failed: %s",
+        "vector index build %s/%s failed: %s%s",
         log_value(org),
         log_value(namespace),
         reason,
+        f": {log_value(cause[:200])}" if cause else "",
     )
     await _drop_partitions(plane, org, namespace, plane.spec.staging_table)
     await plane.hooks.audit(

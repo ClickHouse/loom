@@ -181,7 +181,10 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 2))
     rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
     assert [(r["memory_key"], int(r["version"])) for r in rows] == [("near", 1), ("far", 1)]
-    exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING, **of, dim=WIDTH, k=10)
+    # The staged keys the exact scan keeps are those of the vector's scope alone: three
+    # in the private partition, the shared one's left unread.
+    one_scope = " SETTINGS max_rows_in_set = 3, set_overflow_mode = 'throw'"
+    exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING + one_scope, **of, dim=WIDTH, k=10)
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
     stored = ch.run(repo.CANDIDATES_OF_STORED, **of, c=160)
     assert {r["scope_name"] for r in stored} == {"private"}

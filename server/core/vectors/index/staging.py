@@ -1,8 +1,9 @@
 """The statements the index build sends on a plane's staging table (`IndexSpec`) that are
 the same for every plane: the table's active parts by partition, the mutation that builds
-a partition's graphs and its state, the swap of a partition into the index table, and
-the namespaces that hold staging rows. The plane's store sends the ones that read its
-source table (`build.IndexStore`), and picks each one's table by `BuildReads`.
+a partition's graphs and its state since a read of ClickHouse's clock, the swap of a
+partition into the index table, and the namespaces that hold staging rows. The plane's
+store sends the ones that read its source table (`build.IndexStore`), and picks each
+one's table by `BuildReads`.
 
 A partition id is checked to be hexadecimal before a mutation or a swap names it
 (`checked_ids`, the check the stores and the erasure step make too), and every table
@@ -33,12 +34,16 @@ STAGING_PARTS = (
     "FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)} GROUP BY partition_id ORDER BY partition_id"
 )
-# The mutations that build the graphs of one partition of a staging table since the build
-# began: their ids, whether every one is done, whether one was killed, and the reason of
-# a failed attempt made `persist` seconds or more after its mutation was created. The
-# partition is named in the command, so two builds in flight never read each other's
-# mutation. A MergeTree table drops a killed mutation from `system.mutations` rather
-# than flag it (`is_killed`): the build reads that kill from the ids.
+# ClickHouse's clock, which stamps a mutation's `create_time`, as text
+# `MATERIALIZE_STATE` parses back.
+CLOCK = "SELECT toString(now64(3, 'UTC')) AS now"
+# The mutations that build the graphs of one partition of a staging table since `since`,
+# a `CLOCK` read: their ids, whether every one is done, whether one was killed, and the
+# reason of a failed attempt made `persist` seconds or more after its mutation was
+# created. The partition is named in the command, so two builds in flight never read
+# each other's mutation. A MergeTree table drops a killed mutation from
+# `system.mutations` rather than flag it (`is_killed`): the build reads that kill from
+# the ids.
 MATERIALIZE_STATE = (
     "SELECT groupArray(mutation_id) AS ids, min(is_done) AS done, max(is_killed) AS killed, "
     "anyIf(latest_fail_reason, latest_fail_reason != '' "
@@ -127,11 +132,18 @@ async def materialize(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None)
     )
 
 
+async def clock(*, ch: _CHClient | None = None) -> str:
+    """ClickHouse's clock now, the one that stamps the mutations `materialize_state`
+    reads, whichever store holds the build's state."""
+    row = await (ch or _default_client()).query_one(CLOCK)
+    return str((row or {}).get("now") or "")
+
+
 async def materialize_state(
     spec: IndexSpec, pid: str, *, since: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The mutations that build the graphs of the staging table's partition `pid`
-    created at or after `since` (a build row's stamp): their ids, sorted (`ids`),
+    created at or after `since` (a `clock` read): their ids, sorted (`ids`),
     whether every one is done (`done`), and why one failed for good (`failure`, '' with
     none): it was killed and flagged so, or an attempt still failed
     `MATERIALIZE_FAIL_SECONDS` after its mutation was created. An earlier failed attempt

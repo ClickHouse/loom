@@ -94,8 +94,9 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
 ) -> None:
     """Two namespaces, each filled into the staging table by two statements: two parts
     each, without a graph. A merge builds none. The mutation of one partition builds its
-    graphs, its state reads that partition's mutation only and none older than the
-    build, and the swap moves that partition's parts into the index table."""
+    graphs, its state reads that partition's mutation only, bounded by a read of
+    ClickHouse's clock before it was created and not by a later time, and the swap
+    moves that partition's parts into the index table."""
     tables = ("chunks", "chunk_supersessions", "chunk_vectors", "chunk_vectors_staging")
     ch = _Local(tmp_path, *tables)
     # The fill's own setting: its parts are written without a graph.
@@ -119,10 +120,11 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     ch.run(f"OPTIMIZE TABLE {DOCUMENT_INDEX.staging_table} FINAL")
     assert parts() == {pids["docs"]: (1, 4, 0), pids["other"]: (1, 4, 0)}
 
+    (clock,) = ch.run(staging.CLOCK)
     ch.run(staging.materialize_sql(DOCUMENT_INDEX), "SET mutations_sync = 2", pid=pids["docs"])
 
     assert parts() == {pids["docs"]: (1, 4, 1), pids["other"]: (1, 4, 0)}
-    began = {"table": table, "since": "2000-01-01 00:00:00.000"}
+    began = {"table": table, "since": clock["now"]}
     began["persist"] = MATERIALIZE_FAIL_SECONDS
     (state,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["docs"])
     done = (len(state["ids"]), int(state["done"]), int(state["killed"]), state["failure"])

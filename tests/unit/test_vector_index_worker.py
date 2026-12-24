@@ -113,6 +113,7 @@ class _CH:
         self.mutation_failure = ""
         self.failing_s = vi.MATERIALIZE_FAIL_SECONDS
         self.mutation_runs = False  # the next graphs' mutation stays under way
+        self.clock_reads: list[str] = []  # ClickHouse's clock, as each read returned it
         self.audits: list[tuple[str, tuple[str, str], dict[str, Any]]] = []
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
         self.builds: list[tuple[str, dict[str, Any], list[str]]] = []
@@ -397,6 +398,9 @@ class _CH:
             return {"newest_age_ms": self.below[0], "live": int(self.below[1])}
         if sql == vector_index_ddl.DECLARED:
             return {"type_full": vector_index_ddl.index_type(self.width)} if self.width else None
+        if sql == staging.CLOCK:
+            self.clock_reads.append(f"2027-01-02 00:00:00.{len(self.clock_reads) % 1000:03d}")
+            return {"now": self.clock_reads[-1]}
         if sql == S.fill_wait:
             limit = vi.FILL_TIME_LIMIT_SECONDS * 1000
             started = self.times.get((p["org"], p["ns"][0]), {}).get(vi.FILL_STARTED_AT)
@@ -1013,9 +1017,13 @@ async def test_a_graph_mutation_under_way_is_waited_for_and_one_that_ended_short
         await build.run_once()
         assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
     assert len(ch.statements(MATERIALIZE)) == 1
-    # Only the build's own mutations of the partition count: the ones since it began.
-    since = [p["since"] for p in ch.statements(staging.MATERIALIZE_STATE)]
-    assert since and set(since) == {json.loads(ch._shown(SCOPE)["build_detail"])[vi.STARTED_AT]}
+    # Only the build's own mutations of the partition count: the ones ClickHouse created
+    # since its clock, read once before the drop and the fill, whichever store holds
+    # the state.
+    since = {p["since"] for p in ch.statements(staging.MATERIALIZE_STATE)}
+    assert len(ch.clock_reads) == 1 and since == set(ch.clock_reads)
+    order = [sql for _, sql, _, _ in ch.calls if sql in (staging.CLOCK, repo.FILL_STAGING)]
+    assert order[0] == staging.CLOCK
     ch.mutations[pid]["done"] = 1  # it ended, and a merge since left a part without one
     ch.elapse(60)
     await build.run_once()
@@ -1172,12 +1180,16 @@ async def test_a_failed_attempt_of_the_graphs_mutation_fails_no_build(ch: _CH) -
 
 
 @pytest.mark.parametrize("how", ["failing", "killed", "dropped"])
-async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH, how: str) -> None:
+async def test_a_graph_mutation_that_failed_fails_the_build(
+    ch: _CH, caplog: pytest.LogCaptureFixture, how: str
+) -> None:
     """A mutation of the build's that failed for good fails it, one that still fails its
     attempts `MATERIALIZE_FAIL_SECONDS` after it was created as one that was killed,
     whether ClickHouse flags the kill or drops the mutation from its list, as a MergeTree
-    table does: the reason is `materialize_failed`, counted, and in the audit log, and
-    its staging rows are dropped. No graph served before it, and none serves after."""
+    table does: the reason is `materialize_failed`, counted, logged once with
+    ClickHouse's cause, and in the audit log, and its staging rows are dropped. No graph
+    served before it, and none serves after."""
+    caplog.set_level(logging.WARNING, logger=engine.__name__)
     before = engine.failed_builds().get((DOCUMENT_INDEX.index_name, vi.MATERIALIZE_FAILED), 0)
     ch.add(1, 2)
     ch.method(vi.HNSW)
@@ -1201,6 +1213,13 @@ async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH, how: str) -
     assert state.serving_graph() is None
     failed = engine.failed_builds()[(DOCUMENT_INDEX.index_name, vi.MATERIALIZE_FAILED)]
     assert failed == before + 1
+    cause = "Memory limit exceeded" if how == "failing" else staging.KILLED
+    warned = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == engine.__name__ and r.levelno == logging.WARNING
+    ]
+    assert warned == [f"vector index build {'/'.join(SCOPE)} failed: materialize_failed: {cause}"]
     assert ch.audits == [
         (
             engine.BUILD_FAILED_EVENT,

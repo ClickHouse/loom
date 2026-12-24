@@ -315,7 +315,8 @@ NEAREST_KEYS_STAGING = (
 # recall check compares with. One row per key, its nearest: `loom.chunks` can hold a
 # key in two live rows, and the index holds it once. Only the chunks the staging table
 # holds a row of: rows written after the fill reach the index by the catch-up after
-# the swap, and no graph of the staging table can return them.
+# the swap, and no graph of the staging table can return them. Each probe builds that
+# key set again: it reads the keys alone, a small part of what the exact scan reads.
 EXACT_NEIGHBOURS_STAGING = (
     f"SELECT {_KEY}, cosineDistance(embedding, {_stored_vector(_STAGING)}) AS distance "
     "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "

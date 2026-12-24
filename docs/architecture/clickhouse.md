@@ -955,10 +955,11 @@ aggregate function included):
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
 | `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
 
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging
-tables (copies of a class's column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
-lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
-`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging tables
+(copies of a class's column), `embedding_cache` (provider embeddings kept by text, which
+no search ranks), and lists of scores or confidences that are not vectors
+(`search_trace_log.returned_scores`, `code_search_trace.returned_scores`,
+`discussion_turns.turn_confidence`, `events.scores`).
 
 A method is `exact` (a full-precision scan), `codes_first` (a scan of the Quantized
 codes, rescored at full precision), `hnsw` (a graph index) or `ivf` (clustered codes).
@@ -1333,54 +1334,56 @@ at info when the row first names it:
 5. Materialize: send
    `ALTER TABLE loom.chunk_vectors_staging MATERIALIZE INDEX embedding_hnsw IN PARTITION ID`
    for each partition, a mutation ClickHouse runs in the background, and read on each
-   pass each partition's mutations since the build began, then whether every part
-   holds its graph. In that order a mutation that ends between the two reads is seen
-   under way, not done beside a part it had not built yet. The row records each
-   partition asked, with the ids of its mutations listed, all done, when it was asked.
-   A mutation that ClickHouse killed, which it flags or, on a MergeTree table, drops
-   from `system.mutations` so that an asked partition lists none but those, or whose
-   attempt still fails an hour after the mutation was created, fails the build with
-   `materialize_failed`; ClickHouse tries an earlier failed attempt again. A partition
-   whose parts lack their graph with none of its mutations under way, never sent or
-   left without a graph by a later merge, is sent again; a partition whose parts all
-   hold theirs is not, and leaves the record: ClickHouse also drops a finished mutation
-   from the list once the table keeps `finished_mutations_to_keep` newer ones, which is
-   no kill.
+   pass each partition's mutations created since the build dropped its staging rows (a
+   time read from ClickHouse's clock, which stamps a mutation, whichever store holds the
+   state), then whether every part holds its graph. In that order a mutation that ends
+   between the two reads is seen under way, not done beside a part it had not built yet.
+   The row records each partition asked, with the ids of its mutations listed, all done,
+   when it was asked. A mutation that ClickHouse killed, which it flags or, on a
+   MergeTree table, drops from `system.mutations` so that an asked partition lists none
+   but those, or whose attempt still fails an hour after the mutation was created, fails
+   the build with `materialize_failed`; ClickHouse tries an earlier failed attempt
+   again. A partition whose parts lack their graph with none of its mutations under way,
+   never sent or left without a graph by a later merge, is sent again; a partition whose
+   parts all hold theirs is not, and leaves the record: ClickHouse also drops a finished
+   mutation from the list once the table keeps `finished_mutations_to_keep` newer ones,
+   which is no kill.
 6. Verify: the loaded bytes of every ready graph and these, beside the graph a rebuild
-   keeps serving, fit the memory budget, and the org's fit its share; otherwise the build is `held` with the setting it would pass,
-   because a graph the cache cannot keep is loaded again by every read. Before the first
-   read of the graphs the check measures the cache's growth while one candidate read
-   loads them, and keeps it in place of the model when the two agree. Recall holds: 30
-   stored vectors of the staging table are searched through its graphs by the candidate
-   statement and by the exact scan of `chunks` without codes over the keys the staging
-   table holds, the vector's own chunk left out, and recall@10 reaches 0.95; otherwise
-   the build is `failed` with `recall_check_failed` and the value, its staging rows are
-   dropped, the audit log records `vector_index.build_failed`, and whatever served
-   before keeps serving for an audit period from the build's start. The check reads what a search reads: of each vector's 160
-   candidates it keeps the 20 nearest keys that are not retired. Chunks at one distance
-   from the vector, as the copies of one text under many addresses are, order by key in
-   the candidates and in the exact scan, so a tie is broken the same way in both. Of
-   more such chunks than a read has candidates the graph returns some and the exact scan
-   names others, so the check compares the distances as well: an exact neighbour nearer
-   than the farthest of them is found by its key, and any other kept key that is no
-   farther than the farthest counts for one of the neighbours at that distance. The
-   exact scan names a key once, at its nearest row: `chunks` can hold a key in two live
-   rows, and the staging table holds it once. A check scores one sample, drawn when it
-   starts. A pass whose budget runs out between two sampled vectors writes the keys
-   still to search and what the others found into the `build` row, and the next pass
-   goes on with those keys while the staging table holds every one of them; otherwise
-   the check starts again with a new sample.
+   keeps serving, fit the memory budget, and the org's fit its share; otherwise the
+   build is `held` with the setting it would pass, because a graph the cache cannot keep
+   is loaded again by every read. Before the first read of the graphs the check measures
+   the cache's growth while one candidate read loads them, and keeps it in place of the
+   model when the two agree. Recall holds: 30 stored vectors of the staging table are
+   searched through its graphs by the candidate statement and by the exact scan of
+   `chunks` without codes over the keys the staging table holds, the vector's own chunk
+   left out, and recall@10 reaches 0.95; otherwise the build is `failed` with
+   `recall_check_failed` and the value, its staging rows are dropped, the audit log
+   records `vector_index.build_failed`, and whatever served before keeps serving for an
+   audit period from the build's start. The check reads what a search reads: of each
+   vector's 160 candidates it keeps the 20 nearest keys that are not retired. Chunks at
+   one distance from the vector, as the copies of one text under many addresses are,
+   order by key in the candidates and in the exact scan, so a tie is broken the same way
+   in both. Of more such chunks than a read has candidates the graph returns some and
+   the exact scan names others, so the check compares the distances as well: an exact
+   neighbour nearer than the farthest of them is found by its key, and any other kept
+   key that is no farther than the farthest counts for one of the neighbours at that
+   distance. The exact scan names a key once, at its nearest row: `chunks` can hold a
+   key in two live rows, and the staging table holds it once. A check scores one sample,
+   drawn when it starts. A pass whose budget runs out between two sampled vectors writes
+   the keys still to search and what the others found into the `build` row, and the next
+   pass goes on with those keys while the staging table holds every one of them;
+   otherwise the check starts again with a new sample.
 7. Replace: a rebuild that kept a graph serving first writes the row with the scan
    serving and waits 31 s, the state cache period and a candidate read's time limit: a
    search that read the row before may read that graph that long, and the staging table
    lacks the rows writers copied into the index table after the fill. Then, with the
    state still asking for the build, write the row with a fill start, so an erasure's
    drop waits the swap out; move each partition of the staging table into the index
-   table with `ALTER TABLE loom.chunk_vectors REPLACE PARTITION ID … FROM
-loom.chunk_vectors_staging`, which swaps a partition's parts at once, graphs and all,
-   drop the index table's partitions of the namespace that the staging table has none
-   for, and drop the staging rows. No search reads the index from the swap to the
-   `ready` row.
+   table with
+   `ALTER TABLE loom.chunk_vectors REPLACE PARTITION ID … FROM loom.chunk_vectors_staging`,
+   which swaps a partition's parts at once, graphs and all, drop the index table's
+   partitions of the namespace that the staging table has none for, and drop the
+   staging rows. No search reads the index from the swap to the `ready` row.
 8. Catch up: once the state cache period and a write's time limit (90 s under the
    defaults) have passed since the later of the method row and the swap, walk the
    namespace again and copy into the index table what a write left out, until one walk
@@ -1398,24 +1401,25 @@ loom.chunk_vectors_staging`, which swaps a partition's parts at once, graphs and
    otherwise the build starts again. Then the build writes `ready` with the index
    serving, and the audit log records `vector_index.method_serving` with the recall.
 
-A build that failed is left as it is until a newer `reset`: the index itself fell
-short. The graph a rebuild kept serving, under way, held or failed, serves for an audit
-period from the build's start: no pass audits it meanwhile, so its searches then turn
-to the scan, and its build swaps only 31 s after that. A held build takes its checks again on every pass that has budget left at its
-turn, because the room the other namespaces' graphs take and the budget change with no
-reset of this namespace. A pass whose budget an earlier turn used, or that could not
-read the budget, leaves the row as it is. While the graphs do not fit, the row says
-`held`, the staging rows stay and no search reads them; once they fit, the build goes
-on. The check counts every ready graph of both index tables, one whose turn comes later
-in the pass among them, every graph a build keeps serving, and every index that has
-been ready and is catching up from a stale stamp: that one keeps its graph and says
-`ready` again without the checks. So of two indexes that fit only apart the first to
-reach its checks is `ready` and the other `held`. A `building` or `held` row, or one
-failed for the index cache, that a build of the release before the staging tables wrote
-begins again in the staging table, once no process of that release is live; a row that
-release failed for the recall check or the graphs' mutation stays failed until a newer
-`reset`. The hourly pass drops the
-staging rows of every namespace whose build is not between its drop and its swap.
+A build that failed is left as it is until a newer `reset`: the index itself fell short.
+The graph a rebuild kept serving, under way, held or failed, serves for an audit period
+from the build's start: no pass audits it meanwhile, so its searches then turn to the
+scan, and its build swaps only 31 s after that. A held build takes its checks again on
+every pass that has budget left at its turn, because the room the other namespaces'
+graphs take and the budget change with no reset of this namespace. A pass whose budget
+an earlier turn used, or that could not read the budget, leaves the row as it is. While
+the graphs do not fit, the row says `held`, the staging rows stay and no search reads
+them; once they fit, the build goes on from the phase it was held in. The check counts
+every ready graph of both index tables, one whose turn comes later in the pass among
+them, every graph a build keeps serving, and every index that has been ready and is
+catching up from a stale stamp: that one keeps its graph and says `ready` again without
+the checks. So of two indexes that fit only apart the first to reach its checks is
+`ready` and the other `held`. A `building` or `held` row, or one failed for the index
+cache, that a build of the release before the staging tables wrote begins again in the
+staging table, once no process of that release is live; a row that release failed for
+the recall check or the graphs' mutation stays failed until a newer `reset`. The hourly
+pass drops the staging rows of every namespace whose build is not between its drop and
+its swap.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -1530,9 +1534,11 @@ while the setting is 0. With the setting above 0 again the build finds `off` bes
 in the statement that inserts the row, and that statement carries over the times of the
 row it replaces, which it reads with sequential consistency. A fill start is therefore
 the time of the replica that ran the insert, and no writer loses a fill start another
-copy of the worker stamped. Two passes that overlap are harmless: the fill copies only
-rows the index lacks, a drop of an empty partition does nothing, and a row two fills
-both inserted fails the uniqueness check.
+copy of the worker stamped. Under the Postgres authority Postgres stamps them from its
+own clock in the statement that writes the row, and the one time a build reads from
+ClickHouse's clock is the bound of its graph mutations (step 5). Two passes that overlap
+are harmless: the fill copies only rows the index lacks, a drop of an empty partition
+does nothing, and a row two fills both inserted fails the uniqueness check.
 
 | Bound                                         | Value                    | Where                                  |
 | --------------------------------------------- | ------------------------ | -------------------------------------- |
@@ -1756,14 +1762,15 @@ spare key or a fallback and never a silent miss. A candidate statement that retu
 fewer rows than it was asked for, and fewer than the builds counted when they last
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
 `chunk_vectors` loses rows only by a partition drop or a build's swap, so such an index
-is empty or being built again. A filtered read whose page is short asks the graph once more at the
-ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
-reads only the keys the first read did not; still short, or with no such refill, its
-namespaces are ranked by their scan, named `filtered` (or `permission` when only label
-removals filter it), and their indexes are read again by the next search. Otherwise, and when either statement fails or passes its limit, the
-scan runs for those namespaces and the process leaves their indexes alone for 30 s. The
-two lists merge by distance: both tables store a chunk's vector as `Array(BFloat16)`, so
-both statements compute the same cosine distance for a key.
+is empty or being built again. A filtered read whose page is short asks the graph once
+more at the ceiling, when the rows its namespaces rescore there stay under the rescoring
+bound, and reads only the keys the first read did not; still short, or with no such
+refill, its namespaces are ranked by their scan, named `filtered` (or `permission` when
+only label removals filter it), and their indexes are read again by the next search.
+Otherwise, and when either statement fails or passes its limit, the scan runs for those
+namespaces and the process leaves their indexes alone for 30 s. The two lists merge by
+distance: both tables store a chunk's vector as `Array(BFloat16)`, so both statements
+compute the same cosine distance for a key.
 
 Tenant isolation does not rest on the index. The candidate statement is scoped by the
 token's org and the namespaces the gate admitted, both partition-key columns, and the

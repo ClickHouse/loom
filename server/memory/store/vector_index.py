@@ -231,12 +231,14 @@ NEAREST_KEYS_STAGING = (
 )
 # The nearest servable heads of that vector in its scope by the exact scan of the
 # source, the vector's own key left out: what the recall check compares with. Only the
-# heads the staging table holds a row of, as the document index's check reads them.
+# heads the staging partition of that scope holds a row of, as the document index's
+# check reads them.
 EXACT_NEIGHBOURS_STAGING = (
     f"SELECT {_KEY_SELECT}, cosineDistance(embedding, {_stored_vector(_STAGING)}) AS distance "
     f"FROM {_SOURCE} AND scope = {{of_scope:String}} AND {_INDEXABLE} "
     f"AND {_CURSOR} != {_OF_IDENTITY} "
-    f"AND ({_KEY}) IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX}) "
+    f"AND ({_KEY}) IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX} "
+    "AND scope = {of_scope:String}) "
     f"ORDER BY distance ASC, {_NAMED_KEY} LIMIT {{k:UInt32}}"
 )
 # The candidate read of a stored vector through the graphs of every staging partition

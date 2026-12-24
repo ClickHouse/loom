@@ -12,11 +12,11 @@ writer, so no writer overwrites another's fact:
   holds the walk's cursor, the counts of its last checks, the sampled keys a cut recall
   check has still to search, the graphs' loaded bytes and how they were counted, the
   setting that queues or holds the build, and `fill_started_at`, when its last fill
-  statement started, by ClickHouse's clock. A build in the staging table says so
-  (`staging`), and `serving` names what searches read meanwhile: `hnsw` while the graph
-  of the build it replaces still serves, whose figures it keeps under `graph`, the scan
-  otherwise. The row is written again each time the build is verified, so its
-  `written_at` says when the index was last known whole.
+  statement started, by the state store's clock. A build in the staging table says
+  so (`staging`), and `serving` names what searches read meanwhile: `hnsw` while the
+  graph of the build it replaces still serves, whose figures it keeps under `graph`,
+  the scan otherwise. The row is written again each time the build is verified, so
+  its `written_at` says when the index was last known whole.
 - `purge`: a request to drop vector copies whose source rows a writer deleted, which
   the build's next audit answers by building the index again (both indexes: the
   document purge writes it too).
@@ -197,12 +197,12 @@ FILL_COMMIT_MARGIN_SECONDS: Final = 20
 FILL_SECONDS: Final = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
 FILL_STARTED_AT: Final = "fill_started_at"
-# The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
-# that set it was written: when the build began, when it dropped the partitions or
-# moved the staging parts in, when it was first ready, when its last audit ended, when
-# it was queued, when the staging table's part count last fell, when the graph that
-# serves beside the build was last vouched for, and when searches turned from that
-# graph to the scan.
+# The other times a `build` row's `detail` holds, each the state store's clock when
+# the row that set it was written: when the build began, when it dropped the
+# partitions or moved the staging parts in, when it was first ready, when its last
+# audit ended, when it was queued, when the staging table's part count last fell, when
+# the graph that serves beside the build was last vouched for, and when searches
+# turned from that graph to the scan.
 STARTED_AT: Final = "started_at"
 DROPPED_AT: Final = "dropped_at"
 READY_AT: Final = "ready_at"
@@ -350,8 +350,8 @@ def room_bytes(build: str, detail: Mapping[str, Any]) -> int:
 
 class IndexState(NamedTuple):
     """What the state table holds for one namespace, as the index build reads it: the
-    newest row of each slot, with every age computed by ClickHouse from its own clock.
-    A slot with no row reads as its empty value."""
+    newest row of each slot, with every age computed by the state store from its own
+    clock. A slot with no row reads as its empty value."""
 
     org: str
     namespace: str
@@ -366,7 +366,7 @@ class IndexState(NamedTuple):
     detail: dict[str, Any]
     # Milliseconds since each of BUILD_TIMES the build row holds.
     ages_ms: dict[str, int]
-    # When the build row was written, by ClickHouse's clock; None with no build row.
+    # When the build row was written, by the state store's clock; None with no build row.
     build_written_at: datetime | None = None
     # The newest reset's reason, '' with none.
     reset_reason: str = ""
@@ -374,8 +374,8 @@ class IndexState(NamedTuple):
     purge_age_ms: int | None = None
     # Milliseconds since the newest windowed purge request; None with none.
     purge_due_age_ms: int | None = None
-    # Milliseconds since that request's `due_at`, on ClickHouse's clock: negative while
-    # its window is open; None when it holds none that reads.
+    # Milliseconds since that request's `due_at`, on the state store's clock: negative
+    # while its window is open; None when it holds none that reads.
     purge_due_past_ms: int | None = None
 
     def _since_start(self, age_ms: int | None) -> bool:
