@@ -2175,8 +2175,11 @@ async def _move_to_team(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     assert space.call("memory.set", note, "tool", base=strict)["private_to"] == NS
     move = {"memory_key": "notes/kept"}
     nobodys = space.post("memory.move_to_team", move, "bot", base=strict)
-    assert nobodys.status_code == 404, nobodys.text[:400]
-    _review_required(space.post("memory.move_to_team", move, "tool", base=strict))
+    answered = (nobodys.status_code, nobodys.json().get("detail", {}).get("code"))
+    assert answered == (404, "RESOURCE_NOT_FOUND"), nobodys.text[:400]
+    # Twice: a refused move retires no note, so the second finds it and is refused alike.
+    for _ in range(2):
+        _review_required(space.post("memory.move_to_team", move, "tool", base=strict))
 
 
 async def _restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
