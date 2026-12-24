@@ -99,7 +99,9 @@ def seed(control_plane_url: str) -> _Seed:
     writes = [
         (s.writer_a, org_a, ns_a, f"own/{nonce}"),
         (s.writer_a, org_a, ns_a, f"deleted/{nonce}"),
-        (s.writer_a, org_a, ns_b, f"other-ns/{nonce}"),
+        # Under a token of its own: a write is a read of its namespace, which would label
+        # writer_a's write into another one.
+        (token(org_a, [ns_b], "writer"), org_a, ns_b, f"other-ns/{nonce}"),
         # Org B uses namespace A's name too: only the org tells them apart.
         (s.writer_b, org_b, ns_a, f"other-org/{nonce}"),
     ]

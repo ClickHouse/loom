@@ -390,9 +390,11 @@ def test_a_query_reads_the_live_snapshot_and_names_it_in_its_receipt(stores: Sto
     )
     assert out.receipt.sql == stores.ran[0][0]
     assert out.receipt.params["p3"] == "41"
-    assert (
-        out.receipt.plan["datasets"][0]["dataset_id"] == "orders" and "org" not in out.receipt.plan
-    )
+    assert "org" not in out.receipt.plan
+    # The slot plan alone: no field of a facets dataset.
+    assert out.receipt.plan["datasets"] == [
+        {"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "orders"}
+    ]
     # A later page of the reply (`reply_offset`) names the plan the first page ran.
     paged = _run(reply_chars=900, reply_offset=3, reply_set="0" * 32)
     assert paged.receipt.plan == out.receipt.plan

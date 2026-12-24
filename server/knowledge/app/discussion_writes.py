@@ -24,7 +24,12 @@ from server.core.error_summary import error_summary
 from server.knowledge.app import attribution_optout, legal_holds, suppression
 from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.attribution_optout import OptOut, relabel
-from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
+from server.knowledge.domain.discussion import (
+    DiscussionItem,
+    TurnMap,
+    discussion_kind,
+    turn_mapped_doc,
+)
 from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import (
@@ -167,19 +172,19 @@ async def write_item(
     modified_at: datetime | None = None,
     kind_tags: Sequence[str] = (),
 ) -> bool:
-    """Write one meeting, chat or issue item of a sync pass at `item.meta.address` with its
-    turn map (`source_sync.write_document`): titled `item.title`, dated `modified_at` when
-    given (when a meeting's transcript completed), else by the item's time (the listing's
-    `modifiedTime` when the item has none), carrying `item.metadata` and tagged with its
-    kind's own tags (`kind_tags`). `f` stays the listing item, so its revision key is kept
-    byte for byte; its `createdTime` (else the meeting's start) and `author` are stamped
-    with the item's type, the author only while their turns survive the speaker
-    suppression. A meeting map then reads each person on the namespace's attribution
-    opt-out list as `Participant` (`turn_optout`): after the suppression, so an erased
-    person's words go rather than being relabelled. `description`, when given, is stored
-    instead of one taken from the text. False, writing nothing, as `write_document`
-    answers; its exceptions go on, HoldsUnreadable as `_turn_held` and OptOutUnreadable as
-    `turn_optout`."""
+    """Write one meeting, chat, issue or page item of a sync pass at `item.meta.address`
+    with its turn map (a page's holds its blocks' authors; `source_sync.write_document`):
+    titled `item.title`, dated `modified_at` when given (when a meeting's transcript
+    completed), else by the item's time (the listing's `modifiedTime` when the item has
+    none), carrying `item.metadata` and tagged with its kind's own tags (`kind_tags`). `f`
+    stays the listing item, so its revision key is kept byte for byte; its `createdTime`
+    (else the meeting's start) and `author` are stamped with the item's type, the author only
+    while their turns survive the speaker suppression. A meeting map then reads each person
+    on the namespace's attribution opt-out list as `Participant` (`turn_optout`): after the
+    suppression, so an erased person's words go rather than being relabelled. `description`,
+    when given, is stored instead of one taken from the text. False, writing nothing, as
+    `write_document` answers; its exceptions go on, HoldsUnreadable as `_turn_held` and
+    OptOutUnreadable as `turn_optout`."""
     # source_sync imports writes, which imports this module; source_gate reaches writes
     from server.knowledge.app import source_gate, source_sync
 
@@ -284,12 +289,13 @@ async def _record(pairs: list[tuple[DocumentRow, TurnMap]], *, strict: bool) -> 
 
 
 async def head_maps(heads: Sequence[DocumentRow]) -> dict[str, TurnMap]:
-    """source_uri -> the turn map of each discussion head's own revision, one read for
-    them all; none when no head is a discussion. A head without a map has no entry."""
+    """source_uri -> the turn map of each turn-mapped head's own revision (a discussion's,
+    or a page's map of its blocks' authors), one read for them all; none when no head is
+    turn-mapped. A head without a map has no entry."""
     keys = {
         h.source_uri: (h.namespace, h.source_uri, h.revision)
         for h in heads
-        if discussion_kind(json_object(h.metadata))
+        if turn_mapped_doc(json_object(h.metadata))
     }
     if not keys:
         return {}
@@ -304,9 +310,10 @@ async def carried_maps(
     writes: Sequence[tuple[DocumentRow | None, str, Mapping[str, Any]]],
 ) -> dict[str, TurnMap]:
     """source_uri -> the head's turn map, for each write of (head, content, metadata) that
-    stores its discussion head's own text again (a reindex, a rechunk, an unguarded rewrite
-    of the same text) under the same kind: the text is unchanged byte for byte, so the
-    turns still sit where they did, and the write's windows snap to them (`head_maps`)."""
+    stores its turn-mapped head's own text again (a reindex, a rechunk, an unguarded
+    rewrite of the same text) under the same kind: the text is unchanged byte for byte, so
+    the turns still sit where they did, and the write's windows snap to them
+    (`head_maps`)."""
     return await head_maps(
         [
             head

@@ -136,7 +136,7 @@ Other clients paste the block from
 
 ### How do I detect stale memories in my coding agent after the code changes?
 
-Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#how-stale-lessons-are-handled-after-a-refactor).
+Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#what-a-refactor-does-to-a-lesson).
 
 ### Is Loom free, and does it need a model API key?
 

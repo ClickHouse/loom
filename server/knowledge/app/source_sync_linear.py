@@ -213,11 +213,13 @@ def _wait_reason(e: linear.LinearError) -> str:
 async def _stored_copies(
     src: KnowledgeSource, files: dict[str, dict[str, Any]], result: sync.TurnResult, *, whole: bool
 ) -> dict[str, dict[str, str]]:
-    """The searchable stored copies by file id, and the turn's room, from one read of every
-    copy: the turn lists every document, and a connected source's permission refresh
-    compares every copy's list with the listing (`whole`: it lists every document)."""
+    """The searchable stored copies by file id, each one only a fetch makes whole marked
+    for it (`sync.mark_refetch`), and the turn's room, from one read of every copy: the
+    turn lists every document, and a connected source's permission refresh compares
+    every copy's list with the listing (`whole`: it lists every document)."""
     with sequential_reads():  # a replica behind the last turn would show an older list
         copies = await store.every_copy(src.org, *home(src))
+    await sync.mark_refetch(src, copies)
     stored = sync.index_with_room(result, copies)
     if src.credential_mode == "connected":
         await _refresh_permissions(src, copies, files, whole=whole)
