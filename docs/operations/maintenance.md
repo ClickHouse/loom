@@ -410,14 +410,16 @@ chunk the index dropped. The ingest pass purges a namespace's twin every
 `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each live chunk's row and
 removes the rest with a lightweight `DELETE`, logged as `purged twin`. Only the ingest
 worker purges, so with `LOOM_CODE_INGEST_ENABLED=false` nothing does. The copy and the
-delete each end within `LOOM_CH_TIMEOUT_DDL_S` (300 s) and by the pass's deadline. A purge
-can start just before the pass budget's stop, which leaves it about 200 s at the defaults:
-at about 14,000 keys a second, the slowest copy measured, that covers a twin of about 2.8
-million live keys. A larger namespace needs a longer `LOOM_CODE_INGEST_MAX_PASS_SECONDS`,
-with the interval at least as long, as well as a longer `LOOM_CH_TIMEOUT_DDL_S`. A copy its
-deadline cuts leaves the rows it wrote until a purge finishes, so a namespace whose copy is
-cut at every purge grows its twin by those rows each interval. A failed purge is a pass
-error naming `twin_purge`, retried an interval later ([embeddings and vector
+delete each end within `LOOM_CH_TIMEOUT_DDL_S` (300 s) and halfway through the tail the pass
+budget leaves before the pass's deadline, so the pass has the rest to finish in. A purge can
+start just before the budget's stop, which leaves it about 110 s at the defaults, half the
+225 s tail: at about 14,000 keys a second, the slowest copy measured, that covers a twin of
+about 1.5 million live keys. A larger namespace needs a longer
+`LOOM_CODE_INGEST_MAX_PASS_SECONDS`, with the interval at least as long, as well as a longer
+`LOOM_CH_TIMEOUT_DDL_S`. A copy its deadline cuts leaves the rows it wrote until a purge
+finishes, so a namespace whose copy is cut at every purge grows its twin by those rows each
+interval. A failed purge is a pass error naming `twin_purge`, retried an interval later
+([embeddings and vector
 tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
 
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an

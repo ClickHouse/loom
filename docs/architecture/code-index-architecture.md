@@ -1199,31 +1199,33 @@ twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO
 keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It
 records the time first, so a failed purge waits an interval. It runs only in a supervised
 pass: like any unit of the walk it starts only before the pass budget's stop, and each of
-its statements is sent with a bound that ends by the pass's deadline, which erasure waits
-for, and within its usual deadline, the DDL class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy
-and the delete, which take the namespace's twin rows whole; a write's retry is sent only
-while it would still end by the pass's deadline. ClickHouse runs a write on after its client
-gives up on it, until its bound, so a copy that failed or was retried returns only once
-every attempt has reached its bound, and the pass outlasts it. A refresh (`code.refresh`)
-runs its pass with no deadline and purges nothing, so with `LOOM_CODE_INGEST_ENABLED=false`
-no twin is purged. It copies each key whose newest twin row is live and older than the
-interval, and which the base label's table also serves, to one version past the cutoff, then
-deletes every row up to the cutoff in one lightweight `DELETE`. The delete's predicate is
-constant, which replicated engines accept, and it reaches the parts one at a time after it
-returns: until then a dropped key's older version may show in the shortlist. The rerank
-drops it, since it re-reads each key on the base table, and a copy made meanwhile skips it
-for the same reason. Deleted rows keep their disk until a merge rewrites their part. The
-rows written within the interval are left alone. The interval is at least an hour. A chunk
-row is stamped with its version when its writer builds it and written within the writer's
-pass: the ingest pass's deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), which the interval
-is at least, or the pass deadline of embed recovery or `code_paths_apply`, the other workers
-that write chunk rows, under an hour. A writer with no pass deadline (a refresh, a CLI
-command) either writes a round of files' rows when the round ends
-(`LOOM_CODE_INGEST_ROUND_FILES`) or sooner at `LOOM_CODE_INGEST_ROUND_WRITE_ROWS` rows,
-minutes at the defaults, or stamps a row just before it writes it. A twin fill
-(`loom code vector-twin`) that lands between a purge's copy and its delete loses those rows
-to the delete, and the next fill writes them again. An entry another Loom instance indexes
-runs no pass here, so its twin is not purged.
+its statements is sent with a bound that ends halfway through the tail the budget leaves
+before the pass's deadline, which erasure waits for, and within its usual deadline, the DDL
+class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy and the delete, which take the namespace's
+twin rows whole; a write's retry is sent only while it would still end by then. The rest of
+the tail is the pass's to finish in, a cut purge included. ClickHouse runs a write on after
+its client gives up on it, until its bound and the block it is writing then, so a copy that
+failed or was retried returns only once every attempt the server did not answer with its own
+error has reached its bound and a few seconds more, and the pass outlasts it. A refresh
+(`code.refresh`) runs its pass with no deadline and purges nothing, so with
+`LOOM_CODE_INGEST_ENABLED=false` no twin is purged. It copies each key whose newest twin row
+is live and older than the interval, and which the base label's table also serves, to one
+version past the cutoff, then deletes every row up to the cutoff in one lightweight
+`DELETE`. The delete's predicate is constant, which replicated engines accept, and it
+reaches the parts one at a time after it returns: until then a dropped key's older version
+may show in the shortlist. The rerank drops it, since it re-reads each key on the base
+table, and a copy made meanwhile skips it for the same reason. Deleted rows keep their disk
+until a merge rewrites their part. The rows written within the interval are left alone. The
+interval is at least an hour. A chunk row is stamped with its version when its writer builds
+it and written within the writer's pass: the ingest pass's deadline
+(`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), which the interval is at least, or the pass deadline
+of embed recovery or `code_paths_apply`, the other workers that write chunk rows, under an
+hour. A writer with no pass deadline (a refresh, a CLI command) either writes a round of
+files' rows when the round ends (`LOOM_CODE_INGEST_ROUND_FILES`) or sooner at
+`LOOM_CODE_INGEST_ROUND_WRITE_ROWS` rows, minutes at the defaults, or stamps a row just
+before it writes it. A twin fill (`loom code vector-twin`) that lands between a purge's copy
+and its delete loses those rows to the delete, and the next fill writes them again. An entry
+another Loom instance indexes runs no pass here, so its twin is not purged.
 
 ## Compiler tier: SCIP
 

@@ -28,6 +28,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
 from server.core.ch import _check_attempt, statement_timeout_var
+from server.core.errors import OverloadedError
 from server.core.vectors import code_tables as vt
 from server.settings import settings
 from server.settings.catalog import CodeSettings
@@ -346,17 +347,61 @@ async def test_a_cut_copy_returns_once_the_attempt_the_server_runs_on_ends(
     cut = _CutCopy(clock, takes=10.0, retries=False)
     with pytest.raises(ConnectionError):
         await _purge(cut, stop_at=1000.0)
-    # The copy, sent 10 s in with the DDL class's 300 s, may write until 310 s.
-    assert clock.monotonic() == 310.0
+    # The copy, sent 10 s in with the DDL class's 300 s, may write until 310 s and its tail.
+    assert clock.monotonic() == 310.0 + pt_store._SERVER_TAIL_S
     assert [sql.split()[0] for sql in cut.sent] == ["SELECT", "INSERT"]
 
     clock = _clock(monkeypatch)
     retried = _CutCopy(clock, takes=10.0, retries=True)
     await _purge(retried, stop_at=1000.0)
-    # The retry ends at 30 s and the cut attempt runs on until 310 s, when the delete is
-    # sent; it takes 10 s more.
-    assert clock.monotonic() == 320.0
+    # The retry ends at 30 s and the cut attempt runs on until 310 s and its tail, when the
+    # delete is sent; it takes 10 s more.
+    assert clock.monotonic() == 320.0 + pt_store._SERVER_TAIL_S
     assert [sql.split()[0] for sql in retried.sent] == ["SELECT", "INSERT", "INSERT", "DELETE"]
+
+
+class _RefusedCopy(_Statements):
+    """Sends the copy once and raises `error` for it."""
+
+    def __init__(self, clock: ManualClock, takes: float, error: Exception) -> None:
+        super().__init__(clock, takes)
+        self.error = error
+
+    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
+        _check_attempt()
+        self._send(sql)
+        if sql.startswith("INSERT"):
+            raise self.error
+
+
+def _wrapped(text: str) -> Exception:
+    """The client's own error raised from ClickHouse's, as its 503 for a shared memory
+    limit is."""
+    e = OverloadedError("ClickHouse is short of memory")
+    e.__cause__ = RuntimeError(text)
+    return e
+
+
+@pytest.mark.parametrize(
+    "error, ends_at",
+    [
+        # The server's own error for the attempt: it is over.
+        (_wrapped("Code: 241. DB::Exception: Memory limit (total) exceeded"), 20.0),
+        (RuntimeError("Code: 252. DB::Exception: Too many parts"), 20.0),
+        # Its socket timeout or network error, or the same query id still running: the
+        # attempt may run on until its bound and its tail.
+        (RuntimeError("Code: 209. DB::Exception: Timeout exceeded while reading"), 315.0),
+        (RuntimeError("Code: 216. DB::Exception: Query with id = q is already running"), 315.0),
+    ],
+)
+async def test_a_copy_the_server_answered_returns_without_waiting_out_its_bound(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch, error: Exception, ends_at: float
+) -> None:
+    clock = _clock(monkeypatch)
+    ch = _RefusedCopy(clock, takes=10.0, error=error)
+    with pytest.raises(type(error)):
+        await _purge(ch, stop_at=1000.0)
+    assert clock.monotonic() == ends_at
 
 
 class _Repo:
@@ -390,13 +435,13 @@ NOW = 1_800_000_000.0
 async def _step(
     repo: _Repo,
     monkeypatch: pytest.MonkeyPatch,
-    budget_left: float | None = None,
+    budget_left: float | None = 450.0,
     *,
     left: float | None = 600.0,
 ) -> CodeIngestResult:
     """The step on a manual clock in a supervised pass `left` seconds before its deadline,
     or in a pass with no deadline, as a refresh's is, when `left` is None; with a budget
-    that stops `budget_left` seconds on, when given."""
+    that stops `budget_left` seconds on, or none when `budget_left` is None."""
     clock = ManualClock(NOW)
     monkeypatch.setattr(twin_purge.time, "time", clock.time)
     monkeypatch.setattr(twin_purge.time, "monotonic", clock.monotonic)
@@ -419,11 +464,12 @@ async def test_the_step_records_its_time_then_purges_each_twin_once_an_interval(
     repo = _Repo(last=str(int(NOW) - 7200))
     with caplog.at_level("INFO", logger=twin_purge.__name__):
         assert not (await _step(repo, monkeypatch)).errors
-    # Its statements have the pass's ten minutes left.
+    # Its statements stop halfway through the 150 s the budget leaves before the pass's
+    # deadline, 525 s on.
     ratio = settings.code_twin_purge_min_ratio
     assert repo.calls == [
         ("state", "o", "n", "twin_purge", str(int(NOW))),
-        ("purge", "o", "n", LABEL, int((NOW - 3600) * 1e9), ratio, 600),
+        ("purge", "o", "n", LABEL, int((NOW - 3600) * 1e9), ratio, 525),
     ]
     assert f"purged twin {LABEL} of o/n: 12 rows over 5 live keys" in caplog.text
 
@@ -432,26 +478,30 @@ async def test_the_step_records_its_time_then_purges_each_twin_once_an_interval(
     assert not recent.calls
 
 
-async def test_a_purge_started_by_the_budgets_stop_ends_by_the_passs_deadline(
+async def test_a_purge_started_by_the_budgets_stop_leaves_the_pass_half_the_tail(
     twin_configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
     repo = _Repo()
-    # A second before the budget's stop, the purge still has the deadline's tail.
-    await _step(repo, monkeypatch, budget_left=1, left=200)
+    # Two seconds before the budget's stop, the purge still has half the deadline's tail.
+    await _step(repo, monkeypatch, budget_left=2, left=200)
     (state, purge) = repo.calls
-    assert state[0] == "state" and purge[-1] == 200
+    assert state[0] == "state" and purge[-1] == 101
 
 
-@pytest.mark.parametrize("left", [None, 0.0])
-async def test_a_pass_with_no_deadline_or_no_time_left_purges_nothing(
-    twin_configured: None, monkeypatch: pytest.MonkeyPatch, left: float | None
+@pytest.mark.parametrize("left, budget_left", [(None, 450.0), (0.0, 450.0), (600.0, None)])
+async def test_a_pass_with_no_deadline_time_left_or_budget_purges_nothing(
+    twin_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    left: float | None,
+    budget_left: float | None,
 ) -> None:
     """A refresh's pass has no deadline, and erasure does not wait for a statement it left
-    running; at its deadline a pass has no time for one."""
+    running; at its deadline a pass has no time for one, and with no budget no tail to
+    leave the pass."""
     monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
     repo = _Repo()
-    await _step(repo, monkeypatch, left=left)
+    await _step(repo, monkeypatch, budget_left, left=left)
     assert not repo.calls
 
 
@@ -463,8 +513,10 @@ async def test_the_step_does_nothing_when_off_or_without_a_twin(
     monkeypatch.setattr(settings, "code_vector_tables", _MAP if twin else "")
     vt.reset()
     repo = _Repo()
-    await _step(repo, monkeypatch)
-    vt.reset()
+    try:
+        await _step(repo, monkeypatch)
+    finally:
+        vt.reset()
     assert not repo.calls
 
 
