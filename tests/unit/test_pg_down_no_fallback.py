@@ -31,6 +31,7 @@ from server.core import ch, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
 from server.memory.store import user_corrections
+from server.observability import capture_consent
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
@@ -689,12 +690,26 @@ _TURNS: dict[str, dict[str, Any]] = {
 _POLL = {"org": "o", "readers": ["r"], "profile_digests": ["d"]}
 
 
+@pytest.fixture
+def no_consent_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For an op that keeps a payload (`stored` and `renew` here) the transport reads the
+    namespace's capture consent, Postgres's under its authority, kept a minute per
+    process, and reads an unanswered one as off. With that read out, every attempt a
+    case records is the handler's, in whatever order the cases run."""
+
+    async def off(*_a: Any, **_k: Any) -> str:
+        return "off"
+
+    monkeypatch.setattr(capture_consent, "resolve_or_off", off)
+
+
 def test_every_op_exempt_as_no_worker_has_a_turn_to_send() -> None:
     # Fails when an op takes the reason with no case below that measures it.
     assert sorted(_TURNS) == sorted(op for op, why in EXEMPT.items() if why == _NO_WORKER)
 
 
 @pytest.mark.parametrize("op", list(_TURNS))
+@pytest.mark.usefixtures("no_consent_read")
 def test_a_turn_op_of_no_worker_is_refused_before_any_row(down: dict[str, Any], op: str) -> None:
     # Fails when the op reads the registry or the turn's state, Postgres's under its
     # authority, or writes a ClickHouse row, before it has refused a caller that is no
@@ -707,6 +722,7 @@ def test_a_turn_op_of_no_worker_is_refused_before_any_row(down: dict[str, Any], 
 
 
 @pytest.mark.parametrize("op", list(_TURNS))
+@pytest.mark.usefixtures("no_consent_read")
 def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
