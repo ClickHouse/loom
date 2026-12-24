@@ -25,9 +25,13 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     class Client:
         def __init__(self, **kwargs: Any) -> None:
             calls.append(kwargs)
-            self._backend = SimpleNamespace(_new_session=None)
+            # As the driver's backend: where it opens a session, and the one it holds.
+            self._backend = SimpleNamespace(
+                _new_session=lambda: SimpleNamespace(_request=None), session=None
+            )
 
         async def __aenter__(self) -> Client:
+            self._backend.session = self._backend._new_session()
             return self
 
     monkeypatch.setattr(remote_ch, "AsyncClient", Client)

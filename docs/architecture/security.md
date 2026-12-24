@@ -4603,7 +4603,10 @@ destination, never about the proxy's host. The HTTP clients connect through
 `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`,
 which uses none of them (`server/knowledge/app/mcp_worker_read.py`,
 `server/router/app.py`, `server/insights/app/cell_admin_auth.py`); the Vertex AI
-credential refresh connects through the same three (`server/llm/vertex_auth.py`); the
+credential refresh connects through the same three (`server/llm/vertex_auth.py`); a
+client of another ClickHouse connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY`
+on a plain connection by name, never through `ALL_PROXY`, and through none on a plain
+connection to a vetted address (`server/core/remote_ch.py`); the
 local model download connects through `HTTPS_PROXY`, and the boto3 clients through
 `HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither through `ALL_PROXY`. So is
 an address a resolver or a hosts file maps `localhost` to: loopback is decided on the

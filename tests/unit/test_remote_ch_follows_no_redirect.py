@@ -1,8 +1,9 @@
 """A client of another ClickHouse sends each request to the address it was built for. A
 redirect is an answer with its status, which fails the statement as any status without a
 ClickHouse code does, and no request goes to the address it names: at start-up, for a
-statement, for a ping, and on a session the driver opens later. A plain connection to a
-vetted address reaches it through no proxy the environment names."""
+statement, an insert, a streamed read and a ping, and on a session the driver opens later.
+A plain connection to a vetted address reaches it through no proxy the environment names,
+and a connection by name goes through the one the environment names."""
 
 from __future__ import annotations
 
@@ -11,12 +12,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+import clickhouse_connect
 import pytest
 from aiohttp import web
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import ExternalCHClient
-from server.core.remote_ch import connect, failure
+from server.core.remote_ch import connect, driver_client, failure
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 # Where the `Location` of a redirect points: the second server, the answering server's
@@ -105,12 +107,13 @@ async def _stage(status: int, to: str, *, redirecting: bool = False) -> AsyncIte
         yield stage
 
 
-async def _connect(stage: _Stage) -> Any:
+async def _connect(stage: _Stage, *, address: str = "127.0.0.1") -> Any:
     """A client of the first server, built as a live source's is: pinned to the vetted
-    address, plain on loopback, sending no `readonly`."""
+    address, plain on loopback, sending no `readonly`. With no `address` it connects by
+    name."""
     return await connect(
         _HOST,
-        address="127.0.0.1",
+        address=address,
         port=stage.first,
         secure=False,
         database="default",
@@ -168,6 +171,19 @@ async def test_a_redirected_statement_is_not_followed(status: int, to: str) -> N
     assert reached is False
 
 
+@pytest.mark.parametrize("status", _REDIRECTS)
+async def test_a_redirected_insert_and_a_redirected_stream_are_not_followed(status: int) -> None:
+    async with _stage(status, "another host") as stage, _client(stage) as client:
+        stage.redirecting = True
+        inserted = await _error(client.raw_insert("t", insert_block=b"1\n", fmt="TabSeparated"))
+        streamed = await _error(client.raw_stream("SELECT 1", fmt="TabSeparated"))
+    assert stage.followed() == []
+    assert isinstance(inserted, DatabaseError) and failure(inserted) is None
+    assert isinstance(streamed, DatabaseError) and failure(streamed) is None
+    # Both reached the vetted address, the insert with its rows.
+    assert stage.at_first[-2][3].endswith(b"1\n")
+
+
 @_EVERY_REDIRECT
 async def test_a_session_the_driver_opens_later_follows_no_redirect(status: int, to: str) -> None:
     async with _stage(status, to) as stage, _client(stage) as client:
@@ -217,3 +233,67 @@ async def test_a_plain_connection_to_a_vetted_address_goes_through_no_proxy(
     assert error is None
     assert stage.at_first[-1][:3] == ("POST", "/", True)
     assert b"SELECT version() AS v" in stage.at_first[-1][3]
+
+
+async def test_a_connection_by_name_goes_through_the_proxy_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _stage(307, "another host") as stage:
+        # The second server stands for the proxy, which answers no ClickHouse start-up
+        # statement: what the case reads is where the first request went.
+        for name in ("http_proxy", "no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{stage.second}")
+        await _error(_connect(stage, address=""))
+    assert stage.at_first == []
+    assert stage.at_second and stage.at_second[0][0] == "POST"
+
+
+def _configured(client: Any) -> dict[str, dict[str, Any]]:
+    """What a client was built with: each plain attribute of it and of its backend, but
+    for the moment the backend last replaced its connections."""
+
+    def plain(held: Any) -> dict[str, Any]:
+        return {
+            name: value
+            for name, value in vars(held).items()
+            if isinstance(value, str | int | float | bool | type(None) | dict)
+            and name != "_last_pool_reset"
+        }
+
+    return {"client": plain(client), "backend": plain(client._backend)}
+
+
+async def test_the_constructor_builds_the_client_the_drivers_factory_builds() -> None:
+    """For the keywords `connect` passes on a plain connection: a release of the driver
+    whose factory sets a default the constructor does not is seen here."""
+    async with _stage(307, "another host") as stage:
+        arguments: dict[str, Any] = {
+            "host": "127.0.0.1",
+            "port": stage.first,
+            "username": "reader",
+            "password": _PASSWORD,
+            "database": "default",
+            "secure": False,
+            "connect_timeout": 5,
+            "send_receive_timeout": 30,
+            "compress": True,
+            "client_name": "loom-test",
+            "settings": {},
+            "autogenerate_session_id": False,
+        }
+        from_factory = await clickhouse_connect.get_async_client(**arguments)
+        try:
+            ours = await driver_client(**arguments)
+            try:
+                held, made = _configured(ours), _configured(from_factory)
+                assert [
+                    (part, name)
+                    for part in held
+                    for name in sorted(held[part].keys() | made[part].keys())
+                    if held[part].get(name, ...) != made[part].get(name, ...)
+                ] == []
+            finally:
+                await ours.close()
+        finally:
+            await from_factory.close()

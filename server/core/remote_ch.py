@@ -1,4 +1,5 @@
-"""ClickHouse connections pinned to a vetted address, and why one failed."""
+"""Connections to a ClickHouse that is not the deployment's own, pinned to a vetted address
+where the caller has one and by name where it has none, and why one failed."""
 
 from typing import Any, Literal
 
@@ -43,8 +44,10 @@ async def driver_client(
 ) -> AsyncClient:
     """The one constructor of a clickhouse-connect client for a ClickHouse that is not the
     deployment's own (a tracker host, a query-history source, a live source, a record
-    database). It takes the arguments of the driver's factory and builds what the factory
-    builds, except that the client's requests go to `host` and no further. A redirect is
+    database). It takes the keywords of the driver's client class, with `secure` in place
+    of `interface`, and for the keywords its callers pass it builds the client the driver's
+    factory builds, except that the client's requests go to `host` and no further
+    (`tests/unit/test_remote_ch_follows_no_redirect.py` compares the two). A redirect is
     an answer with its status, which fails the statement: the address it names passed no
     host check. With a `server_host_name`, `host` is a vetted address, and a plain
     connection to it goes through no proxy the environment names: the proxy would read
@@ -62,7 +65,14 @@ async def driver_client(
     # The factory sends a client's start-up statements before it returns the client. This
     # builds the class, holds its sessions, and then enters it, which sends them.
     _hold_sessions(client, direct=server_host_name is not None and not tls)
-    return await client.__aenter__()
+    entered = await client.__aenter__()
+    # The session the start-up statements went through is one `_hold_sessions` wrapped. A
+    # driver that opens its sessions some other way gets no client at all.
+    session = client._backend.session
+    if session is None or "_request" not in vars(session):
+        await client.close()
+        raise RuntimeError("the ClickHouse driver opened a session this client does not hold")
+    return entered
 
 
 async def connect(
