@@ -109,6 +109,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "session.receipt": {"session_id": "s"},
     "code.paths_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A dataset of kind `dataset` names its source and its id.
+    "knowledge.query": {"datasets": [{"source_uri": "doc://a", "dataset_id": "d"}]},
     # MCP serves the session scope alone, so the positive control sends that one.
     "erasure.request": {
         "scope_type": "session",

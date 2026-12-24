@@ -32,6 +32,9 @@ ADDRESS_CHARS_MAX: Final = 2_048  # not a setting: the stored address bound
 ENTITY_KEY_CHARS_MAX: Final = 512  # not a setting: an entity key's bound
 KIND_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 ENTITY_SCHEME: Final = "entity:"
+# The longest canonical entity address: the scheme, a kind of 64 characters (`KIND_RE`), `/`
+# and a key of ENTITY_KEY_CHARS_MAX.
+ENTITY_ADDRESS_CHARS_MAX: Final = len(ENTITY_SCHEME) + 64 + 1 + ENTITY_KEY_CHARS_MAX
 PERSON_KIND: Final = "person"
 # A mirrored item's stored address ends with `#<its source's id>` (`sources.mirror_uri`),
 # the id in its canonical lower-case form: a pattern Python's `re` and RE2 read alike.

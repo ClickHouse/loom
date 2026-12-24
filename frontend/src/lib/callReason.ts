@@ -186,6 +186,8 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace admin records and revokes its decisions.
   "entity.history": "viewer",
   "entity.decide": "admin",
+  // The Review queue's Entity suggestions tab: a namespace admin lists the pairs.
+  "entity.suggestions": "admin",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",

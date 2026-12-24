@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth.authz import row_in_scope
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.agent_use import names_digest
 from server.code.app.call_identity import OwnPrincipals, own_principals
 from server.code.app.coding_session_reach import session_reach
@@ -155,6 +156,8 @@ async def _whole(
     names = {*(c.namespace for c in calls), *served, *(run.namespace for run in runs)}
     reach = await session_reach(org, names)
     if not reach.readable:
+        if reach.unverified:
+            note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
     key = (
         org,
@@ -198,6 +201,7 @@ async def _whole(
         own_actors=own.actors,
         widened=since < asked,
         cut=runs_cut or served_cut or len(called) > store.NAMESPACES_MAX,
+        unverified=reach.unverified,
     )
     if degradations.keepable():
         _RECEIPTS.put(key, whole.model_dump_json(), started=started)
@@ -234,6 +238,7 @@ async def _receipt(
     own_actors: Sequence[str],
     widened: bool,
     cut: bool,
+    unverified: bool,
 ) -> SessionReceiptOutput:
     halves = await _halves(rows, runs, connections, steps="reads" in input.include)
     cost, reads = halves.cost, halves.reads
@@ -245,6 +250,8 @@ async def _receipt(
         # The half that failed may hold rows of the caller's own.
         if halves.failed is not None:
             raise halves.failed
+        if unverified:
+            note_answered_unverified()  # an outage of the grants is no missing session
         return _nothing(input)
     ledger = [s for s in ledger if s.namespace in shown]
     turns = [t for t in turns if t.namespace in shown]
@@ -353,7 +360,9 @@ async def _reads(rows: SessionRows, *, steps: bool) -> _Reads:
 
 
 def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:
-    """The answer for a session the caller sees nothing of, the same as for none."""
+    """The answer for a session the caller sees nothing of, the same as for none. When a
+    check that could not be verified may have hidden it (`SessionReach.unverified`), its
+    caller marks the request the server's first (`note_answered_unverified`)."""
     return SessionReceiptOutput(
         session_id=input.session_id,
         client="",
@@ -367,6 +376,7 @@ def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:
         cost=None,
         reads=None,
         totals=None,
+        # not a setting: `total` counts the recalls a client considered and made none of
         silent=Silent(total=0, by_reason={}),
         silent_known=False,
         coverage=None,

@@ -2922,6 +2922,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("entity.decide", true, false, &["namespace", "org"], &[]),
     ("entity.history", true, true, &["namespace", "org"], &[]),
+    (
+        "entity.suggestions",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
 ];
 
 /// Each operation whose answer carries the coverage block: the request fields
@@ -3782,6 +3789,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "entity.history",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
+    ("entity.suggestions", &[("audience", "audience")]),
     ("erasure.export", &[("audience", "audience")]),
     ("erasure.speaker_preview", &[("audience", "audience")]),
     ("erasure.status", &[("reply_offset", "")]),
@@ -3925,8 +3933,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.bulk_set", &[("audience", "audience")]),
     ("memory.chain", &[("audience", "audience")]),
-    ("memory.change_requests", &[("audience", "audience")]),
+    (
+        "memory.change_requests",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
     ("memory.changes", &[("reply_offset", "")]),
+    ("memory.clean_up", &[("reply_offset", "")]),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.copy_rule.list", &[("reply_offset", "")]),
     (
@@ -4292,6 +4304,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "compliance.export",
     "delegation.consent_link",
     "delegation.grant",
+    "entity.decide",
+    "entity.suggestions",
     "erasure.speaker_preview",
     "grants.accept_invite",
     "grants.invite",
@@ -47080,6 +47094,60 @@ pub enum EntityDecideOutputWarningsItem {
     TypeConflict,
     #[serde(rename = "identity_capped")]
     IdentityCapped,
+    #[serde(rename = "allow_unknown_ignored")]
+    AllowUnknownIgnored,
+    #[serde(rename = "allow_identifier_mismatch_ignored")]
+    AllowIdentifierMismatchIgnored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AddressDecisionViewDecision {
+    #[serde(rename = "same")]
+    Same,
+    #[serde(rename = "different")]
+    Different,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AddressDecisionViewPairKind {
+    #[serde(rename = "mention_record")]
+    MentionRecord,
+    #[serde(rename = "record_record")]
+    RecordRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AddressDecisionView {
+    pub decision_id: String,
+    pub decision: AddressDecisionViewDecision,
+    pub left: String,
+    pub right: String,
+    pub pair_kind: AddressDecisionViewPairKind,
+    #[serde(default = "default_address_decision_view_keep")]
+    pub keep: Option<String>,
+    #[serde(default = "default_address_decision_view_reason")]
+    pub reason: String,
+    pub actor: String,
+    pub decided_at: String,
+    #[serde(default = "default_address_decision_view_revoked_by")]
+    pub revoked_by: Option<String>,
+    #[serde(default = "default_address_decision_view_revoked_at")]
+    pub revoked_at: Option<String>,
+    #[serde(default = "default_address_decision_view_revoke_reason")]
+    pub revoke_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReResolved {
+    pub item: String,
+    pub namespace: String,
+    pub address: String,
+    pub before: EntityResolution,
+    pub after: EntityResolution,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47118,6 +47186,14 @@ pub struct EntityDecideOutput {
     pub warnings: Vec<EntityDecideOutputWarningsItem>,
     #[serde(default = "default_entity_decide_output_did_you_mean")]
     pub did_you_mean: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default = "default_entity_decide_output_address_decision")]
+    pub address_decision: Option<AddressDecisionView>,
+    #[serde(default = "default_entity_decide_output_re_resolved")]
+    pub re_resolved: Option<Vec<ReResolved>>,
+    #[serde(default = "default_entity_decide_output_re_resolved_total")]
+    pub re_resolved_total: Option<Integer>,
+    #[serde(default = "default_entity_decide_output_re_resolved_capped")]
+    pub re_resolved_capped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47402,6 +47478,93 @@ pub struct UpgradeSeparated {
     pub restored: Option<PersonDecisionRef>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PairEndViewEnd {
+    #[serde(rename = "record")]
+    Record,
+    #[serde(rename = "mention")]
+    Mention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PairEndViewState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "retired")]
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PairEndView {
+    pub end: PairEndViewEnd,
+    #[serde(default = "default_pair_end_view_names")]
+    pub names: Vec<String>,
+    #[serde(default = "default_pair_end_view_origin")]
+    pub origin: String,
+    #[serde(default = "default_pair_end_view_partition")]
+    pub partition: String,
+    #[serde(default = "default_pair_end_view_state")]
+    pub state: Option<PairEndViewState>,
+    #[serde(default = "default_pair_end_view_text")]
+    pub text: String,
+    #[serde(default = "default_pair_end_view_example_item")]
+    pub example_item: Option<String>,
+    #[serde(default = "default_pair_end_view_example_namespace")]
+    pub example_namespace: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuggestedPairPairKind {
+    #[serde(rename = "mention_record")]
+    MentionRecord,
+    #[serde(rename = "record_record")]
+    RecordRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PairEvidenceView {
+    #[serde(default = "default_pair_evidence_view_shared_keys")]
+    pub shared_keys: Vec<String>,
+    #[serde(default = "default_pair_evidence_view_name_score")]
+    pub name_score: f64,
+    #[serde(default = "default_pair_evidence_view_co_mentions")]
+    pub co_mentions: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuggestedPairState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "dropped")]
+    Dropped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuggestedPair {
+    pub kind: String,
+    pub left: String,
+    pub right: String,
+    pub left_view: PairEndView,
+    pub right_view: PairEndView,
+    pub pair_kind: SuggestedPairPairKind,
+    pub evidence: PairEvidenceView,
+    pub state: SuggestedPairState,
+    pub opened_at: String,
+    #[serde(default = "default_suggested_pair_dropped_reason")]
+    pub dropped_reason: Option<String>,
+    #[serde(default = "default_suggested_pair_decision")]
+    pub decision: Option<AddressDecisionView>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EntityHistoryOutput {
@@ -47421,6 +47584,10 @@ pub struct EntityHistoryOutput {
     pub upgrade_separated: Option<Vec<UpgradeSeparated>>,
     #[serde(default = "default_entity_history_output_upgrade_separated_counts")]
     pub upgrade_separated_counts: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_entity_history_output_address_decisions")]
+    pub address_decisions: Option<Vec<AddressDecisionView>>,
+    #[serde(default = "default_entity_history_output_address_suggestions")]
+    pub address_suggestions: Option<Vec<SuggestedPair>>,
     #[serde(default = "default_entity_history_output_next_cursor")]
     pub next_cursor: Option<String>,
 }
@@ -47730,6 +47897,173 @@ impl EntityHistoryInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<EntityHistoryOutput>, crate::CallFailure> {
         client.call("entity.history", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntitySuggestionsOutput {
+    #[serde(default = "default_entity_suggestions_output_audience")]
+    pub audience: Option<String>,
+    #[serde(default = "default_entity_suggestions_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_entity_suggestions_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_entity_suggestions_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_entity_suggestions_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_entity_suggestions_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_entity_suggestions_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_entity_suggestions_output_set_changed")]
+    pub set_changed: Option<bool>,
+    #[serde(default = "default_entity_suggestions_output_pairs")]
+    pub pairs: Vec<SuggestedPair>,
+    #[serde(default = "default_entity_suggestions_output_open_total")]
+    pub open_total: Integer,
+    #[serde(default = "default_entity_suggestions_output_dropped_total")]
+    pub dropped_total: Integer,
+    #[serde(default = "default_entity_suggestions_output_next_cursor")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EntitySuggestionsInputState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "dropped")]
+    Dropped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntitySuggestionsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kind: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub state: Option<EntitySuggestionsInputState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for EntitySuggestionsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl EntitySuggestionsInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            namespace: None,
+            kind: None,
+            state: None,
+            limit: None,
+            cursor: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn kind(mut self, kind: impl Into<String>) -> Self {
+        self.kind = Some(Some(kind.into()));
+        self
+    }
+    pub fn kind_null(mut self) -> Self {
+        self.kind = Some(None);
+        self
+    }
+    pub fn state(mut self, state: EntitySuggestionsInputState) -> Self {
+        self.state = Some(state);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<EntitySuggestionsOutput>, crate::CallFailure> {
+        client.call("entity.suggestions", &self, options).await
     }
 }
 
@@ -63919,6 +64253,10 @@ pub struct QueryReceipt {
     pub plan: std::collections::HashMap<String, Value>,
     pub sql: String,
     pub params: std::collections::HashMap<String, String>,
+    #[serde(default = "default_query_receipt_coverage")]
+    pub coverage: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_query_receipt_items")]
+    pub items: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64287,6 +64625,10 @@ pub enum QueryAggregateFn {
     Min,
     #[serde(rename = "max")]
     Max,
+    #[serde(rename = "p50")]
+    P50,
+    #[serde(rename = "p95")]
+    P95,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92128,6 +92470,30 @@ pub struct ChangeRequestsInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -92171,6 +92537,10 @@ impl ChangeRequestsInput {
     pub fn new() -> Self {
         Self {
             audience: None,
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             org: None,
             namespace: None,
             fresh: None,
@@ -92185,6 +92555,38 @@ impl ChangeRequestsInput {
     }
     pub fn audience_null(mut self) -> Self {
         self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -92587,6 +92989,30 @@ pub struct MemoryCleanUpInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -92623,12 +93049,48 @@ impl Default for MemoryCleanUpInput {
 impl MemoryCleanUpInput {
     pub fn new() -> Self {
         Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             org: None,
             namespace: None,
             group: None,
             limit: None,
             cursor: None,
         }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -121984,6 +122446,8 @@ pub struct WorklistKind {
     pub groups_total: Option<Integer>,
     #[serde(default = "default_worklist_kind_open_conflicts")]
     pub open_conflicts: Option<Integer>,
+    #[serde(default = "default_worklist_kind_open_total")]
+    pub open_total: Option<Integer>,
     #[serde(default = "default_worklist_kind_paused_reason")]
     pub paused_reason: Option<String>,
 }
@@ -122116,8 +122580,12 @@ pub struct WorklistEntry {
     pub dependent_state: Option<WorklistEntryDependentState>,
     #[serde(default = "default_worklist_entry_replaced")]
     pub replaced: Option<NamesReplaced>,
+    #[serde(default = "default_worklist_entry_source_class")]
+    pub source_class: Option<String>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<OpenDraftOut>>,
+    #[serde(default = "default_worklist_entry_open_count")]
+    pub open_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155781,6 +156249,33 @@ fn default_entity_decide_output_warnings() -> Vec<EntityDecideOutputWarningsItem
 fn default_entity_decide_output_did_you_mean() -> std::collections::HashMap<String, Vec<String>> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_address_decision_view_keep() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_address_decision_view_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_address_decision_view_revoked_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_address_decision_view_revoked_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_address_decision_view_revoke_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_decide_output_address_decision() -> Option<AddressDecisionView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_decide_output_re_resolved() -> Option<Vec<ReResolved>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_decide_output_re_resolved_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_decide_output_re_resolved_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_entity_history_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -155848,7 +156343,85 @@ fn default_entity_history_output_upgrade_separated_counts(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_entity_history_output_address_decisions() -> Option<Vec<AddressDecisionView>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pair_end_view_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_pair_end_view_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_pair_end_view_partition() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_pair_end_view_state() -> Option<PairEndViewState> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pair_end_view_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_pair_end_view_example_item() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pair_end_view_example_namespace() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pair_evidence_view_shared_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_pair_evidence_view_name_score() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_pair_evidence_view_co_mentions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_suggested_pair_dropped_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_suggested_pair_decision() -> Option<AddressDecisionView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_history_output_address_suggestions() -> Option<Vec<SuggestedPair>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_entity_history_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_entity_suggestions_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_entity_suggestions_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_pairs() -> Vec<SuggestedPair> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_entity_suggestions_output_open_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_entity_suggestions_output_dropped_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_entity_suggestions_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_export_output_audience() -> Option<String> {
@@ -158473,6 +159046,12 @@ fn default_knowledge_query_output_truncated() -> bool {
 }
 fn default_knowledge_query_output_incomplete() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_query_receipt_coverage() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_query_receipt_items() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_query_history_list_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -166823,6 +167402,9 @@ fn default_worklist_kind_groups_total() -> Option<Integer> {
 fn default_worklist_kind_open_conflicts() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worklist_kind_open_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_worklist_kind_paused_reason() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -166907,7 +167489,13 @@ fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentStat
 fn default_worklist_entry_replaced() -> Option<NamesReplaced> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worklist_entry_source_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_worklist_entry_open_drafts() -> Option<Vec<OpenDraftOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_open_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {

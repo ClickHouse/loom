@@ -134,6 +134,11 @@ Then it writes from each build and reads from the other, and checks:
   under a run N opened and is served, and `loom.run_reads` holds no row of the gate's org;
   a `run.begin` sent to N-1 with `parent_run` opens the run and names the field in
   `ignored_args` (skipped where N-1 carries the run reads migration);
+- while N-1 serves, N refuses `entity.decide` on two entity addresses, a dry run and a
+  commit, with a 503, a 30-second retry and reason `rollout_incomplete` (skipped where
+  N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
+  them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
+  printed;
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
@@ -198,6 +203,10 @@ Then it writes from each build and reads from the other, and checks:
   `rewritten_since_review` is false; a base build that does not know the column serves
   the item with neither field, and one that knows it answers as N does (skipped where
   N-1 has no stewardship ops);
+- a `knowledge.query` over a facets dataset is refused with a 422 and no retry by
+  either build: N-1 refuses a dataset kind it does not serve or a plan it cannot
+  read, and N refuses the field with reason `unknown_facet`, as the gate's namespace
+  holds no source that declares it;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -1107,6 +1116,7 @@ class Scenario:
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
+        self.entity_address_decisions_wait_for_the_fleet()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
@@ -1121,6 +1131,7 @@ class Scenario:
         self.link_target_checks_across()
         self.check_evidence_across()
         self.review_without_revision_across()
+        self.facets_dataset_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -2838,6 +2849,43 @@ class Scenario:
             f"{answers}",
         )
 
+    def entity_address_decisions_wait_for_the_fleet(self) -> None:
+        """N refuses `entity.decide` on two entity addresses, its dry run included, with a
+        503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, before it
+        reads the namespace's entity kinds: an N-1 without the entity pairs table reads no
+        such decision. An N-1 that refuses entity addresses answers the dry run 422
+        `entity_address_unsupported` with no retry; another N-1's answer is printed, not
+        judged. A base build that carries the entity pairs migration is no such replica."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "decision": "same",
+            "entity": "entity:service/billing",
+            "other": "entity:service/payments",
+            "reason": "one service under two names",
+        }
+        old = self.answer("N-1", "entity.decide", {**body, "dry_run": True})
+        said = (old[0], old[1].get("retry_after_s"), old[1].get("reason"))
+        if said[2] == "entity_address_unsupported":
+            self.check(
+                said == (422, None, "entity_address_unsupported"),
+                f"N-1 refuses entity addresses on entity.decide with a 422 and no retry {said}",
+            )
+        else:
+            print(f"  note  N-1 answers entity.decide on entity addresses {said}")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_pairs.sql")):
+            print("  skip  entity.decide on entity addresses: N-1 carries the entity pairs table")
+            return
+        for dry_run in (True, False):
+            status, detail = self.answer("N", "entity.decide", {**body, "dry_run": dry_run})
+            refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+            self.check(
+                refused == (503, 30, "rollout_incomplete"),
+                f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
+                f"serves {refused}",
+            )
+
     def delegation_waits_for_the_fleet(self) -> None:
         """While N-1 serves, N answers a bot's delegation code redemption and token
         exchange 503 `temporarily_unavailable` with a 30-second retry, before it reads the
@@ -4542,6 +4590,29 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers a review stored without a revision")
+
+    def facets_dataset_across(self) -> None:
+        """A `knowledge.query` over a facets dataset of a namespace with no source. A
+        build that does not serve the kind refuses it with a 422 and no retry, whether it
+        does not know the kind or names it unserved; N refuses the field the plan names
+        with reason `unknown_facet`, as no source declares it. Neither answers a 5xx."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "datasets": [{"kind": "facets", "fields": ["severity"]}],
+            "group_by": [{"column": {"column": "severity"}}],
+            "aggregates": [{"fn": "count", "name": "items"}],
+        }
+        status, detail = self.answer("N-1", "knowledge.query", body)
+        self.check(
+            (status, detail.get("retry_after_s")) == (422, None),
+            "N-1 refuses a facets dataset with a 422 and no retry",
+        )
+        status, detail = self.answer("N", "knowledge.query", body)
+        self.check(
+            (status, detail.get("reason")) == (422, "unknown_facet"),
+            "N refuses a facets dataset naming an undeclared field with unknown_facet",
+        )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field

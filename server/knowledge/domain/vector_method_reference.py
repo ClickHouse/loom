@@ -32,6 +32,7 @@ from server.core.vectors.index.classes import Method, VectorClass
 from server.knowledge.domain.vector_search_option import WarningCode, duration_text, words
 from server.settings import (
     VECTOR_BUDGET_SETTING,
+    VECTOR_MIN_CHUNKS_SETTING,
     VECTOR_ORG_SHARE_SETTING,
     VECTOR_PART_BUDGET_SETTING,
 )
@@ -75,7 +76,6 @@ WARN_COLD_LOAD_SECONDS: Final = 60
 # not a setting: the 7 days `vector_index.WRITTEN_7D` counts over (`INTERVAL 7 DAY`);
 # the rate divides by them
 _WEEK_SECONDS: Final = 7 * 86400
-_MIN_CHUNKS_SETTING: Final = "knowledge_vector_index_min_chunks"
 
 # The warnings' sentences; each names no method id.
 BELOW_MIN_SIZE: Final = (
@@ -297,7 +297,7 @@ def _cautions(
     warnings: list[Caution] = []
     if method == vi.HNSW and scope.cls == "documents" and rows < min_chunks:
         text = BELOW_MIN_SIZE.format(rows=f"{rows:,}", min_chunks=f"{min_chunks:,}")
-        warnings.append(Caution("below_min_size", _MIN_CHUNKS_SETTING, text))
+        warnings.append(Caution("below_min_size", VECTOR_MIN_CHUNKS_SETTING, text))
     if method == vi.HNSW and scope.scope:
         warnings.append(Caution("scoped_graph", None, SCOPED_GRAPH))
     if loaded and budget is not None and budget.limit:

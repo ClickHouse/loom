@@ -565,6 +565,14 @@ def _shown(scope: LinkScope, namespace: str, uri: str, tags: Sequence[str]) -> s
     return label_scope.present(namespace)
 
 
+def shown_item(scope: LinkScope, head: HeadRow) -> tuple[str, str]:
+    """The namespace and address a reply names for an item `visible` admitted, from its
+    head row, as a links read names a node: a copy's registration and its address
+    without the mirror's suffix."""
+    uri, tags = str(head["source_uri"]), list(head.get("tags") or ())
+    return _shown(scope, str(head["namespace"]), uri, tags), strip_mirror(uri, tags)
+
+
 def _source_tags(tags: Sequence[str], actor: str) -> tuple[str, ...]:
     """The tags of an item, written by `actor`, that name the source that wrote it: a
     mirrored copy's `source-id:` tag (`source_id` holds it only where its address agrees),

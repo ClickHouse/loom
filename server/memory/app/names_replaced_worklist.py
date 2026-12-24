@@ -61,10 +61,11 @@ NAMES_MAX: Final = 100
 
 
 class _Marked(NamedTuple):
-    """A memory the kind lists: its id and the newest candidate that marks it."""
+    """A memory the kind lists: its id, the newest candidate that marks it and its class."""
 
     memory_id: str
     by: Candidate
+    source_class: str
 
 
 async def list_names_replaced(org: str, namespace: str, limit: int, caller: Caller) -> UpstreamRead:
@@ -116,7 +117,7 @@ async def _round(
     under a newer replacement."""
     using = await asyncio.gather(*(read_use(org, namespace, held, name) for name in names))
     keys = sorted(set(itertools.chain(*using)))
-    ids: dict[RowRef, str] = {}
+    ids: dict[RowRef, tuple[str, str]] = {}
     asked: dict[RowRef, list[Candidate]] = {}
     for row in (await past_time.rows_today(org, namespace, keys)).values():
         if private_to(row.tags):
@@ -128,14 +129,16 @@ async def _round(
             for c in candidates(memory, held)
             if c.name in names and (not before or c.replacement.at > before.by.replacement.at)
         ]:
-            ids[memory.ref], asked[memory.ref] = str(row.memory_id), found
+            ids[memory.ref] = (str(row.memory_id), row.source_class)
+            asked[memory.ref] = found
     if not asked:
         return
     confirmed, unread = await confirm(org, namespace, asked, held, scope=request_scope())
     if unread:
         degradations.partial(_OP, UNREAD, "a text was not read")
     for ref, (newest, *_) in confirmed.items():
-        marked[ref] = _Marked(ids[ref], newest)
+        memory_id, source_class = ids[ref]
+        marked[ref] = _Marked(memory_id, newest, source_class)
 
 
 def _entries(marked: dict[RowRef, _Marked], limit: int) -> list[Entry]:
@@ -169,4 +172,5 @@ def _entry(ref: RowRef, m: _Marked) -> Entry:
         user_id=ref.user_id,
         session_id=ref.session_id,
         replaced=mark(m.by, SHORT).model_dump(),
+        source_class=m.source_class,
     )
