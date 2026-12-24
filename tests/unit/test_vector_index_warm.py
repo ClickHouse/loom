@@ -5,14 +5,18 @@ report.
 
 A defect these fail on: a graph called warm on a replica that restarted since, missed
 it in its cache since, or never answered; a missing replica or an unread replica list
-read as warm; a replica list read on every search or kept past five seconds, or a
-failed read kept; a cluster the server does not know failing the read instead of
-reading the one server; a warm-up that drops another replica's entry or loses a
-restart's load time; and a read time limit the search hold does not cover.
+read as warm; a replica list read on every search, by each of the searches that miss it
+at once, or kept past five seconds from the start of its read, and a failed read sent
+again by every search meanwhile; a cluster the server does not know failing the read
+instead of reading the one server, or not logged once; a warm-up that drops another
+replica's entry or loses a restart's load time; and a read time limit the search hold
+does not cover.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 from typing import Any
 
@@ -29,17 +33,20 @@ TWO = (warm.ReplicaStart("ch-1", 100.0), warm.ReplicaStart("ch-2", 300.0))
 
 class _CH:
     """Answers each read with `rows`, or raises the errors queued in `errors` first;
-    records each statement with its parameters."""
+    records each statement with its parameters. A read waits for `opened` when set."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.errors: list[Exception] = []
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        self.opened: asyncio.Event | None = None
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None, **kw: Any
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), dict(kw.get("settings") or {})))
+        if self.opened is not None:
+            await self.opened.wait()
         if self.errors:
             raise self.errors.pop(0)
         return list(self.rows)
@@ -74,18 +81,26 @@ def test_a_read_of_every_replica_runs_on_the_cluster_or_on_the_one_server(
     assert warm.every_replica("SELECT 1") == ("(SELECT 1)", {})
 
 
-async def test_a_cluster_the_server_does_not_know_reads_the_one_server() -> None:
+async def test_a_cluster_the_server_does_not_know_reads_the_one_server(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """ClickHouse answers 701 for a cluster missing from its configuration: the read
-    runs again as a subquery. Any other error is the caller's."""
+    runs again as a subquery, and the process logs once that the gate covers only the
+    server each statement reaches. Any other error is the caller's."""
     ch = _CH([{"replica": "ch-1", "started": 100}])
-    ch.errors = [RuntimeError("Code: 701. DB::Exception: Requested cluster 'x' not found")]
+    unknown = "Code: 701. DB::Exception: Requested cluster 'x' not found"
+    ch.errors = [RuntimeError(unknown)]
 
-    rows = await warm.on_every_replica(ch, warm.REPLICAS_SQL, warm._STARTS, {})  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING):
+        rows = await warm.on_every_replica(ch, warm.REPLICAS_SQL, warm._STARTS, {})  # type: ignore[arg-type]
+        ch.errors = [RuntimeError(unknown)]
+        await warm.on_every_replica(ch, warm.REPLICAS_SQL, warm._STARTS, {})  # type: ignore[arg-type]
 
     assert rows == [{"replica": "ch-1", "started": 100}]
     assert "clusterAllReplicas" in ch.calls[0][0] and ch.calls[0][1] == {"cluster": "default"}
     assert ch.calls[1][0] == warm.REPLICAS_SQL.replace("{replicas}", f"({warm._STARTS})")
     assert ch.calls[1][1] == {}
+    assert caplog.text.count("needs LOOM_CH_CLUSTER set to its cluster") == 1
 
     ch.errors = [RuntimeError("Code: 279. ALL_CONNECTION_TRIES_FAILED")]
     with pytest.raises(RuntimeError):
@@ -94,7 +109,7 @@ async def test_a_cluster_the_server_does_not_know_reads_the_one_server() -> None
 
 async def test_the_replicas_are_read_at_most_every_five_seconds(clock: ManualClock) -> None:
     """Every replica answers with its start; the list is kept five seconds, sorted, so
-    a restart is seen within them, and a read that refuses a replica is never kept."""
+    a restart is seen within them."""
     ch = _CH([{"replica": "ch-2", "started": 300}, {"replica": "ch-1", "started": 100.0}])
 
     assert await warm.replicas(ch=ch) == TWO  # type: ignore[arg-type]
@@ -106,15 +121,43 @@ async def test_the_replicas_are_read_at_most_every_five_seconds(clock: ManualClo
     ch.rows = [{"replica": "ch-1", "started": 900}]
     assert await warm.replicas(ch=ch) == (warm.ReplicaStart("ch-1", 900.0),)  # type: ignore[arg-type]
 
-    # A replica that does not answer fails the read (`skip_unavailable_shards = 0`).
+
+async def test_a_failed_replica_read_is_held_five_seconds_and_logged_once(
+    clock: ManualClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A replica that does not answer fails the read (`skip_unavailable_shards = 0`):
+    every graph is cold, and the failure is kept as long as a list is, so a replica that
+    is down costs one read and one warning every five seconds, not one each search. An
+    empty answer is no list either."""
     assert "skip_unavailable_shards = 0" in warm.REPLICAS_SQL
-    warm.reset()
+    ch = _CH([{"replica": "ch-1", "started": 900}])
     ch.errors = [RuntimeError("Code: 279. ALL_CONNECTION_TRIES_FAILED")]
-    assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+
+    with caplog.at_level(logging.WARNING):
+        assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+        clock.advance(warm.REPLICA_CACHE_SECONDS - 0.1)
+        assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+    assert len(ch.calls) == 1 and caplog.text.count("vector index replicas unread") == 1
+
+    clock.advance(0.1)
     assert await warm.replicas(ch=ch) == (warm.ReplicaStart("ch-1", 900.0),)  # type: ignore[arg-type]
     warm.reset()
     ch.rows = []
     assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+    assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+    assert len(ch.calls) == 3
+
+
+async def test_the_searches_that_miss_the_replica_list_at_once_share_one_read() -> None:
+    ch = _CH([{"replica": "ch-1", "started": 100.0}])
+    ch.opened = asyncio.Event()
+
+    waiting = [asyncio.ensure_future(warm.replicas(ch=ch)) for _ in range(5)]  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    ch.opened.set()
+
+    assert await asyncio.gather(*waiting) == [ONE] * 5
+    assert len(ch.calls) == 1
 
 
 @pytest.mark.parametrize(

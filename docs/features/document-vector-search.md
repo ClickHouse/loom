@@ -174,9 +174,16 @@ The index build loads the graphs. Each pass sends one read of every ready index 
 replica, records which replicas answered and when, by each replica's own clock, and
 reads the most searched namespaces first, by their searches in the last hour. A replica
 reads as cold within 5 seconds of a restart, from its uptime, and is warm again once a
-pass reads it. A search on a replica that missed the cache on an index's graphs, a graph
-the cache dropped, makes that replica cold for every index of the table until the next
-pass reads them again.
+pass reads it. When a search on a replica missed the cache on an index's graphs, a graph
+the cache dropped, the next pass marks that replica cold for every index of the table
+and warms them again in the same write, so only a replica that warm-up does not reach
+stays cold.
+
+A ClickHouse of more than one replica needs `LOOM_CH_CLUSTER` set to its cluster. A
+server that does not know the cluster answers each of these reads for itself, so behind
+a balancer each read may reach another replica and the check covers only the server it
+reached. Loom logs that once, and a pass that finds its warm-up answered by a replica
+its replica list lacks counts its indexes cold under `replica="unread"`.
 
 A graph read that takes longer than `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is cancelled and
 the search is ranked by the scan; that namespace's searches then read the scan for 30
@@ -189,9 +196,11 @@ namespace with `cold` in `vector_index_skipped` and in the documents leg's
 and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is
 the time from the replica's last restart until the build found the graphs loaded on it.
 `loom knowledge vector-search status` prints one line a replica, and the dashboard one
-row a replica. `loom.vector_index.cold_scopes` counts the ready indexes each replica has
-not loaded, and [`LoomVectorIndexCold`](../operations/alerts.md#loomvectorindexcold)
-fires when one stays above zero for 15 minutes.
+row a replica. `loom.vector_index.cold_scopes` counts the ready document indexes each
+replica has not loaded, and every one under `replica="unread"` when the build could not
+read the replica list.
+[`LoomVectorIndexCold`](../operations/alerts.md#loomvectorindexcold) fires when one
+stays above zero for 15 minutes.
 
 ## The vector index memory budget
 

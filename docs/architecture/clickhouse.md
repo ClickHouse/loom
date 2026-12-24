@@ -1748,8 +1748,10 @@ of its other namespaces:
 
 1. The candidate statement, with `LIMIT` the candidate count,
    `hnsw_candidate_list_size_for_search = max(LOOM_VECTOR_HNSW_EF_SEARCH, count)` (256
-   by default), `max_limit_for_vector_search_queries` the same count and a one-second
-   limit in ClickHouse and in the server.
+   by default), `max_limit_for_vector_search_queries` the same count, and
+   `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` as its limit in ClickHouse
+   (`timeout_overflow_mode = 'throw'`). The server waits 0.25 s longer, so ClickHouse's
+   limit ends a slow read; either time-out is answered by the scan as `cold`.
 2. In the server: the rows flagged retired and a key's second row are dropped, and the
    nearest `LIMIT + 10` keys are kept, divided by the share of rows the plan expects a
    filtered read's filters to keep. ClickHouse returns the candidates nearest first, so
@@ -1821,8 +1823,9 @@ same namespaces serves that page alone. The note is
 provider: one namespace's index does not mark the deployment. Another caller of the
 leg gets the same read and keeps no record. A search reads a graph only once every
 replica has loaded it since it started (`server/core/vectors/index/warm.py`): the build's own read of
-each ready graph on every replica, under its 60 s limit, loads it, and a search that
-missed the cache on a replica makes that replica cold until the next pass. A graph read
+each ready graph on every replica, under its 60 s limit, loads it. A search that missed
+the cache on a replica has the next pass mark that replica cold and warm it again in the
+same row write, so only a replica that warm-up does not reach stays cold. A graph read
 that still passes `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named
 `cold` in `vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
 `out_vector_fallback` on the request's `loom.agent_events` row. A process one release

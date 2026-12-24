@@ -373,6 +373,10 @@ class Plane:
     # Every index of the deployment: their graphs share ClickHouse's index cache, so
     # the memory budget counts them all, and their builds share the build slots.
     indexes: tuple[IndexSpec, ...]
+    # Whether searches read the index's graphs, once every replica holds them: only then
+    # does a pass report the graphs it left cold (`warm.record_cold`), which the alert
+    # on cold indexes reads.
+    searched: bool = False
 
 
 @dataclass
@@ -402,9 +406,11 @@ class Pass:
     flights: budget.Flights = field(default_factory=budget.Flights)
     # Every replica of the cluster and when it started, None when unread; the replicas
     # whose ops reads of the index table missed the vector index cache since the last
-    # pass; and, as the turns warm the graphs, how many stay cold on each replica.
+    # pass; and, as the turns warm the graphs, how many they warmed and how many of those
+    # stay cold on each replica.
     replicas: tuple[warm.ReplicaStart, ...] | None = None
     evicted: frozenset[str] = frozenset()
+    warmed: int = 0
     cold: Counter[str] = field(default_factory=Counter)
     started: float = field(default_factory=lambda: time.monotonic())
 
@@ -1322,8 +1328,9 @@ async def _warm(turn: _Turn) -> None:
     (`warm.warmed`): a search reads the graphs only while every replica does. A replica
     the pass found missing the cache is cold unless it answered. A read that fails, or
     a replica that does not answer, changes no other entry: a restarted replica is cold
-    by its start, and a slow graph read by the search's own time limit. The replicas
-    still cold are counted for the pass's gauge."""
+    by its start, and a slow graph read by the search's own time limit. A replica that
+    answered and that the pass's replica list lacks leaves the list unread for the rest
+    of the pass. The replicas still cold are counted for the pass's gauge."""
     env, store = turn.env, turn.plane.store
     org, namespace = turn.scope
     answered: dict[str, float] = {}
@@ -1345,9 +1352,16 @@ async def _warm(turn: _Turn) -> None:
                 log_value(namespace),
                 error_summary(e),
             )
-    turn.detail[vi.WARM] = warm.warmed(turn.detail, answered, env.replicas, env.evicted)
-    if env.replicas is not None:
-        env.cold.update(warm.cold_replicas(turn.detail, env.replicas))
+    reps = env.replicas
+    if reps is not None and not answered.keys() <= {r.replica for r in reps}:
+        # Statements reach servers the list does not name: a cluster the connected server
+        # does not know, behind a balancer over several replicas, or a replica that joined
+        # since the list was read. The list vouches for none of them.
+        env.replicas = reps = None
+    turn.detail[vi.WARM] = warm.warmed(turn.detail, answered, reps, env.evicted)
+    env.warmed += 1
+    if reps is not None:
+        env.cold.update(warm.cold_replicas(turn.detail, reps))
 
 
 async def _audited(turn: _Turn, *, first: bool = False) -> str:
@@ -1558,11 +1572,12 @@ async def _cold_order(states: Sequence[IndexState], env: Pass) -> dict[tuple[str
 
 
 def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: bool) -> None:
-    """What the pass read of the memory budget and the waiting builds, and the graphs
-    its turns left cold on each replica, for the gauges. A pass with no namespace to
-    build (`env` None) read neither the budget nor the graphs, unless every index is
-    off: the budget is then 0, and so is what the graphs take. With the replicas unread
-    no graph is counted cold on any of them."""
+    """What the pass read of the memory budget and the waiting builds, and, of an index
+    searches read, the graphs its turns left cold on each replica, for the gauges. A
+    pass with no namespace to build (`env` None) read neither the budget nor the graphs,
+    unless every index is off: the budget is then 0, and so is what the graphs take.
+    With the replicas unread every graph it warmed is cold, counted under
+    `warm.UNREAD`."""
     graphs = env.ready_graphs if env is not None else {}
     limit: int | None = None
     used: int | None = None
@@ -1580,9 +1595,18 @@ def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: b
             held=outcome[vi.HELD],
         ),
     )
-    reps = env.replicas if env is not None else None
-    cold = {r.replica: env.cold[r.replica] for r in reps} if env is not None and reps else {}
-    warm.record_cold(plane.spec.index_name, cold)
+    if plane.searched:
+        warm.record_cold(plane.spec.index_name, _cold_counts(env))
+
+
+def _cold_counts(env: Pass | None) -> dict[str, int]:
+    """The graphs the pass's turns warmed that stay cold on each replica; every graph
+    it warmed, under `warm.UNREAD`, when it could not read the replica list."""
+    if env is None:
+        return {}
+    if env.replicas is None:
+        return {warm.UNREAD: env.warmed}
+    return {r.replica: env.cold[r.replica] for r in env.replicas}
 
 
 async def run_once(plane: Plane) -> dict[str, int]:

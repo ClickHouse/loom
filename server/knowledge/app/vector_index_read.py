@@ -394,10 +394,11 @@ async def _refused(
     `scan` with why, and the states of the others."""
     # The term that leaves withheld copies out is a filter the graph cannot count: the
     # namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
-    held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
     # A graph is read only once every replica holds it: an unread list holds none.
-    reps = await warm.replicas(ch=ch)
+    held, reps = await asyncio.gather(
+        copy_freshness.withheld(q.org, q.namespaces, ch=ch), warm.replicas(ch=ch)
+    )
+    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
     out: list[LegPlan] = []
     kept: dict[str, vi.IndexState] = {}
     for ns in graph:
@@ -406,12 +407,13 @@ async def _refused(
             why = vi.SKIP_BUILDING
         else:
             why = verified.refusal(ns, model=q.embedding_model, width=len(q.query_vec))
-        if not why and state is not None and not warm.is_warm(state.detail, reps):
-            why = vi.SKIP_COLD
         if not why and ns in narrowed:
             why = vi.SKIP_FILTERED
         if not why:
             why = _skipped(q.org, ns)
+        # Last: `cold` names only a scan the graph's warm-up would have spared.
+        if not why and state is not None and not warm.is_warm(state.detail, reps):
+            why = vi.SKIP_COLD
         if state is None or why:
             out.append(LegPlan(ns, scan, why))
         else:
@@ -571,6 +573,8 @@ class _Read(NamedTuple):
     hits: list[search.ChunkHit] | None
     # The graph returned every candidate asked for.
     full: bool
+    # The graph read passed `vector_index_read_timeout_ms`.
+    timed_out: bool = False
 
 
 @dataclass
@@ -600,6 +604,11 @@ class _Found:
         self.hits += await _keyed(fresh, self.where, self.params, ch)
 
 
+def _timed_out(e: BaseException) -> bool:
+    """Whether a read ended at its time limit: ClickHouse's, or this process's."""
+    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
+
+
 async def _whole_page(
     q: search.HybridSearchQuery,
     legs: Sequence[LegPlan],
@@ -608,18 +617,31 @@ async def _whole_page(
     found: _Found,
 ) -> _Read:
     """A graph read of `legs` at `count` candidates: the live chunks among the nearest
-    candidates, with those an earlier read of the group found (`found`), nearest first."""
+    candidates, with those an earlier read of the group found (`found`), nearest first.
+    A graph read that passes its time limit gives no page; any other failure, of it or
+    of the keyed reads of the chunks, is the caller's."""
     limit = int(q.top_k)
-    candidates = await repo.candidates(
-        q.org,
-        tuple(leg.namespace for leg in legs),
-        model=q.embedding_model,
-        vector=q.query_vec,
-        count=count,
-        candidate_list=max(settings.vector_hnsw_ef_search, count),
-        seconds=settings.vector_index_read_timeout_ms / 1000,
-        ch=ch,
-    )
+    try:
+        candidates = await repo.candidates(
+            q.org,
+            tuple(leg.namespace for leg in legs),
+            model=q.embedding_model,
+            vector=q.query_vec,
+            count=count,
+            candidate_list=max(settings.vector_hnsw_ef_search, count),
+            seconds=settings.vector_index_read_timeout_ms / 1000,
+            ch=ch,
+        )
+    except Exception as e:
+        if not _timed_out(e):
+            raise
+        warm.note_read_timeout(DOCUMENT_INDEX.index_name)
+        log.warning(
+            "vector index read timed out for org %s; its namespaces are scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        return _Read(None, False, timed_out=True)
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
         return _Read(None, full)  # a partition was dropped since the builds counted the rows
@@ -665,8 +687,8 @@ async def _keyed(
 async def page(q: search.HybridSearchQuery, plan: Plan, ch: search._CHClient) -> GraphPage:
     """The request's page over the plan's graph legs: for each group of legs that ask
     for one count, the top-K live chunks by cosine distance, then by key. A group whose
-    read failed or gave no whole page falls to its scan as `failed`, and one whose read
-    passed `vector_index_read_timeout_ms` as `cold`: the process then skips those
+    read failed or gave no whole page falls to its scan as `failed`, and one whose graph
+    read passed `vector_index_read_timeout_ms` as `cold`: the process then skips those
     namespaces' indexes for `INDEX_SKIP_SECONDS`, for the same reason. A filtered group
     whose page stays short at the ceiling, or for which the rescoring bound allows no
     refill, falls with its legs' `fallback`, and its indexes are read again."""
@@ -684,17 +706,11 @@ async def page(q: search.HybridSearchQuery, plan: Plan, ch: search._CHClient) ->
     return GraphPage(hits, fell)
 
 
-def _timed_out(e: BaseException) -> bool:
-    """Whether a read ended at its time limit: ClickHouse's, or this process's."""
-    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
-
-
 async def _group_page(
     q: search.HybridSearchQuery, legs: list[LegPlan], ch: search._CHClient
 ) -> list[search.ChunkHit] | str:
     """One group's page, or why it fell to the scan."""
     fallback = legs[0].fallback
-    why = vi.SKIP_FAILED
     try:
         found = await _Found.under(q, legs, ch)
         got = await _whole_page(q, legs, ch, legs[0].count, found)
@@ -702,12 +718,8 @@ async def _group_page(
         if refill:
             got = await _whole_page(q, legs, ch, refill, found)  # once
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
-        if _timed_out(e):
-            why = vi.SKIP_COLD
-            warm.note_read_timeout(DOCUMENT_INDEX.index_name)
         log.warning(
-            "vector index read %s for org %s; its namespaces are scanned: %s",
-            "timed out" if why == vi.SKIP_COLD else "failed",
+            "vector index read failed for org %s; its namespaces are scanned: %s",
             log_value(q.org),
             error_summary(e),
         )
@@ -716,6 +728,7 @@ async def _group_page(
         return got.hits[: int(q.top_k)]
     if fallback and got.full:
         return fallback
+    why = vi.SKIP_COLD if got.timed_out else vi.SKIP_FAILED
     for leg in legs:
         _skips.put((q.org, leg.namespace), why)
     return why

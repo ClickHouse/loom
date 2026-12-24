@@ -295,14 +295,9 @@ def _candidates_of_stored(table: str) -> str:
 
 
 CANDIDATES_OF_STORED = _candidates_of_stored(_INDEX)
-# The build's warm-up read (`warm`): that candidate read, run by every replica
-# (`warm.every_replica`), which loads the namespace's graphs into each replica's cache.
-# Each replica that returned candidates answers once, with its own clock's time.
-WARM_EACH = (
-    "SELECT hostName() AS replica, toUnixTimestamp64Milli(now64(3)) / 1000 AS at "
-    f"FROM ({CANDIDATES_OF_STORED})"
-)
-WARM = "SELECT replica, max(at) AS at FROM {replicas} GROUP BY replica"
+# What each replica runs of the build's warm-up read (`warm`): that candidate read,
+# which loads the namespace's graphs into the replica's cache.
+WARM_EACH = warm_replicas.each_warmed(CANDIDATES_OF_STORED)
 
 
 # What a reader keeps of those candidates: the nearest `k` keys, each once and with its
@@ -646,10 +641,6 @@ def _search_settings(count: int, candidate_list: int, seconds: float) -> dict[st
     }
 
 
-# A read sent to every replica answers without the replicas that are down.
-_ANY_REPLICA: Final = {"skip_unavailable_shards": 1}
-
-
 def _stored_params(
     org: str, namespace: str, model: str, of: tuple[str, int, int], count: int
 ) -> dict[str, Any]:
@@ -732,14 +723,12 @@ async def warm(
     then. A replica that does not answer is left out (`skip_unavailable_shards`). The
     read has `seconds`, in ClickHouse and in this process."""
     with statement_timeout(seconds):
-        rows = await warm_replicas.on_every_replica(
+        return await warm_replicas.warm_up(
             ch or _default_client(),
-            WARM,
             WARM_EACH,
             _stored_params(org, namespace, model, of, count),
-            settings=_search_settings(count, candidate_list, seconds) | _ANY_REPLICA,
+            read_settings=_search_settings(count, candidate_list, seconds),
         )
-    return {str(r["replica"]): float(r["at"]) for r in rows}
 
 
 async def staging_load_probe(

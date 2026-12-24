@@ -1018,20 +1018,57 @@ async def test_a_refusal_comes_before_cold(clock: ManualClock, replicas: list[An
     assert report.vector_index_skipped() == [("docs", vi.SKIP_UNVERIFIED)]
 
 
-async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock) -> None:
+async def test_a_withheld_source_or_a_failed_read_comes_before_cold(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, replicas: list[Any]
+) -> None:
+    """A namespace that scans whatever its graph holds keeps that reason when it is also
+    cold: `cold` names only a scan the graph's warm-up would have spared."""
+    from server.knowledge.app import copy_freshness
+
+    left_out = [copy_freshness.Withheld(unread=frozenset({"docs"}))]
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return left_out[0]
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    replicas[0] = None
+    _hold(_state())
+    _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
+
+    # A read that failed skips the graph for 30 s, whether or not it is warm meanwhile.
+    left_out[0], replicas[0] = copy_freshness.Withheld(), (REPLICA,)
+    broken = _CH(candidate_error=RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED"))
+    broken.scan = [_scanned("doc://a", 0.4)]
+    _hits, report = await _search(_q(), broken)
+    replicas[0] = None
+    _hold(_state())
+    _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionError("gone"), BackendTimeoutError("read past its deadline")]
+)
+async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock, error: Exception) -> None:
+    """A keyed read of the chunks that fails, even at a time limit, is no slow graph:
+    `failed`, noted, and no graph read counted as timed out."""
     _hold(_state())
 
     class _Broken(_CH):
         async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
             if "IN {keys:" in sql:
                 self.calls.append(("keyed", sql, params, settings))
-                raise ConnectionError("gone")
+                raise error
             return await super().query_all(sql, params, settings=settings)
 
     ch = _Broken(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
+    timed_out = warm.read_timeouts()
     hits, report = await _search(_q(), ch)
     assert ch.kinds() == ["candidates", "keyed", "scan"] and len(hits) == 1
     assert report.vector_index_skipped() == [("docs", "failed")]
+    assert degradations.current() == [NOTE.format("failed")]
+    assert warm.read_timeouts() == timed_out
 
 
 async def test_indexed_and_unindexed_namespaces_merge_by_distance(clock: ManualClock) -> None:

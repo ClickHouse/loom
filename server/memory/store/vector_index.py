@@ -257,14 +257,9 @@ def _every_partition(table: str) -> str:
 LOAD_PROBE_STAGING = (
     f"SELECT hostName() AS replica, count() AS n FROM ({_every_partition(_STAGING)})"
 )
-# The build's warm-up read (`warm`): that read of the index table, run by every replica
-# (`warm.every_replica`). Each replica that returned candidates answers once, with its
-# own clock's time.
-WARM_EACH = (
-    "SELECT hostName() AS replica, toUnixTimestamp64Milli(now64(3)) / 1000 AS at "
-    f"FROM ({_every_partition(_INDEX)})"
-)
-WARM = "SELECT replica, max(at) AS at FROM {replicas} GROUP BY replica"
+# What each replica runs of the build's warm-up read (`warm`): that read of the index
+# table.
+WARM_EACH = warm_replicas.each_warmed(_every_partition(_INDEX))
 
 # The build's statements that read or fill one table, by whether it is the staging
 # table.
@@ -571,14 +566,12 @@ async def warm(
     candidates, with its clock's time then. A replica that does not answer is left out
     (`skip_unavailable_shards`). The read has `seconds`."""
     with statement_timeout(seconds):
-        rows = await warm_replicas.on_every_replica(
+        return await warm_replicas.warm_up(
             ch or _default_client(),
-            WARM,
             WARM_EACH,
             {**_stored_params(org, namespace, model, of), "c": count},
-            settings=_search_settings(candidate_list, seconds) | {"skip_unavailable_shards": 1},
+            read_settings=_search_settings(candidate_list, seconds),
         )
-    return {str(r["replica"]): float(r["at"]) for r in rows}
 
 
 async def staging_load_probe(

@@ -14,8 +14,8 @@ since, and, after a restart, how long the replica took from its start to the war
 
 - A replica that restarts has a start (`replicas`, from its uptime) newer than its entry,
   so it reads cold within `REPLICA_CACHE_SECONDS` of its return, with no worker step.
-- A replica that does not answer `replicas` makes every graph cold until it answers:
-  a missing replica is never called warm.
+- A replica that does not answer `replicas` makes every graph cold until a read after
+  it answers: a missing replica is never called warm.
 - An ops read that missed the cache on a replica since the last pass (`evicted_replicas`,
   from `system.query_log`) marks that replica cold for every ready graph of the table;
   the same pass warms them again, and a replica that does not answer stays cold. The
@@ -24,10 +24,17 @@ since, and, after a restart, how long the replica took from its start to the war
 
 Every time is a replica's own clock, compared only with that replica's, so the clocks
 of the replicas and of the Loom processes never meet.
+
+A server that does not know LOOM_CH_CLUSTER answers each read of every replica for
+itself alone (`on_every_replica`), which covers a deployment of one server. Behind a
+balancer over several replicas each statement may reach another one, so such a
+deployment sets LOOM_CH_CLUSTER to its cluster; the process logs once that the gate
+covers only the server each statement reaches.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 import time
@@ -40,9 +47,11 @@ from server.core.ch import query_tag, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
+from server.core.logging_config import log_value
 from server.core.repo_base import _default_client
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
-from server.core.ttl_cache import TtlCache
+from server.core.single_flight import SingleFlight
+from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget
 from server.core.vectors.index.domain import WARM
 from server.settings import settings
@@ -60,6 +69,9 @@ _EVICTED_SECONDS: Final = 5
 REPLICAS_TAG: Final = "vector.replicas"
 # The ops whose searches read a graph, by which the build orders its warm-ups.
 SEARCH_OPS: Final = ("knowledge.search", "search.query", "memory.search")
+# The replica the cold-graph gauge counts every graph of a pass under when the pass could
+# not read the replica list: every graph reads as cold then.
+UNREAD: Final = "unread"
 
 # `{replicas}` is a statement each replica runs, as one `view` read on every replica
 # (`clusterAllReplicas`), or as a subquery on the connected server with no cluster. A
@@ -67,6 +79,14 @@ SEARCH_OPS: Final = ("knowledge.search", "search.query", "memory.search")
 # that sent the read.
 REPLICAS_SQL: Final = "SELECT replica, started FROM {replicas} SETTINGS skip_unavailable_shards = 0"
 _STARTS: Final = "SELECT hostName() AS replica, toUnixTimestamp(now()) - uptime() AS started"
+# An ops read in `system.query_log`: a finished SELECT whose statement carries no
+# worker's query tag. The build's reads load graphs on purpose and stay out, or a warm-up
+# would mark its own graph cold again.
+OPS_READ: Final = (
+    "type = 'QueryFinish' AND query_kind = 'Select' AND NOT startsWith(log_comment, 'worker.')"
+)
+# A read's misses of the vector index cache, as `system.query_log` counts them.
+CACHE_MISSES: Final = "ProfileEvents['VectorSimilarityIndexCacheMisses']"
 # The replicas whose ops reads of a table missed the vector index cache in the last
 # `{s}` seconds.
 EVICTED_SQL: Final = "SELECT DISTINCT replica FROM {replicas} SETTINGS skip_unavailable_shards = 1"
@@ -74,10 +94,14 @@ _MISSES: Final = (
     "SELECT hostName() AS replica FROM system.query_log "
     "WHERE event_date >= toDate(now() - INTERVAL {s:UInt32} SECOND) "
     "AND event_time > now() - INTERVAL {s:UInt32} SECOND "
-    "AND type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, {table:String}) "
-    "AND NOT startsWith(log_comment, 'worker.') "
-    "AND ProfileEvents['VectorSimilarityIndexCacheMisses'] > 0"
+    f"AND {OPS_READ} AND has(tables, {{table:String}}) AND {CACHE_MISSES} > 0"
 )
+# The build's warm-up read of an index: `{replicas}` runs a store's candidate read of a
+# stored vector on each replica (`warm_up`), which loads the namespace's graphs there,
+# and each replica that returned candidates answers once, with its own clock's time.
+WARM_SQL: Final = "SELECT replica, max(at) AS at FROM {replicas} GROUP BY replica"
+# A read sent to every replica answers without the replicas that are down.
+ANY_REPLICA: Final = {"skip_unavailable_shards": 1}
 # How many graph searches each of an org's namespaces served in the last hour.
 READ_SHARE_SQL: Final = (
     "SELECT org, namespace, count() AS n FROM loom.agent_events "
@@ -106,14 +130,18 @@ class ReplicaStart:
     started_at: float
 
 
-_starts: TtlCache[str, tuple[ReplicaStart, ...]] = TtlCache(
+# The replica list as last read, None when that read failed, and the read under way that
+# the callers missing it share.
+_starts: TtlCache[str, tuple[ReplicaStart, ...] | None] = TtlCache(
     REPLICA_CACHE_SECONDS, name="vector.replicas", maxsize=1
 )
+_reads: SingleFlight[str, tuple[ReplicaStart, ...] | None] = SingleFlight()
 
 
 def reset() -> None:
     """Tests only."""
     _starts.clear()
+    _alone.cache_clear()
     with _TIMEOUTS_LOCK:
         _TIMEOUTS.clear()
     with _COLD_LOCK:
@@ -130,6 +158,17 @@ def every_replica(inner: str) -> tuple[str, dict[str, Any]]:
     return f"({inner})", {}
 
 
+@functools.cache
+def _alone(cluster: str) -> None:
+    """Log, once for each cluster name, that the connected server does not know it."""
+    log.warning(
+        "ClickHouse cluster %s is unknown to the connected server: vector index warm-ups "
+        "and the replica list cover only the server each statement reaches; a ClickHouse "
+        "of more than one replica needs LOOM_CH_CLUSTER set to its cluster",
+        log_value(cluster),
+    )
+
+
 async def on_every_replica(
     ch: _Reader, outer: str, inner: str, params: Mapping[str, Any], **sent: Any
 ) -> list[dict[str, Any]]:
@@ -143,37 +182,60 @@ async def on_every_replica(
     except Exception as e:
         if not cluster or error_code(e) != CLUSTER_DOESNT_EXIST:
             raise
+    _alone(settings.ch_cluster)
     return await ch.query_all(outer.replace("{replicas}", f"({inner})"), dict(params), **sent)
 
 
+def each_warmed(read: str) -> str:
+    """The statement each replica runs to warm an index (`WARM_SQL`): `read`, a candidate
+    read that loads the namespace's graphs, with the replica's name and its clock's time
+    on each row it returns."""
+    return (
+        f"SELECT hostName() AS replica, toUnixTimestamp64Milli(now64(3)) / 1000 AS at FROM ({read})"
+    )
+
+
+async def warm_up(
+    ch: _Reader, each: str, params: Mapping[str, Any], *, read_settings: Mapping[str, Any]
+) -> dict[str, float]:
+    """Run `each` (`each_warmed`) on every replica with `read_settings`: each replica
+    that returned candidates, with its clock's time then. A replica that does not answer
+    is left out (`ANY_REPLICA`)."""
+    sent = {**read_settings, **ANY_REPLICA}
+    rows = await on_every_replica(ch, WARM_SQL, each, params, settings=sent)
+    return {str(r["replica"]): float(r["at"]) for r in rows}
+
+
 async def replicas(*, ch: _Reader | None = None) -> tuple[ReplicaStart, ...] | None:
-    """Every replica of LOOM_CH_CLUSTER and when it started, read at most every
-    `REPLICA_CACHE_SECONDS`; None when the read failed or a replica did not answer, which
-    every caller reads as cold. A failed read is not kept."""
-    held = _starts.get("")
-    if held is not None:
+    """Every replica of LOOM_CH_CLUSTER and when it started; None when the read failed
+    or a replica did not answer, which every caller reads as cold. Either answer is kept
+    `REPLICA_CACHE_SECONDS` from the start of its read, and the callers that miss it at
+    once share one read: a replica that is down costs a process one read and one warning
+    in that time, not one for each search."""
+    held = _starts.get("", MISS)
+    if held is not MISS:
         return held
+    return await _reads.run("", functools.partial(_read_replicas, ch or _default_client()))
+
+
+async def _read_replicas(ch: _Reader) -> tuple[ReplicaStart, ...] | None:
+    """Read the replica list and keep the answer (`replicas`)."""
+    started = time.monotonic()
+    found: tuple[ReplicaStart, ...] | None = None
     try:
         with query_tag(REPLICAS_TAG), statement_timeout(_REPLICAS_SECONDS + 1):
             rows = await on_every_replica(
-                ch or _default_client(),
+                ch,
                 REPLICAS_SQL,
                 _STARTS,
                 {},
                 settings={"max_execution_time": _REPLICAS_SECONDS},
             )
+        starts = (ReplicaStart(str(r["replica"]), float(r["started"])) for r in rows)
+        found = tuple(sorted(starts, key=lambda r: r.replica)) or None
     except Exception as e:  # noqa: BLE001 — an unread replica list reads every graph as cold
         log.warning("vector index replicas unread; graphs read as cold: %s", error_summary(e))
-        return None
-    found = tuple(
-        sorted(
-            (ReplicaStart(str(r["replica"]), float(r["started"])) for r in rows),
-            key=lambda r: r.replica,
-        )
-    )
-    if not found:
-        return None
-    _starts.put("", found)
+    _starts.put("", found, started=started)
     return found
 
 

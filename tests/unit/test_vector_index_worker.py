@@ -73,7 +73,7 @@ REPLACE = staging.replace_sql(DOCUMENT_INDEX)
 STAGED = staging.staged_sql(DOCUMENT_INDEX)
 # The warm-up's statements as they read with no cluster set: each replica's part is a
 # subquery on the connected server.
-WARM = repo.WARM.replace("{replicas}", f"({repo.WARM_EACH})")
+WARM = warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})")
 REPLICAS = warm.REPLICAS_SQL.replace("{replicas}", f"({warm._STARTS})")
 EVICTED = warm.EVICTED_SQL.replace("{replicas}", f"({warm._MISSES})")
 ROOT = Path(__file__).resolve().parents[2]
@@ -3792,8 +3792,9 @@ async def test_a_miss_on_a_replica_the_warm_up_does_not_reach_leaves_it_cold(ch:
 async def test_a_failed_warm_up_or_an_unread_replica_list_still_vouches(
     ch: _CH, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A warm-up read that fails changes no entry, and an unread replica list counts no
-    replica cold: neither costs the index its stamp."""
+    """A warm-up read that fails changes no entry, and an unread replica list counts the
+    index cold under `unread`, as every search reads it then: neither costs the index its
+    stamp."""
     ch.add(1)
     ch.method(vi.HNSW)
     ch.ready()
@@ -3817,7 +3818,54 @@ async def test_a_failed_warm_up_or_an_unread_replica_list_still_vouches(
     ch.builds.clear()
     await build.run_once()
     assert ch.written() == [vi.READY] and _warm(ch) == held
-    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 1}}
+
+
+async def test_a_warm_up_on_a_replica_the_list_lacks_leaves_the_list_unread(ch: _CH) -> None:
+    """A warm-up answered on a server the replica list does not name: statements reach
+    servers the list does not cover (a cluster the connected server does not know,
+    behind a balancer), so the pass drops no entry by that list and counts every index
+    it warms cold under `unread`."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+
+    for name in ("b", "c"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope)
+    ch.replica_starts = [{"replica": "ch-2", "started": 0}]
+    ch.warm_reaches = ["ch-1"]
+    warm.reset()
+    ch.elapse(60)
+    await build.run_once()
+
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+    assert _warm(ch, (ORG, "b")) == _warm(ch, (ORG, "c")) == {"ch-1": {"at": 1060.0, "cold": False}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 3}}
+
+
+async def test_only_an_index_searches_read_reports_its_cold_graphs(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The alert on cold indexes counts the graphs a search waits for: the memory index's
+    are warmed, and no search reads them."""
+    from server.memory.app import vector_index_build as memory_build
+
+    assert build.DOCUMENTS.searched and not memory_build.MEMORY.searched
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, searched=False))
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert set(_warm(ch)) == {"ch-1"} and warm.cold_scopes() == {}
 
 
 async def test_cold_indexes_take_their_turn_first_the_most_searched_first(ch: _CH) -> None:
