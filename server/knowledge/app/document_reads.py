@@ -143,7 +143,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
+# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
+# once the projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
