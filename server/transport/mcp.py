@@ -619,8 +619,11 @@ async def _dispatch_batch(
                 req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
-            request_work.begin()
-            # A prompt or resource read after a tool call reads under no per-item scope.
+            # The entry's steps before its dispatch (the screen, the rate charge, routing)
+            # run under none of the previous entry's tag, request id, read scope or
+            # consumer, and a prompt or resource read after a tool call under no per-item
+            # scope.
+            begin_call()
             per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
