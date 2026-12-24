@@ -330,10 +330,8 @@ JSONEOF
         fi
         "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
           --checkout "$CHECKOUT" --tree "$WORK/tree.json" --paths "$candidates" \
-          --rebuilt-paths "$WORK/rebuilt.txt" --unlisted-paths "$WORK/unlisted.txt" \
-          "${known_args[@]}" "$WORK/index.scip"
+          --rebuilt-paths "$WORK/rebuilt.txt" "${known_args[@]}" "$WORK/index.scip"
         CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
-        CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unlisted.txt")
       fi
     fi
     return
@@ -469,34 +467,21 @@ JSONEOF
   elif [[ "$BASE" != "--full" ]]; then
     merge_args+=(--paths "$WORK/changed.txt")
   fi
-  if [[ ${#failed_runs[@]} -gt 0 || "$CONFIG_ONLY_REBUILD" == "1" || "$BASE" != "--full" ]]; then
-    # A config with a diagnostic, as one whose `extends` cannot be read, can lack files
-    # its project would list once it loads, in this pass and in each later one that does
-    # not run it: while the ownership pool holds one, each candidate no whole list holds
-    # keeps its rows, marked stale, where the index lacks it (`unlisted`), and no rebuild
-    # retires it, as in a pass with no member list.
-    merge_args+=(--unlisted-paths "$WORK/unlisted.txt")
-    CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unlisted.txt")
-  fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
-    # Every file the project a failed run emits owns, wherever it lies: the converter
-    # lists only the delta's own as skipped (`DeltaStream.tail`) and needs the rest to
-    # know which references lost their definition. The plan names the project of a run
-    # another member's walk reaches (`emitter`); a member's own run, a covered member's
-    # among them, emits that member.
-    # Keyed by the whole project: a newline-separated string cannot tell a member from
+    # Every file a failed run's members own: the converter lists only the delta's
+    # own as skipped (`DeltaStream.tail`) and needs the rest to know which
+    # references lost their definition.
+    # Keyed by the whole member: a newline-separated string cannot tell a member from
     # a line of another member's name.
     local -A failed_members=()
-    local failed
     for i in "${!pair_run[@]}"; do
       case " ${failed_runs[*]} " in
         *" ${pair_run[i]} "*) ;;
         *) continue ;;
       esac
-      failed=${emitters[${pair_run[i]}]:-${pair_member[i]}}
-      [[ -n "${failed_members["$failed"]:-}" ]] && continue
-      failed_members["$failed"]=1
-      merge_args+=(--failed-project "$failed")
+      [[ -n "${failed_members["${pair_member[i]}"]:-}" ]] && continue
+      failed_members["${pair_member[i]}"]=1
+      merge_args+=(--failed-project "${pair_member[i]}")
     done
     merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")

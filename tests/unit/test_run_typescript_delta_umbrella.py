@@ -2260,6 +2260,40 @@ def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_runs_it_
     assert "shared/x.ts" not in delta["deleted_files"]
 
 
+def test_a_file_a_config_leaves_to_a_project_beside_one_whose_config_does_not_load_fails(
+    tmp_path: Path,
+) -> None:
+    """The root names `app` and `m1`; `app` lists a.ts and x.ts, and `lib`, which only m1's
+    references reach, lists `../app/x.ts`; `m1` also references `bad`, whose config names
+    an option tsc 5.9.3 rejects (TS5025). The window drops x.ts from app's `files`, which
+    leaves it to `lib`, a clean project: the window rebuilds `m1`, whose run emits lib's
+    documents, and bad's run beside it fails the pass, as an edit of a file of `lib` does,
+    with no delta."""
+    references = [{"path": "app"}, {"path": "m1"}]
+    m1 = {"include": ["."], "references": [{"path": "../lib"}, {"path": "../bad"}]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts", "x.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "app/x.ts": "export const x = 1;\n",
+            "m1/tsconfig.json": json.dumps(m1),
+            "m1/m.ts": "export const m = 1;\n",
+            "lib/tsconfig.json": json.dumps({"files": ["l.ts", "../app/x.ts"]}),
+            "lib/l.ts": "export const l = 1;\n",
+            "bad/tsconfig.json": json.dumps({**_STRICTT, "include": ["."]}),
+            "bad/b.ts": "export const b = 1;\n",
+        },
+    )
+    (repo / "app/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
+    head = _commit(repo, "app drops x.ts")
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 1
+    assert "scip-typescript failed on" in proc.stderr and "/bad" in proc.stderr
+    assert not (tmp_path / "delta.json").exists()
+
+
 def test_a_namesake_a_project_whose_config_does_not_load_lists_fails_the_pass(
     tmp_path: Path,
 ) -> None:
@@ -3050,77 +3084,6 @@ def test_a_members_own_run_whose_config_does_not_load_fails_the_pass(
     assert proc.returncode == 1
     assert "scip-typescript failed on" in proc.stderr
     assert not (tmp_path / "delta.json").exists()
-
-
-@pytest.mark.parametrize("window", ["tsconfig.lib.json deleted", "full"])
-def test_a_member_whose_extended_config_goes_keeps_the_file_it_gave(
-    tmp_path: Path, window: str
-) -> None:
-    """The root names `app` and `lib`; app's config includes its directory and extends
-    `tsconfig.lib.json`, whose `files` names `../shared/s.ts`. The window deletes that
-    config, or a full pass runs without it: app's config does not load (TS5083), and no
-    error-free list holds shared/s.ts. Its run fails on the config, and app/a.ts and
-    shared/s.ts are skipped, kept and marked stale, retired by neither the delta nor the
-    worker, while `lib` converts."""
-    references = [{"path": "app"}, {"path": "lib"}]
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": references}),
-            "app/tsconfig.json": json.dumps({"extends": "./tsconfig.lib.json", "include": ["."]}),
-            "app/tsconfig.lib.json": json.dumps({"files": ["../shared/s.ts"]}),
-            "app/a.ts": "export const a = 1;\n",
-            "shared/s.ts": "export const s = 1;\n",
-            "lib/tsconfig.json": json.dumps({"include": ["."]}),
-            "lib/l.ts": "export const l = 1;\n",
-        },
-    )
-    (repo / "app/tsconfig.lib.json").unlink()
-    head = _commit(repo, "the extended config goes")
-    delta = _compiled_delta(
-        tmp_path, repo, base if window == "tsconfig.lib.json deleted" else "--full", head
-    )
-    assert [f["path"] for f in delta["files"]] == ["lib/l.ts"]
-    kept = ["app/a.ts", "shared/s.ts"]
-    _assert_kept(tmp_path, delta, kept, {*kept, "lib/l.ts"})
-
-
-def test_a_file_no_list_holds_beside_a_member_whose_config_does_not_load_keeps_its_rows(
-    tmp_path: Path,
-) -> None:
-    """`d` excludes `gen`, and `a` extends `base.json`, whose `files` names
-    `../d/gen/z.ts`; `b` stands beside them. The first window deletes `base.json`: a's
-    config does not load (TS5083), and its run fails beside b's and d's, so no list at the
-    head holds z.ts. The next window edits z.ts alone and rebuilds `d` alone, which no
-    failed run is beside: while the ownership pool holds a's config, which carries a
-    diagnostic and can give `a` any file once it loads, z.ts is skipped and kept, marked
-    stale, where a rebuild would retire it as compiled by no build."""
-    references = [{"path": "a"}, {"path": "b"}, {"path": "d"}]
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": references}),
-            "a/tsconfig.json": json.dumps({"extends": "./base.json", "include": ["."]}),
-            "a/base.json": json.dumps({"files": ["../d/gen/z.ts"]}),
-            "a/a.ts": "export const a = 1;\n",
-            "b/tsconfig.json": json.dumps({"include": ["."]}),
-            "b/b.ts": "export const b = 1;\n",
-            "d/tsconfig.json": json.dumps({"include": ["."], "exclude": ["gen"]}),
-            "d/d.ts": "export const d = 1;\n",
-            "d/gen/z.ts": "export const z = 1;\n",
-        },
-    )
-    (repo / "a/base.json").unlink()
-    first = _commit(repo, "base.json goes")
-    delta = _compiled_delta(tmp_path, repo, base, first)
-    assert {"a/a.ts", "d/gen/z.ts"} <= set(delta["skipped_files"])
-    assert "d/gen/z.ts" not in delta["deleted_files"]
-    (repo / "d/gen/z.ts").write_text("export const z = 2;\n")
-    second = _commit(repo, "z.ts changes")
-    delta = _compiled_delta(tmp_path, repo, first, second)
-    assert _targets(_runs((tmp_path / "calls").read_text())) == ["d"]
-    assert delta["skipped_files"] == ["d/gen/z.ts"]
-    assert delta["deleted_files"] == []
 
 
 def test_a_member_named_by_its_tsconfig_keeps_its_files_outside_its_directory(

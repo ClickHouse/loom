@@ -1361,23 +1361,6 @@ def _holder_order(name: str) -> tuple[int, str]:
     return (-scope_specificity(name), posix_path(name))
 
 
-def partly_listed(
-    tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
-) -> set[str]:
-    """The projects of the ownership pool `ownership_of` reads whose compiler file list the
-    tree may hold in part (`_partly_listed`)."""
-    return _partly_listed(tree, _ownership_pool(tree, checkout, extra_projects))
-
-
-def _partly_listed(tree: _Tree, names: dict[str, str]) -> set[str]:
-    """The projects of `names`, each with its config, whose compiler file list the tree may
-    hold in part: a config with a diagnostic (`_errored`), which can lack what an `extends`
-    the compiler could not read gives it, and which scip-typescript refuses, or one the
-    tree did not parse."""
-    unparsed = {n for n, c in names.items() if (e := tree.entry(c)) is None or not e["parsed"]}
-    return _errored(tree, names) | unparsed
-
-
 def ownership_of(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
 ) -> dict[str, str]:
@@ -1444,14 +1427,15 @@ def _residual_files(
 
 
 def _emitting_project(checkout: Path, config: Path, root: str) -> str:
-    """A referenced project that is not a member, named by its config relative to the
-    checkout as the ownership map names it (`_config_project_name`): the root's config
-    `.`, a directory's `tsconfig.json` its directory."""
+    """A referenced project that is not a member, named by its config relative
+    to the checkout (a directory member by its directory) for merge tie-breaks."""
     try:
         rel = config.relative_to(checkout)
     except ValueError:
         return posix_path(str(root))
-    return _config_project_name(posix_path(str(rel)))
+    if rel.name == "tsconfig.json" and str(rel.parent) != ".":
+        return posix_path(str(rel.parent))
+    return posix_path(str(rel))
 
 
 def _is_workspace(root: Path) -> bool:
@@ -4141,11 +4125,13 @@ def taken_over(
     or behind an `extends` the base holds unread, any file: each file outside its directory
     that its owner's does not hold either and whose owner `_holder_order` puts after it. A
     config the base holds that is not read there names every project of the pool, as the
-    references it named are unknown. A project whose config holds a diagnostic, or that
-    the tree did not parse (`_partly_listed`), is never taken: its run is known to fail,
-    which fails the pass, and a file it can own keeps its rows. The owned files are sorted
-    once, so each such project reads the files below its own paths and the owners of a
-    file their own directory does not hold."""
+    references it named are unknown. A project whose config holds a diagnostic, or one the
+    tree holds and could not parse, is never taken: scip-typescript refuses its config,
+    so its run would fail, failing the pass where the run is shared or every member
+    failed, and a file it can own keeps its rows. A project the tree does not hold, a
+    generated config or a reference to nothing, is not refused so. The owned files are
+    sorted once, so each such project reads the files below its own paths and the owners
+    of a file their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
@@ -4157,7 +4143,8 @@ def taken_over(
     if not givers:
         return set()
     listed: dict[str, list[str] | None] = dict.fromkeys(givers)
-    failing = _partly_listed(tree, names)
+    unparsed = {n for n, c in names.items() if (e := tree.entry(c)) is not None and not e["parsed"]}
+    failing = _errored(tree, names) | unparsed
     if base and checkout is not None:
         found = _listed_at(checkout, base, givers, names)
         if found is None:

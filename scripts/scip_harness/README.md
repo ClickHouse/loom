@@ -68,12 +68,7 @@ error the same way: the other members' parts are merged, and the files the
 failed member owns go to the converter as `--failed-files`, NUL-separated so a
 name holding a tab or a newline arrives as the one path it is. Those in the
 delta are warned about, counted and listed in `skipped_files`; a converted
-file that refers to a constant defined in one of them is skipped too. While a
-config of the projects the members reach holds a diagnostic, as one whose
-`extends` cannot be read does, its list can lack files the config would give it
-once it loads: each tracked file no list without a diagnostic holds keeps its
-rows then, marked stale, where the index lacks it (`--failed-unless-indexed`),
-and no rebuild retires it. The
+file that refers to a constant defined in one of them is skipped too. The
 pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
 killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
 member failed.

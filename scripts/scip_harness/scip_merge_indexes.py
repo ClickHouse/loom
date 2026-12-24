@@ -176,18 +176,6 @@ def rebuilt_by(
     return out
 
 
-def unlisted(paths: list[str], owner_of: dict[str, str] | None, partly: set[str]) -> list[str]:
-    """The paths no compiler file list the tree holds whole holds: those with no owner in
-    `owner_of` (`ownership_of`), or one of `partly` (`partly_listed`), as a project with a
-    config diagnostic owns a file only where no clean list holds it. Such a project can own
-    each of them once its config loads, as an `extends` the compiler could not read gives
-    it files its list at the head lacks: the converter keeps the rows of each the index
-    lacks, marked stale (`--failed-unless-indexed`), where a rebuild would retire them."""
-    if owner_of is None:
-        return list(paths)
-    return [path for path in paths if path not in owner_of or owner_of[path] in partly]
-
-
 def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
     # Keep documents this member owns. Documents followed through
     # TypeScript project references into another package are
@@ -352,13 +340,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
     parser.add_argument(
-        "--unlisted-paths",
-        type=Path,
-        help="with --paths, where the candidates that no compiler file list the tree holds "
-        "whole holds go (`unlisted`); none while every config of the ownership pool parses "
-        "with no diagnostic",
-    )
-    parser.add_argument(
         "--rebuilt-project",
         action="append",
         default=[],
@@ -391,15 +372,6 @@ def main(argv: list[str] | None = None) -> int:
         owner_of = _ts_projects.ownership_of(tree, args.checkout, members) if tree else None
         failed = owned_by(candidates, args.failed_project, members, kept, owner_of)
         _write_paths(args.failed_paths, failed)
-    if args.unlisted_paths is not None:
-        # while the pool holds a config whose list the tree may hold in part, a file no
-        # whole list holds can be that project's once its config loads, in this pass and
-        # in each later one that does not run it: it stays, marked stale (`unlisted`)
-        pool = known or args.failed_project or args.rebuilt_project
-        partly = _ts_projects.partly_listed(tree, args.checkout, pool) if tree else None
-        owner_of = _ts_projects.ownership_of(tree, args.checkout, pool) if tree else None
-        stale_paths = [] if partly == set() else unlisted(candidates, owner_of, partly or set())
-        _write_paths(args.unlisted_paths, stale_paths)
     if args.rebuilt_paths is not None:
         owners = known or args.rebuilt_project
         owner_of = _ts_projects.ownership_of(tree, args.checkout, owners) if tree else None

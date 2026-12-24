@@ -810,21 +810,6 @@ def test_the_base_paths_of_a_config_are_each_listed_path_once(tmp_path: Path) ->
     assert _MOD._listed_at(tmp_path, base, configs, configs) == {"app": ["app/a.ts", "app/sub"]}
 
 
-@pytest.mark.parametrize(
-    ("config", "name"),
-    [("tsconfig.json", "."), ("app/tsconfig.json", "app"), ("app/build.json", "app/build.json")],
-)
-def test_a_run_emits_the_project_the_ownership_map_names(
-    tmp_path: Path, config: str, name: str
-) -> None:
-    """The plan names the project a run emits as the ownership map does
-    (`project_identity`): the root's config is `.`, a directory's `tsconfig.json` its
-    directory, any other config its path, so a failed run's name matches the owner of its
-    files."""
-    emitted = _MOD._emitting_project(tmp_path, tmp_path / config, "")
-    assert emitted == name == _MOD.project_identity(config, tmp_path)
-
-
 def test_an_include_entry_reads_its_directory_up_to_a_star_or_a_question_mark(
     tmp_path: Path,
 ) -> None:
