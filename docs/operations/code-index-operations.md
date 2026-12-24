@@ -1204,8 +1204,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   interrupted apply can be re-run with `--apply-delta`), and `loom code scip-delta` one
   delta pass, which prints a `RESULT:` line. `--checkout` names another tree for that run.
   A tree that another tier or another entry works in is refused, also through a link, and so
-  is a tier's `<scip_checkout_dir>.<producer>` that holds an entry's checkout or mirror.
-  `run_python_delta.sh` refuses both too.
+  is one that holds an entry's checkout or mirror, whether git ignores it there or not: the
+  commit the tree goes to may track files at that path. Two trees may hold one: the entry's
+  own checkout, and the Loom checkout this host runs from, for what is under its `var/`.
+  `run_python_delta.sh` refuses the same trees.
 - **C/C++ submodules.** The tier fetches submodule pins with the entry's access
   token, so a private submodule whose `.gitmodules` URL is an absolute https URL under
   the remote's owner needs no other credential. The owner is matched as written, case
