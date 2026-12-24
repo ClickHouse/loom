@@ -1760,6 +1760,27 @@ def test_a_failed_org_identity_read_is_noted_and_the_pass_goes_on(
     assert noted == ["source retirement"] and found.org_identity_stale == 0
 
 
+def test_an_unread_stale_count_keeps_a_cut_retirement_from_idling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stale count that cannot be read after a retirement its budget cut lets
+    the pass idle, or drops the failures of the orgs it retired."""
+    noted: list[str] = []
+
+    async def retire(*_: Any, **__: Any) -> Any:
+        return cleanup.org_identity.Orphaned(cut=True, failed=1)
+
+    async def unread() -> int:
+        raise OSError("the registry did not answer")
+
+    monkeypatch.setattr(cleanup.org_identity, "retire_orphaned", retire)
+    monkeypatch.setattr(cleanup.org_identity, "stale_sources", unread)
+    monkeypatch.setattr(cleanup.pass_context, "note_failure", lambda e, what: noted.append(what))
+    found = cleanup.Expired()
+    assert asyncio.run(cleanup._retire_orphaned(time.monotonic(), found)) is False
+    assert len(noted) == 2 and found.org_identity_stale == 0
+
+
 def _pass_in(ctx: Any) -> None:
     """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
     assert cleanup.pass_context.current() is ctx

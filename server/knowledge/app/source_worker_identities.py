@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import set_query_tag
-from server.core.datetimes import utc_now
+from server.core.datetimes import to_millis, utc_now
 from server.core.errors import ValidationError
 from server.core.shielded import shielded
 from server.knowledge.api.models_source_worker import (
@@ -53,11 +53,6 @@ def _check(input: KnowledgeSourceWorkerPutIdentitiesInput) -> None:
         raise ValidationError("error and complete are sent with done")
     if input.error and input.complete:
         raise ValidationError("a turn that ended on an error is not complete")
-
-
-def _millis(at: datetime) -> datetime:
-    """`at` as the membership rows store it, so a later comparison sees the same time."""
-    return at.replace(microsecond=at.microsecond // 1000 * 1000)
 
 
 def _next_due(turn: Turn, detail: dict[str, Any], now: datetime) -> int:
@@ -101,7 +96,7 @@ async def handle_knowledge_source_worker_put_identities(
     if same and input.seq <= state.seq:
         # A page that landed writes nothing again.
         return KnowledgeSourceWorkerPutIdentitiesOutput(budget=share)
-    claimed_at = _millis(turn.claimed_at)
+    claimed_at = to_millis(turn.claimed_at)
     written = identity_stream.Written()
     set_query_tag("knowledge.identity.users")
     await identity_stream.write_users(turn.src, input.users, written)
@@ -133,6 +128,7 @@ async def handle_knowledge_source_worker_put_identities(
                 interval=turn.interval,
                 bound_s=assigned_bound_s(turn.config),
                 now=now,
+                designated=done.designated,
             )
         await store.write_state(
             turn.src.org,
@@ -153,6 +149,9 @@ async def handle_knowledge_source_worker_put_identities(
 class _Groups:
     """What a page's groups, and on the turn's last page its end, wrote."""
 
+    # Whether the turn writes under the org's key: its source was the org's identity
+    # source at its claim.
+    designated: bool
     # Whether the page's groups fit the bound on one source's groups.
     fit: bool
     # Whether the turn, ended on this page, read and wrote everything.
@@ -220,10 +219,11 @@ async def _groups(
         )
         whole = whole and counted
     return _Groups(
+        designated,
         fit,
         whole,
         unread,
-        kept_out=page.kept_out + ended.kept_out,
+        kept_out=page.kept_out,
         depth_cut=ended.depth_cut,
         cycle_cut=ended.cycle_cut,
     )

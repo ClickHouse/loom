@@ -146,6 +146,7 @@ async def test_a_people_retirement_stops_after_the_page_its_budget_runs_out_on(
     # One person a later turn listed again since the retirement picked them.
     current["h01"] = _person("h01", synced_at=AT)
     monkeypatch.setattr(app, "PAGE", 2)
+    monkeypatch.setattr(app.store, "unlisted_groups", AsyncMock(return_value=[]))
     unlisted = AsyncMock(side_effect=pages)
     monkeypatch.setattr(app.store, "unlisted_people", unlisted)
     monkeypatch.setattr(
@@ -183,6 +184,7 @@ async def test_an_alias_whose_person_no_turn_listed_since_is_removed(
             self.person, self.address = person, address
 
     kept, gone = Alias("ann", "ann@example.com"), Alias("bob", "bob@example.com")
+    monkeypatch.setattr(app.store, "unlisted_groups", AsyncMock(return_value=[]))
     monkeypatch.setattr(app.store, "unlisted_people", AsyncMock(return_value=[]))
     monkeypatch.setattr(app.alias_rows, "directory_aliases", AsyncMock(return_value=[kept, gone]))
     listed = {address_hash("acme", "ann@example.com"): _person("x", synced_at=AT)}
@@ -191,3 +193,50 @@ async def test_an_alias_whose_person_no_turn_listed_since_is_removed(
     monkeypatch.setattr(app.alias_rows, "remove_unchanged", remove)
     assert await app.retire("acme", AT) == 1
     remove.assert_awaited_once_with("acme", [gone])
+
+
+def _group(gid: str, synced_at: datetime = EARLIER) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "group_id": gid,
+        "display_name": gid,
+        "emails": [f"{gid}@example.com"],
+        "member_groups": ["g-0"],
+        "complete": 1,
+        "synced_at": synced_at,
+    }
+
+
+async def test_a_group_no_turn_listed_since_keeps_no_address_or_held_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a group the directory dropped keeps its addresses, so a source whose
+    directory is authoritative keeps matching it, or when one a later turn listed again
+    since the retirement picked it is emptied."""
+    current = {"g-1": _group("g-1"), "g-2": _group("g-2", synced_at=AT)}
+    monkeypatch.setattr(app.store, "unlisted_groups", AsyncMock(side_effect=[["g-1", "g-2"]]))
+    monkeypatch.setattr(
+        app.store, "groups_of", AsyncMock(side_effect=lambda _org, ids: [current[g] for g in ids])
+    )
+    insert = AsyncMock()
+    monkeypatch.setattr(app.store, "insert_groups", insert)
+    monkeypatch.setattr(app.store, "unlisted_people", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.alias_rows, "directory_aliases", AsyncMock(return_value=[]))
+    assert await app.retire("acme", AT) == 1
+    [rows] = [c.args[0] for c in insert.await_args_list]
+    assert rows == [{**_group("g-1"), "emails": [], "member_groups": [], "complete": 0}]
+
+
+async def test_the_group_retirement_reads_are_final_and_sequential() -> None:
+    ch = SeenCH().on("FROM loom.org_identity_groups", [])
+    await store.unlisted_groups("acme", AT, after="", limit=10, ch=ch)
+    await store.groups_of("acme", ["g-1"], ch=ch)
+    assert [sequential and "FINAL" in sql for sql, sequential in ch.sequential] == [True, True]
+
+
+async def test_an_address_matches_at_most_a_bounded_number_of_groups() -> None:
+    ch = SeenCH().on("FROM loom.org_identity_groups", [])
+    await store.groups_by_email("acme", ["eng@example.com"], ch=ch)
+    [read] = ch.statements("org_identity_groups")
+    assert "LIMIT {per:UInt32} BY email" in read.sql
+    assert read.params["per"] == store.GROUPS_PER_ADDRESS_MAX

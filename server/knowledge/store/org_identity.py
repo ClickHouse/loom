@@ -36,6 +36,9 @@ GROUP_COLUMNS = (
 )
 # not a setting: the groups one turn's flattening reads, one past the turn's bound
 TURN_GROUPS_MAX = 50_001
+# not a setting: the groups one address matches for a source whose directory is
+# authoritative; a directory gives an address to one group
+GROUPS_PER_ADDRESS_MAX = 8
 # not a setting: the org's membership rows one erasure read takes, one past what its two
 # keys hold (each at most one source's groups, and an over-cap row)
 MEMBER_ROWS_MAX = 2 * TURN_GROUPS_MAX + 1
@@ -141,16 +144,20 @@ async def turn_groups(
 async def groups_by_email(
     org: str, emails: Collection[str], *, ch: _CHClient | None = None
 ) -> dict[str, set[str]]:
-    """The directory groups each of `emails` (lower-cased) is an address of. One statement;
-    raises when it cannot be read."""
+    """The directory groups each of `emails` (lower-cased) is an address of, at most
+    `GROUPS_PER_ADDRESS_MAX` for one address, the lowest ids: a group no complete turn
+    listed since names no address (`unlisted_groups`), so only an address the directory
+    gives that many groups at once loses one. One statement; raises when it cannot be
+    read."""
     wanted = sorted(set(emails))
     if not wanted:
         return {}
     with decision_reads():
         rows = await _client(ch).query_all(
             f"SELECT e AS email, group_id FROM {GROUPS} FINAL ARRAY JOIN emails AS e "
-            "WHERE org = {org:String} AND e IN {emails:Array(String)} LIMIT {limit:UInt32}",
-            params={"org": org, "emails": wanted, "limit": len(wanted) * 8},
+            "WHERE org = {org:String} AND e IN {emails:Array(String)} "
+            "ORDER BY email, group_id LIMIT {per:UInt32} BY email",
+            params={"org": org, "emails": wanted, "per": GROUPS_PER_ADDRESS_MAX},
         )
     out: dict[str, set[str]] = {}
     for r in rows:
@@ -158,19 +165,37 @@ async def groups_by_email(
     return out
 
 
-async def group_names(
+async def unlisted_groups(
+    org: str, before: datetime, *, after: str, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """Up to `limit` ids of the group rows that still name an address or a held group and
+    that no turn listed since `before`, after `after`: what a complete turn claimed at
+    `before` empties."""
+    with sequential_reads(), decision_reads():
+        rows = await _client(ch).query_all(
+            f"SELECT group_id FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND synced_at < {before:DateTime64(3, 'UTC')} "
+            "AND (notEmpty(emails) OR notEmpty(member_groups)) AND group_id > {after:String} "
+            "ORDER BY group_id LIMIT {limit:UInt32}",
+            params={"org": org, "before": before, "after": after, "limit": limit},
+        )
+    return [str(r["group_id"]) for r in rows]
+
+
+async def groups_of(
     org: str, group_ids: Collection[str], *, ch: _CHClient | None = None
-) -> dict[str, dict[str, Any]]:
-    """The directory rows of `group_ids`: display name and addresses."""
+) -> list[dict[str, Any]]:
+    """The group rows of `group_ids` as they stand, every column, read past every
+    committed write."""
     wanted = sorted(set(group_ids))
     if not wanted:
-        return {}
-    rows = await _client(ch).query_all(
-        f"SELECT group_id, display_name, emails FROM {GROUPS} FINAL "
-        "WHERE org = {org:String} AND group_id IN {ids:Array(String)} LIMIT {limit:UInt32}",
-        params={"org": org, "ids": wanted, "limit": len(wanted)},
-    )
-    return {str(r["group_id"]): r for r in rows}
+        return []
+    with sequential_reads(), decision_reads():
+        return await _client(ch).query_all(
+            f"SELECT {', '.join(GROUP_COLUMNS)} FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND group_id IN {ids:Array(String)} LIMIT {limit:UInt32}",
+            params={"org": org, "ids": wanted, "limit": len(wanted)},
+        )
 
 
 async def direct_members(
@@ -197,30 +222,6 @@ async def direct_members(
             },
         )
     return {str(r["group"]): [str(m) for m in r["members"]] for r in rows}
-
-
-async def flattened(
-    org: str, groups: Collection[str], *, ch: _CHClient | None = None
-) -> dict[str, dict[str, Any]]:
-    """The live flattened membership rows of `groups`, each with its member count and when
-    it was read: what the evidence of a group entry declaring `group_evidence: org` is."""
-    wanted = sorted(set(groups))
-    if not wanted:
-        return {}
-    with decision_reads():
-        rows = await _client(ch).query_all(
-            f"SELECT `group`, length(members) AS members, read_at FROM {MEMBERS} FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {sid:String} "
-            "AND `group` IN {groups:Array(String)} AND NOT deleted LIMIT {limit:UInt32}",
-            params={
-                "org": org,
-                "ns": ORG_NAMESPACE,
-                "sid": ORG_SOURCE_ID,
-                "groups": wanted,
-                "limit": len(wanted),
-            },
-        )
-    return {str(r["group"]): r for r in rows}
 
 
 async def members_naming(
@@ -313,6 +314,7 @@ async def evidence_counts(
 
 __all__ = [
     "GROUPS",
+    "GROUPS_PER_ADDRESS_MAX",
     "GROUP_COLUMNS",
     "MEMBERS",
     "PEOPLE",
@@ -321,9 +323,8 @@ __all__ = [
     "direct_members",
     "erased",
     "evidence_counts",
-    "flattened",
-    "group_names",
     "groups_by_email",
+    "groups_of",
     "insert_groups",
     "insert_people",
     "known",
@@ -331,5 +332,6 @@ __all__ = [
     "named_groups",
     "people_of",
     "turn_groups",
+    "unlisted_groups",
     "unlisted_people",
 ]

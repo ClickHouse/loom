@@ -659,6 +659,29 @@ IDENTITY_RATE_LIMITED = "rate_limited"
 
 
 @dataclass(frozen=True)
+class OrgTurn:
+    """The last whole turn of a source while it was its org's identity source: when it was
+    claimed, the clock of the org's memberships, and its counts (`IdentityState`). Only
+    such a turn writes it and a designation clears it, so a turn the source ran under its
+    own key never shows here."""
+
+    read_at: str = ""
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
+
+
+def _org_turn(raw: object) -> OrgTurn:
+    held = raw if isinstance(raw, dict) else {}
+    return OrgTurn(
+        read_at=_text(held.get("read_at")),
+        kept_out=_number(held.get("kept_out")),
+        depth_cut=_number(held.get("depth_cut")),
+        cycle_cut=_number(held.get("cycle_cut")),
+    )
+
+
+@dataclass(frozen=True)
 class IdentityState:
     """The identity stream's part of a stored sync state; a key of another type reads as
     unset."""
@@ -693,12 +716,15 @@ class IdentityState:
     # The org identity source's turn: whether a write found its keep-out lists or its
     # source's designation unreadable and wrote nothing, so it cannot end whole.
     unread: bool = False
-    # The org identity source's turn so far, or the last turn in all: the addresses it held
-    # out because an erasure keeps them out, and the paths its flattening cut past the depth
-    # bound and the edges it cut back into a path (`org_identity.flatten`).
+    # The org identity source's turn so far, or the last turn in all: the addresses of its
+    # directory's people an erasure or a keep-out entry held out, and the paths its
+    # flattening cut past the depth bound and the edges it cut back into a path
+    # (`org_identity.flatten`).
     kept_out: int = 0
     depth_cut: int = 0
     cycle_cut: int = 0
+    # The last whole turn of the source as its org's identity source.
+    org_turn: OrgTurn = field(default_factory=OrgTurn)
 
 
 def identity_state(detail: dict[str, Any]) -> IdentityState:
@@ -720,6 +746,7 @@ def identity_state(detail: dict[str, Any]) -> IdentityState:
         kept_out=_number(held.get("kept_out")),
         depth_cut=_number(held.get("depth_cut")),
         cycle_cut=_number(held.get("cycle_cut")),
+        org_turn=_org_turn(held.get("org_turn")),
     )
 
 
@@ -741,8 +768,24 @@ def _with_identities(detail: dict[str, Any], state: IdentityState) -> dict[str, 
         "kept_out": state.kept_out,
         "depth_cut": state.depth_cut,
         "cycle_cut": state.cycle_cut,
+        "org_turn": {
+            "read_at": state.org_turn.read_at,
+            "kept_out": state.org_turn.kept_out,
+            "depth_cut": state.org_turn.depth_cut,
+            "cycle_cut": state.org_turn.cycle_cut,
+        },
     }
     return after
+
+
+def org_turn_cleared(detail: dict[str, Any]) -> dict[str, Any] | None:
+    """The sync state with no last whole turn as its org's identity source, which a
+    designation writes, so the source shows none until its first turn under the org's key
+    ends whole; None when it holds none."""
+    state = identity_state(detail)
+    if state.org_turn == OrgTurn():
+        return None
+    return _with_identities(detail, replace(state, org_turn=OrgTurn()))
 
 
 def identities_due_at(state: IdentityState, *, bound_s: int, now: datetime) -> datetime:
@@ -860,12 +903,15 @@ def identities_ended(
     interval: int,
     bound_s: int,
     now: datetime,
+    designated: bool = False,
 ) -> dict[str, Any]:
     """The sync state once the identity turn claimed at `claimed_at` ended. A whole turn
-    without an error moves the identity clock to its claim and clears the wait; any
-    other waits from `now` as its claim counted it (`identities_claimed`) and leaves the
-    clock where it was, so its memberships age past the bound rather than look fresher
-    than their last whole read."""
+    without an error moves the identity clock to its claim and clears the wait, and, when
+    the source was its org's identity source at the claim (`designated`), records itself
+    as the org's last whole turn (`OrgTurn`); any other waits from `now` as its claim
+    counted it (`identities_claimed`) and leaves the clocks where they were, so its
+    memberships age past the bound rather than look fresher than their last whole
+    read."""
     state = identity_state(detail)
     status = identity_status(
         complete=complete and not state.overflow and not state.unread, error=error
@@ -880,6 +926,11 @@ def identities_ended(
             read_at=read_at.isoformat(),
             not_before="",
             failures=0,
+            org_turn=OrgTurn(
+                claimed_at.isoformat(), state.kept_out, state.depth_cut, state.cycle_cut
+            )
+            if designated
+            else state.org_turn,
         )
     else:
         wait = _identity_wait(interval, bound_s, state.failures)
@@ -922,6 +973,7 @@ __all__ = [
     "REVOKED",
     "SILENT_SECONDS",
     "IdentityState",
+    "OrgTurn",
     "TurnState",
     "accepts_absent",
     "backoff_seconds",
@@ -943,6 +995,7 @@ __all__ = [
     "identity_status",
     "interval_seconds",
     "needs_person",
+    "org_turn_cleared",
     "outcome",
     "own_request",
     "parsed_time",

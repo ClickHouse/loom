@@ -236,12 +236,13 @@ async def write_keyed(
     return len(groups)
 
 
-def _never() -> bool:
+def never_spent() -> bool:
+    """The budget of a retirement that runs to its end (`retire_keyed`'s `spent`)."""
     return False
 
 
 async def retire_groups(
-    src: KnowledgeSource, *, before: datetime, spent: Callable[[], bool] = _never
+    src: KnowledgeSource, *, before: datetime, spent: Callable[[], bool] = never_spent
 ) -> int:
     """Tombstone the source's groups read before `before`, the start of the complete
     turn that did not send them, in pages, IDENTITY_GROUPS_PER_SOURCE at most; never the
@@ -253,7 +254,7 @@ async def retire_groups(
 
 
 async def retire_keyed(
-    key: store.Keyed, *, before: datetime, spent: Callable[[], bool] = _never
+    key: store.Keyed, *, before: datetime, spent: Callable[[], bool] = never_spent
 ) -> int:
     """`retire_groups` of the rows under `key`, whatever source owns them."""
     retired = 0
@@ -312,6 +313,7 @@ __all__ = [
     "Written",
     "email",
     "mirrored",
+    "never_spent",
     "origin",
     "retire_groups",
     "retire_keyed",

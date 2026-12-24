@@ -1,0 +1,464 @@
+"""The org identity source's writes over fakes: a page and a turn's end hold out every
+address a keep-out list holds and write nothing when a list cannot be read; a turn's end
+reads a subtree its pages share once and runs its retirement and its over-cap count
+outside the sources lease; a clear writes the option off before it retires and retires
+again when nothing is designated; the stale count reads every designated source; a
+group entry of a source declaring the org's evidence is judged by the org's rows."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.auth import alias_rows
+from server.knowledge.app import identity_stream, source_access
+from server.knowledge.app import org_identity as app
+from server.knowledge.domain import group_cap
+from server.knowledge.domain import source_worker_schedule as schedule
+from server.knowledge.domain.org_identity import ORG_NAMESPACE, ORG_SOURCE_ID, address_hash
+from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
+from tests.unit._group_read import answered
+
+ORG = "acme"
+AT = datetime(2026, 3, 4, 10, 0, tzinfo=UTC)
+SRC = KnowledgeSource(
+    org=ORG,
+    namespace="directory",
+    name="people",
+    kind="mcp",
+    source_id="s1",
+    credential_mode="worker",
+    identity_stream=True,
+    org_identity=True,
+)
+ANN, ANN2, BOB, CAL = "ann@example.com", "ann.lee@example.com", "bob@example.com", "cal@example.com"
+
+
+def _hash(address: str) -> str:
+    return address_hash(ORG, address)
+
+
+def _user(primary: str, *others: str) -> Any:
+    return SimpleNamespace(
+        id=primary, email=primary, email_verified=True, emails=list(others), active=True
+    )
+
+
+def _group(gid: str, *members: str) -> Any:
+    return SimpleNamespace(
+        id=gid, members=list(members), complete=True, display_name=gid, emails=[], member_groups=[]
+    )
+
+
+class _Lease:
+    """`sources_lease` that counts its holds and records what ran inside one."""
+
+    def __init__(self) -> None:
+        self.held = 0
+
+    @asynccontextmanager
+    async def __call__(self, org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        self.held += 1
+        try:
+            yield
+        finally:
+            self.held -= 1
+
+
+class World(SimpleNamespace):
+    pass
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World(
+        lease=_Lease(),
+        erased=set(),
+        suppressed=set(),
+        unreadable=False,
+        people=[],
+        groups=[],
+        keyed={},
+        aliases=[],
+        under_lease={},
+    )
+
+    async def suppressor(org: str, namespace: str) -> Any:
+        if w.unreadable:
+            raise OSError("the keep-out entries did not answer")
+        person = SimpleNamespace(emails=frozenset(w.suppressed))
+        return SimpleNamespace(entries=[SimpleNamespace(person=person)])
+
+    async def erased(org: str, hashes: Any) -> set[str]:
+        return set(hashes) & w.erased
+
+    async def write_keyed(key: Any, groups: Any, read_at: datetime, *, capped: bool) -> int:
+        w.keyed.setdefault(key.source_id, {}).update(groups)
+        return len(groups)
+
+    async def directory_rows(org: str, claims: Any, removals: Any) -> Any:
+        rows = [
+            alias_rows.AliasRow(org, c.person, c.address, c.origin, c.state, "", None, 1)
+            for c in claims
+        ]
+        return rows, 0
+
+    @asynccontextmanager
+    async def claim_lease(org: str) -> AsyncIterator[None]:
+        yield
+
+    def recorded(name: str, answer: Any = None) -> AsyncMock:
+        async def run(*_: Any, **__: Any) -> Any:
+            w.under_lease[name] = w.lease.held
+            return answer
+
+        return AsyncMock(side_effect=run)
+
+    monkeypatch.setattr(app.source_ops, "sources_lease", w.lease)
+    monkeypatch.setattr(app.suppression, "suppressor", suppressor)
+    monkeypatch.setattr(app.store, "erased", erased)
+    monkeypatch.setattr(app.store, "insert_people", AsyncMock(side_effect=w.people.extend))
+    monkeypatch.setattr(app.store, "insert_groups", AsyncMock(side_effect=w.groups.extend))
+    monkeypatch.setattr(app.identity_stream, "write_keyed", write_keyed)
+    monkeypatch.setattr(
+        app.alias_rows, "persons_of", AsyncMock(return_value={ANN: "ann", BOB: "bob"})
+    )
+    monkeypatch.setattr(app.alias_rows, "own", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.alias_rows, "claim_lease", claim_lease)
+    monkeypatch.setattr(app.alias_rows, "directory_rows", directory_rows)
+    monkeypatch.setattr(app.alias_rows, "write", AsyncMock(side_effect=w.aliases.extend))
+    monkeypatch.setattr(app.identity_stream, "retire_keyed", recorded("retire_keyed", 0))
+    monkeypatch.setattr(app, "retire", recorded("retire", 0))
+    monkeypatch.setattr(app.identity_stream, "write_cap_keyed", recorded("write_cap", True))
+    return w
+
+
+async def _prove() -> KnowledgeSource:
+    return SRC
+
+
+async def _page(world: World) -> tuple[app.Page, identity_stream.Written]:
+    written = identity_stream.Written()
+    page = await app.write_page(
+        SRC,
+        [_user(ANN, ANN2), _user(BOB, "bob.k@example.com"), _user(CAL)],
+        [_group("g-eng", ANN, BOB, CAL)],
+        AT,
+        written,
+        room=10,
+        prove=_prove,
+    )
+    return page, written
+
+
+async def test_a_page_holds_an_erased_person_out_of_every_row(world: World) -> None:
+    """Fails when an erased person is a member, gets an alias or a people row, or when the
+    count misses their addresses."""
+    world.erased = {_hash(ANN), _hash(ANN2)}
+    page, written = await _page(world)
+    assert world.keyed["org-identity-direct"] == {"g-eng": [BOB, CAL]}
+    assert {a.person for a in world.aliases} == {"bob"}
+    assert {r["address_sha256"] for r in world.people} == {
+        _hash(BOB),
+        _hash("bob.k@example.com"),
+        _hash(CAL),
+    }
+    assert (page.kept_out, written.users_refused, page.unread) == (2, 2, False)
+
+
+async def test_a_page_holds_a_kept_out_person_out_of_memberships_and_aliases(
+    world: World,
+) -> None:
+    """A keep-out entry of the source's namespace holds the person out of every membership
+    and alias; only an erasure's `erased` row keeps their people row out too."""
+    world.suppressed = {_hash(ANN)}
+    page, _written = await _page(world)
+    assert world.keyed["org-identity-direct"] == {"g-eng": [BOB, CAL]}
+    assert {a.person for a in world.aliases} == {"bob"}
+    assert _hash(ANN) in {r["address_sha256"] for r in world.people}
+    assert page.kept_out == 1
+
+
+async def test_a_page_whose_keep_out_list_cannot_be_read_writes_nothing(world: World) -> None:
+    world.unreadable = True
+    page, written = await _page(world)
+    assert (world.keyed, world.aliases, world.people, world.groups) == ({}, [], [], [])
+    assert page.unread and written.users_status == "records_pending"
+    assert written.groups_incomplete == 1
+
+
+def _listed(monkeypatch: pytest.MonkeyPatch, groups: dict[str, list[str]]) -> AsyncMock:
+    """The turn's groups as `turn_groups` reads them, each holding the groups `groups`
+    names, and their own members: each group's id as its one member."""
+    rows = [
+        {"group_id": gid, "member_groups": held, "complete": 1}
+        for gid, held in sorted(groups.items())
+    ]
+    monkeypatch.setattr(app.store, "turn_groups", AsyncMock(return_value=rows))
+
+    async def direct(org: str, wanted: Any, read_at: datetime) -> dict[str, list[str]]:
+        return {g: [f"{g}@example.com"] for g in wanted}
+
+    read = AsyncMock(side_effect=direct)
+    monkeypatch.setattr(app.store, "direct_members", read)
+    return read
+
+
+async def test_a_turns_end_flattens_holds_out_and_retires_outside_the_lease(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a held-out address joins a flattened membership, or when the retirement
+    or the over-cap count runs inside the sources lease, whose hold is bounded for a few
+    statements."""
+    _listed(monkeypatch, {"g1": ["g2"], "g2": []})
+    world.erased = {_hash("g2@example.com")}
+    ended = await app.end_turn(SRC, AT, whole=True, prove=_prove)
+    assert world.keyed["org-identity"] == {"g1": ["g1@example.com"], "g2": []}
+    assert world.under_lease == {"retire_keyed": 0, "retire": 0, "write_cap": 0}
+    assert ended.whole and not ended.unread
+
+
+async def test_a_turns_end_that_cannot_read_a_keep_out_list_retires_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _listed(monkeypatch, {"g1": []})
+    world.unreadable = True
+    ended = await app.end_turn(SRC, AT, whole=True, prove=_prove)
+    assert (ended.whole, ended.unread) == (False, True)
+    assert world.keyed == {} and world.under_lease == {}
+
+
+async def test_a_turns_end_reads_a_subtree_its_pages_share_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two roots on two pages both hold g3: its members are read by the first page alone,
+    and every root still gets them."""
+    monkeypatch.setattr(app, "PAGE", 1)
+    read = _listed(monkeypatch, {"g1": ["g3"], "g2": ["g3"], "g3": []})
+    await app.end_turn(SRC, AT, whole=True, prove=_prove)
+    assert [sorted(c.args[1]) for c in read.await_args_list] == [["g1", "g3"], ["g2"]]
+    assert world.keyed["org-identity"]["g2"] == ["g2@example.com", "g3@example.com"]
+
+
+async def test_a_root_through_a_group_not_read_whole_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr(app.store, "direct_members", read)
+    flats = app.flatten_all({"g1": ["g2"], "g2": []}, ["g1"], 3)
+    own = app._OwnMembers(ORG, AT, flats)
+    assert await own.flattened(["g1"], {"g1": True, "g2": False}) == {"g1": None}
+    read.assert_not_awaited()
+
+
+@pytest.mark.parametrize("designated", [[SRC], []])
+async def test_a_clear_writes_the_option_off_then_retires_outside_the_lease(
+    monkeypatch: pytest.MonkeyPatch, designated: list[KnowledgeSource]
+) -> None:
+    """Fails when the retirement runs before the option is off, inside the sources lease,
+    or not at all once nothing is designated, which leaves a clear that failed part way
+    with no way to finish."""
+    lease, ran = _Lease(), []
+
+    @asynccontextmanager
+    async def designation(org: str) -> AsyncIterator[None]:
+        yield
+
+    async def write_option(src: KnowledgeSource, on: bool) -> None:
+        ran.append(("option", on, lease.held))
+
+    async def retire_all(org: str) -> bool:
+        ran.append(("retire", org, lease.held))
+        return True
+
+    monkeypatch.setattr(app, "designation_lease", designation)
+    monkeypatch.setattr(app, "_designated", AsyncMock(return_value=designated))
+    monkeypatch.setattr(app.source_ops, "sources_lease", lease)
+    monkeypatch.setattr(app, "_write_option", write_option)
+    monkeypatch.setattr(app, "_retire_all", retire_all)
+    await app.clear(ORG)
+    assert ran == [("option", False, 1)] * len(designated) + [("retire", ORG, 0)]
+
+
+async def test_the_stale_count_reads_every_designated_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a designated source past the first read's bound is never counted."""
+    sources = [
+        KnowledgeSource(org=f"org{i}", namespace="dir", name="people", kind="mcp", source_id=str(i))
+        for i in range(5)
+    ]
+    fresh = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+
+    async def designated(*, after: tuple[str, str, str], limit: int) -> list[KnowledgeSource]:
+        return [s for s in sources if (s.org, s.namespace, s.name) > after][:limit]
+
+    async def states(keys: Any) -> dict[Any, Any]:
+        # Only org0's last whole turn under the org's key is within its bound.
+        detail = schedule._with_identities(
+            {}, schedule.IdentityState(org_turn=schedule.OrgTurn(read_at=fresh))
+        )
+        return {key: {"detail": json.dumps(detail)} for key in keys if key[0] == "org0"}
+
+    monkeypatch.setattr(app, "ORPHANS_MAX", 2)
+    monkeypatch.setattr(app.source_store, "designated_sources", designated)
+    monkeypatch.setattr(app.source_store, "read_states_across", states)
+    monkeypatch.setattr(app, "decode_assigned_source", lambda src: ({}, []))
+    monkeypatch.setattr(app, "assigned_bound_s", lambda config: 3600)
+    assert await app.stale_sources() == 4
+
+
+def test_a_directory_page_leaves_an_admins_alias_as_the_admin_wrote_it() -> None:
+    """Fails when the directory claims an address an admin entered for the person, pending
+    or verified, which would later let a directory turn remove the admin's alias."""
+
+    def row(address: str, origin: str, state: str) -> alias_rows.AliasRow:
+        return alias_rows.AliasRow(ORG, "ann", address, origin, state, "ops", None, 1)
+
+    held = [
+        row("a1@example.com", alias_rows.ADMIN, alias_rows.PENDING),
+        row("a2@example.com", alias_rows.ADMIN, alias_rows.VERIFIED),
+        row("d1@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED),
+        row("d2@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED),
+    ]
+    wanted = {"ann": {"a1@example.com", "a2@example.com", "d1@example.com", "new@example.com"}}
+    claims, removals = alias_rows.directory_changes(held, wanted)
+    assert [c.address for c in claims] == ["new@example.com"]
+    assert removals == [("ann", "d2@example.com")]
+
+
+# -- a group entry of a source that declares the org's evidence ---------------------------
+
+MIRROR = "acl-" + "1" * 24
+FRESH = AT - timedelta(minutes=1)
+
+
+def _row(namespace: str, source_id: str, group: str, *members: str) -> dict[str, Any]:
+    return {
+        "namespace": namespace,
+        "source_id": source_id,
+        "group": group,
+        "members": list(members),
+        "read_at": FRESH,
+        "deleted": False,
+    }
+
+
+@pytest.fixture
+def memberships(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    rows = [
+        # The source's own evidence leaves Ann out; the org's directory lists her.
+        _row(MIRROR, "s9", "g-eng", BOB),
+        _row(ORG_NAMESPACE, ORG_SOURCE_ID, "g-eng", ANN, BOB),
+    ]
+
+    async def group_members(org: str, groups: Any, emails: frozenset[str]) -> Any:
+        return answered(
+            [r for r in rows if (r["namespace"], r["source_id"], r["group"]) in groups], emails
+        )
+
+    by_email = AsyncMock(return_value={"eng@example.com": {"g-eng"}})
+    monkeypatch.setattr(source_access.store, "group_members", group_members)
+    monkeypatch.setattr(source_access.org_store, "groups_by_email", by_email)
+    return rows
+
+
+async def _admitted(entry: str, evidence: GroupEvidence | None) -> set[str]:
+    key = (MIRROR, "s9")
+    declared = {key: evidence} if evidence is not None else {}
+    rows, asked = await source_access.org_groups(ORG, [(*key, entry)], declared, frozenset({ANN}))
+    judged = group_cap.admission(rows, requested=asked, bound_s=lambda _k: 3600, now=AT)
+    return set(judged.groups.get(key, {}))
+
+
+@pytest.mark.parametrize(
+    ("entry", "evidence", "admitted"),
+    [
+        # The source's own rows: Ann is not a member.
+        ("g-eng", None, set()),
+        # The org's rows, by the directory's stable id.
+        ("g-eng", GroupEvidence("org"), {"g-eng"}),
+        # By one of the group's addresses, only where the directory is authoritative.
+        ("eng@example.com", GroupEvidence("org"), set()),
+        ("eng@example.com", GroupEvidence("org", True), {"eng@example.com"}),
+        # A display name matches no directory group.
+        ("Engineering", GroupEvidence("org", True), set()),
+    ],
+)
+async def test_a_group_entry_reads_the_org_evidence_only_as_its_source_declares(
+    memberships: list[dict[str, Any]],
+    entry: str,
+    evidence: GroupEvidence | None,
+    admitted: set[str],
+) -> None:
+    assert await _admitted(entry, evidence) == admitted
+
+
+# -- a user erasure -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("designated", [True, False])
+async def test_a_user_erasure_writes_erased_rows_then_waits_then_rewrites(
+    monkeypatch: pytest.MonkeyPatch, designated: bool
+) -> None:
+    """Fails when the rewrite reads before the turns that read the lists before the
+    `erased` rows have ended, or when a step waits with no source designated."""
+    from server.erasure.app import saga_steps
+
+    ran: list[str] = []
+
+    def step(name: str, answer: Any = 0) -> AsyncMock:
+        async def run(*_: Any, **__: Any) -> Any:
+            ran.append(name)
+            return answer
+
+        return AsyncMock(side_effect=run)
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", AsyncMock(return_value=[ANN, "ann"]))
+    monkeypatch.setattr(saga_steps.org_identity, "write_erased", step("erased"))
+    monkeypatch.setattr(
+        saga_steps.org_identity, "source_of", AsyncMock(return_value=SRC if designated else None)
+    )
+    monkeypatch.setattr(saga_steps.speaker_documents, "running_turns", step("running", {}))
+    monkeypatch.setattr(saga_steps.speaker_documents, "wait_turns_end", step("waited"))
+    monkeypatch.setattr(saga_steps.org_identity, "rewrite_members", step("rewritten", 2))
+    monkeypatch.setattr(
+        saga_steps.ledger_steps, "delete_org_identity_members_by_user", step("deleted", 1)
+    )
+    assert await saga_steps._step_rewrite_org_identity_members_by_user(ORG, "ann") == 3
+    waited = ["running", "waited"] if designated else []
+    assert ran == ["erased", *waited, "rewritten", "deleted"]
+    assert saga_steps.org_identity.write_erased.await_args.args == (ORG, [ANN])
+
+
+async def test_a_turn_running_past_the_wait_fails_the_step_before_it_rewrites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.app import saga_steps
+    from server.knowledge.app.speaker_documents import SpeakerTurnsRunning
+
+    rewrite = AsyncMock(return_value=0)
+    monkeypatch.setattr(saga_steps, "folded_spellings", AsyncMock(return_value=[ANN]))
+    monkeypatch.setattr(saga_steps.org_identity, "write_erased", AsyncMock(return_value=1))
+    monkeypatch.setattr(saga_steps.org_identity, "source_of", AsyncMock(return_value=SRC))
+    monkeypatch.setattr(
+        saga_steps.speaker_documents,
+        "running_turns",
+        AsyncMock(return_value={"turn": ("holder", AT)}),
+    )
+    monkeypatch.setattr(
+        saga_steps.speaker_documents,
+        "wait_turns_end",
+        AsyncMock(side_effect=SpeakerTurnsRunning("a turn still runs")),
+    )
+    monkeypatch.setattr(saga_steps.org_identity, "rewrite_members", rewrite)
+    with pytest.raises(SpeakerTurnsRunning):
+        await saga_steps._step_rewrite_org_identity_members_by_user(ORG, "ann")
+    rewrite.assert_not_awaited()

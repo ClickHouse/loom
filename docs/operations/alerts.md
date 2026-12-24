@@ -2407,8 +2407,8 @@ Then, for that source:
 
 - Check its worker's identity turns: `loom knowledge source inspect` shows the identity
   block, whose `status` says how the last turn ended and `users_status` whether its pages
-  were recorded. `records_pending` means the org's erasure or block lists could not be
-  read during the turn, which a later turn retries.
+  were recorded. `records_pending` means the erasure keep-out lists, or the user
+  records, could not be read or written during the turn, which a later turn retries.
 - A turn that never ends complete (`partial`, or a group past the bound on one source's
   groups) leaves the clock where it was: give the worker the time or the rate it needs to
   read the whole directory in one turn.

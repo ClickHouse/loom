@@ -905,16 +905,25 @@ async def org_identity_sources(
     return [_source(r) for r in rows]
 
 
-async def designated_sources(*, limit: int, ch: _CHClient | None = None) -> list[KnowledgeSource]:
-    """Active rows designated their org's identity source, in every org, at most `limit`."""
+async def designated_sources(
+    *, after: tuple[str, str, str], limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Active rows designated their org's identity source, in every org, by (org,
+    namespace, name) after `after`, at most `limit`."""
     if pg.enabled():
-        found = await pg_sources.rows(f"active AND {_ORG_IDENTITY_PG}", limit=limit)
+        found = await pg_sources.rows(
+            f"active AND {_ORG_IDENTITY_PG} AND (org, namespace, name) > ($1, $2, $3)",
+            *after,
+            limit=limit,
+        )
         return [_source(r) for r in found]
+    org, namespace, name = after
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active AND {_ORG_IDENTITY_CH} "
+            "AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) "
             "ORDER BY org, namespace, name LIMIT {limit:UInt32}",
-            params={"limit": limit},
+            params={"org": org, "ns": namespace, "name": name, "limit": limit},
         )
     return [_source(r) for r in rows]
 

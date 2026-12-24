@@ -588,15 +588,17 @@ def directory_changes(
 ) -> tuple[list[AliasClaim], list[tuple[str, str]]]:
     """What a directory page changes for the persons of `wanted` (a person's login handle to
     the addresses their record lists beyond its primary), given their aliases not `removed`
-    (`own`): a claim of each address the person does not hold `verified`, and the (person,
-    address) of each `directory` alias of theirs the record no longer lists. Nothing when
-    the page changes no alias, so it takes no lease."""
-    mine = {(r.person, r.address): r for r in held}
+    (`own`): a claim of each address the person holds no alias of, and the (person,
+    address) of each `directory` alias of theirs the record no longer lists. An alias an
+    admin entered stays as the admin wrote it, `pending` included, so the directory never
+    takes it over or later removes it. Nothing when the page changes no alias, so it takes
+    no lease."""
+    mine = {(r.person, r.address) for r in held}
     claims = [
         AliasClaim(person, address, DIRECTORY, VERIFIED)
         for person, addresses in sorted(wanted.items())
         for address in sorted(set(addresses))
-        if (row := mine.get((person, address))) is None or row.state != VERIFIED
+        if (person, address) not in mine
     ]
     removals = [
         (r.person, r.address)

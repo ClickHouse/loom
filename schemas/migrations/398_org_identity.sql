@@ -12,8 +12,10 @@
 -- higher version by each turn that lists the group: its display name, its own addresses, the
 -- ids of the groups it holds (`member_groups`), whether the turn read its own members whole
 -- (`complete`: a group flattened through one that was not admits nobody), and the claim time
--- of the turn that last listed it (`synced_at`). Group ids, names and addresses only: no
--- person. Org scope, so no namespace or identity columns.
+-- of the turn that last listed it (`synced_at`). A complete turn, and a clear, rewrite a group
+-- the directory no longer lists with no address and no held group, so it matches no group
+-- entry. Group ids, names and addresses only: no person. Org scope, so no namespace or
+-- identity columns.
 CREATE TABLE IF NOT EXISTS loom.org_identity_groups
 (
     `org` LowCardinality(String),

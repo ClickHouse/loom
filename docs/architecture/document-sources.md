@@ -3183,6 +3183,9 @@ acts: the declaration trusts whichever source the org admin designates, and both
 journalled as widenings. A group entry matches a directory group by its stable id; by one
 of the group's addresses only where the source declares the directory authoritative; and
 never by a display name, so a group the directory knows only by its name admits nobody.
+Only a source whose copies are mirrored may declare it (`group_evidence_unmirrored`
+otherwise), so no dry run of a source with no group entry confirms what a later switch to
+mirrored access admits.
 
 A designated source's turn writes under the org's key (namespace `''` of
 `loom.knowledge_group_members`) whatever its `access`: each group's own members
@@ -3195,14 +3198,20 @@ group flattened through one whose members were not read whole admits nobody. The
 writes a row per address a directory record lists, kept only as
 `person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
 record's other addresses as `verified` aliases, `origin: directory`, of the person whose
-account holds its primary, through the org's alias claim check. A complete turn retires
-the groups, people and directory aliases it did not list.
+account holds its primary, through the org's alias claim check; an address the person
+already holds as an alias an admin entered, `pending` included, stays the admin's. A
+complete turn retires the groups, people and directory aliases it did not list, and a
+directory group it did not list keeps no address or held group, so it matches no group
+entry. That retirement, and the count of readers past the per-reader cap, run after the
+turn is proved again but outside the sources lease, whose hold is bounded for a few
+statements: they admit no one, and remove only what the turn did not list.
 
 Each write of the turn holds its source's sources lease from its proof that the source is
 still designated and active, and its read of two keep-out lists, to its insert: the erasure
 keep-out entries of the source's namespace, and the people rows in state `erased`. An
-address either holds is left out of every membership and alias and counted (`kept_out`). A
-list that cannot be read writes nothing, and the turn is not complete. A user erasure
+address either holds is left out of every membership and alias; the addresses of the
+directory's people held out are counted (`kept_out`, of the last complete turn). A list
+that cannot be read writes nothing, and the turn is not complete. A user erasure
 writes the user's addresses `erased` first, waits for the designated source's running turn,
 then rewrites every org membership row that names the user without them. An `erased` hash
 is never lifted, since a refusal record outlives the person on purpose: an address the org
@@ -3210,10 +3219,16 @@ later gives to someone else joins no org membership and no directory alias, so t
 is admitted through their sources' own evidence and their grants, as a person outside the
 directory is, and `kept_out` shows how many listed addresses are held out.
 
-A clear retires every org membership, directory alias and people row before it answers. A
-replace keeps them serving until the new source's first complete turn retires what its
-directory lacks. A removal of the designated source, or of its namespace, writes only the
-inactive row, which ends its turns' writes; the `knowledge_source_retire` worker retires
+A clear writes the designation off under the source's sources lease, which every write of
+its turn holds from its proof to its insert, then retires every org membership, directory
+alias and people row before it answers. The retirement runs on every clear, so a clear that
+failed part way leaves no source designated and clearing again finishes it. A replace keeps
+them serving until the new source's first complete turn retires what its directory lacks.
+While designated, a source's identity stream cannot be turned off (`org_identity_source`),
+and `org.identity_source` shows only turns that ran under the org's key since the
+designation. A removal of the designated source, or of its namespace, writes only the
+inactive row, which ends its turns' writes, and the source's name is not taken again until
+that row no longer holds the designation; the `knowledge_source_retire` worker retires
 its evidence, in the first `ORPHAN_SECONDS` (10 s) of each pass. Until then the removed
 source's evidence serves: about one pass for each 10 s of retirement work, passes
 `knowledge_source_sync_interval_seconds` (900 s) apart while work is left and the first

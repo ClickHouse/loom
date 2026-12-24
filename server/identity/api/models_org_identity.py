@@ -51,22 +51,23 @@ class OrgIdentitySourceOutput(BaseModel):
     name: str | None = Field(default=None, description=_NAME + " Null when none is designated.")
     last_complete_turn_at: datetime | None = Field(
         default=None,
-        description="When the source's last complete identity turn started (UTC): the time "
-        "its memberships were read. Null before the first, and when none is designated.",
+        description="When the source's last complete identity turn under the org's key started "
+        "(UTC): the time the org's memberships were read. Null before the first since it was "
+        "designated, and when none is designated.",
     )
     kept_out: int | None = Field(
         default=None,
-        description="Addresses the source's last turn held out because an erasure keeps them "
-        "out; null when none is designated.",
+        description="Addresses of the directory's people the last complete turn held out "
+        "because an erasure or a keep-out entry holds them; null when none is designated.",
     )
     depth_cut: int | None = Field(
         default=None,
-        description="Paths of groups held by groups the last turn cut past "
+        description="Paths of groups held by groups the last complete turn cut past "
         "knowledge_identity_nesting_max_depth: members only such a path reaches are not "
         "members. Null when none is designated.",
     )
     cycle_cut: int | None = Field(
         default=None,
-        description="Groups held back into their own path the last turn cut; null when none "
-        "is designated.",
+        description="Groups held back into their own path the last complete turn cut; null "
+        "when none is designated.",
     )

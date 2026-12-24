@@ -37,15 +37,12 @@ ACTIVE: Final = "active"
 DEACTIVATED: Final = "deactivated"
 REMOVED: Final = "removed"
 ERASED: Final = "erased"
-PEOPLE_STATES: Final = (ACTIVE, DEACTIVATED, REMOVED, ERASED)
 # The version an `erased` row is written at, so no turn row, written at the column's
 # time-based default, replaces it whatever order the two arrive in.
 TOP_VERSION: Final = 2**64 - 1
 
 # not a setting: the rows one retirement or flattening statement reads or writes
 PAGE: Final = 1000
-# not a setting: the ids of the groups one group holds that a turn stores
-MEMBER_GROUPS_MAX: Final = 1000
 
 
 def address_hash(org: str, address: str) -> str:
@@ -185,13 +182,11 @@ __all__ = [
     "DEACTIVATED",
     "DIRECT_SOURCE_ID",
     "ERASED",
-    "MEMBER_GROUPS_MAX",
     "ORG_IDENTITY_MIGRATION",
     "ORG_NAMESPACE",
     "ORG_SOURCE_ID",
     "ORG_SOURCE_NAME",
     "PAGE",
-    "PEOPLE_STATES",
     "REMOVED",
     "TOP_VERSION",
     "Flat",

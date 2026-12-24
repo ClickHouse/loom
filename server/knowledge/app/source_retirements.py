@@ -204,11 +204,14 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
                 worker=WORKER,
                 actor=SYNC_WORKER_ACTOR,
             )
-            found.org_identity_stale = await org_identity.stale_sources()
     except Exception:  # noqa: BLE001 — a failed read retires nothing; the scan and queue run
         _failure()
         return True
     for _ in range(done.failed):
+        _failure()
+    try:
+        found.org_identity_stale = await org_identity.stale_sources()
+    except Exception:  # noqa: BLE001 — an unread count keeps the retirement's outcome
         _failure()
     return not done.cut
 

@@ -25,9 +25,10 @@ from __future__ import annotations
 
 import itertools
 import logging
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -35,8 +36,8 @@ from server.auth import alias_rows, machines
 from server.auth.oauth_store import token_id
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
-from server.core.ch import get_client, set_query_tag
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.ch import get_client, query_tag, set_query_tag
+from server.core.datetimes import as_aware_utc, to_millis, utc_now
 from server.core.errors import ClaimLostError, OverloadedError, ValidationError
 from server.identity.domain import widening
 from server.knowledge.app import identity_stream, mirrors, suppression
@@ -61,6 +62,7 @@ from server.knowledge.domain.org_identity import (
     PAGE,
     REMOVED,
     TOP_VERSION,
+    Flat,
     address_hash,
     flatten_all,
     union_members,
@@ -88,7 +90,8 @@ BUSY = "another change to the org's identity source is running; retry shortly"
 # not a setting: designated rows one read answers; more than one is a race the lease
 # prevents, and a set or a clear rewrites each
 DESIGNATED_MAX = 8
-# not a setting: inactive designated rows one retirement pass reads
+# not a setting: inactive designated rows one retirement pass reads, and designated rows
+# one read of the stale count takes
 ORPHANS_MAX = 100
 
 
@@ -100,14 +103,6 @@ def org_key(org: str) -> identity_stream.GroupKey:
 def direct_key(org: str) -> identity_stream.GroupKey:
     """Where each directory group's own members live: what only the flattening reads."""
     return identity_stream.GroupKey(org, ORG_NAMESPACE, DIRECT_SOURCE_ID, ORG_SOURCE_NAME)
-
-
-def _never() -> bool:
-    return False
-
-
-def _millis(at: datetime) -> datetime:
-    return at.replace(microsecond=at.microsecond // 1000 * 1000)
 
 
 @asynccontextmanager
@@ -144,25 +139,36 @@ def _off(src: KnowledgeSource) -> KnowledgeSource:
     return with_options(src, org_identity=False)
 
 
-async def _write_option(src: KnowledgeSource, on: bool) -> KnowledgeSource:
+async def _write_option(src: KnowledgeSource, on: bool) -> None:
     """Write the option on `src`, read again under its sources lease the caller holds:
-    a widening journal record when it turns on, a restrictive one when off."""
+    a widening journal record when it turns on, a restrictive one when off. Turned on, the
+    source's last whole turn as the org's identity source is cleared, so the source shows
+    none until its first turn under the org's key ends whole."""
     fresh = await source_ops.fresh_under_lease(src, "org.set_identity_source")
-    if fresh.org_identity != on:
-        await source_store.insert_assigned_source(with_options(fresh, org_identity=on))
-    return fresh
+    if fresh.org_identity == on:
+        return
+    await source_store.insert_assigned_source(with_options(fresh, org_identity=on))
+    if on:
+        state = await source_ops._read_state(fresh)
+        detail = schedule.org_turn_cleared(json_object(state.get("detail", "")))
+        if detail is not None:
+            await source_ops._update_state(fresh, state, detail)
 
 
-async def _retire_now(org: str) -> None:
-    """Retire every org identity group, directory alias and people row, as of now: what a
-    clear does under the cleared source's sources lease."""
-    before = _millis(utc_now())
-    await identity_stream.retire_keyed(direct_key(org), before=before)
-    await identity_stream.retire_keyed(org_key(org), before=before)
-    await retire(org, before)
+async def _retire_all(org: str, *, spent: Callable[[], bool] = identity_stream.never_spent) -> bool:
+    """Retire every org identity group, directory alias and people row as of now: what a
+    clear does, and the retirement of a removed designated source. False when `spent`
+    stopped it after a page, so a later call finishes it."""
+    before = to_millis(utc_now())
+    for key in (direct_key(org), org_key(org)):
+        await identity_stream.retire_keyed(key, before=before, spent=spent)
+        if spent():
+            return False
+    await retire(org, before, spent=spent)
+    return not spent()
 
 
-async def designate(org: str, namespace: str, name: str) -> KnowledgeSource:
+async def designate(org: str, namespace: str, name: str) -> None:
     """Designate the source `name` of `namespace` as the org's identity source, clearing
     any other first, so a crash between leaves none designated. A source with its identity
     stream off is refused `identity_stream_off`; one that does not exist answers as
@@ -181,7 +187,6 @@ async def designate(org: str, namespace: str, name: str) -> KnowledgeSource:
             fresh = await source_ops.fresh_under_lease(src, "org.set_identity_source")
             _require_stream(fresh)
             await _write_option(fresh, True)
-    return src
 
 
 def _require_stream(src: KnowledgeSource) -> None:
@@ -194,21 +199,25 @@ def _require_stream(src: KnowledgeSource) -> None:
 
 
 async def clear(org: str) -> None:
-    """Clear the org's designation and retire every org identity group, directory alias and
-    people row before answering, in the cleared source's sources lease, so every write of
-    its turn that proved the designation has landed before the retirement and none lands
-    after it."""
+    """Clear the org's designation, then retire every org identity group, directory alias
+    and people row before answering. The option is written off under the cleared source's
+    sources lease, which every write of its turn holds from its proof to its insert, so
+    each write that proved the designation has landed before the retirement starts and
+    none lands after it. The retirement runs outside that lease, whose hold is bounded for
+    a few statements, and on every clear, designated source or not: a clear that failed
+    part way leaves none designated and the next clear finishes it."""
     async with designation_lease(org):
         for src in await _designated(org):
             async with source_ops.sources_lease(src.org, src.namespace):
                 await _write_option(src, False)
-                set_query_tag("knowledge.identity.retire")
-                await _retire_now(org)
+        with query_tag("knowledge.identity.retire"):
+            await _retire_all(org)
 
 
 @dataclass(frozen=True)
 class Answer:
-    """`org.identity_source`'s answer: the designated source and its last turn's counts."""
+    """`org.identity_source`'s answer: the designated source, and when its last whole turn
+    under the org's key started with that turn's counts."""
 
     namespace: str | None = None
     name: str | None = None
@@ -223,16 +232,20 @@ async def answer(org: str) -> Answer:
     if src is None:
         return Answer()
     states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
-    state = schedule.identity_state(json_object(states.get(src.name, {}).get("detail", "")))
-    read_at = schedule.parsed_time(state.read_at)
+    turn = _org_turn(states.get(src.name, {}))
     return Answer(
         namespace=src.namespace,
         name=src.name,
-        last_complete_turn_at=read_at,
-        kept_out=state.kept_out,
-        depth_cut=state.depth_cut,
-        cycle_cut=state.cycle_cut,
+        last_complete_turn_at=schedule.parsed_time(turn.read_at),
+        kept_out=turn.kept_out,
+        depth_cut=turn.depth_cut,
+        cycle_cut=turn.cycle_cut,
     )
+
+
+def _org_turn(state: Mapping[str, str]) -> schedule.OrgTurn:
+    """The last whole turn under the org's key a stored sync state records."""
+    return schedule.identity_state(json_object(state.get("detail", ""))).org_turn
 
 
 # -- the keep-out lists -----------------------------------------------------------------------
@@ -269,10 +282,6 @@ async def keep_out(org: str, namespace: str, hashes: Collection[str]) -> KeepOut
     return KeepOut(frozenset(wanted & entries) | frozenset(erased), frozenset(erased))
 
 
-def _hash(org: str, address: str) -> str:
-    return address_hash(org, address)
-
-
 # -- one page of a turn -----------------------------------------------------------------------
 
 
@@ -301,7 +310,7 @@ class Page:
     fit: bool = True
     # Whether a keep-out list could not be read, so the page wrote nothing.
     unread: bool = False
-    # The addresses held out because a keep-out list holds them.
+    # The addresses of the page's directory people a keep-out list holds.
     kept_out: int = 0
     depth_cut: int = 0
     cycle_cut: int = 0
@@ -411,9 +420,9 @@ async def write_page(
             out.users_refused += refused
         async with source_ops.sources_lease(org, src.namespace):
             await _proved(prove)
-            addresses = {a for r in records for a in (r.primary, *r.others)}
-            addresses |= {m for g in kept for m in g.members or ()}
-            hashes = {a: _hash(org, a) for a in addresses}
+            listed = {a for r in records for a in (r.primary, *r.others)}
+            addresses = listed | {m for g in kept for m in g.members or ()}
+            hashes = {a: address_hash(org, a) for a in addresses}
             try:
                 keep = await keep_out(org, src.namespace, hashes.values())
             except KeepOutUnreadable:
@@ -422,8 +431,10 @@ async def write_page(
                 out.groups_incomplete += len(kept) - sum(not g.complete for g in kept)
                 return page
             out_of = {a for a, h in hashes.items() if h in keep.held}
-            page.kept_out = len(out_of)
-            out.users_refused += len(out_of)
+            # Each directory person is on one page of a turn, so the turn's sum counts an
+            # address once; a group's members are held out without being counted.
+            page.kept_out = len(listed & out_of)
+            out.users_refused += page.kept_out
             await _insert_page(src, records, kept, aliases, read_at, keep, hashes, out_of)
             out.groups_written += len(kept)
     return page
@@ -499,10 +510,50 @@ class Ended:
     # Whether every write of the end landed and, for a whole turn, its retirement ran.
     whole: bool = True
     unread: bool = False
-    kept_out: int = 0
     depth_cut: int = 0
     cycle_cut: int = 0
     retired: int = 0
+
+
+class _OwnMembers:
+    """The own members of the groups a turn listed, as it stored them, for flattening its
+    roots a page at a time: each group is read once, by the first page that needs it, and
+    kept only while a root of a later page still reaches it, so a subtree several pages
+    share is not read again."""
+
+    def __init__(self, org: str, read_at: datetime, flats: Mapping[str, Flat]) -> None:
+        self._org, self._read_at, self._flats = org, read_at, flats
+        self._held: dict[str, list[str] | None] = {}
+        self._left = Counter(g for flat in flats.values() for g in flat.groups)
+
+    async def flattened(
+        self, roots: Sequence[str], complete: Mapping[str, bool]
+    ) -> dict[str, list[str] | None]:
+        """Each of `roots` with its members, None for one that admits nobody. A root that
+        reaches a group whose own members were not read whole admits nobody and reads
+        nothing; a group the turn did not list adds none."""
+        whole = [
+            root for root in roots if all(complete.get(g, True) for g in self._flats[root].groups)
+        ]
+        missing = {
+            g
+            for root in whole
+            for g in self._flats[root].groups
+            if g in complete and g not in self._held
+        }
+        if missing:
+            own = await store.direct_members(self._org, missing, self._read_at)
+            # A listed group with no stored row admits nobody, as one stored with no member.
+            self._held.update((g, own.get(g)) for g in missing)
+        found: dict[str, list[str] | None] = dict.fromkeys(roots)
+        for root in whole:
+            found[root] = union_members(self._flats[root], self._held, GROUP_MEMBERS_MAX)
+        for root in roots:
+            for g in self._flats[root].groups:
+                self._left[g] -= 1
+                if not self._left[g]:
+                    self._held.pop(g, None)
+        return found
 
 
 async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prove: Prove) -> Ended:
@@ -510,7 +561,12 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     through the groups it holds into the memberships group entries read, a page at a time
     under the sources lease with the keep-out lists read again; then, for a `whole` turn,
     retire the groups, people and directory aliases it did not list; and count the readers
-    past the per-reader cap into the org key's over-cap row."""
+    past the per-reader cap into the org key's over-cap row.
+
+    The retirement and the count run after the turn is proved again, outside the sources
+    lease, whose hold is bounded for a few statements: they write no member, and a
+    retirement removes only what the turn did not list, older than its claim, which a
+    clear, the next whole turn or the removed source's retirement removes as well."""
     org = src.org
     ended = Ended()
     set_query_tag("knowledge.identity.flatten")
@@ -522,23 +578,19 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     ended.depth_cut = sum(f.depth_cut for f in flats.values())
     ended.cycle_cut = sum(f.cycle_cut for f in flats.values())
     roots = sorted(flats)
+    own = _OwnMembers(org, read_at, flats)
     for at in range(0, len(roots), PAGE):
-        some = roots[at : at + PAGE]
-        needed = {g for root in some for g in flats[root].groups if g in complete}
-        own = await store.direct_members(org, needed, read_at)
-        members = {g: own.get(g) if complete[g] else None for g in needed}
-        page = {root: union_members(flats[root], members, GROUP_MEMBERS_MAX) for root in some}
+        page = await own.flattened(roots[at : at + PAGE], complete)
         async with source_ops.sources_lease(org, src.namespace):
             await _proved(prove)
             addresses = {m for found in page.values() for m in found or ()}
-            hashes = {a: _hash(org, a) for a in addresses}
+            hashes = {a: address_hash(org, a) for a in addresses}
             try:
                 keep = await keep_out(org, src.namespace, hashes.values())
             except KeepOutUnreadable:
                 ended.unread, ended.whole = True, False
                 return ended
             out_of = {a for a, h in hashes.items() if h in keep.held}
-            ended.kept_out += len(out_of)
             await identity_stream.write_keyed(
                 org_key(org),
                 {
@@ -548,18 +600,17 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
                 read_at,
                 capped=True,
             )
-    async with source_ops.sources_lease(org, src.namespace):
-        await _proved(prove)
-        if whole:
-            set_query_tag("knowledge.identity.retire")
-            await identity_stream.retire_keyed(direct_key(org), before=read_at)
-            ended.retired = await identity_stream.retire_keyed(org_key(org), before=read_at)
-            await retire(org, read_at)
-        counted = await identity_stream.write_cap_keyed(
-            org_key(org),
-            read_at=read_at,
-            cap=int(settings.knowledge_identity_max_groups_per_reader),
-        )
+    await _proved(prove)
+    if whole:
+        set_query_tag("knowledge.identity.retire")
+        await identity_stream.retire_keyed(direct_key(org), before=read_at)
+        ended.retired = await identity_stream.retire_keyed(org_key(org), before=read_at)
+        await retire(org, read_at)
+    counted = await identity_stream.write_cap_keyed(
+        org_key(org),
+        read_at=read_at,
+        cap=int(settings.knowledge_identity_max_groups_per_reader),
+    )
     ended.whole = whole and counted
     return ended
 
@@ -567,20 +618,53 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
 # -- retirement -------------------------------------------------------------------------------
 
 
-async def retire(org: str, before: datetime, *, spent: Callable[[], bool] = _never) -> int:
-    """Write `removed` over every `active` or `deactivated` people row no turn listed since
-    `before`, then over every `directory` alias whose address no people row listed since
-    `before` holds, in pages of `PAGE`; each page reads its rows again right before its
-    write, and an alias an admin's or a person's write changed since its page picked it
-    stays. Takes no alias lease: a removal makes no person hold an address. Stops after
-    the page that `spent` answers true for. How many rows it wrote."""
-    at = as_aware_utc(before)
+async def retire(
+    org: str, before: datetime, *, spent: Callable[[], bool] = identity_stream.never_spent
+) -> int:
+    """Retire what no turn listed since `before`, in pages of `PAGE`: empty the addresses
+    and held groups of each such group row, then write `removed` over each such `active`
+    or `deactivated` people row and over each `directory` alias whose address no people
+    row listed since holds. Each page reads its rows again right before its write and
+    leaves one a turn listed, or an admin or a person changed, since its page picked it.
+    Takes no alias lease: a removal makes no person hold an address. Stops after the page
+    that `spent` answers true for. How many rows it wrote."""
     done = 0
-    after = ""
-    while True:
-        rows = await store.unlisted_people(org, before, after=after, limit=PAGE)
-        if not rows:
+    for phase in (_retire_groups, _retire_people, _retire_aliases):
+        written, finished = await phase(org, before, spent)
+        done += written
+        if not finished:
             break
+    return done
+
+
+Phase = tuple[int, bool]
+
+
+async def _retire_groups(org: str, before: datetime, spent: Callable[[], bool]) -> Phase:
+    """`retire`'s group rows: one with no address and no held group matches no group entry
+    and flattens into none. How many it wrote, and whether it finished."""
+    at = as_aware_utc(before)
+    done, after = 0, ""
+    while ids := await store.unlisted_groups(org, before, after=after, limit=PAGE):
+        rows = [
+            {**r, "emails": [], "member_groups": [], "complete": 0}
+            for r in await store.groups_of(org, ids)
+            if as_aware_utc(r["synced_at"]) < at
+        ]
+        await store.insert_groups(rows)
+        done, after = done + len(rows), ids[-1]
+        if len(ids) < PAGE:
+            break
+        if spent():
+            return done, False
+    return done, True
+
+
+async def _retire_people(org: str, before: datetime, spent: Callable[[], bool]) -> Phase:
+    """`retire`'s people rows."""
+    at = as_aware_utc(before)
+    done, after = 0, ""
+    while rows := await store.unlisted_people(org, before, after=after, limit=PAGE):
         now = await store.people_of(org, [str(r["address_sha256"]) for r in rows])
         stale = [
             {**{c: n[c] for c in store.PEOPLE_COLUMNS}, "state": REMOVED}
@@ -590,26 +674,30 @@ async def retire(org: str, before: datetime, *, spent: Callable[[], bool] = _nev
             and as_aware_utc(n["synced_at"]) < at
         ]
         await store.insert_people(stale)
-        done += len(stale)
-        after = str(rows[-1]["address_sha256"])
+        done, after = done + len(stale), str(rows[-1]["address_sha256"])
         if len(rows) < PAGE:
             break
         if spent():
-            return done
-    picked_after = ("", "")
-    while True:
-        page = await alias_rows.directory_aliases(org, after=picked_after, limit=PAGE)
-        if not page:
-            break
-        hashes = {a.address: _hash(org, a.address) for a in page}
+            return done, False
+    return done, True
+
+
+async def _retire_aliases(org: str, before: datetime, spent: Callable[[], bool]) -> Phase:
+    """`retire`'s directory aliases."""
+    at = as_aware_utc(before)
+    done, after = 0, ("", "")
+    while page := await alias_rows.directory_aliases(org, after=after, limit=PAGE):
+        hashes = {a.address: address_hash(org, a.address) for a in page}
         people = await store.people_of(org, set(hashes.values()))
         listed_since = {h for h, row in people.items() if as_aware_utc(row["synced_at"]) >= at}
-        stale_aliases = [a for a in page if hashes[a.address] not in listed_since]
-        done += await alias_rows.remove_unchanged(org, stale_aliases)
-        picked_after = (page[-1].person, page[-1].address)
-        if len(page) < PAGE or spent():
+        stale = [a for a in page if hashes[a.address] not in listed_since]
+        done += await alias_rows.remove_unchanged(org, stale)
+        after = (page[-1].person, page[-1].address)
+        if len(page) < PAGE:
             break
-    return done
+        if spent():
+            return done, False
+    return done, True
 
 
 @dataclass
@@ -619,7 +707,6 @@ class Orphaned:
 
     cut: bool = False
     failed: int = 0
-    orgs: list[str] = field(default_factory=list)
 
 
 async def retire_orphaned(budget: PassBudget, *, worker: str, actor: str) -> Orphaned:
@@ -641,10 +728,11 @@ async def retire_orphaned(budget: PassBudget, *, worker: str, actor: str) -> Orp
         with pipeline_actor(actor):
             set_worker_identity(worker, org=org)
             try:
-                if not await _retire_org(org, removed, budget):
+                with query_tag("knowledge.identity.retire"):
+                    finished = await _retire_org(org, removed, budget)
+                if not finished:
                     result.cut = True
                     return result
-                result.orgs.append(org)
             except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
                 log.warning("knowledge.identity: an org's retirement failed: %s", type(e).__name__)
                 result.failed += 1
@@ -652,40 +740,36 @@ async def retire_orphaned(budget: PassBudget, *, worker: str, actor: str) -> Orp
 
 
 async def stale_sources() -> int:
-    """How many designated sources, in every org, started their last complete identity turn
-    longer ago than their bound, or never did: their org's memberships admit nobody."""
-    rows = await source_store.designated_sources(limit=ORPHANS_MAX)
-    states = await source_store.read_states_across(
-        {(s.org, s.namespace, s.name): s.source_id for s in rows}
-    )
+    """How many designated sources, in every org, started their last whole turn under the
+    org's key longer ago than their bound, or never did: their org's memberships admit
+    nobody. Read `ORPHANS_MAX` sources at a time."""
     now = utc_now()
     stale = 0
-    for src in rows:
-        try:
-            config, _items = decode_assigned_source(src)
-        except AssignedSourceRefused:
-            continue  # a registration this build does not read runs no turn here
-        state = states.get((src.org, src.namespace, src.name), {})
-        read = schedule.parsed_time(
-            schedule.identity_state(json_object(state.get("detail", ""))).read_at
+    after = ("", "", "")
+    while rows := await source_store.designated_sources(after=after, limit=ORPHANS_MAX):
+        states = await source_store.read_states_across(
+            {(s.org, s.namespace, s.name): s.source_id for s in rows}
         )
-        if read is None or (now - read).total_seconds() > assigned_bound_s(config):
-            stale += 1
+        for src in rows:
+            try:
+                config, _items = decode_assigned_source(src)
+            except AssignedSourceRefused:
+                continue  # a registration this build does not read runs no turn here
+            turn = _org_turn(states.get((src.org, src.namespace, src.name), {}))
+            read = schedule.parsed_time(turn.read_at)
+            if read is None or (now - read).total_seconds() > assigned_bound_s(config):
+                stale += 1
+        if len(rows) < ORPHANS_MAX:
+            break
+        after = (rows[-1].org, rows[-1].namespace, rows[-1].name)
     return stale
 
 
 async def _retire_org(org: str, removed: Sequence[KnowledgeSource], budget: PassBudget) -> bool:
     """`retire_orphaned` of one org; False when the budget ran out before it finished."""
     async with designation_lease(org):
-        if await source_of(org) is None:
-            before = _millis(utc_now())
-            for key in (direct_key(org), org_key(org)):
-                await identity_stream.retire_keyed(key, before=before, spent=budget.exhausted)
-                if budget.exhausted():
-                    return False
-            await retire(org, before, spent=budget.exhausted)
-            if budget.exhausted():
-                return False
+        if await source_of(org) is None and not await _retire_all(org, spent=budget.exhausted):
+            return False
         for src in removed:
             async with source_ops.sources_lease(src.org, src.namespace):
                 held = await source_store.latest_source(src.org, src.namespace, src.name)
@@ -704,10 +788,10 @@ async def write_erased(org: str, addresses: Collection[str]) -> int:
     hashes = set()
     for address in addresses:
         try:
-            hashes.add(_hash(org, address))
+            hashes.add(address_hash(org, address))
         except ValueError:
             continue  # a blank spelling names no address
-    at = _millis(utc_now())
+    at = to_millis(utc_now())
     await store.insert_people(
         [
             {
@@ -766,10 +850,6 @@ class EvidenceGroup:
     added: int
 
 
-def is_mirrored(src: KnowledgeSource) -> bool:
-    return src.access == MIRRORED_ACCESS
-
-
 def evidence_hash(
     src: KnowledgeSource, evidence: GroupEvidence, designated: KnowledgeSource | None
 ) -> str:
@@ -806,7 +886,9 @@ async def evidence_preview(
     (`evidence_hash`)."""
     groups: list[EvidenceGroup] = []
     designated = await source_of(src.org)
-    mirror = await mirrors.live_mirror(src.org, src.namespace) if is_mirrored(src) else ""
+    mirror = (
+        await mirrors.live_mirror(src.org, src.namespace) if src.access == MIRRORED_ACCESS else ""
+    )
     if evidence.org and mirror:
         named = await store.named_groups(src.org, mirror, src.source_id, limit=limit)
         ids = {g for g in named if g}

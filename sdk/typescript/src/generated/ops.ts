@@ -13692,11 +13692,11 @@ export interface KnowledgeSourceIdentities {
   due_at?: string;
   /** Whether the source is the org's identity source (org.identity_source), whose turns load the org's directory. */
   org_identity?: boolean;
-  /** The org's identity source only: addresses the last turn held out because an erasure keeps them out; null for any other source. */
+  /** The org's identity source only: addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null for  */
   kept_out?: number | null;
-  /** The org's identity source only: paths of groups held by groups the last turn cut past knowledge_identity_nesting_max_depth; null for any other source. */
+  /** The org's identity source only: paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth; null for any other source. */
   depth_cut?: number | null;
-  /** The org's identity source only: groups held back into their own path the last turn cut; null for any other source. */
+  /** The org's identity source only: groups held back into their own path the last complete turn cut; null for any other source. */
   cycle_cut?: number | null;
 }
 
@@ -24130,13 +24130,13 @@ export interface OrgIdentitySourceOutput {
   namespace?: string | null;
   /** The source's name. Null when none is designated. */
   name?: string | null;
-  /** When the source's last complete identity turn started (UTC): the time its memberships were read. Null before the first, and when none is designated. */
+  /** When the source's last complete identity turn under the org's key started (UTC): the time the org's memberships were read. Null before the first since it was de */
   last_complete_turn_at?: string | null;
-  /** Addresses the source's last turn held out because an erasure keeps them out; null when none is designated. */
+  /** Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. */
   kept_out?: number | null;
-  /** Paths of groups held by groups the last turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. Null when none is  */
+  /** Paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. Null when */
   depth_cut?: number | null;
-  /** Groups held back into their own path the last turn cut; null when none is designated. */
+  /** Groups held back into their own path the last complete turn cut; null when none is designated. */
   cycle_cut?: number | null;
 }
 

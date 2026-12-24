@@ -505,7 +505,7 @@ class KnowledgeSource:
     org_identity: bool = False
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
-    group_evidence: GroupEvidence = field(default_factory=lambda: GroupEvidence())
+    group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -2447,10 +2447,10 @@ __all__ = [
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
+    "DOCUMENT_MAPS",
     "EVIDENCE_MODES",
     "EVIDENCE_ORG",
     "EVIDENCE_SOURCE",
-    "DOCUMENT_MAPS",
     "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",

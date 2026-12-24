@@ -1292,7 +1292,8 @@ def _identities_shown(
     detail: dict[str, Any], *, bound_s: int, now: datetime, designated: bool = False
 ) -> KnowledgeSourceIdentities:
     """The identity clock of a source whose worker reads its users and groups, and for the
-    org's designated identity source its last turn's counts."""
+    org's designated identity source the counts of its last complete turn under the org's
+    key."""
     state = schedule.identity_state(detail)
     due = schedule.identities_due_at(state, bound_s=bound_s, now=now)
     return KnowledgeSourceIdentities(
@@ -1303,9 +1304,9 @@ def _identities_shown(
         users_status=state.users_status,
         due_at=due.replace(microsecond=0).isoformat(),
         org_identity=designated,
-        kept_out=state.kept_out if designated else None,
-        depth_cut=state.depth_cut if designated else None,
-        cycle_cut=state.cycle_cut if designated else None,
+        kept_out=state.org_turn.kept_out if designated else None,
+        depth_cut=state.org_turn.depth_cut if designated else None,
+        cycle_cut=state.org_turn.cycle_cut if designated else None,
     )
 
 
@@ -3187,7 +3188,13 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
         # name is free once its retirement entry is cleared; until then the retirement
         # holds the turn lease the name's next source would sync under.
         freed = earlier is not None and domain.is_assigned(earlier)
-        if earlier is not None and freed and await _retirement_pending(earlier):
+        # A removed org identity source's row holds the option until the retirement
+        # pass has retired its evidence; a new row of the name would hide it from that pass.
+        if (
+            earlier is not None
+            and freed
+            and (earlier.org_identity or await _retirement_pending(earlier))
+        ):
             raise SourceRetiringError(
                 f"the removed source {name!r} is still being retired; "
                 "retry once that is done, or use another name"
@@ -4084,7 +4091,9 @@ async def _set_group_evidence(
     lease; a value the source holds writes nothing. The dry run answers each group the
     source's copies name that the org identity source matches and the hash a confirm
     sends; a change that widens needs it (`preview_required`, `preview_changed`). A source
-    worker's own registration refuses it: its copies are its owner's."""
+    worker's own registration refuses it: its copies are its owner's. A source whose
+    copies are not mirrored, which no group entry admits to, is refused `org`: a preview of
+    no group would otherwise confirm what a later switch to mirrored access admits."""
     from server.knowledge.app import org_identity  # it imports this module
     from server.knowledge.domain.assigned_source import with_options
 
@@ -4101,6 +4110,7 @@ async def _set_group_evidence(
     await require_source_admin(input.org, input.namespace, refused=_EVIDENCE_ADMIN)
     wanted = GroupEvidence(sent.mode, sent.mode == "org" and sent.authoritative_directory)
     if wanted.org:
+        _require_mirrored_evidence(src)
         # An older build ignores the option and reads the source's own groups (narrower),
         # but a crawl source's options must parse there.
         await machines.require_fleet(ch.get_client(), ORG_IDENTITY_MIGRATION)
@@ -4120,6 +4130,8 @@ async def _set_group_evidence(
         )
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if wanted.org:
+            _require_mirrored_evidence(fresh)
         if fresh.group_evidence != wanted:
             if _evidence_widens(fresh.group_evidence, wanted):
                 designated = await org_identity.source_of(fresh.org)
@@ -4131,6 +4143,15 @@ async def _set_group_evidence(
             else:
                 await store.insert_source(dataclasses.replace(fresh, group_evidence=wanted))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _require_mirrored_evidence(src: KnowledgeSource) -> None:
+    if src.access != domain.MIRRORED_ACCESS:
+        raise ValidationError(
+            f"source {src.name!r} does not mirror its copies' access lists, so no group entry "
+            "admits to them; switch it to mirrored access first",
+            reason="group_evidence_unmirrored",
+        )
 
 
 def _require_evidence_preview(sent: str, expected: str) -> None:

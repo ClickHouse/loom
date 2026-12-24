@@ -1508,18 +1508,20 @@ class KnowledgeSourceIdentities(BaseModel):
     )
     kept_out: int | None = Field(
         default=None,
-        description="The org's identity source only: addresses the last turn held out "
-        "because an erasure keeps them out; null for any other source.",
+        description="The org's identity source only: addresses of the directory's people the "
+        "last complete turn held out because an erasure or a keep-out entry holds them; null "
+        "for any other source.",
     )
     depth_cut: int | None = Field(
         default=None,
         description="The org's identity source only: paths of groups held by groups the last "
-        "turn cut past knowledge_identity_nesting_max_depth; null for any other source.",
+        "complete turn cut past knowledge_identity_nesting_max_depth; null for any other "
+        "source.",
     )
     cycle_cut: int | None = Field(
         default=None,
         description="The org's identity source only: groups held back into their own path "
-        "the last turn cut; null for any other source.",
+        "the last complete turn cut; null for any other source.",
     )
 
 
