@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -436,6 +437,25 @@ def scenario(mode: str, url: str, token: str, *args: str) -> None:
         )
 
 
+def seed(url: str, token: Callable[[], str] | None, *args: str, out: Path) -> None:
+    """`scenario seed`, one namespace at a time, each on a token `token` mints for it, and
+    their expectations in `out` as one. A bot's write takes the label of what its token
+    read, and a labelled write is refused: one token that seeded a namespace would label
+    its writes in the next."""
+    from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
+
+    namespaces: dict[str, Any] = {}
+    exp: dict[str, Any] = {}
+    for ns in DEFAULT_NAMESPACES:
+        part = out.with_name(f"{out.stem}-{ns}{out.suffix}")
+        scenario(
+            "seed", url, token() if token else "", *args, "--namespace", ns, "--out", str(part)
+        )
+        exp = json.loads(part.read_text())
+        namespaces |= exp["namespaces"]
+    out.write_text(json.dumps({**exp, "namespaces": namespaces}, indent=2))
+
+
 def _call(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
     r = httpx.post(
         f"{url}/v1/{op}", json=body, timeout=300, headers={"Authorization": f"Bearer {token}"}
@@ -675,7 +695,7 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
     a.serve(tree)
     exp = work / "exp-a.json"
     try:
-        scenario("seed", a.url, mint(), "--org", ORG, "--tag", "a", "--out", str(exp))
+        seed(a.url, mint, "--org", ORG, "--tag", "a", out=exp)
         code = seed_code(a, ORG, work, tree)
     finally:
         a.stop()
@@ -789,7 +809,7 @@ def lite(stores: Stores, work: Path) -> None:
     exp = work / "exp-l.json"
     try:
         # Lite signs its one user in without a token, in its own org.
-        scenario("seed", src.url, "", "--org", "dev", "--tag", "l", "--out", str(exp))
+        seed(src.url, None, "--org", "dev", "--tag", "l", out=exp)
     finally:
         src.stop()
     # Lite's store opens in one process: the index runs while no server holds it.
@@ -888,9 +908,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     central.use_bucket(s3, "central", "loom/originals")
     central.serve()
     own = work / "exp-central.json"
-    scenario(
-        "seed", central.url, mint(CENTRAL_SECRET), "--org", ORG, "--tag", "c", "--out", str(own)
-    )
+    seed(central.url, lambda: mint(CENTRAL_SECRET), "--org", ORG, "--tag", "c", out=own)
     tree = base_build(work, base)
     # Each team's originals: a bucket of its own, or a prefix of the central one's bucket
     # that shares no key with the central deployment's.
@@ -906,9 +924,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         d.use_bucket(s3, *buckets[org])
         d.serve(tree if on_base else ROOT)
         exp = work / f"exp-{tag}.json"
-        scenario(
-            "seed", d.url, mint(secret, org=org), "--org", org, "--tag", tag, "--out", str(exp)
-        )
+        seed(d.url, functools.partial(mint, secret, org=org), "--org", org, "--tag", tag, out=exp)
         codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
         teams[org] = (d, ch, exp, secret)
         sli_history_seed(ch, org)
@@ -936,16 +952,14 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     verify_code(initech.url, upgraded, codes["initech"])
     # A second org on initech's deployment: absorbed after initech, by a run of its own.
     hooli = work / "exp-h.json"
-    scenario(
-        "seed",
+    seed(
         initech.url,
-        mint(initech_secret, org="hooli"),
+        lambda: mint(initech_secret, org="hooli"),
         "--org",
         "hooli",
         "--tag",
         "h",
-        "--out",
-        str(hooli),
+        out=hooli,
     )
     sli_history_seed(initech_ch, "hooli")
     later = {"org": "globex", "namespace": "team", "agent": "agent-g", "memory_key": "after-live"}
@@ -1039,9 +1053,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     central.use_bucket(s3, "central-pg", "loom/originals")
     central.serve()
     own = work / "exp-central-pg.json"
-    scenario(
-        "seed", central.url, mint(CENTRAL_SECRET), "--org", ORG, "--tag", "c", "--out", str(own)
-    )
+    seed(central.url, lambda: mint(CENTRAL_SECRET), "--org", ORG, "--tag", "c", out=own)
     tree = base_build(work, base)
     ch = stores.clickhouse("umbrella", release_clickhouse(base))
     team_pg = stores.postgres("umbrella", PG_OLD)
@@ -1052,7 +1064,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     team.serve(tree)
     exp = work / "exp-u.json"
     token = mint(secret, org="umbrella")
-    scenario("seed", team.url, token, "--org", "umbrella", "--tag", "u", "--out", str(exp))
+    seed(team.url, lambda: mint(secret, org="umbrella"), "--org", "umbrella", "--tag", "u", out=exp)
     code = seed_code(team, "umbrella", work, tree)
     # Parked by the base release in ClickHouse: this build's first boot heads it in
     # Postgres, its bytes a ClickHouse row the absorb's ClickHouse passes copy.
@@ -1178,8 +1190,7 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     team.use_roots(secret)
     team.serve()
     exp = work / "exp-m.json"
-    token = mint(secret, org="massive")
-    scenario("seed", team.url, token, "--org", "massive", "--tag", "m", "--out", str(exp))
+    seed(team.url, lambda: mint(secret, org="massive"), "--org", "massive", "--tag", "m", out=exp)
     token_file = work / "massive.token"
     token_file.write_text(mint(secret, platform=True))
     # The subjects that hold grants but no account in the bundle, which the plan asks the

@@ -403,9 +403,9 @@ def absorb_all(a: Absorb) -> AbsorbReport:
         try:
             return _absorb_all(a, src, dst)
         finally:
-            dst.close()
+            move_ch.close_quietly(dst)
     finally:
-        src.close()
+        move_ch.close_quietly(src)
 
 
 def _absorb_all(a: Absorb, src: Any, dst: Any) -> AbsorbReport:

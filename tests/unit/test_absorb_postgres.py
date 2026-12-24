@@ -19,7 +19,7 @@ from server.code.domain.index import paths_jobs, scip_jobs
 from server.core.sealed_columns import STORED, STORED_PG
 from server.erasure.store import org_scope
 from server.identity.domain import transfer_jobs
-from tests.unit._absorb_client import FakeClient
+from tests.unit._absorb_client import FakeClient, opening
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.schema_ddl import pg_column_lines
 
@@ -624,15 +624,10 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     def unread(*args: object) -> list[str]:
         raise AssertionError("the orgs were read before the steps were checked")
 
-    clients: list[object] = []
-
-    def connect(endpoint: object) -> object:
-        clients.append(FakeClient())
-        return clients[-1]
-
+    clients: list[FakeClient] = []
     asked: list[tuple[object, ...]] = []
     monkeypatch.setattr(instance_absorb, "_refuse_this_deployment", lambda request: True)
-    monkeypatch.setattr(move_ch, "connect", connect)
+    monkeypatch.setattr(move_ch, "connect", opening(clients))
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_deployment", lambda *a: ("postgres", "d1"))
     monkeypatch.setattr(instance_absorb, "_check_here_version", lambda *args: None)

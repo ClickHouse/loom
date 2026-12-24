@@ -10,6 +10,7 @@ import asyncio
 import base64
 import importlib.util
 import itertools
+import json
 import os
 import re
 import shlex
@@ -2588,6 +2589,29 @@ def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed
     assert [(scope, bool(run), read) for scope, run, read in deployment.after] == [
         (scope, True, {scope}) for scope in scopes
     ]
+
+
+def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A bot's write takes the label of what its token read: one token that seeded `team`
+    would have its writes in `notes` refused."""
+    from scripts.gates import deployment_moves
+
+    ran: list[tuple[str, str]] = []
+
+    def scenario(mode: str, url: str, token: str, *args: str) -> None:
+        ns, out = args[args.index("--namespace") + 1], Path(args[args.index("--out") + 1])
+        ran.append((token, ns))
+        out.write_text(json.dumps({"org": "acme", "tag": "a", "namespaces": {ns: {"n": ns}}}))
+
+    monkeypatch.setattr(deployment_moves, "scenario", scenario)
+    minted = iter(["first", "second"])
+    out = tmp_path / "exp-a.json"
+    deployment_moves.seed("http://a", lambda: next(minted), "--org", "acme", out=out)
+    assert ran == [("first", "team"), ("second", "notes")]
+    namespaces = {"team": {"n": "team"}, "notes": {"n": "notes"}}
+    assert json.loads(out.read_text()) == {"org": "acme", "tag": "a", "namespaces": namespaces}
 
 
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:

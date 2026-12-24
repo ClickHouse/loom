@@ -22,7 +22,7 @@ from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
-from tests.unit._absorb_client import FakeClient
+from tests.unit._absorb_client import FakeClient, opening
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
@@ -1409,12 +1409,7 @@ def test_the_orgs_a_source_holds_are_read_once_its_version_matches(
 
     monkeypatch.setattr(instance_absorb_pg(), "enabled", lambda: False)
     opened: list[FakeClient] = []
-
-    def connect(endpoint: object) -> FakeClient:
-        opened.append(FakeClient())
-        return opened[-1]
-
-    monkeypatch.setattr(move_ch, "connect", connect)
+    monkeypatch.setattr(move_ch, "connect", opening(opened))
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_deployment", lambda *a: ("clickhouse", "d1"))
     monkeypatch.setattr(instance_absorb, "_check_here_version", lambda *args: None)

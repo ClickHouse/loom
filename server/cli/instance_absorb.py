@@ -354,8 +354,10 @@ class _Checked:
     moved_away: _Taken | None = None
 
     def close(self) -> None:
-        """Close both clients, which the worker's process would otherwise keep open."""
-        _close_both(self.there[0], self.here[0])
+        """Close both clients."""
+        from server.cli import move_ch
+
+        move_ch.close_quietly(self.there[0], self.here[0])
 
 
 def _checked(request: Request, say: Say) -> _Checked:
@@ -380,30 +382,13 @@ def _checked(request: Request, say: Say) -> _Checked:
     try:
         dst = move_ch.connect(target)
     except BaseException:
-        _close_quietly(src)
+        move_ch.close_quietly(src)
         raise
     try:
         return _check_on(request, say, here_pg, (src, source), (dst, target))
     except BaseException:
-        _close_quietly(src, dst)
+        move_ch.close_quietly(src, dst)
         raise
-
-
-def _close_both(src: Any, dst: Any) -> None:
-    """Close the source's client and this deployment's, the second even when the first
-    fails to close."""
-    try:
-        src.close()
-    finally:
-        dst.close()
-
-
-def _close_quietly(*clients: Any) -> None:
-    """Close each client on a failure's path, where the failure is the error to report and
-    not one a close raises."""
-    for client in clients:
-        with contextlib.suppress(Exception):
-            client.close()
 
 
 def _check_on(
@@ -631,7 +616,7 @@ def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcom
     try:
         return _abandon_on(dst, target.database, here_pg, absorb_id, dry_run=dry_run, say=say)
     finally:
-        dst.close()
+        move_ch.close_quietly(dst)
 
 
 def _abandon_on(

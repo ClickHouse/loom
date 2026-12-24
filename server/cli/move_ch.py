@@ -24,6 +24,7 @@ decoded here; a row read back and inserted again has its naive times marked UTC
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import threading
@@ -140,6 +141,14 @@ def connect(endpoint: Endpoint) -> Any:
     a statement that names the `loom` alias names the endpoint's schema, and an insert
     marks each naive time UTC (`_MoveClient`)."""
     return _MoveClient(endpoint.driver(), schema=endpoint.schema or endpoint.database)
+
+
+def close_quietly(*clients: Any) -> None:
+    """Close each client `connect` opened; a close that fails is not raised over the copy's
+    answer or its refusal, and the driver drops a pool from its list even then."""
+    for client in clients:
+        with contextlib.suppress(Exception):
+            client.close()
 
 
 def lite_endpoint(path: str, database: str = "loom") -> Endpoint:

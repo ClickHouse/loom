@@ -373,23 +373,23 @@ def verify(
         where = f"{org}/{ns} ({tag})"
         print(f"verifying {where}")
         base = {"org": org, "namespace": ns}
-        agent = n["agent"]
+        scope = {**base, "agent": n["agent"]}
         for key, value in n["memories"].items():
-            got = _try(api, "memory.get", {**base, "agent": agent, "memory_key": key})
+            got = _try(api, "memory.get", {**scope, "memory_key": key})
             rep.check(value in _text(got), f"{where}: memory {key} reads its last value")
-        got = _try(api, "memory.get", {**base, "agent": agent, "memory_key": n["deleted"]})
+        got = _try(api, "memory.get", {**scope, "memory_key": n["deleted"]})
         rep.check(
             "__error__" in got or _find(got, "found") is False or "zq" not in _text(got),
             f"{where}: deleted memory {n['deleted']} stays deleted",
         )
-        hist = _try(api, "memory.history", {**base, "agent": agent, "memory_key": n["revised"]})
+        hist = _try(api, "memory.history", {**scope, "memory_key": n["revised"]})
         text = _text(hist)
         rep.check(
             "revision 2" in text and (merged or "revision 1" in text),
             f"{where}: memory history of {n['revised']} keeps its revisions",
         )
         key, value = n["pinned"]
-        got = _try(api, "memory.get", {**base, "agent": agent, "memory_key": key})
+        got = _try(api, "memory.get", {**scope, "memory_key": key})
         rep.check(value in _text(got), f"{where}: pinned memory {key} reads")
         found = _search(
             api, "memory.search", {**base, "query": f"tide token zq{tag}1x"}, f"zq{tag}1x"
@@ -418,7 +418,6 @@ def verify(
         # run that read this namespace alone, as an agent's is: a bot's write takes the label
         # of what its run read, else of everything its token read, here the other
         # namespaces too, and a labelled write is refused (docs/architecture/labels.md).
-        scope = {**base, "agent": agent}
         began = _try(api, "run.begin", {**scope, "goal": "write after the change"})
         run = began.get("run_id", "") if isinstance(began, dict) else ""
         _try(api, "memory.get", {**scope, "memory_key": n["pinned"][0]}, run=run)

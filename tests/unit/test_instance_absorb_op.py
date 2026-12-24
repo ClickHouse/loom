@@ -42,7 +42,7 @@ from server.identity.domain import absorb_source, transfer_jobs
 from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit._absorb_client import FakeClient
+from tests.unit._absorb_client import FakeClient, opening
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_instance_transfers import _pass, _Store, ledger  # noqa: F401 — the fixture
@@ -1212,23 +1212,12 @@ async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread() -> None:
     assert ended.is_set()
 
 
-def _opening(opened: list[FakeClient]) -> Callable[[Any], FakeClient]:
-    """A `move_ch.connect` that keeps each client it opens in `opened`."""
-
-    def connect(endpoint: Any) -> FakeClient:
-        opened.append(FakeClient())
-        return opened[-1]
-
-    return connect
-
-
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_copy_closes_both_clients_whether_it_copies_or_refuses(
     monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
-    """Each client owns its connection pool, which the worker's process would keep."""
     opened: list[FakeClient] = []
-    monkeypatch.setattr(move_ch, "connect", _opening(opened))
+    monkeypatch.setattr(move_ch, "connect", opening(opened))
 
     def copy(a: Any, src: Any, dst: Any) -> Any:
         if fails:
@@ -1268,13 +1257,39 @@ def test_a_pass_closes_the_clients_its_checks_opened(
     assert (checked.there[0].closed, checked.here[0].closed) == (True, True)
 
 
+def test_a_client_that_fails_to_close_leaves_the_passs_refusal_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker answers a refusal as a refusal and announces a landed pass: a close's own
+    error must not replace either."""
+
+    class Stuck(FakeClient):
+        def close(self) -> None:
+            raise OSError("the pool could not close")
+
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    here = FakeClient()
+    checked = ia._Checked(
+        (Stuck(), endpoint), (here, endpoint), None, "d", ["acme"], ia._Telemetry("", "")
+    )
+    monkeypatch.setattr(ia, "_checked", lambda request, say: checked)
+
+    def refused(c: Any, request: Any, say: Any, stop: Any) -> Any:
+        raise ia.AbsorbRefused("an abandon of the absorb began here")
+
+    monkeypatch.setattr(ia, "_absorb_checked", refused)
+    with pytest.raises(ia.AbsorbRefused, match="abandon"):
+        ia.absorb(ia.Request(clickhouse="https://team-a:8443/loom"))
+    assert here.closed
+
+
 def test_an_abandon_closes_its_client_when_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[FakeClient] = []
     here = move_ch.Endpoint("here", "loom", lambda: None, "server")
     monkeypatch.setattr(ia, "_refuse_lite_or_cell", lambda postgres: False)
     monkeypatch.setattr(ia, "_here", lambda settings: None)
     monkeypatch.setattr(move_ch, "server_endpoint", lambda address: here)
-    monkeypatch.setattr(move_ch, "connect", _opening(opened))
+    monkeypatch.setattr(move_ch, "connect", opening(opened))
 
     def unknown(*args: Any, **kwargs: Any) -> Any:
         raise ia.AbsorbRefused("no absorb absorb:d:acme is begun here and not landed")
