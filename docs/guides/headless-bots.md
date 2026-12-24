@@ -759,16 +759,38 @@ run used with `run.complete(memories_used=[...])`.
 ### Reads that label writes
 
 Loom records which namespaces each run of a bot that can write reads, before the read's
-reply leaves ([run reads](../features/runs.md#run-reads-and-parent-runs)), so the bot's
-writes can be labelled with what it read. Three things follow for a bot:
+reply leaves ([run reads](../features/runs.md#run-reads-and-parent-runs)), and labels the
+bot's writes from them. For a bot:
 
+- Every credential that is not a person's follows the bot rules: a registered bot's own
+  token and the delegation tokens it holds for people, an agent's token from agent
+  sign-up, a service account's token, a token `loom mint-token` mints without
+  `--user-token`, a workload's token, and a trusted caller acting for a person. A person's
+  sign-in, a personal agent token and a public client follow the person rules
+  ([writer rules](../architecture/labels.md#writer-rules)).
 - A read-only bot records nothing. A read-only bot whose reads another bot writes up is
   registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
   then recorded, and the writer may continue its runs (`run.begin` with `parent_run`) or
   cite them with `derived_from_run`
   ([the migration guide's labels step](migrate-agent-framework.md#12-write-under-labels)).
 - `--declares-derivation` registers a bot that declares what each of its writes derives
-  from.
+  from: its writes may send `derived_from_complete: true` with `derived_from` or `labels`,
+  and are then labelled from those alone. Any other writer that sends it is refused 422
+  `declares_derivation_required`.
+- A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
+  run) and the runs it continues. When those recorded no read, or the write names no run,
+  it labels from what the bot's token read for the same person and audience; when they
+  recorded reads, what only the token read is left out and named in the audit row
+  (`token_run_excluded`).
+- A read for one person (`audience: "user:<person>"`) makes what the bot writes from it
+  that person's: the row is stored with the person as its `user_id` and served to the
+  person, and to the bot reading for that person alone. A companion writer that cites
+  such a run in `derived_from_run` carries the person's plain entry, `user:<person>`: its
+  row is served to the person alone. Do not mix two people's reads in one run: such a
+  write is refused 422 `label_too_wide` with `cause: persons`.
+- A namespace whose `working_for` names the bot and that has a default label is read as the
+  namespaces its default label names, so a bot's scratch namespace adds nothing of its own
+  to a label.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before

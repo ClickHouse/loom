@@ -21391,6 +21391,7 @@ type NamespaceRegisterInput struct {
 	FacetPersonGrouping        Optional[string]                     `json:"facet_person_grouping,omitempty"`
 	DryRun                     *bool                                `json:"dry_run,omitempty"`
 	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
+	LabelPersonWrites          Optional[bool]                       `json:"label_person_writes,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -21456,6 +21457,7 @@ type NamespaceRegisterOutput struct {
 	CleanUpAuto        *string                      `json:"clean_up_auto,omitempty"`
 	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`
 	AttributionPreview Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+	LabelPersonWrites  Optional[bool]               `json:"label_person_writes,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.

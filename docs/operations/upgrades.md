@@ -1188,6 +1188,21 @@ whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label
 Do not roll back below migration 350 once a labelled row is stored: a build before it
 reads a shadow as an ordinary namespace.
 
+## Person entries and people's writes
+
+A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
+`namespace.register` takes `label_person_writes`
+([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
+follow from builds that predate them:
+
+- Turn `label_person_writes` on only once every replica runs this release. An older
+  replica ignores the setting and stores a person's write in that namespace without what
+  their run read.
+- Once every replica runs this release, run again each user erasure that ran during the
+  rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
+  a label set that holds the user's entry in a bot's form, and its census does not count
+  that set.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

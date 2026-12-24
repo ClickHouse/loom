@@ -26,7 +26,7 @@ from server.memory.store.rows import (
     _hydrate,
     identity_key,
 )
-from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_enabled
+from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,8 +309,8 @@ async def list_history(
         """,
         params=params,
     )
-    if not rows or all(_is_full_row(r) for r in rows):
-        return [HistoryVersion.from_row(r) for r in rows]
+    if not rows:
+        return []
     values = await ch.query_all(
         f"""
         SELECT memory_id, version, value, value_json
