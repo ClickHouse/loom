@@ -403,7 +403,7 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     from server.memory.app.dedup import handle_memory_dedup_list
 
     readable = "00000000-0000-0000-0000-000000000002"
-    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1))
+    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1), 1)
     clusters = [
         dedup.DuplicateCluster(canonical_id=canonical, dup_count=1, dups=(dup,))
         for canonical in (MID, readable)
@@ -412,20 +412,22 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     async def found(*_a: Any, **_k: Any) -> list[dedup.DuplicateCluster]:
         return clusters
 
-    async def canonical_row(org: str, ns: str, mid: str, **_: Any) -> Any:
-        return dedup.CanonicalRef(memory_key="canon", agent="bot") if mid == readable else None
-
     ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch.on(
+        "LIMIT 1 BY memory_id",
+        [{"mid": readable, "memory_key": "canon", "agent": "bot", "version": 1}],
+    )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", found)
-    monkeypatch.setattr(memory_repo, "get_canonical_row", canonical_row)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     out = await handle_memory_dedup_list(MemoryDedupListInput(org=ORG, namespace=NS))
     assert [(c.canonical_id, c.canonical_key, c.dup_count) for c in out.clusters] == [
         ("", "", 1),
         (readable, "canon", 1),
     ]
-    (statement,) = ch.calls
+    assert not any(c.bulk_revision for c in out.clusters)
+    statement, refs = ch.calls
     assert TESTS in statement.sql and statement.params["ids"] == [MID, readable]
+    assert TESTS in refs.sql and refs.params["ids"] == [readable]
 
 
 def test_every_peer_statement_carries_the_condition_where_versions_are_resolved() -> None:
@@ -549,8 +551,9 @@ async def test_a_peer_pairs_only_with_the_row_of_its_own_namespace(
     monkeypatch: pytest.MonkeyPatch, from_heads: bool
 ) -> None:
     """Fails when the conflict check pairs a candidate with its row by agent, user, session
-    and key alone: once the scope admits a readable shadow beside the target, the shadow's
-    row of the same identity would stand for the target's, or the other way round."""
+    and key alone: once the scope admits a readable shadow beside the target, as for a write
+    of the shadow's label set, the shadow's row of the same identity would stand for the
+    target's, or the other way round."""
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
     async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -568,7 +571,7 @@ async def test_a_peer_pairs_only_with_the_row_of_its_own_namespace(
     params = {"org": ORG, "ns": NS, "mt": "semantic", "self_key": "me"}
     params |= {"emb": [0.1, 0.2], "max_dist": 0.3, "dim": 2}
     rows = await conflicts.nearest_peer_rows(
-        _PeerCH(), params, write_scope=EVERYWHERE_KEY, from_heads=from_heads
+        _PeerCH(), params, write_scope=EVERYWHERE_KEY, from_heads=from_heads, label_set_id=7
     )
     assert [(r["namespace"], r["value"], r["dist"]) for r in rows] == [
         (NS, f"v {NS}", 0.1),
@@ -742,7 +745,7 @@ async def _set_reads(
             lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
         )
         monkeypatch.setattr(memory_reads, "_default_client", lambda: ch)
-    _config, read, _holder = await write._set_fetch_existing(_set_input(), None)
+    read = (await write._set_fetch_existing(_set_input(), None)).head
     (sql,) = sent or [statement.sql for statement in ch.calls]
     return read, sql
 

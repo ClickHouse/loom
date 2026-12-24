@@ -22,6 +22,7 @@ from typing import Any, Final, Literal
 from server.auth.machines import fleet_at_cached
 from server.code.app.bisect_facts import STAGE_MIN_S, _budget, _expired, _short
 from server.core.ch import plain_reads, query_tag
+from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION
@@ -33,9 +34,10 @@ from server.tracker.domain.namespaces import REFS_READ, ref_of
 
 logger = logging.getLogger(__name__)
 
-# Not settings: the links each read of an issue's causes gathers, and the strong causes
-# and the leads kept.
+# not a setting: the links each read of an issue's causes gathers.
 CAUSES_READ: Final = 64
+# not a setting: the strong causes and the leads kept of one issue, each, which the
+# bisect ranking reads whole.
 CAUSES_MAX: Final = 8
 # The stored pair a cause is read at: a `caused_by` link from the issue, which is also how
 # a `causes` link to the issue is stored.
@@ -141,8 +143,11 @@ async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str
     it in the tracker's namespace. One read takes every authority (a downgraded row as a
     lead, as a fetch with `authority: all` shows it). A read cut short keeps its first
     links in key order, so leads at the issue could cut a strong link out of it: only
-    then does a second read take the strong links alone, and its links come first."""
+    then does a second read take the strong links alone, and its links come first. No
+    row stored under a derived rule's name of the tracker's namespace is read: a rule's
+    links are computed at read."""
     scope = await item_links_read.scope_for(org, tracker_ns)
+    skip = (await load_relations(org, tracker_ns)).derived_names
     at = item_links_read.SeedRef(tracker_ns, address, address, tracker_ns, ())
     [keyed] = await item_links_read.with_keys(org, [at])
     if not keyed.keys:
@@ -155,7 +160,14 @@ async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str
     async def read(authority: Literal["strong", "all"]) -> item_links_read.NodeLinks:
         terms = item_links_read.authority_terms(scope, authority)
         got = await item_links_read.node_links(
-            scope, [seed], _CAUSED_BY, terms, CAUSES_READ, hub_degree=hub_degree, ends="stored"
+            scope,
+            [seed],
+            _CAUSED_BY,
+            terms,
+            CAUSES_READ,
+            hub_degree=hub_degree,
+            skip=skip,
+            ends="stored",
         )
         return got[seed]
 

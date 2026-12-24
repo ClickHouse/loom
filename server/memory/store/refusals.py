@@ -1020,16 +1020,27 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
     }
 
 
+async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Answer `rows` what the refused-value check of their commit would, for a caller
+    that inserts none of them here: 422 `forgotten` for a value its writer deleted, 503
+    while an unfinished erasure may reach them. On ClickHouse it is the write fence's
+    check; under Postgres the commit's, on a transaction that holds the rows' refusal
+    locks. It takes no fence and writes nothing, so the commit still checks a deletion
+    that lands after it."""
+    if not rows:
+        return
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            await lock_postgres(conn, rows)
+            await check_postgres(conn, rows)
+    else:
+        await check_clickhouse(ch, rows)
+
+
 async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
     """Refuse content its writer deleted before any of it is stored. Each value is checked
     as the write fence checks one row, in one policy read."""
-    policy = [content_policy_row(row, value) for value in values]
-    if pg.enabled():
-        async with pg.transaction() as conn:
-            await lock_postgres(conn, policy)
-            await check_postgres(conn, policy)
-    else:
-        await check_clickhouse(ch, policy)
+    await check_rows(ch, [content_policy_row(row, value) for value in values])
 
 
 async def refused_values(

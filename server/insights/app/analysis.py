@@ -56,8 +56,9 @@ from server.insights.api.models_analysis import (
 )
 from server.insights.app import doc_sets
 from server.insights.domain import analysis as boundary
-from server.insights.domain.doc_sets import DocSetForm
+from server.insights.domain.doc_sets import DocSetForm, may_read_documents
 from server.insights.store import analysis as store
+from server.knowledge.app import field_masking
 from server.observability.event_args import text_digest
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
 from server.settings import settings
@@ -870,11 +871,21 @@ def _refusal(e: BaseException) -> ValidationError | None:
 
 async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutput:
     """Run one read-only statement as the analyst user, held to the request's
-    org and namespace by ClickHouse's row policies."""
+    org and namespace by ClickHouse's row policies. A call that names doc_sets, or whose
+    statement may read the documents table, is refused where a field class is hidden
+    from the caller (`field_masking.refuse_hidden`), before the replica's state is read."""
     if (input.org, input.namespace) == (boundary.CANARY_ORG, boundary.CANARY_NAMESPACE):
         raise ValidationError("the empty org and namespace are reserved for the analysis probe")
     if "," in input.namespace:
         raise ValidationError("a namespace name cannot hold a comma")
+    if input.doc_sets or may_read_documents(input.sql):
+        # The documents' titles and tags, which a statement's rows serve unmasked.
+        await field_masking.refuse_hidden(
+            input.org,
+            [input.namespace],
+            "insights.query",
+            instead="run a statement that reads neither doc_sets nor the documents table",
+        )
     if not settings.ch_users_per_statement():
         raise AnalysisUnavailableError(
             "insights.query runs each statement as the analyst ClickHouse user, which chDB "

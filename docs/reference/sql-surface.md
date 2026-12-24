@@ -233,6 +233,14 @@ A set has six columns, so `source_uri IN docs_oom` fails: join on
 the namespace's own documents, so count a set's mirrored members from the set's own
 columns.
 
+A set's titles and tags, and those of `loom.documents`, are served as stored. So where
+the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
+that the caller's grant does not list, and the caller is no admin of the namespace, a call
+with `doc_sets`, or whose statement holds `documents` anywhere in its text (literals and
+comments included, in any case) or a backslash, answers `AUTH_INSUFFICIENT` with `reason`
+`field_class_not_granted` before anything is read. A statement over the other tables that
+spells neither runs.
+
 A name is a lower-case letter followed by up to 30 lower-case letters, digits or
 underscores. The statement must read every set it names after `FROM` or `JOIN`, and name
 every `docs_<name>` it reads that way; otherwise the call answers `VALIDATION_FAILED` with
@@ -428,10 +436,10 @@ loom sql-access revoke --user acme_bi
   reason, and exits 2. A data error (SQLSTATE class 22) or a constraint error (class 23)
   Postgres refuses is in Loom's words too: `Postgres refused the statement:`, the error
   and its SQLSTATE, and for a constraint error the constraint, table or column Postgres
-  reports, never the row. A syntax error quotes the statement as sent, so the line goes
-  through `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER`
-  that fails never prints the password it carried. A shutdown that fails after the
-  command's work returned is `loom`'s own line, which names the retirement to run.
+  reports, never the row. If a syntax error quotes a `CREATE USER` or `ALTER USER`
+  statement, Loom replaces the password with `'…'`, including any doubled or
+  backslash-escaped quotes. If shutdown fails after the command returns, Loom names
+  the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.

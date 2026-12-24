@@ -1244,8 +1244,8 @@ def test_the_request_id_rule(answer: Any, shown: bool) -> None:
 
 
 def test_a_search_with_hits_is_unchanged() -> None:
-    """Fails when a byte of a usable result changes: it is the renderer's answer, with no
-    line and no key added."""
+    """Fails when a byte of a usable result changes: it is the renderer's answer and the
+    result's label, with no line and no other key added."""
     from server.transport import mcp_tools
 
     payload = _payload("no_block")
@@ -1254,6 +1254,19 @@ def test_a_search_with_hits_is_unchanged() -> None:
     plain["structuredContent"]["memory"]["cut"]["next"] = {
         "tool": "loom_search",
         "arguments": payload["memory"]["cut"]["next"]["arguments"],
+    }
+    # And labels the result (`_meta.ifc`, no model text): the knowledge hit carries no
+    # label, so it is listed unknown, and the two memory hits, the profile entry and the
+    # two conversation hits are counted unlabelled.
+    unknown = {"source_class": "unknown", "audience_label": "unknown", "machine_authored": False}
+    plain["_meta"] = {
+        "ifc": {
+            "source_classes": ["unknown"],
+            "audience_labels": ["unknown"],
+            "machine_authored": False,
+            "items": [{"ref": "", "namespace": "team", **unknown}],
+            "unlabelled": 5,
+        }
     }
     served = _rendered(payload)
     assert json.dumps(served, default=str) == json.dumps(plain, default=str)

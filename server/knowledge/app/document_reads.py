@@ -73,12 +73,15 @@ from server.knowledge.app import (
     drafts,
     facet_reads,
     fetch_items,
+    field_masking,
     fresh_reads,
     hidden_reads,
+    item_labels,
     item_links_read,
     legal_holds,
     lifecycle,
     link_targets,
+    links_derived,
     links_read,
     list_living,
     marks_read,
@@ -119,7 +122,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
-from server.memory.app.read_receipts import note_document
+from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
@@ -458,6 +461,12 @@ class CheckedList:
 
 
 async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
+    output = await _knowledge_list(input)
+    await field_masking.mask_list(input.org, output)
+    return output
+
+
+async def _knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
     fault = list_filters.combination_fault(_set_fields(input))
     if fault is not None:
         raise ValidationError(
@@ -981,7 +990,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
         output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
-        return await anchor_views.outline(output, doc, chunks, anchors, marks)
+        output = await anchor_views.outline(output, doc, chunks, anchors, marks)
+        await field_masking.mask_outline(input.org, output, (doc.namespace, doc.source_uri))
+        return output
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -1010,6 +1021,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         input, checked.row.title or "", checked.row.source_class, chunks, labels
     )
     output.hidden_omitted = len(admitted) - len(kept)
+    await field_masking.mask_outline(
+        input.org, output, (checked.row.namespace, checked.row.source_uri)
+    )
     source_publication.retain_document(plan, checked)
     source_publication.retain(
         SearchProofs(
@@ -1122,7 +1136,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
     as such a read (`fetch_items`). With `fresh`, each document served is read from its
     source too (`fresh_reads`)."""
-    from server.knowledge.app import catalog_fetch, source_access
+    from server.knowledge.app import catalog_fetch
 
     _check_call(input)
     keep = fetch_projection(input)
@@ -1133,6 +1147,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     # card the reader is shown is a document's, which takes them.
     card = await catalog_fetch.get(input, address) if address is not None else None
     if card is not None:
+        await item_labels.label_answer(input.org, card, input.namespace)
         return _card_answer(card, input, keep)
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
@@ -1142,7 +1157,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
         return alone
+    return await _current_answer(input, keep)
+
+
+async def _current_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """Read the current document and the marks, rules and drafts that apply to it."""
+    from server.knowledge.app import source_access
+
     key = (input.namespace, input.source_uri)
+    persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
     rules_task = asyncio.create_task(
@@ -1172,7 +1197,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
                 _facets(input, row, output),
@@ -1189,17 +1214,23 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             _drop(rules_task)
             replacers, (output.discussion, turn_map), _ = await asyncio.gather(
                 links_read.replacers(input.org, [key]),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _verify_own(input, row, output, mirrored),
             )
             _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
+        _price_person_read(input, output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
+        if row is not None:  # from where the row is stored: a copy's mirror, a shadow
+            await item_labels.label_answer(input.org, output, row.namespace)
         output._projection = keep  # before the graph and the page are measured
-        return await _fit_answer(input, row, output)
+        output = await _fit_answer(input, row, output)
+        # After the page, which it reads: `true` is shorter than `false`, so it still fits.
+        output.machine_authored = item_labels.served_by_machine(output)
+        return output
     finally:
         _drop(marks_task)
         _drop(rules_task)
@@ -1214,6 +1245,9 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    await item_labels.label_answer(input.org, output, input.namespace)
+    # Only the namespace's own document is read at a past time; masked before it is paged.
+    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     now_only = (("links", input.links), ("explain", input.explain))
     if ignored := [name for name, sent in now_only if sent is not None]:
         output.ignored_args = ignored
@@ -1228,6 +1262,7 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
         _fit_page(output, input)
     elif unit == "passages":
         _fit_passages(output, input)
+    output.machine_authored = item_labels.served_by_machine(output)  # as a live read's
     return output
 
 
@@ -1235,10 +1270,13 @@ async def _fit_answer(
     input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
 ) -> KnowledgeGetOutput:
     """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
-    then paged (`_fit_page`): last, so the page is measured with every other field the
-    answer carries."""
+    masked (`field_masking.mask_document`), then paged (`_fit_page`): last, so the page is
+    measured with every other field the answer carries and cut from the masked text."""
     if input.links is not None and row is not None and row.superseded_at is None:
         await _links(input, row, output)
+    # A deleted address's drafts are the address's own.
+    held = row if row is not None else input
+    await field_masking.mask_document(input.org, output, (held.namespace, held.source_uri))
     _fit_page(output, input)
     return output
 
@@ -1248,11 +1286,14 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     (`item_links_read.read_links`), cut to what the reply budget leaves (`_graph_room`).
     How the read served the request is noted first, so the graph is measured beside it:
     a depth served otherwise in `applied`, the options this build does not serve in
-    `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. The
-    request is priced as the budget shape of the depth it walked
-    (`item_links_read.budget_shape`)."""
+    `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. With
+    `links.derived`, the links the namespace's derived rules compute from the item join
+    the graph (`links_derived.add`). The request is priced as the budget shape of the
+    depth it walked (`item_links_read.budget_shape`), or as that of the derived rules'
+    walk when they walk."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
     note_budget_shape(item_links_read.budget_shape(walk))
+    walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
 
@@ -1270,7 +1311,7 @@ async def _graph_alone(
     the walk finds no such item (`found: false`, `replaced_by` for a renamed address, the
     drafts of an item held as a draft). Before every live replica reads the link tables
     the walk finds none, and the whole read answers a live document with an empty graph.
-    The request is priced as the budget shape of the depth it walked."""
+    The request is priced as `_links` prices it, and carries the derived links it does."""
     if input.links is None or not item_links_read.graph_only(input.fields):
         return None
     if input.draft is not None or input.draft_id is not None or input.fresh:
@@ -1279,16 +1320,19 @@ async def _graph_alone(
     note_budget_shape(item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
+    walk = await links_derived.add(input, walk)
     output = KnowledgeGetOutput(
         found=True,
         source_uri=input.source_uri,
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
+    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = _graph_room(output, input)
     output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
+    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     return output
 
 
@@ -1337,7 +1381,11 @@ async def _fetched(
     if row is not None or not plan.marked:
         if row is not None:
             note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+                row.namespace,
+                input.source_uri,
+                revision=row.revision,
+                doc_version=row.version,
+                **row_label(row),
             )
         output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
         return row, output, False
@@ -1479,21 +1527,28 @@ async def _drafts(
 
 
 async def _discussion(
-    input: KnowledgeGetInput, row: DocumentRow | None, start: int
+    input: KnowledgeGetInput, row: DocumentRow | None, start: int, *, persons: bool
 ) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
     with `include_turns`, and the turn map they come from, read with its turns for
     `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
-    without a row or for a document that is no meeting or chat. A failed map read fails a
-    read that asked for turns, which an answer without them would misstate; any other
-    read answers with neither, and `degraded` names `discussion_unread`."""
+    without a row or for a document that is no meeting or chat. Its participants' person
+    addresses are looked up only with `persons`, when `fields` keep the discussion. A
+    failed map read fails a read that asked for turns, which an answer without them would
+    misstate; any other read answers with neither, and `degraded` names
+    `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
     try:
         turn_map = await discussion_hits.turn_map_of(input.org, row, with_turns=with_turns)
         found = await discussion_hits.document_discussion(
-            input.org, row, turn_map, include_turns=input.include_turns, start=start
+            input.org,
+            row,
+            turn_map,
+            include_turns=input.include_turns,
+            start=start,
+            persons=persons,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
@@ -1533,6 +1588,16 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+def _price_person_read(input: KnowledgeGetInput, found: DiscussionDocument | None) -> None:
+    """Note `persons` for a discussion read that looked up its participants' person
+    addresses, with or without turns: the lookup's statements outweigh a page of turns.
+    A read with `fresh` keeps its shape, as `_price_turn_read` leaves it. Noted here, after
+    the gathered read, for `_price_turn_read`'s reason; a call of several documents lifts
+    it from each item's read (`fetch_items`)."""
+    if found is not None and found._persons_read and not input.fresh:
+        note_budget_shape(discussion_hits.PERSONS_SHAPE)
 
 
 async def _items_answer(
@@ -1741,8 +1806,9 @@ async def _cut_hints(
     fm = output._cut_frontmatter
     if page is None or page.rests_on is None or fm is None:
         return page
-    doc = page.docs.get((row.namespace, row.source_uri))
-    if doc is None or marks_read.trusted_index(doc.index, row.content_sha256, row.version) is None:
+    # `page` is `marks_for` of this key alone (`_page_marks`), which holds it, as in `_living`.
+    index = page.docs[(row.namespace, row.source_uri)].index
+    if marks_read.trusted_index(index, row.content_sha256, row.version) is None:
         return page
     hints = await decision_mark_reads.served_hints(
         org, page.rests_on, fm.decisions, page.hints, doc_namespace=row.namespace
@@ -1795,7 +1861,7 @@ def _living(
     key = (row.namespace, row.source_uri)
     doc = marks_read.served(page)[key]
     index = doc.trusted(row.content_sha256, row.version)
-    raw = page.docs[key].marks if key in page.docs else ()
+    raw = page.docs[key].marks
     cleared = (
         reads.cleared(drafts.live_of(row), [r.mark for r in raw]) if reads else frozenset[str]()
     )

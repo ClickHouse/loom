@@ -9,8 +9,9 @@ consolidation). Two legs rank it: the stored vectors whose text is unchanged sin
 bound, and the words of each head's text. Their orders are fused by reciprocal rank,
 and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
-erasure fence, the rule and the refusal probe. Every field of a hit comes from the
-version row.
+erasure fence, the rule and the refusal probe. Every field of a hit that describes the
+version served comes from the version row. A served hit only the words leg returned
+whose text has its stored vector is given that vector's similarity (`_measure_words_hits`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
@@ -150,7 +151,7 @@ def fuse(
     return [_Fused(key, shas[key], scores[key], distances.get(key)) for key in order]
 
 
-def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
+async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
     """The request with its identity settled as a search with no time field settles it
     (an empty agent reads every agent; the read scope is resolved against the token's;
     the role's ceiling caps `top_k`), and that ceiling."""
@@ -161,7 +162,7 @@ def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
         input = input.model_copy(update={"agent": "*"})
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
-    return _apply_top_k_ceiling(input)
+    return await _apply_top_k_ceiling(input)
 
 
 def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet, ReadRule]:
@@ -338,9 +339,12 @@ def seats(
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
-    """One hit, every field from the version served, scored as the place it holds
-    (`seat`). A refused text is a hit with no text. A key only the words leg returned
-    has no vector distance: it carries the distance of no similarity."""
+    """One hit: every field that describes the version served from its row (`row`),
+    directly or as the rule judged it (`answer`: `recorded_at`, validity), what happened
+    to the key since from `answer`, its similarity from the fusion (`c`) and its rank
+    score as the place it holds (`seat`). A refused text is a hit with no text. A key only
+    the words leg returned has no vector distance: it carries the distance of no
+    similarity until `_measure_words_hits` finds the stored vector of its text."""
     decision = answer.decision
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -476,10 +480,12 @@ async def _shared_legs(
 
 
 def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _MemorySearchHit:
-    """One hit for a shared copy, every field from the row of the history of shared
-    copies: the identity a shared row carries with no time field, the version that was
-    current at the time asked and who promoted it. A refused text is a hit with no
-    text; a copy only the words leg returned carries the distance of no similarity."""
+    """One hit for a shared copy: its text, type and promoter from the row of the history
+    of shared copies, its version and what happened to it since from `served.copy`, under
+    the identity a shared row carries with no time field, scored by the fusion (`c`). A
+    refused text is a hit with no text; a copy only the words leg returned carries the
+    distance of no similarity until `_measure_words_hits` finds the stored vector of its
+    text."""
     copy, row = served.copy, served.row
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -708,6 +714,43 @@ async def _shared_hits(
     return shared, hits, pool
 
 
+async def _measure_words_hits(
+    input: MemorySearchInput,
+    hits: Sequence[_MemorySearchHit],
+    vector: list[float] | None,
+    model: str,
+) -> None:
+    """Gives each of `hits` that only the words leg returned the distance of its text's
+    stored vector, when the text has one: the vector leg ranked it past its limit, or the
+    codes-first shortlist (`store.codes_settings`) left it out. The hit is then given that
+    vector's similarity and `matched_on: vector`, and keeps its rank score and place; a hit
+    left `words` has no measured similarity, which the precision floor reads
+    (`answer_first.similarity_unmeasured`). One read of each kind, of the served hits
+    alone, a form field's worth of them per statement."""
+    words = {
+        (*h._row_identity, h.memory_key): h
+        for h in hits
+        if h.matched_on == "words" and h._row_identity is not None
+    }
+    if vector is None or not words:
+        return
+    held = [(key, h._row_content_sha256) for key, h in words.items() if not _is_shared(key)]
+    pairs = [(h.memory_key, h.version) for key, h in words.items() if _is_shared(key)]
+    org = input.org
+    label = await label_scope.scope(org, [input.namespace])
+    found: list[Candidate] = []
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH), tenant_slots.vector_scan(org):
+        if held:
+            found += await store.stored_distances(org, model, vector, held, label=label)
+        if pairs:
+            found += await store.shared_stored_distances(org, model, vector, pairs, label=label)
+    distances = {c.key: c.measure for c in found}
+    for key, h in words.items():
+        if (distance := distances.get(key)) is not None:
+            h.distance, h.similarity = distance, max(0.0, 1.0 - distance)
+            h.matched_on = "vector"
+
+
 async def search_at(
     input: MemorySearchInput, instants: Instants, *, searched: Sequence[Kind] = MEMORY_KINDS
 ) -> MemorySearchOutput:
@@ -731,7 +774,7 @@ async def search_at(
 
     note_budget_shape("past_time")
     started_s = int(time.time())
-    input, ceiling = _settled(input)
+    input, ceiling = await _settled(input)
     await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
@@ -752,6 +795,7 @@ async def search_at(
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
+    await _measure_words_hits(input, hits, vector, model)
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text

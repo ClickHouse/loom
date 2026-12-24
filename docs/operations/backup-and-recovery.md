@@ -22,13 +22,13 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
 ## Choosing a backup
 
-| Method                                                | Covers                                                       | Consistent snapshot                              | Use for                                                                                                      |
-| ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| ClickHouse Cloud backups                              | every table of the service                                   | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
-| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
-| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                 | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
-| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                     | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
-| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail    | one call                                         | copying or freezing a namespace through the API                                                              |
+| Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| ClickHouse Cloud backups                              | every table of the service                                                      | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
+| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state and rebuild copies, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
+| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                                    | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
+| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                                        | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
+| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail                       | one call                                         | copying or freezing a namespace through the API                                                              |
 
 ## Native backups
 
@@ -43,9 +43,13 @@ groups, each on its own schedule, and records every attempt in `loom.backup_poin
 
 `server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
 heartbeats, latches) and the migration runner's `_` tables hold coordination state that a
-restored deployment writes again, and are not backed up. A group's recovery point is the
-most data a restore of its newest backup loses; each group is backed up at half of it or
-more often, so one failed 30-minute backup stays inside the hour.
+restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
+table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a
+restore brings back only the tables the migrations create, and the rollback copy is the
+rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A change
+only the rollback copy holds is in no backup. A group's recovery point is the most data a
+restore of its newest backup loses; each group is backed up at half of it or more often,
+so one failed 30-minute backup stays inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of
@@ -838,6 +842,10 @@ every insert into `loom.memory` (merges drop superseded versions from `loom.memo
 itself). The mirror keeps every version unless a
 [memory retention window](../features/memory/retention-and-erasure.md#configured-retention)
 is in force, which removes a key's versions one window after the key's first write.
+A rollback and a [past-time read](../features/memory/past-time-reads.md) turn an instant
+into a version stamp the same way: the last nanosecond of the microsecond named, so
+`known_as_of` on a read and `as_of` on a rollback count the same versions at one
+instant.
 Rollback:
 
 - refuses an `as_of` older than the namespace's retained history or in the future;
@@ -954,6 +962,28 @@ says; then:
    ClickHouse lacks and closes each active ClickHouse record no head holds, after running
    the first boot's record copies if the restore predates them ([storage
    layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
+   After a ClickHouse restore, until the reconcile ended, a document whose head owes
+   ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
+   version ClickHouse holds, and refuses a write or a delete of its source (409, or
+   `conflict` for a write or a delete with `expected_revision`); the reconcile publishes it
+   again.
+   After a Postgres restore, the reconcile deletes the head of each document whose privacy
+   removal record reads `purged`, with the deliveries of its address and its source's
+   content key, and takes a live one from the org's document count; the dry run counts them
+   ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
+   which that restore left as it was. The reconcile of a ClickHouse restore does not
+   publish such a head.
+   The delivery worker and that reconcile's publication send no delivery of such a
+   document: it is parked with the `last_error`
+   `not published: a purged privacy removal at its address`
+   ([parked deliveries](postgres.md#what-the-boot-checks)), and the reconcile of the
+   Postgres restore, with `--apply`, deletes it where it deletes the head.
+   After the count the command lists the heads it matched by commit
+   time alone, the first twenty and a count of the rest, in the dry run too: have the
+   source of a document written at such an address after the removal write it again once
+   the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
+   head out as well. With both stores restored, reconcile Postgres first, then
+   ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -1178,7 +1208,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
-  ClickHouse holds at an older version; then runs the erasures, skipping their Postgres
+  ClickHouse holds at an older version or not at all, leaving out the head of a document
+  whose privacy removal record reads `purged`; then runs the erasures, skipping their Postgres
   steps (they hold, and running them again would delete what the user wrote after the
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
   ([republication](#republication)), and publishes the held knowledge deliveries only
@@ -1246,6 +1277,36 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse while the full request recorded with them was lost, so its documents' older
   files would otherwise wait for the next full listing. A request that already waits is
   kept. The dry run prints the count;
+- after a Postgres restore, after those requests (step `purged_heads`): deletes the head,
+  live or deleted, of each document whose privacy removal record in ClickHouse reads
+  `purged`, with the deliveries of its address and its source's content key, keeps the
+  document's id as deletion evidence and takes a live head from the org's document
+  count. A head is such a document's when it carries the document id the record names,
+  or when it was committed before the record entered `purged` and ClickHouse holds no
+  row of the address at or above its version, as the head of a text written before the
+  one the record names is. A document written at the address between the removal and
+  the purge, whose row ClickHouse holds, or since the purge, is kept; under a head
+  committed before the purge that is kept, the deliveries of older versions are
+  deleted. One written between the removal and the purge whose delivery ClickHouse has
+  not taken carries another id, was committed before the record entered `purged` and
+  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  A publication (the delivery worker's pass, and the publication of a ClickHouse
+  restore's reconcile) sends no delivery at such an address whose row carries the
+  document id the record names, or a version older than the moment the record entered
+  `purged`: it parks the delivery with the `last_error`
+  `not published: a purged privacy removal at its address`,
+  and this step deletes it where it deletes its head; under a head that stays,
+  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. A
+  delivery ClickHouse has not taken of a
+  document written between the removal and the purge is parked the same way.
+  Each
+  delete of a key marks its org owed a retirement of its wrap, which the
+  `content_key_retire` worker runs
+  ([content keys](../architecture/storage-authority.md#content-keys)).
+  The dry run prints the count. After the count, either run prints one line for each
+  head it matched by commit time alone, with its org, namespace and source address: the
+  first twenty, then how many more there are. If the step fails, nothing else runs, and
+  the reconcile exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where

@@ -58,13 +58,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
-    # A server a release behind names the attribution opt-out lists and `dry_run` in
-    # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
-    # current server answers no `attribution_preview` for empty lists, which change nothing.
+    # A server a release behind names the attribution opt-out lists, `dry_run` and
+    # `facet_person_grouping` in `ignored_args` and writes the call's other settings.
+    # `ignored_args` alone tells: a current server answers no `attribution_preview` for
+    # empty lists, which change nothing. A call that sends `facet_person_grouping` alone
+    # sends no setting that server knows, so it refuses it with a 422 (`supply at least
+    # one collection setting`) and stores nothing.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "dry_run": "",
+        "facet_person_grouping": "",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.
@@ -89,6 +93,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
+    # A server a release behind writes the grant without the field classes and names
+    # `field_classes` in `ignored_args`, so a caller never believes a grant lists classes
+    # an older replica dropped.
+    "grants.create": {"field_classes": ""},
     # A server a release behind runs the statement without the document sets, so a
     # statement that reads one fails, and names `doc_sets` in `ignored_args`; a current
     # one answers `doc_sets`.
@@ -99,7 +107,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that does not restrict names `classification` and stores nothing of it, and
-    # one that does not keep the memory protection or the automatic clean-up names it.
+    # one that does not keep the memory protection, the automatic clean-up or the person
+    # grouping names it. A server that stores `label_person_writes` echoes it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -111,6 +120,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
         "preferred_namespaces": "",
@@ -151,6 +162,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "discover_org_wide": "",
         "profile": "",
     },
+    # A server a release behind answers the list without the unresolved-reference reports
+    # and names `unresolved` in `ignored_args`; a current one answers a report on each
+    # source entry to a namespace admin, and names the field in `applied` to anyone else.
+    "knowledge.source.list": {"unresolved": ""},
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
     # `profile_digest` and qualifies the assigned spec.
@@ -471,6 +486,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind makes the decision a dry run asks it to judge, and answers
     # without `dry_run`.
     "skill.decide": {"dry_run": "dry_run"},
+    # A server that has no `dry_run` on the op and does not refuse the key stores the
+    # assignment a dry run asks it to judge, and answers without `dry_run`.
+    "stewardship.assign": {"dry_run": "dry_run"},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

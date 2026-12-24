@@ -256,7 +256,7 @@
             "type": "string"
           },
           "only_for": {
-            "description": "Keep a one-off ('for now') to this `session` or `branch` (tag it `branch:<name>`), under a new key, not a rule's.",
+            "description": "Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has.",
             "enum": [
               "session",
               "branch"

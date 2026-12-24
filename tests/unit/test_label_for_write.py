@@ -17,10 +17,10 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, sharing
+from server.auth import authz, machines, namespace_labels, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
@@ -31,6 +31,7 @@ from server.core.errors import (
     DerivationUnknownError,
     DerivedFromMirrorError,
     LabelTooWideError,
+    OverloadedError,
     ValidationError,
 )
 from server.core.principals import personal_name
@@ -98,6 +99,10 @@ class World:
         self.fail_records = self.fail_state = self.fail_items = False
         self.companions: set[tuple[str, str]] = set()
         self.gate: run_reads.Gate = "open"
+        # Whether every live build stores labels, and applies removals.
+        self.labels_ready = self.removals_ready = True
+        # The targets whose settings label people's writes.
+        self.person_writes: set[str] = set()
 
 
 @pytest.fixture
@@ -118,14 +123,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.state_reads.append(list(names))
         if w.fail_state:
             raise LabelStateUnavailable()
-        return {
-            n: SimpleNamespace(incarnation=0, default_label=w.labelled.get(n, ())) for n in names
-        }
+        return {n: NamespaceLabelFacts(default_label=tuple(w.labelled.get(n, ()))) for n in names}
 
     async def default_label(org: str, namespace: str) -> frozenset[str]:
         if w.fail_state:
             raise LabelStateUnavailable()
         return frozenset(w.default_label)
+
+    async def label_person_writes(org: str, namespace: str) -> bool:
+        return namespace in w.person_writes
 
     async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
         asked = set(names)
@@ -159,8 +165,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
+    monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
     monkeypatch.setattr(labels.namespace_labels, "everyone_granted", everyone_granted)
+
+    async def labels_ready() -> bool:
+        return w.labels_ready
+
+    async def removals_ready() -> bool:
+        return w.removals_ready
+
     monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(labels.namespace_labels, "label_writes_ready", labels_ready)
+    monkeypatch.setattr(labels.namespace_labels, "removals_ready", removals_ready)
     monkeypatch.setattr(memory_repo, "label_heads_by_keys", label_heads_by_keys)
     monkeypatch.setattr(document_reads, "readable_heads", readable_heads)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
@@ -320,9 +336,8 @@ async def test_the_label_state_is_read_once_for_declared_namespaces_and_items(
     world.reach["r9"] = False
     world.labelled["r1"] = ("hr",)
     world.memory[("r2", "k")] = _row("r2")
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(refs=("memory:r2/k",), names=("r1", "r9"))
-    assert e.value.extra["namespaces"] == ["hr", "r1", "r2", "r9"]
+    got = await _label(refs=("memory:r2/k",), names=("r1", "r9"))
+    assert got.entries == ("hr#0", "r1#0", "r2#0", "r9#0")
     assert world.state_reads == [["r1", "r2", "r9"], ["hr"]]
 
 
@@ -331,9 +346,10 @@ async def test_a_stable_op_stores_an_undeclared_bot_write_unchecked(world: World
     assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
     # Counted once the write is stored (`count_stored`), never when the label is computed.
     assert world.counted == []
-    assert labels.reply_fields(got) == {
+    assert labels.reply_fields(got, stored=True) == {
         "label_checked": False,
         "label_unchecked_reason": "derivation_required",
+        "input_namespaces": [],
     }
 
 
@@ -369,13 +385,27 @@ async def test_an_undeclared_write_is_stored_unchecked_while_the_gate_is_not_ope
     assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
 
 
-async def test_a_label_naming_a_namespace_is_refused_unstored(world: World) -> None:
+async def test_a_label_naming_a_namespace_waits_for_every_build_to_store_it(world: World) -> None:
     world.records["tok:jti-x::"] = _reads("r1", "c")
-    with pytest.raises(LabelTooWideError) as e:
+    world.labels_ready = False
+    with pytest.raises(OverloadedError) as e:
         await _label()
-    assert e.value.to_detail()["namespaces"] == ["r1"]
-    assert (e.value.extra["limit"], e.value.extra["cause"]) == (0, "unstored")
-    assert e.value.headers() is None and "retry_after_s" not in e.value.extra
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert e.value.to_detail()["message"] == machines.ROLLOUT_INCOMPLETE
+    world.labels_ready = True
+    got = await _label()
+    assert got.entries == ("r1#0",)
+
+
+async def test_a_removal_waits_for_every_build_to_apply_removals(world: World) -> None:
+    world.records["tok:jti-x::"] = _reads("c", "e1")
+    world.everyone = {"e1"}
+    world.removals_ready = False
+    with pytest.raises(OverloadedError) as e:
+        await _label(op=EXPERIMENTAL)
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    world.records["tok:jti-x::"] = _reads("c")
+    assert (await _label(op=EXPERIMENTAL)).reach_removed == ()
 
 
 # The script CI runs `loom evaluate memory` from, and the namespace a run of it exports and
@@ -458,21 +488,20 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
     assert world.read_keys == []
 
 
-async def test_a_standard_tokens_copy_of_a_namespace_it_read_is_refused_unstored(
+async def test_a_standard_tokens_copy_of_a_namespace_it_read_carries_its_label(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a bot's write into one namespace after its token read another is stored:
-    the copy carries the label of what the token read, and this build stores no labelled
-    write. `loom mint-token` without `--user-token` mints a bot's token."""
+    """Fails when a bot's write into one namespace after its token read another is stored
+    without the label of what the token read. `loom mint-token` without `--user-token`
+    mints a bot's token."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     world.records["tok:jti-evaluate::"] = _reads(EXPORTED, READ_BACK)
-    with pytest.raises(LabelTooWideError) as e:
-        await _set_label(_evaluation_token("--service-account"), _read_back())
-    assert e.value.extra["namespaces"] == [EXPORTED]
-    assert (e.value.extra["limit"], e.value.extra["cause"]) == (0, "unstored")
+    label = await _set_label(_evaluation_token("--service-account"), _read_back())
+    assert (label.writer_rule, label.entries) == ("bot", (f"{EXPORTED}#0",))
 
 
-async def test_every_other_refusal_comes_before_unstored(world: World) -> None:
+async def test_every_other_refusal_comes_before_the_fleet_gate(world: World) -> None:
+    world.labels_ready = world.removals_ready = False
     world.records["tok:jti-x::"] = _reads("r1", MIRROR)
     with pytest.raises(DerivedFromMirrorError) as mirror:
         await _label()
@@ -529,18 +558,12 @@ async def test_a_shadow_name_is_refused_before_any_read(
     assert world.reach_asked == [] and world.read_keys == []
 
 
-@pytest.mark.parametrize(
-    "declared",
-    [
-        pytest.param({"names": ("user:p2@example.com",)}, id="labels"),
-        pytest.param({"refs": ("memory:user:p2/k",)}, id="memory item"),
-    ],
-)
-async def test_a_person_entry_is_refused_before_any_read(
-    world: World, declared: dict[str, Any]
+async def test_an_item_named_by_a_person_entry_is_refused_before_any_read(
+    world: World,
 ) -> None:
+    # A person entry in a bot's `labels` names a reader (`test_labels_writer_rules`).
     with pytest.raises(ValidationError) as e:
-        await _label(**declared)
+        await _label(refs=("memory:user:p2/k",))
     assert e.value.to_detail() == {
         "code": "VALIDATION_FAILED",
         "message": labels.LABEL_PERSON_TEXT,
@@ -564,7 +587,7 @@ async def test_an_item_named_twice_is_read_once(world: World) -> None:
     assert world.reach_asked == ["c"]
 
 
-async def test_derived_from_complete_is_refused(world: World) -> None:
+async def test_derived_from_complete_is_refused_from_an_unregistered_writer(world: World) -> None:
     declared = labels.Declared((), "", (), complete=True)
     with pytest.raises(ValidationError) as e:
         await labels.label_for_write(_ctx(), declared)
@@ -574,8 +597,7 @@ async def test_derived_from_complete_is_refused(world: World) -> None:
 async def test_the_items_of_one_namespace_are_read_together(world: World) -> None:
     world.memory[("r1", "k1")] = _row("r1")
     refs = ("memory:r1/k1", "knowledge:r1/a.md", "memory:r1/k2", "memory:r2/k")
-    with pytest.raises(LabelTooWideError):
-        await _label(refs=refs)
+    await _label(refs=refs)
     assert sorted(world.item_reads) == [
         ("knowledge", "r1", ("a.md",)),
         ("memory", "r1", ("k1", "k2")),
@@ -597,9 +619,8 @@ async def test_an_unreadable_item_answers_as_a_missing_one(world: World) -> None
 async def test_a_readable_item_adds_its_namespace_label_and_removals(world: World) -> None:
     world.memory[("r1", "k")] = _row("r1", ("r2#0",), ("r3#4:everyone",))
     world.documents[("c", "a.md")] = _row("c")
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(refs=("memory:r1/k", "knowledge:c/a.md"))
-    assert e.value.extra["namespaces"] == ["r1", "r2", "r3"]
+    got = await _label(refs=("memory:r1/k", "knowledge:c/a.md"))
+    assert got.entries == ("r1#0", "r2#0", "r3#4")
 
 
 async def test_an_unverifiable_item_reach_is_derivation_pending(
@@ -633,10 +654,11 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
     world.records["run:s1"] = _reads("c", key="run:s1")
-    got = await labels._run_reads(_ctx(), BOT)
-    assert got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert present and got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
-    assert (await labels._run_reads(_ctx(), BOT)).recorded is False
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert got.recorded is False and not present
 
 
 async def test_a_run_of_another_family_labels_nothing(
@@ -645,10 +667,11 @@ async def test_a_run_of_another_family_labels_nothing(
     monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.records["run:y0"] = _reads("r1", key="run:y0")
-    assert (await labels._run_reads(_ctx(), BOT)).recorded is False
+    assert (await labels._run_reads(_ctx(), BOT, person_reads=False))[0].recorded is False
     world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
     run_reads._families.clear()
-    assert (await labels._run_reads(_ctx(), BOT)).entries == frozenset({"r1#0"})
+    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert got.entries == frozenset({"r1#0"})
 
 
 @pytest.mark.parametrize(
@@ -741,6 +764,14 @@ async def test_the_label_keeps_the_references_the_write_sent(world: World) -> No
     assert (got.declaration, got.derived_from) == ("external", refs)
     declared = labels.Declared(tuple(labels.parse_ref(r) for r in refs))
     assert (await labels.label_for_write(_ctx(None), declared)).derived_from == refs
+
+
+def test_a_write_that_stored_no_row_names_no_label_namespace() -> None:
+    """A merge, a restatement or a dry run stores no row, so its answer names no namespace
+    of the label it computed."""
+    label = labels.LabelSet(("r1#0",), (), "bot", "service_account")
+    assert labels.reply_fields(label, stored=True)["input_namespaces"] == ["r1"]
+    assert labels.reply_fields(label, stored=False)["input_namespaces"] == []
 
 
 @pytest.mark.parametrize("sent", [[], ["memory:r1/k"]], ids=["no references", "references"])
@@ -926,30 +957,24 @@ async def test_a_declared_namespace_the_writer_does_not_read_adds_only_itself(
 ) -> None:
     world.labelled["hr"] = ("hr-board",)
     world.reach["hr"] = False
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(names=("hr",))
-    # Its default label stays out of the refusal and of the width.
-    assert e.value.extra["namespaces"] == ["hr"]
+    # Its default label stays out of the label and of the width.
+    assert (await _label(names=("hr",))).entries == ("hr#0",)
     world.reach["hr"] = True
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(names=("hr",))
-    assert e.value.extra["namespaces"] == ["hr", "hr-board"]
+    assert (await _label(names=("hr",))).entries == ("hr#0", "hr-board#0")
     world.reach["hr"] = None
     with pytest.raises(DerivationPendingError):
         await _label(names=("hr",))
 
 
-async def test_an_unread_collection_is_refused_alike_whatever_its_grants(world: World) -> None:
+async def test_an_unread_collection_is_labelled_alike_whatever_its_grants(world: World) -> None:
     world.reach["col-all"] = False
-    bodies = []
+    got = []
     for everyone in (set(), {"col-all"}):
         world.everyone = everyone
-        with pytest.raises(LabelTooWideError) as e:
-            await _label(names=("col-all",))
-        bodies.append(e.value.to_detail())
+        label = await _label(names=("col-all",))
+        got.append((label.entries, label.reach_removed))
     # Granted to everyone or restricted, the writer learns nothing it does not read.
-    assert bodies[0] == bodies[1]
-    assert (bodies[0]["cause"], bodies[0]["namespaces"]) == ("unstored", ["col-all"])
+    assert got == [(("col-all#0",), ())] * 2
     world.reach["col-all"] = True
     got = await _label(names=("col-all",))
     assert (got.entries, got.reach_removed) == ((), ("col-all#0:everyone",))
@@ -976,10 +1001,8 @@ async def test_a_personal_alias_names_the_writers_personal_collection(
     personal = personal_name(ORG, "user:u1")
     world.documents[(personal, "notes.md")] = _row(personal)
     world.records["tok:jti-u:user:u1:"] = _reads("c")
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(FOR_USER, auth=USER_AUTH, **declared)
-    assert e.value.extra["cause"] == "unstored"
-    assert e.value.extra["namespaces"] == [personal]
+    got = await _label(FOR_USER, auth=USER_AUTH, **declared)
+    assert got.entries == (f"{personal}#0",)
 
 
 async def test_a_personal_alias_resolves_in_the_audit_references(world: World) -> None:

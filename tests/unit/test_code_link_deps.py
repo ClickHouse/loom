@@ -771,9 +771,9 @@ async def test_a_callers_file_is_read_only_where_the_callee_has_its_local_name(
     where the callee has another local name there: `f` of `web/y.ts` is `y.f` in
     `web/x.js` and `web/Comp.vue`, as `f` of `pkg/rules.py` is `rules.f` in `pkg/use.py`,
     and only `web/y.js` names it `f`. `web/app/x.ts` is read too, though no definition of
-    its own can share the id: its directory names `f` of `web/app.ts` `f`. Fails too when a
-    link outside C, C++ and Go computed whole reads its own file although the index holds
-    an id at its place."""
+    its own can share the id: its directory, `web/app/`, gives the callee its own local
+    name. Fails too when a link outside C, C++ and Go computed whole reads its own file
+    although the index holds an id at its place."""
     base = world.repo.commit({caller: _calls_f(caller), callee: _calls_f(callee)})
     await world.calls(base, (caller, "run"), (callee, "f"))
     await world.follow(base)
@@ -787,22 +787,14 @@ async def test_a_callers_file_is_read_only_where_the_callee_has_its_local_name(
 
 
 @pytest.mark.parametrize("computed", [True, False])
-@pytest.mark.parametrize(
-    ("mine", "theirs", "package"),
-    [("main.go", "root/main.go", "main"), ("a/b/x.go", "a.b/y.go", "b")],
-    ids=["root", "dotted"],
-)
-async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
-    world, computed, mine, theirs, package
-):
+async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(world, computed):
     """Fails when a Go caller and its callee count as two packages by their directories
-    alone: the repository's root and a top-level `root/` have one package scope (`root`),
-    as do `a/b/` and `a.b/` (`a.b`), so `helper` of the two files shares an id, whose row
-    names the other file, and its change there marks the link to `run`, which calls the
-    `helper` of its own file."""
-    text = f"package {package}\n\nfunc helper() int {{ return 1 }}\n\n"
-    text += "func run() int { return helper() }\n"
-    other = f"package {package}\n\nfunc helper() int {{ return 3 }}\n"
+    alone: `a/b/` and `a.b/` have one package scope (`a.b`), so `helper` of the two files
+    shares an id, whose row names the other file, and its change there marks the link to
+    `run`, which calls the `helper` of its own file."""
+    mine, theirs = "a/b/x.go", "a.b/y.go"
+    text = "package b\n\nfunc helper() int { return 1 }\n\nfunc run() int { return helper() }\n"
+    other = "package b\n\nfunc helper() int { return 3 }\n"
     base = world.repo.commit({mine: text, theirs: other})
     await world.calls(base, (mine, "run"), (mine, "helper"))
     shared = world.index.holds(await _defined(base, theirs, "helper"))
@@ -815,6 +807,85 @@ async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
     await world.link(base, mine, "run", computed=False, mid="late")
     await world.follow(head)
     assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_top_level_go_package_is_not_the_namesake_in_a_root_directory(
+    world, computed, monkeypatch
+):
+    """Fails when the repository's top level and a top-level `root/` directory have one Go
+    package scope: `helper` of `main.go` and of `root/main.go` then shares an id, whose
+    row names `root/main.go`, and the pass reads that file at a change of `main.go` to
+    find which `helper` `run` calls. Under the top level's scope `/.main` the two ids
+    differ, the callee's row names `main.go`, and that follow reads `main.go` alone."""
+    mine, theirs = "main.go", "root/main.go"
+    text = "package main\n\nfunc helper() int { return 1 }\n\nfunc run() int { return helper() }\n"
+    other = "package main\n\nfunc helper() int { return 3 }\n"
+    base = world.repo.commit({mine: text, theirs: other})
+    await world.calls(base, (mine, "run"), (mine, "helper"))
+    own = await _defined(base, mine, "helper")
+    assert world.index.holds(await _defined(base, theirs, "helper")) != own.symbol_id
+    assert own.qualified_name == "/.main::helper"
+    await world.follow(base)
+    await world.link(base, mine, "run", computed=computed)
+    await world.follow(world.repo.commit({theirs: other.replace("return 3", "return 4")}))
+    assert world.marks() == []
+    head = world.repo.commit({mine: text.replace("return 1", "return 2")})
+    read = _parses(monkeypatch)
+    await world.follow(head)
+    assert world.marks() == [("helper", head)]
+    assert {path for _commit, path in read} == {mine}
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_top_level_lane_file_is_not_the_namesake_in_a_root_directory(world, computed):
+    """Fails when a top-level Ruby file and the file of its name in a top-level `root/`
+    directory have one scope: `helper` of `app.rb` and of `root/app.rb` then shares an id
+    under two local names, whose row names `root/app.rb`, so the pass reads neither file
+    for the other and follows the `helper` of `root/` for the link to `run`, which calls
+    the one of its own file. A change there marks the link, and a link computed whole
+    names the commit of that change, not of the change of its own."""
+    mine, theirs = "app.rb", "root/app.rb"
+    text = "def helper\n  1\nend\n\ndef run\n  helper\nend\n"
+    other = "def helper\n  3\nend\n"
+    base = world.repo.commit({mine: text, theirs: other})
+    await world.calls(base, (mine, "run"), (mine, "helper"))
+    world.index.holds(await _defined(base, theirs, "helper"))
+    await world.follow(base)
+    await world.link(base, mine, "run", computed=computed)
+    await world.follow(world.repo.commit({theirs: other.replace("3", "4")}))
+    assert world.marks() == []
+    head = world.repo.commit({mine: text.replace("1", "2")})
+    await world.link(base, mine, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_top_level_terraform_read_is_not_the_namesake_in_a_root_directory(world, computed):
+    """Fails when the repository's top level and a top-level `root/` directory have one HCL
+    scope: `var.region` of `main.tf` and of `root/variables.tf` then share an id under two
+    local names, whose row names `root/variables.tf`, so the pass reads neither file for
+    the other and follows the `var.region` of `root/` for the link to `aws_s3_bucket.b`,
+    which reads the one of its own module. A change there marks the link, and a link
+    computed whole names the commit of that change, not of the change of its own. The link
+    is written directly: the linker looks a mention up by its last segment (`region`),
+    which no HCL name is."""
+    region = 'variable "region" {\n  type = string\n}\n'
+    mine = region + '\nresource "aws_s3_bucket" "b" {\n  bucket = var.region\n}\n'
+    theirs = "root/variables.tf"
+    base = world.repo.commit({"main.tf": mine, theirs: region})
+    await world.calls(base, ("main.tf", "aws_s3_bucket.b"), ("main.tf", "var.region"))
+    world.index.holds(await _defined(base, theirs, "var.region"))
+    await world.follow(base)
+    await world.link(base, "main.tf", "aws_s3_bucket.b", computed=computed)
+    default = '  default = "eu-west-1"\n}'
+    await world.follow(world.repo.commit({theirs: region.replace("}", default)}))
+    assert world.marks() == []
+    head = world.repo.commit({"main.tf": mine.replace("}", default, 1)})
+    await world.link(base, "main.tf", "aws_s3_bucket.b", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("var.region", head)], [("var.region", head)])
 
 
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(

@@ -323,7 +323,7 @@ ref `loom`, from the list it is given.
 A source in a shared namespace has no host: an operator runs the engine's turns as a
 process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
 `ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
-the five turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+the six turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
 read service, because the two hold different things:
 
 |                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |
@@ -1709,8 +1709,11 @@ every copy in it.
 owner with the writer role or a namespace administrator, in a request that declares
 session protection: the rule its removal has. A person who is neither is answered
 `CONNECTION_UNAVAILABLE`, a caller with no personal sign-in (a service account)
-`AUTH_INSUFFICIENT` (403), and `paused` beside any other change answers
-`SOURCE_WORKER_OWNED`. Under the namespace's source lease the handler reads the
+`AUTH_INSUFFICIENT` (403), and `paused` beside another change is refused: with that
+change's own refusal where one answers first (for example `BAD_CONFIG` `card_alone`
+beside a card field and `reads_as_alone` beside `reads_as`, `VALIDATION_FAILED`
+`screening_alone` beside `secret_policy`), and otherwise with `SOURCE_WORKER_OWNED`.
+Under the namespace's source lease the handler reads the
 registration again and writes one new version of its row with the flag changed and its
 id, owner, selection and creation kept (`sources.insert_worker_registration`); a value
 the registration already holds writes nothing. The write takes no account fence: it

@@ -103,6 +103,7 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     errors_more,
+    http_exception_note,
     ledger_arguments,
     ledger_identity,
     ledger_keeps_error_message,
@@ -915,7 +916,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             error_code="HANDLER_HTTP_ERROR",
             # The row names the status and the detail's code, so a refused
             # request is not a mute row.
-            error=_http_exception_note(he),
+            error=http_exception_note(he),
             answered=he,
         )
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
@@ -1280,19 +1281,6 @@ def _mentor_headers(
             response.headers["X-Loom-Hint"] = hint[1].encode("ascii", "replace").decode("ascii")
     except Exception:  # noqa: BLE001 — advice never fails a request
         pass
-
-
-def _http_exception_note(he: HTTPException) -> HTTPException:
-    """The ledger's copy of a handler's HTTPException: same class and
-    status, the detail reduced to its `code` (or its first 80 characters) so
-    `bounded_error` keeps a readable `403: AUTH_INSUFFICIENT` instead of a
-    redacted dict."""
-    detail = he.detail
-    code = detail.get("code") if isinstance(detail, dict) else None
-    text = str(code) if code else " ".join(str(detail or "").split())[:80]
-    note = HTTPException(status_code=he.status_code, detail=text)
-    note.__cause__ = he  # status_class reads an unverified refusal through the chain
-    return note
 
 
 def _emit_event(

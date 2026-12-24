@@ -18,6 +18,14 @@ import { docsText } from "../lib/docsText";
 import {
   accessRuleWords,
   addFileType,
+  ATTENDEES_NO_RETENTION,
+  ATTENDEES_ONLY_TEXT,
+  ATTENDEES_READ,
+  attendeesOnly,
+  AUDIENCE_FIXED_TEXT,
+  AUDIENCE_GROUPS_HELP,
+  AUDIENCE_OPTIONS,
+  AUDIENCE_PLACEHOLDER,
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
@@ -34,8 +42,10 @@ import {
   LINEAR_SCOPE_OPTIONS,
   linearApp,
   linearTeams,
+  MAX_AUDIENCE_GROUPS,
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
+  MAX_RECORDING_PEOPLE,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   NO_FILE_TYPE,
@@ -46,14 +56,20 @@ import {
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
+  RECORDING_SCOPE_OPTIONS,
   retentionNotReady,
   ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
+  SUMMARIES_LABEL,
+  TRANSCRIPT_OPTIONS,
   toggleLinearInclude,
   WAITING_HEADING,
   type PlaceNoun,
+  type RecordingAudience,
+  type RecordingScope,
+  type RecordingTranscripts,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
@@ -61,6 +77,7 @@ import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
+import { LinearArchived, LinearPrivateTeams } from "./LinearTeamOptions";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
@@ -137,8 +154,20 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
 }
 
 /** A tracker source's teams (unless it reads the whole workspace) and the data sets each
- *  reads; customer requests only on a restricted namespace (`restricted`). */
-function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+ *  reads, customer requests only on a restricted namespace (`restricted`); who reads its
+ *  private teams, members of each one where the deployment offers it (`teamMembers`); and
+ *  whether an archived issue is kept. */
+function LinearTeamFields({
+  form,
+  set,
+  restricted,
+  teamMembers,
+}: {
+  form: SourceForm;
+  set: SetField;
+  restricted: boolean;
+  teamMembers: boolean;
+}) {
   return (
     <>
       {form.linearScope === "teams" && (
@@ -163,11 +192,12 @@ function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: Se
             />
           ))}
         </div>
-        <p className="mt-1 text-xs text-text-muted">
-          A private team's issues are left out.
-          {restricted ? "" : " Customer requests are offered on a restricted namespace only."}
-        </p>
+        {!restricted && (
+          <p className="mt-1 text-xs text-text-muted">Customer requests are offered on a restricted namespace only.</p>
+        )}
       </fieldset>
+      <LinearPrivateTeams form={form} set={set} members={teamMembers} />
+      <LinearArchived value={form.archived} onChange={(v) => set("archived", v)} />
     </>
   );
 }
@@ -292,6 +322,11 @@ function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField
   );
 }
 
+/** A github repository's switch for its pull requests, in the add and edit forms. */
+export const PULLS_LABEL = "Pull requests";
+export const PULLS_HELP =
+  "Also read each repository's pull requests, with their reviews and comments. The GitHub App installation needs the Pull requests: read permission.";
+
 /** A github source's repositories, and the ignore lists each of them takes in a collapsed
  *  Filters part. */
 function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
@@ -305,6 +340,17 @@ function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
         value={form.repositories}
         onChange={(v) => set("repositories", v)}
       />
+      <div>
+        <Switch
+          label={PULLS_LABEL}
+          checked={form.pulls}
+          onCheckedChange={(on) => set("pulls", on === true)}
+          aria-describedby="ksrc-pulls-help"
+        />
+        <p id="ksrc-pulls-help" className="mt-1 text-xs text-text-muted">
+          {PULLS_HELP}
+        </p>
+      </div>
       <details className="rounded-lg border border-border">
         <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
         <fieldset className="space-y-3 px-3 pb-3">
@@ -334,8 +380,19 @@ function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
 }
 
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
-  if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
+function SourceFields({
+  form,
+  set,
+  restricted,
+  teamMembers,
+}: {
+  form: SourceForm;
+  set: SetField;
+  restricted: boolean;
+  teamMembers: boolean;
+}) {
+  if (linearTeams(form))
+    return <LinearTeamFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />;
   if (notionWorkspace(form))
     return (
       <NotionExclusionFields
@@ -394,34 +451,151 @@ function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetFie
         </>
       );
     case "recording":
-      return (
-        <>
-          <TextAreaField
-            id="ksrc-meetings"
-            label="Meetings (meeting ids, one per line)"
-            rows={3}
-            className="font-mono"
-            value={form.meetings}
-            onChange={(v) => set("meetings", v)}
-          />
-          <div>
-            <Switch
-              label={RECORDING_LINKS_LABEL}
-              checked={form.recordingLinks}
-              onCheckedChange={(on) => set("recordingLinks", on === true)}
-              aria-describedby="ksrc-recording-links-help"
-            />
-            <p id="ksrc-recording-links-help" className="mt-1 text-xs text-text-muted">
-              {RECORDING_LINKS_HELP}
-            </p>
-          </div>
-        </>
-      );
+      return <RecordingFields form={form} set={set} />;
     case "slack":
       return <SlackFields form={form} set={set} />;
     case "github":
       return <GithubFields form={form} set={set} />;
   }
+}
+
+/** A recording source's fields: whose meetings it reads, who reads the copies, and its
+ *  recording links, which only attendees turns off with the sentence the server answers.
+ *  `edit`: a stored source's, whose audience is shown and never changed, and whose links
+ *  Privacy and retention sets. */
+export function RecordingFields({ form, set, edit = false }: { form: SourceForm; set: SetField; edit?: boolean }) {
+  const scoped = form.recordingScope !== "ids";
+  const attendees = attendeesOnly(form);
+  const chooseAudience = (v: string) => {
+    set("audience", v as RecordingAudience);
+    if (v !== "participants") return;
+    // The controls that need the copies in the namespace go, and come back empty when
+    // everyone in the namespace is chosen again.
+    set("retentionOn", false);
+    set("followStore", false);
+    set("recordingLinks", false);
+  };
+  return (
+    <>
+      <Select
+        id="ksrc-recording-scope"
+        label="Reads"
+        value={form.recordingScope}
+        onSelect={(v) => set("recordingScope", v as RecordingScope)}
+        options={RECORDING_SCOPE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+      />
+      {!scoped && (
+        <TextAreaField
+          id="ksrc-meetings"
+          label="Meetings (meeting ids, one per line)"
+          rows={3}
+          className="font-mono"
+          value={form.meetings}
+          onChange={(v) => set("meetings", v)}
+        />
+      )}
+      {form.recordingScope === "users" && (
+        <TextAreaField
+          id="ksrc-people"
+          label={`People (store user ids or emails, one per line; up to ${MAX_RECORDING_PEOPLE})`}
+          rows={3}
+          className="font-mono"
+          value={form.people}
+          onChange={(v) => set("people", v)}
+        />
+      )}
+      {scoped && (
+        <>
+          <TextAreaField
+            id="ksrc-excluded"
+            label="Excluded people (store user ids or emails, one per line)"
+            rows={2}
+            className="font-mono"
+            value={form.excludedPeople}
+            onChange={(v) => set("excludedPeople", v)}
+          />
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span>Read meetings of the last</span>
+            <div className="w-24">
+              <NumberField
+                value={form.recordingBackfillDays}
+                onChange={(v: string) => set("recordingBackfillDays", v)}
+                min={1}
+                max={MAX_BACKFILL_DAYS}
+                aria-label="Days of meetings to read, 1 to 3,650"
+              />
+            </div>
+            <span>days</span>
+          </div>
+        </>
+      )}
+      <Select
+        id="ksrc-transcripts"
+        label="Transcripts"
+        value={form.recordingTranscripts}
+        onSelect={(v) => set("recordingTranscripts", v as RecordingTranscripts)}
+        options={TRANSCRIPT_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+      />
+      <Switch
+        label={SUMMARIES_LABEL}
+        checked={form.recordingSummaries}
+        onCheckedChange={(on) => set("recordingSummaries", on === true)}
+      />
+      {edit ? (
+        <div className="text-sm">
+          <p>Who reads the copies: {AUDIENCE_OPTIONS.find((o) => o.value === form.audience)?.label}</p>
+          <p className="mt-1 text-xs text-text-muted">{AUDIENCE_FIXED_TEXT}</p>
+        </div>
+      ) : (
+        <div>
+          <Select
+            id="ksrc-audience"
+            label="Who reads the copies"
+            value={form.audience || (scoped ? undefined : "namespace")}
+            placeholder={AUDIENCE_PLACEHOLDER}
+            onSelect={chooseAudience}
+            options={AUDIENCE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+            aria-describedby={attendees ? "ksrc-attendees-only" : undefined}
+          />
+          {attendees && (
+            <p id="ksrc-attendees-only" className="mt-1 text-xs text-text-muted">
+              {ATTENDEES_ONLY_TEXT}
+            </p>
+          )}
+        </div>
+      )}
+      {attendees && (
+        <div>
+          <TextAreaField
+            id="ksrc-groups"
+            label={`Groups on every copy's list (group emails, one per line; up to ${MAX_AUDIENCE_GROUPS})`}
+            rows={2}
+            className="font-mono"
+            value={form.audienceGroups}
+            onChange={(v) => set("audienceGroups", v)}
+            aria-describedby="ksrc-groups-help"
+          />
+          <p id="ksrc-groups-help" className="mt-1 text-xs text-text-muted">
+            {AUDIENCE_GROUPS_HELP}
+          </p>
+        </div>
+      )}
+      {!edit && (
+        <div>
+          <Switch
+            label={RECORDING_LINKS_LABEL}
+            checked={form.recordingLinks && !attendees}
+            disabled={attendees}
+            onCheckedChange={(on) => set("recordingLinks", on === true)}
+            aria-describedby="ksrc-recording-links-help"
+          />
+          <p id="ksrc-recording-links-help" className="mt-1 text-xs text-text-muted">
+            {RECORDING_LINKS_HELP}
+          </p>
+        </div>
+      )}
+    </>
+  );
 }
 
 /** The Follow channels switch's label and what the form says under it. */
@@ -576,7 +750,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
 /** A shared source's retention from its first sync: off unless switched on; a kind this
  *  build applies none to stays off, with why. */
 function SourceRetention({ form, set }: { form: SourceForm; set: SetField }) {
-  const notReady = retentionNotReady(form.kind);
+  const attendees = attendeesOnly(form);
+  const notReady = attendees ? ATTENDEES_NO_RETENTION : retentionNotReady(form.kind);
   const on = form.retentionOn && !notReady;
   return (
     <div className="space-y-3">
@@ -608,7 +783,8 @@ function SourceRetention({ form, set }: { form: SourceForm; set: SetField }) {
         <div>
           <Switch
             label={STORE_WORDS.label}
-            checked={form.followStore}
+            checked={form.followStore && !attendeesOnly(form)}
+            disabled={attendeesOnly(form)}
             onCheckedChange={(v) => set("followStore", v === true)}
             aria-describedby="ksrc-follow-help"
           />
@@ -663,6 +839,7 @@ export function SourceRegistrationFields({
   repos,
   slackPrivate,
   restricted = false,
+  teamMembers = false,
 }: {
   form: SourceForm;
   set: SetField;
@@ -680,6 +857,8 @@ export function SourceRegistrationFields({
   slackPrivate?: ReactNode;
   /** The namespace is restricted: a tracker source may read customer requests. */
   restricted?: boolean;
+  /** A tracker source of teams may keep its private teams for each team's members. */
+  teamMembers?: boolean;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -718,7 +897,7 @@ export function SourceRegistrationFields({
       )}
       {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
       <fieldset disabled={busy} aria-label="Source details" className="space-y-4">
-        {destination?.field}
+        {destination?.field(attendeesOnly(form) ? ATTENDEES_READ : undefined)}
         <TextField
           label="Name (2-32 lower-case letters, digits, - or _, starting with a letter)"
           value={form.name}
@@ -872,7 +1051,7 @@ export function SourceRegistrationFields({
                 {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
-              <SourceFields form={form} set={set} restricted={restricted} />
+              <SourceFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch.

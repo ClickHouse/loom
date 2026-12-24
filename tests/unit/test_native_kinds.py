@@ -26,6 +26,7 @@ STORED_SAMPLES: dict[str, Any] = {
     "include_comments": True,
     "rolling_days": 14,
     "rolling_rederive": False,
+    "unshare_bound_s": 7200,
     "private_channels": {"access": "members"},
     "audience_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
     "private_repositories_attested": {
@@ -33,6 +34,9 @@ STORED_SAMPLES: dict[str, Any] = {
         "sha256": "0" * 64,
         "repository_ids": [1000],
     },
+    "archived": "retire",
+    "private_teams": {"access": "namespace"},
+    "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
 }
 
 MINUTE, HOUR = 60, 3600

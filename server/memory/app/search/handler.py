@@ -298,8 +298,9 @@ def _coverage(
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
+    lost = coverage_tally.uncounted(tally) if counted else reach.audience_cut()
     return present_coverage(
-        [audience_marked(leg, tally.audience_uncounted if counted else reach.audience_cut())],
+        [audience_marked(leg, lost)],
         withheld=tally.counts(),
         empty=empty,
         view=input.coverage,

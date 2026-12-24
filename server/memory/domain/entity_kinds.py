@@ -26,7 +26,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import combinations
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from pydantic import ConfigDict, Field
 
@@ -58,10 +58,24 @@ ENTITY_RECORDS_MIGRATION: Final = 325
 # schemas/migrations/379_entity_pairs.sql: no suggestion or decision on an entity address is
 # written until every live replica runs it.
 ENTITY_PAIRS_MIGRATION: Final = 379
+# schemas/migrations/391_entity_person_erasure.sql: no record of a person kind is written
+# until every live replica runs it, and so erases a person's entity rows.
+ENTITY_PERSON_MIGRATION: Final = 391
 # not a setting: a verified key held by more records is a shared address, not one identity
 VERIFIED_HOLDERS_MAX: Final = 8
 # The owner of an alias a decision on an entity address writes: `decision:<id>`.
 DECISION_OWNER: Final = "decision:"
+# A stored record, `(namespace, kind, key)`: the records table's sort key after the org.
+RecordRef = tuple[str, str, str]
+# What a person erasure finds the person's entity rows by, in SQL; its plan, its deletes and
+# the user census bind these texts alone, so the three never drift. A record or pair row
+# holding a person key of one of `{contact_keys}`; a record written under `{uid}`; and the
+# namespaces a confirmation reaches. The user id branch keeps the records table under the
+# rule every user census follows, a row filed under the user's id is theirs, though
+# `put_records` files a record under none.
+PERSON_KEYS_SQL: Final = "hasAny(person_keys, {contact_keys:Array(String)})"
+USER_RECORD_SQL: Final = "user_id = {uid:String}"
+REACH_SQL: Final = "namespace IN {reach:Array(String)}"
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"
 # Each bounds one record's row; the writer checks a built record against them again.
@@ -237,6 +251,15 @@ def address_of(kind: str, key: str) -> str:
     return entity_address(kind, key)
 
 
+def record_key(kind: str, key: str) -> str | None:
+    """`key` as a record of `kind` stores it, its address's own form (a person's
+    case-folded); None for one no record can hold."""
+    try:
+        return address_of(kind, key).removeprefix(f"{ENTITY_SCHEME}{kind}/")
+    except ValueError:
+        return None
+
+
 def parse_address(address: str) -> EntityRef | None:
     """The kind and key of an entity address in its canonical form; None for any other
     address, or one no entity address can be."""
@@ -314,11 +337,10 @@ def record_input(
         raise RecordRefused("key_invalid", "key")
     if contains_contact(k):
         raise RecordRefused("contact_in_clear", "key")
-    try:
-        own = address_of(kind, k)
-    except ValueError:
-        raise RecordRefused("key_invalid", "key") from None
-    k = own.removeprefix(f"{ENTITY_SCHEME}{kind}/")  # as its address holds it: a person's folded
+    stored = record_key(kind, k)
+    if stored is None:
+        raise RecordRefused("key_invalid", "key")
+    k, own = stored, f"{ENTITY_SCHEME}{kind}/{stored}"  # as its address holds it
     if _key_matcher(spec.key_pattern).fullmatch(k) is None:
         raise RecordRefused("key_invalid", "key")
     if len(partition) > PARTITION_CHARS_MAX:
@@ -539,6 +561,10 @@ class EntityRecord:
     def address(self) -> str:
         return address_of(self.kind, self.key)
 
+    @property
+    def ref(self) -> RecordRef:
+        return (self.namespace, self.kind, self.key)
+
 
 def pair_ends(a: str, b: str) -> tuple[str, str]:
     """The canonical forms of two addresses, the lesser first: a pair has one key
@@ -547,8 +573,18 @@ def pair_ends(a: str, b: str) -> tuple[str, str]:
     return (x, y) if x <= y else (y, x)
 
 
+class HasOrigin(Protocol):
+    """A record as `verified_join` judges it: its address and the origin that owns it."""
+
+    @property
+    def address(self) -> str: ...
+
+    @property
+    def origin(self) -> str: ...
+
+
 def verified_join(
-    holders: Sequence[EntityRecord], differents: Collection[tuple[str, str]] = ()
+    holders: Sequence[HasOrigin], differents: Collection[tuple[str, str]] = ()
 ) -> bool:
     """Whether the holders of one verified key in one namespace and kind are one
     identity: 2 to VERIFIED_HOLDERS_MAX of them, each from a different origin, with no

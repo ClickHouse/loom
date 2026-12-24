@@ -20,6 +20,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
+    KnowledgeSourceUnshare,
     KnowledgeSourceWorker,
 )
 from server.knowledge.domain.source_profile import SourceProfile
@@ -357,6 +358,13 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
     withheld = _plain(sync=KnowledgeSourceSync(copies_withheld=0))
     assert _shown(monkeypatch, capsys, withheld) == [*defaults, "sync:", "  copies_withheld: 0"]
 
+    # `identity_stream: false` is every source whose worker reads no users and groups.
+    streamed = _plain(identity_stream=True, identity_kind="employee")
+    assert _shown(monkeypatch, capsys, streamed) == [
+        *defaults,
+        "identity_stream: yes",
+        "identity_kind: employee",
+    ]
     rule = KnowledgeSourceAccessRule(reader_policy="unavailable", stores_copy=False)
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
@@ -581,6 +589,30 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     assert inspect_cli._revocation({**times, "deferred": 2}) == "2 deferred"
 
 
+def test_an_unshare_bound_prints_in_hours_and_minutes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a page store source's unshare bound prints as JSON or in seconds, or when
+    the last id pass's age, the smallest bound it holds and what sets it, the pages left to
+    a later pass or those retired past the bound go unsaid."""
+
+    def line(**fields: Any) -> str:
+        unshare = KnowledgeSourceUnshare(**({"bound_s": 7200, "pages": 50_000} | fields))
+        return _shown(monkeypatch, capsys, _plain(sync=KnowledgeSourceSync(unshare=unshare)))[-1]
+
+    assert line(pass_age_s=720, smallest_bound_s=4200) == (
+        "  unshare: bound 2 h · last id pass 12 min ago · smallest it holds: 1 h 10 min"
+        " (sync turns)"
+    )
+    assert line(smallest_bound_s=9600, binds="rate") == (
+        "  unshare: bound 2 h · no id pass yet · smallest it holds: 2 h 40 min (rate budget)"
+    )
+    assert line(bound_s=9000, pass_age_s=30, deferred=2, missed=3) == (
+        "  unshare: bound 2 h 30 min · last id pass 30 s ago · 2 left to a later pass"
+        " · 3 retired past the bound"
+    )
+
+
 def test_text_a_source_sent_stays_on_its_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -670,6 +702,32 @@ def test_check_prints_the_probe_and_exits_0(
     assert _run([*CHECK, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == probe and printed.err == ""
+
+
+def test_check_words_an_estimated_count_of_people_in_its_summary_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `users_estimated` prints a line of its own in the text form, which the
+    summary's "about" says, or is missing from the JSON form."""
+    summary = (
+        "reads the meetings of about 9000 people; 12 documents in the newest month of the "
+        "first of them"
+    )
+    probe = KnowledgeSourceCheckOutput(
+        name="decks",
+        documents=12,
+        users=9000,
+        users_estimated=True,
+        summary=summary,
+        checked_at="2026-03-01T08:00:00+00:00",
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"summary: {summary}" in lines and "users: 9000" in lines
+    assert not any(line.startswith("users_estimated") for line in lines)
+    assert _run([*CHECK, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["users_estimated"] is True
 
 
 def test_check_exits_1_when_the_source_was_not_reached(
@@ -1001,6 +1059,29 @@ def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
     assert not any(line.startswith("recording_links") for line in drive)
     on = _shown(monkeypatch, capsys, _plain(kind="recording", recording_links=True))
     assert "recording_links: yes" in on
+
+
+def test_a_recording_source_lists_each_option_scope_it_lacks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scope = "cloud_recording:read:meeting_transcript:admin"
+    missing = [{"feature": "meeting_transcripts", "scope": scope}]
+    probe = KnowledgeSourceCheckOutput(
+        name="decks", documents=3, participants="available", missing_scopes=missing
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "missing_scopes: 1" in lines and f"  meeting_transcripts\t{scope}" in lines
+    shown = _shown(monkeypatch, capsys, _plain(kind="recording", missing_scopes=missing))
+    assert "missing_scopes: 1" in shown and f"  meeting_transcripts\t{scope}" in shown
+    # --json prints the answer as it came.
+    _answers(monkeypatch, 200, probe)
+    assert _run([*CHECK, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["missing_scopes"] == missing
+    # None lacking prints no section.
+    plain = _shown(monkeypatch, capsys, _plain(kind="recording"))
+    assert not any(line.startswith("missing_scopes") for line in plain)
 
 
 def test_a_meeting_source_prints_its_turn_times_and_each_document_s(

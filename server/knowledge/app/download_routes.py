@@ -4,7 +4,9 @@ has a plain URL.
 
 Only a person reads the passages the original hid: anyone else downloads the text
 without them (`hidden_text.served`, the count in ``X-Loom-Hidden-Omitted``) and is
-refused an original that holds them."""
+refused an original that holds them. A reader whose access does not include a field
+class downloads the text with the class's values masked, and is refused an original
+whose item holds one (`field_masking`)."""
 
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ from server.core.errors import AudienceRequiredError, AuthInsufficientError
 from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.domain.read_scope import pinned_user
-from server.knowledge.app import copy_freshness, document_rules, hidden_reads
+from server.knowledge.app import copy_freshness, document_rules, field_masking, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import documents as documents_repo
@@ -209,8 +211,12 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
     if doc is None and plan.marked:
         checked = await source_documents.get(plan, namespace, source_uri)
         if checked is not None:
+            # Read here, while the request's access is bound: the bytes are sent after.
+            masking = await field_masking.item_masking(
+                org, (checked.row.namespace, checked.row.source_uri)
+            )
             return source_downloads.CheckedDownload(
-                plan, checked, source_uri, inline=inline, person=person
+                plan, checked, source_uri, inline=inline, person=person, masking=masking
             )
     if doc is None:
         raise HTTPException(
@@ -220,17 +226,21 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
                 "message": "no document at this source_uri in the namespace",
             },
         )
+    masking = await field_masking.item_masking(org, (doc.namespace, doc.source_uri))
     if not doc.blob_path:
         # Text-only document: the stored text is the document, so serve it.
-        text, omitted = doc.content, 0
+        text, omitted, title = doc.content, 0, doc.title
         if not person:
             served = hidden_reads.served(
                 doc.content, doc.hidden_json, doc.hidden_visible, op="knowledge.download"
             )
             text, omitted = served.text, served.omitted
+        if masking is not None:
+            text, title = masking.text(text), masking.text(title)
+            masking.record("download")
         answer = _download_response(
             text.encode("utf-8"),
-            filename=text_download_filename(doc.title, doc.source_uri),
+            filename=text_download_filename(title, doc.source_uri),
             content_type="text/markdown",
             inline=inline,
             source="text",
@@ -243,6 +253,8 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         raise AuthInsufficientError(
             mark_notes.refusal_text("download_hidden"), reason="include_hidden_person_only"
         )
+    if masking is not None and masking.value_classes:
+        raise field_masking.original_refused(masking)
     response = await _original_response(org, namespace, doc, inline=inline)
     if response is None:
         # An upload through another replica may not have reached this one yet.

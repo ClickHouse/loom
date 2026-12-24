@@ -150,9 +150,10 @@ _TS: _TsContext | None = None
 class _GoContext:
     """The Go compiler tier names a symbol the way the fast
     tier does (`lang_go.go_scope`): the repository directory dotted, then
-    the package clause — `lib.proto.proto::Block::Rows`, `root.clickhouse::
-    Open`. scip-go's own `<module>/<pkgpath>::Name` carries a `/`, which the
-    name gate classes as native, so the compiler tier's Go
+    the package clause — `lib.proto.proto::Block::Rows`, and `/.clickhouse::
+    Open` for a package at the top level, which the fast tier names `/`
+    (`name_scope.TOP_LEVEL_SCOPE`). scip-go's own `<module>/<pkgpath>::Name`
+    carries a `/`, which the name gate classes as native, so the compiler tier's Go
     rows would never bind for Go callers, and one definition under two
     qualified names would count as two candidates. The package clause is read from the
     first non-test `.go` file of the package directory in the checkout
@@ -164,9 +165,20 @@ class _GoContext:
         source_root: Path | None,
         path_prefix: str = "",
         modules: set[str] | None = None,
+        *,
+        base: Path | None = None,
     ) -> None:
         self.root = source_root
         self.prefix = path_prefix.strip("/")
+        self._base = (
+            base
+            if base is not None
+            else (
+                source_root / self.prefix
+                if source_root is not None and self.prefix
+                else source_root
+            )
+        )
         self._clauses: dict[str, str] = {}
         # scip-go's own kind per definition symbol
         # (SymbolInformation.kind: Struct, Interface, Field, Method,
@@ -176,10 +188,9 @@ class _GoContext:
         # the index's definitions (`_go_prepass`); a symbol of any other module
         # (a dependency, the standard library) keeps scip-go's own name
         self.modules: set[str] = set(modules or ())
-        if source_root is not None and not self.modules:
-            base = source_root / self.prefix if self.prefix else source_root
+        if self._base is not None and not self.modules:
             try:
-                for gm in base.rglob("go.mod"):
+                for gm in self._base.rglob("go.mod"):
                     m = re.search(r"(?m)^module\s+(\S+)", gm.read_text(errors="replace"))
                     if m:
                         self.modules.add(m.group(1))
@@ -188,15 +199,16 @@ class _GoContext:
 
     @staticmethod
     def dir_scope(directory: str) -> str:
+        """A directory's scope as `lang_go.go_dir_scope` spells it: dotted, the top level `/`."""
         d = directory.strip("/")
-        return d.replace("/", ".") if d else "root"
+        return d.replace("/", ".") if d else "/"
 
     def clause(self, rel_dir: str, pkg_path: str) -> str:
         if rel_dir in self._clauses:
             return self._clauses[rel_dir]
         name = ""
-        if self.root is not None:
-            d = self.root / self.prefix / rel_dir if self.prefix else self.root / rel_dir
+        if self._base is not None:
+            d = self._base / rel_dir
             try:
                 # the clause of the package: a non-test file first, else a test
                 # file of the package itself (`package x`), never `x_test`
@@ -567,10 +579,11 @@ def _jvm_lang(rel: str) -> str:
 def _jvm_scope(rel: str, path_prefix: str = "") -> str:
     """A JVM document's scope as its language's fast-tier lane spells it. Java: the path
     dotted (`_jvm_module_scope`), a root-level file undotted. Kotlin and Scala:
-    `dotted_scope`, `root.` in front of an undotted scope."""
+    `dotted_scope`, the top level's name `/` (`name_scope.TOP_LEVEL_SCOPE`) and a `.` in
+    front of an undotted scope (`/.Main` for `Main.kt`)."""
     scope = _jvm_module_scope(rel, path_prefix)
     if _jvm_lang(rel) != "java" and "." not in scope:
-        return f"root.{scope}"
+        return f"/.{scope}"
     return scope
 
 
@@ -1080,14 +1093,22 @@ class _SourceLines:
     holds an `_UNALIGNED_RE` character, so no line read from them is known to match the
     producer's (read with `newline=""`, so a lone CR stays visible)."""
 
-    def __init__(self, root: Path | None) -> None:
+    def __init__(
+        self,
+        root: Path | None,
+        path_prefix: str = "",
+        *,
+        root_is_checkout: bool = False,
+    ) -> None:
         self.root = root
+        prefix = path_prefix.strip("/")
+        self._base = root / prefix if (root is not None and root_is_checkout and prefix) else root
         self._cache: dict[str, list[str] | None] = {}
         self.unaligned: set[str] = set()
 
     @property
     def available(self) -> bool:
-        return self.root is not None and self.root.is_dir()
+        return self._base is not None and self._base.is_dir()
 
     def lines(self, rel: str) -> list[str] | None:
         if not self.available:
@@ -1096,8 +1117,8 @@ class _SourceLines:
             if len(self._cache) > 64:
                 self._cache.clear()
             try:
-                assert self.root is not None
-                with open(self.root / rel, encoding="utf-8", errors="replace", newline="") as fh:
+                assert self._base is not None
+                with open(self._base / rel, encoding="utf-8", errors="replace", newline="") as fh:
                     text = fh.read()
             except OSError:
                 self._cache[rel] = None
@@ -1562,6 +1583,8 @@ def _prepare(
     exclude_generated: bool,
     path_prefix: str,
     skips: _Skips,
+    *,
+    source_root_is_checkout: bool = False,
 ) -> _Run:
     """The index-wide passes before the emit: the source root, the scheme's
     context (Go package scopes, TypeScript workspace map and definition
@@ -1569,7 +1592,8 @@ def _prepare(
     if source_root is None:
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
-        src = _SourceLines(Path(source_root) if source_root else None)
+        root = Path(source_root) if source_root else None
+        src = _SourceLines(root, path_prefix, root_is_checkout=source_root_is_checkout)
     global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
     scheme, manager = _index_head(data, scip_pb2, skips)
@@ -1581,7 +1605,11 @@ def _prepare(
     _JVM, _JVM_DEFS = _jvm_prepass(data, scip_pb2, skips, path_prefix) if is_jvm else (None, None)
     # Go symbols take the fast tier's package scope
     _GO = (
-        _GoContext(src.root if src.available else None, path_prefix)
+        _GoContext(
+            src.root if src.available else None,
+            path_prefix,
+            base=src._base if src.available else None,
+        )
         if scheme == GO_SCHEME
         else None
     )
@@ -1951,6 +1979,7 @@ class DeltaStream:
         base: str,
         *,
         source_root: str | None = None,
+        source_root_is_checkout: bool = False,
         full: bool = False,
         exclude_generated: bool = False,
         path_prefix: str = "",
@@ -1972,7 +2001,13 @@ class DeltaStream:
                 self._skips.add(path, failure, -1)
         self._changed = changed
         self._run = _prepare(
-            data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
+            data,
+            scip_pb2,
+            source_root,
+            exclude_generated,
+            path_prefix,
+            self._skips,
+            source_root_is_checkout=source_root_is_checkout,
         )
         self._deleted = sorted(set(deleted))
         self._prefix = path_prefix.strip("/")
@@ -2025,7 +2060,7 @@ class DeltaStream:
         if self._run.jvm_without_source:
             # a root that exists but is not the one the document paths are relative to
             # (the repository checkout for a module's index) reads no file either
-            root = self._run.src.root if self._run.src.available else "no readable root"
+            root = self._run.src._base if self._run.src.available else "no readable root"
             print(
                 f"{NO_SOURCE_WARNING}: {self._run.jvm_without_source} with no source "
                 f"under {root} (--source-root, else the index's project_root)",
@@ -2072,6 +2107,7 @@ def convert(
     base: str,
     *,
     source_root: str | None = None,
+    source_root_is_checkout: bool = False,
     full: bool = False,
     exclude_generated: bool = False,
     path_prefix: str = "",
@@ -2081,7 +2117,8 @@ def convert(
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
-    `source_root`: the directory the index's document paths are relative to, read
+    `source_root`: the directory the index's document paths are relative to (or the
+    repository checkout when `source_root_is_checkout` is true), read
     for the factory constructor test and the bound of every JVM fallback call edge.
     None = the index's own project_root; "" = none (the delta then carries no factory
     constructor edges and does not claim the feature). A JVM document whose source
@@ -2096,6 +2133,7 @@ def convert(
         commit,
         base,
         source_root=source_root,
+        source_root_is_checkout=source_root_is_checkout,
         full=full,
         exclude_generated=exclude_generated,
         path_prefix=path_prefix,
@@ -2310,6 +2348,12 @@ def main() -> int:
         "the index's project_root; '' reads none. A JVM document whose source it does not "
         "hold carries no call edges, and one warning counts them",
     )
+    ap.add_argument(
+        "--source-root-is-checkout",
+        action="store_true",
+        help="treat --source-root as the repository checkout rather than the module "
+        "directory when --path-prefix is set, reading sources under --source-root/--path-prefix",
+    )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():
         # A root that names nothing maps no package directory: every TypeScript symbol
@@ -2349,6 +2393,7 @@ def main() -> int:
         args.commit,
         args.base,
         source_root=args.source_root,
+        source_root_is_checkout=bool(args.source_root_is_checkout),
         full=args.full,
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,

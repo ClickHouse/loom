@@ -239,7 +239,12 @@ server's log line names the same ids and no text. An unfinished erasure that may
 the call fails it, whether or not its digests have the source proof the insert asks
 for, and so does a deletion that lands between this check and the insert.
 `memory.set`, `memory.bulk_set` and `memory.import` state their values themselves and
-answer 422 with the reason `forgotten`.
+answer 422 with the reason `forgotten`. Their dry runs insert no row, so no commit checks
+one: a dry run of `memory.set` and of `memory.import` asks `refusals.check_rows` about the
+rows it would insert, after every other check it makes. That is the fence's check on
+ClickHouse and the commit's under Postgres, on a transaction that holds the rows' refusal
+locks, so a dry run answers the write's 422, or its 503 while an unfinished erasure may
+reach the value. It takes no fence: the write checks again.
 
 An owed `memory.delete_version` check carries a hash of the exact checked state.
 Recovery compares that hash before writing a missing tombstone. A numeric version

@@ -1,5 +1,5 @@
 """The revalidation pass as the last phase of a whole sync turn, over the page store kind's
-unit world with a revalidator registered for that kind: it runs after a turn that ended ok,
+unit world with a revalidator for that kind: it runs after a turn that ended ok,
 in a draw scope of its own on the turn's budget, under the turn's query tag with
 `knowledge.revalidation` appended, writes a changed record through the
 sync's own write path as a new version, retires nothing and records its rotation in the
@@ -49,6 +49,9 @@ class _PageChanges:
         self.tags: list[str] = []
         self.outage: FakeBudgets | None = None
 
+    def reads(self, src: KnowledgeSource) -> bool:
+        return True
+
     def selects(self, copy: RevalidationCopy) -> bool:
         return True
 
@@ -74,11 +77,10 @@ class _PageChanges:
 
 @pytest.fixture
 def pages(world: _Store, monkeypatch: pytest.MonkeyPatch) -> _PageChanges:
-    """A revalidator registered for the page store kind, over the world's copies, each
+    """A revalidator for the page store kind, over the world's copies, each
     written a month ago."""
     rv = _PageChanges()
-    monkeypatch.setattr(revalidation, "_REGISTRY", {})
-    revalidation.register(rv)
+    monkeypatch.setattr(revalidation, "revalidator_for", {rv.kind: rv}.get)
     monkeypatch.setattr(revalidation, "_now", lambda: NOW)
 
     async def page(

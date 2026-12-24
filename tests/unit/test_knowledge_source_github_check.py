@@ -97,6 +97,48 @@ def test_an_installation_that_may_write_issues_is_refused_at_its_permissions_lin
     assert world.store.rows == {}
 
 
+def test_an_item_that_reads_pull_requests_needs_an_installation_that_reads_them(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    items = [_repo(API, pulls=True), _repo(WEB, pulls=False)]
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, items=items)))
+    assert (refused["code"], refused["reason"], refused["permissions"]) == (
+        "CREDENTIAL_REFUSED",
+        "permission_refused",
+        ["pull_requests:read"],
+    )
+    assert _lines(refused["checks"]) == [("credential", "passed"), ("permissions", "refused")]
+    assert refused["checks"][-1]["detail"].startswith("pull_requests: read is missing")
+    assert world.store.rows == {}
+    hub.permissions |= {"pull_requests": "read"}
+    out = asyncio.run(app.handle_knowledge_source_add(_add(key, items=items)))
+    assert {c.outcome for c in out.probe.checks} == {"passed"}
+    # `pulls` is held only when true: an item sent with false is the item without it.
+    assert [i.get("pulls") for i in _stored(world).items] == [True, None]
+
+
+def test_an_update_that_turns_pull_requests_on_is_checked_and_replaces_the_held_item(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key, API, WEB)))
+    held = _stored(world).items[0]
+    turned = held | {"pulls": True}
+    refused = _refusal(app.handle_knowledge_source_update(_update(add_items=[turned])))
+    assert (refused["reason"], refused["permissions"]) == (
+        "permission_refused",
+        ["pull_requests:read"],
+    )
+    assert _stored(world).items[0] == held
+    hub.permissions |= {"pull_requests": "read"}
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[turned])))
+    by_id = {i["id"]: i for i in _stored(world).items}
+    assert sorted(by_id) == [API, WEB] and by_id[API] == turned
+    # Turned off again: the held item without it, and no probe needs the permission.
+    hub.permissions.pop("pull_requests")
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[held | {"pulls": False}])))
+    assert {i["id"]: i for i in _stored(world).items}[API] == held
+
+
 def test_a_private_repository_needs_attention_then_an_attestation(
     world: _World, hub: FakeGitHub, key: tuple[str, Any]
 ) -> None:

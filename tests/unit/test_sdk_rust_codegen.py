@@ -536,8 +536,10 @@ def test_registered_factory_defaults_match_server_values() -> None:
     for op in ALL_OPERATIONS:
         for request, model in ((True, op.input_model), (False, op.output_model)):
             schema = gen.schema_for(model, request=request)
+            # The schema names a field by its alias where it has one (`_meta` for `meta`).
+            by_name = {info.alias or name: info for name, info in model.model_fields.items()}
             for field, prop in schema.get("properties", {}).items():
-                info = model.model_fields[field]
+                info = by_name[field]
                 factory = info.default_factory
                 if factory is not None:
                     if info.default_factory_takes_validated_data:
@@ -691,3 +693,8 @@ def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
     assert em.wire_type(union, "Either") == "Either"
     assert "Variant0(Named)" in em.declarations["Either"]
     assert "Variant1(Counted)" in em.declarations["Either"]
+    # The variants stay unboxed whatever their sizes, so clippy's size lint is allowed.
+    assert (
+        "#[allow(clippy::large_enum_variant)]\n#[serde(untagged)]\npub enum Either {"
+        in em.declarations["Either"]
+    )

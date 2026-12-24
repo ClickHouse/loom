@@ -127,7 +127,9 @@ async def test_a_recording_keeps_its_turn_map_and_knowledge_get_pages_it(
     plain = _post(control_plane_url, viewer, "knowledge.get", at)
     assert datetime.fromisoformat(plain["source_modified_at"]) == START
     assert plain["discussion"]["turns"] == [] and plain["discussion"]["time_precision"] == "turn"
-    assert plain["discussion"]["participants"] == [{"name": "Ana Ruiz", "email": None}]
+    assert plain["discussion"]["participants"] == [
+        {"name": "Ana Ruiz", "email": None, "person": None}
+    ]
 
     content, paragraphs = plain["content"], set(plain["content"].split("\n\n"))
     seen: list[dict[str, Any]] = []
@@ -256,7 +258,9 @@ async def test_erasure_deletes_a_namespaces_maps_and_a_users_whole_keys(ch_clien
 
     async def residue(scope_type: str, scope: str) -> int:
         spellings = [scope] if scope_type == "user" else None
-        found = await erasure_census.table_residue(org, scope_type, scope, spellings=spellings)
+        found = await erasure_census.table_residue(
+            org, scope_type, scope, contact_keys=[], spellings=spellings
+        )
         return found[discussion_turns.TABLE]
 
     async def by_user() -> tuple[int, int]:
