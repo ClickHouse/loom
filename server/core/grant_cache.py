@@ -18,11 +18,12 @@ groups. An entry read before its org's watermark moved is not served, and none
 is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
 bounds a change whose watermark row was never written. A request served an
 entry in the second half of its TTL starts the entry's next read without
-waiting for it, so a subject that calls again within that half waits for no
-read; no entry is served past the TTL. A failed re-read serves the old entry
-while it is younger than `jwt_revocation_max_stale_seconds`, the bound a token
-check already lives with, and refuses (503) past it; an entry a watermark move
-has since superseded is never served so, whoever that write was for.
+waiting for it, so the subject's next request after the TTL finds that read's
+entry instead of waiting for one; no entry is served past the TTL. A failed
+re-read serves the old entry while it is younger than
+`jwt_revocation_max_stale_seconds`, the bound a token check already lives with,
+and refuses (503) past it; an entry a watermark move has since superseded is
+never served so, whoever that write was for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -157,6 +158,11 @@ _running: set[asyncio.Task[Any]] = set()
 _generation: defaultdict[_Key, int] = defaultdict(int)
 # The share of the TTL after which a served entry is read again in the background.
 _READ_AHEAD_AT = 0.5  # not a setting: the TTL setting bounds what is served
+# The entries a read-ahead began for, keyed (cache name, key): when each was stored. An
+# entry is read ahead once, so after a failed read-ahead the next read is at its TTL.
+_read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.read_ahead", maxsize=30_000
+)
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
@@ -165,7 +171,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
     if hit is not None and _served(hit, writes):
-        _read_ahead(_loading, key, writes, hit, lambda: _load(key, hit, writes))
+        _read_ahead(_entries, _loading, key, writes, hit, lambda: _load(key, hit, writes))
         served: GrantMap = hit[2]
         return served
     # Only an entry the TTL aged may stand in for a failed read, not one a
@@ -185,7 +191,7 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     start = functools.partial(_load_org_value, key, load, writes)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
-        _read_ahead(_org_loading, key, writes, hit, start)
+        _read_ahead(_org_values, _org_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
     loaded: T = await shared_load(_org_loading, key, writes, start)
@@ -201,7 +207,7 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
     start = functools.partial(_load_member_value, key, load, writes)
     hit = _member_values.get(key)
     if hit is not None and _served(hit, writes):
-        _read_ahead(_member_loading, key, writes, hit, start)
+        _read_ahead(_member_values, _member_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
     loaded: T = await shared_load(_member_loading, key, writes, start)
@@ -213,18 +219,33 @@ def _served(hit: _Entry, writes: int | None) -> bool:
     return hit[1] == writes and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds
 
 
-def _read_ahead[K: Hashable](
-    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
-    key: K,
+def _read_ahead(
+    entries: TtlCache[_Key, _Entry],
+    loading: _Loading,
+    key: _Key,
     writes: int | None,
     hit: _Entry,
     start: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
-    """Start the next read of the served entry `hit` once it is `_READ_AHEAD_AT` of its TTL
-    old, unless a read of `key` is in flight: the read replaces the entry before it ages
-    out, as any read does, and nobody waits for it."""
-    age = time.monotonic() - hit[0]
-    if age >= _READ_AHEAD_AT * settings.grant_cache_ttl_seconds and key not in loading:
+    """Start the next read of `entries`' served entry `hit` once it is `_READ_AHEAD_AT` of
+    its TTL old: once per entry, while no read of `key` is in flight and a ClickHouse pool
+    slot is free (`ch.pool_has_room`), so optional work never queues ahead of a request's
+    reads. The read replaces the entry before it ages out, as any read does, and the
+    request that starts it does not wait for it. Its statements carry the step
+    `grant_cache.read_ahead` after the request's tag, so the query log tells them from a
+    read a request waited for."""
+    from server.core.ch import pool_has_room, query_step_tag
+
+    began = (entries.name, key)
+    if (
+        time.monotonic() - hit[0] < _READ_AHEAD_AT * settings.grant_cache_ttl_seconds
+        or key in loading
+        or _read_ahead_of.get(began) == hit[0]
+        or not pool_has_room(1)
+    ):
+        return
+    _read_ahead_of.put(began, hit[0])
+    with query_step_tag("grant_cache.read_ahead"):
         _start(loading, key, writes, start)
 
 
@@ -501,6 +522,7 @@ def clear() -> None:
     _org_loading.clear()
     _member_values.clear()
     _member_loading.clear()
+    _read_ahead_of.clear()
     _watching = False
     _polled_at = None
     _seen.clear()

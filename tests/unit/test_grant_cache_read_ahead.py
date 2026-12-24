@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.core import grant_cache
+from server.core import ch, grant_cache
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 
@@ -18,16 +18,19 @@ ORG = "acme"
 
 class _Reads:
     """A grant read that counts its calls and answers each with the next rank, holding
-    each answer until `go` is set; it raises while `fail` is set."""
+    each answer until `go` is set; it raises while `fail` is set. `tags`: each call's
+    query tag."""
 
     def __init__(self) -> None:
         self.calls = 0
         self.go = asyncio.Event()
         self.go.set()
         self.fail = False
+        self.tags: list[str] = []
 
     async def __call__(self, org: str, subject: str) -> grant_cache.GrantMap:
         self.calls += 1
+        self.tags.append(ch.current_query_tag())
         rank = self.calls
         await self.go.wait()
         if self.fail:
@@ -128,19 +131,24 @@ async def test_a_failed_read_ahead_keeps_nothing(
     max_stale: float,
 ) -> None:
     """Whether the failed read falls back to the served entry or raises, the request is
-    served, the entry's TTL is not extended and nothing is logged as never retrieved."""
+    served, the entry is not read ahead again nor its TTL extended, and nothing is logged as
+    never retrieved."""
     monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", max_stale)
     assert await _rank() == 1
     clock.advance(5.0)
     reads.fail = True
     assert await _rank() == 1
-    await _settled()
-    assert reads.calls == 2
+    # Waited for without reading its outcome, which `_loaded` reads.
+    await asyncio.wait(list(grant_cache._running))
     gc.collect()
     assert "never retrieved" not in caplog.text
+    assert reads.calls == 2
+    clock.advance(1.0)
+    assert await _rank() == 1
+    assert not grant_cache._running
     # The entry read at 1000 ages out at 1010, and the next request reads in the foreground.
     reads.fail = False
-    clock.advance(5.0)
+    clock.advance(4.0)
     assert await _rank() == 3
     assert reads.calls == 3
 
@@ -165,6 +173,48 @@ async def test_a_read_ahead_that_ran_across_a_watermark_move_is_not_served(
     # Kept at mark 7, which mark 8 superseded: the next request reads at mark 8.
     assert await _rank() == 3
     assert reads.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_a_request_past_the_ttl_joins_the_read_ahead_in_flight(
+    reads: _Reads, clock: ManualClock
+) -> None:
+    assert await _rank() == 1
+    clock.advance(5.0)
+    reads.go.clear()
+    assert await _rank() == 1
+    await asyncio.sleep(0)
+    clock.advance(5.0)
+    waiting: asyncio.Task[Any] = asyncio.create_task(_rank())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    reads.go.set()
+    assert await waiting == 2
+    assert reads.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_no_read_ahead_starts_while_the_pool_has_no_free_slot(
+    reads: _Reads, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: False)
+    assert await _rank() == 1
+    clock.advance(5.0)
+    assert await _rank() == 1
+    assert not grant_cache._running
+    assert reads.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_read_ahead_carries_its_step_after_the_requests_tag(
+    reads: _Reads, clock: ManualClock
+) -> None:
+    with ch.query_tag("memory.get req-1"):
+        assert await _rank() == 1
+        clock.advance(5.0)
+        assert await _rank() == 1
+    await _settled()
+    assert reads.tags == ["memory.get req-1", "memory.get req-1 grant_cache.read_ahead"]
 
 
 @pytest.mark.asyncio
