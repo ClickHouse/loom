@@ -89,6 +89,8 @@ _CALLS: dict[str, dict[str, Any]] = {
     "knowledge.get": {"source_uri": _ADDRESS, "source_id": _SOURCE},
     "skill.get": {"name": _SKILL},
     # Names of a count, a flag or a mode that these ops fill with a text, a key or names.
+    # The ledger withholds the outcome of `decision.record`: `_EARLIER_ARGS` holds one as
+    # sent.
     "decision.record": {"scenario": _QUERY, "reasoning": _VALUE, "outcome": _DECIDED},
     "task.create": {"inbox": "made-up-inbox", "kind": _KIND, "title": _VALUE},
     "run.begin": {"goal": _VALUE, "role": _ROLE},
@@ -124,7 +126,7 @@ _REFUSAL = ValidationError(f"entries name a source_uri more than once: {_ADDRESS
 # The row that sits in the private stream.
 _PRIVATE = "knowledge.get"
 # The row of a recall: the ledger adds what started it, a fixed word, and the cause its
-# client declared.
+# client declared. No projection writes the two, so `_args` adds them as the ledger does.
 _RECALL = "memory.search"
 # The maps of two rows an earlier build wrote, which the ledger keeps beside this build's:
 # a text as its digest and length where this build withholds it, the hash of the stored
@@ -386,6 +388,8 @@ def test_the_scrub_list_follows_the_classification() -> None:
         assert name not in listed, name
     named = memory_steps._ARGS_NAMED
     assert named <= UNPLACED_ROW_KEYS
+    for name in memory_steps._ARGS_LEDGER | memory_steps._ARGS_WORK:
+        assert {name, RESULT_PREFIX + name} <= listed, name
     for name in (UNPLACED_ROW_KEYS - named) | COUNTED_KEYS | IDENTITY_KEYS:
         assert not {name, RESULT_PREFIX + name} & listed, name
     for name in ((IDENTIFIER_KEYS - UNPLACED_ROW_KEYS) | TEXT_KEYS | named) - {"source_id"}:

@@ -860,19 +860,21 @@ flowchart TD
 - **The request ledger.** A user erasure and a person erasure keep the person's rows of
   the request ledger for cost and write `<erased>` over the `user_id`, `subject` and
   `audience` that name them, the `memory_key` column, and every entry of `args` that is
-  not empty and holds a key, an id, an address, a tag or another name of what the call
-  addressed, the cause its client declared for a recall, the first line of a failed
-  call's message (`error`), the digest of the call's arguments, the digest and length of
-  a text it sent, or the length alone where the ledger withheld the text (`_withheld`),
-  or the hash an answer held of a stored text (`out_content_sha256`), on the request side
-  and the result side (`out_…`). The entries under `outcome`, `premise_conflict`, `kind`,
-  `role`, `removed`, `proposed`, `as_of` and `scope` are rewritten too, on every op: under
-  one of them some op holds what was decided, the key of a memory, a word its writer
-  chose, member names, the keys of proposals, a commit or the agent of a scope. The
-  entries under the names of the other counts, flags, modes and measurements and under
-  `source_id` stay as written.
-  `knowledge.reads` counts a `knowledge.get` call on a rewritten row under no document,
-  and a history rule's `args_equal` on a rewritten entry does not match the row.
+  not empty and whose key is one of those that hold a key, an id, an address, a tag or
+  another name of what the call addressed, the cause its client declared for a recall,
+  the first line of a failed call's message (`error`), the digest of the call's
+  arguments, the digest and length of a text it sent, or the length alone where the
+  ledger withheld the text (`_withheld`), or the hash an answer held of a stored text
+  (`out_content_sha256`), on the request side and the result side (`out_…`). The entries
+  under `outcome`, `premise_conflict`, `kind`, `role`, `removed`, `proposed`, `as_of`
+  and `scope` are rewritten too, on every op: under one of them some op holds the digest
+  of a text sent as an outcome, the key of a memory, a word its writer chose, member
+  names, the keys of proposals, a commit or the agent of a scope. The entries under the
+  names of the other counts, flags, modes and measurements and under `source_id` stay as
+  written. `knowledge.reads` counts a `knowledge.get` call on a rewritten row under no
+  document, a history rule's `args_equal` on a rewritten entry does not match the row,
+  the mentor counts no large set and no tracker-tagged set for a rewritten row, and the
+  skill fetch counts leave it out.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
   Beside it the process keeps, under the claims of each token that asked and the host its

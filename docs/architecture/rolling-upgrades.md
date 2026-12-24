@@ -17442,8 +17442,8 @@ in ClickHouse as before.
      `document_sections`, `doc_sets`, `content_sha256`, or one of `outcome`,
      `premise_conflict`, `kind`, `role`, `removed`, `proposed`, `as_of` and `scope`,
      under its own name and under `out_`; an empty entry stays empty, and the entry under
-     `source_id` and under the name of every other count, flag and mode is kept as
-     written (`steps_memory.ARGS_SCRUB_KEYS`). N-1
+     `source_id` and under the name of every other count, flag, mode, measurement and
+     fixed word is kept as written (`steps_memory.ARGS_SCRUB_KEYS`). N-1
      writes it over the request-side entries `memory_key`, `memory_id`, `memory_ids`,
      `target_key`, `thread_id`, `block_key`, `message_id`, `entity` and `subject`, empty
      or not. Each build's step rewrites by its own list, and a step selects a row by the

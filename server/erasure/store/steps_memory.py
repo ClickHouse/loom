@@ -242,7 +242,7 @@ async def delete_working_memory_by_user(
     )
 
 
-# The `args` entries of a ledger row that name or digest what its call addressed: an
+# The keys of a ledger row's `args` whose entries an erasure rewrites: an
 # identifier key that `UNPLACED_ROW_KEYS` does not class as a count, a flag, a mode or a
 # fixed word; a text key (a digest and a length); and the names of the last three of the
 # four sets below. Each stands under its own name and under the result prefix. The entry
@@ -258,10 +258,11 @@ _ARGS_LEDGER = frozenset({"_sha256", WITHHELD_KEY, "error", "recall_cause"})
 # The entries derived from the request's work or from an answer that hold document
 # addresses or set names, and the hash an answer held of a stored text.
 _ARGS_WORK = frozenset({"marked_sections", "document_sections", "doc_sets", "content_sha256"})
-# The names `UNPLACED_ROW_KEYS` keeps that some op fills with a text, a key or names: what
-# was decided or a task's result, the key of a memory, a word its writer chose, member
-# names, the keys of proposals, a commit or the namespaces of a service, the agent of a
-# scope (`tests/unit/test_ledger_scrub_args.py` holds the fields of every op to this set).
+# The names `UNPLACED_ROW_KEYS` keeps that some op fills with a text, a key or names: the
+# digest of a text sent as an outcome, the key of a memory, a word its writer chose,
+# member names, the keys of proposals, a commit or the namespaces of a service, or the
+# agent of a scope (`tests/unit/test_ledger_scrub_args.py` holds the fields of every op
+# to this set).
 _ARGS_NAMED = frozenset(
     {"outcome", "premise_conflict", "kind", "role", "removed", "proposed", "as_of", "scope"}
 )
@@ -311,9 +312,9 @@ async def scrub_events_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """Replace user_id with '<erased>' on both physical event streams, and the
-    `memory_key` column and the entries of `args` that name or digest what the call
-    addressed; on an end user's own calls, the `subject` that
-    names them (`user:<user_id>`) too. A call another caller made and answered to them
+    `memory_key` column and the entries of `args` under the keys of `ARGS_SCRUB_KEYS`; on
+    an end user's own calls, the `subject` that names them (`user:<user_id>`) too. A call
+    another caller made and answered to them
     loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
     and what it pointed at, since what it read was read for them, and keeps its caller's
     `user_id` and `subject`. Preserves aggregate cost rollups; removes the identity and
