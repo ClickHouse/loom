@@ -475,7 +475,7 @@ def test_the_journal_files() -> None:
         "388_github_links_gate.sql",
         "389_memory_schema_link.sql",
         "390_namespace_facet_person_grouping.sql",
-        "390_grant_field_classes.sql",
+        "391_grant_field_classes.sql",
     ]
 
 
