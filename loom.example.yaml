@@ -5557,8 +5557,8 @@ settings:
   # memory_clean_up_interval_s: 86400
 
   # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
-  # a pass that left namespaces for the next one, having taken its page of 500 or
-  # reached its deadline (1 to 3600). [restart]
+  # a pass that stopped with namespaces left: more than its page of 500, or too little
+  # time before its deadline to take another (1 to 3600). [restart]
   # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below

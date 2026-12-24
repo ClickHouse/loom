@@ -4924,8 +4924,8 @@ class MemorySettings(BaseModel):
     # UTC day in each namespace that turned it on (`clean_up_auto`).
     memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
     # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
-    # pass that left namespaces for the next one, having taken its page of 500 or reached its
-    # deadline (1 to 3600).
+    # pass that stopped with namespaces left: more than its page of 500, or too little time
+    # before its deadline to take another (1 to 3600).
     memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.
