@@ -123,6 +123,38 @@ async def test_a_released_document_has_the_decisions_below_its_head_purged_first
     assert world.calls.index("purge_decisions") < world.calls.index(f"purge_below:{PLANNING}")
 
 
+# Fails when the release purges every row of a held document the saga recorded `erased`
+# with no head left before it judges the decisions mined from those rows: no head is
+# loaded, so only the keys the wait row names went, and the decision quoting the person
+# in the version its edge cites stayed with no map left to tell it. The key is noted on
+# the row first, and while it is unconfirmed the address waits with its rows.
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_a_released_headless_document_has_its_decisions_purged_first(
+    world: World, monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.below_head(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
+    erased = speaker_items.dumps({"rev": 0, "deleted": False})
+    world.item_store[(sw.ERASURE_ID, "erased", NS, PLANNING)] = erased
+    hers, his = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1), (his, 2, 2)]
+    world.stored_keys |= {hers.key, his.key}
+    if not confirmed:
+        world.unconfirmed.add(hers.key)
+    left = await _release(world, PLANNING)
+    assert world.purged_keys == [[hers.key]]
+    assert world.wait_rows[PLANNING]["decision_keys"] == [key_text(hers.key)]
+    if confirmed:
+        assert left == []
+        purge = world.calls.index(f"purge_headless:{PLANNING}")
+        assert world.calls.index("purge_decisions") < purge
+        assert (NS, PLANNING) not in world.versions
+    else:
+        assert left == [PLANNING]
+        assert f"purge_headless:{PLANNING}" not in world.calls
+        assert (NS, PLANNING) in world.versions
+
+
 async def test_a_removed_entry_erases_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

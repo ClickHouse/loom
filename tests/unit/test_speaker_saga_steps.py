@@ -1189,6 +1189,28 @@ async def test_the_version_purge_judges_the_decisions_below_a_head_first(
     assert run.counts["decisions_purged"] == 1
 
 
+# Fails when a decision outside the reach that only the version purge finds goes uncounted,
+# or one `speaker.decisions` counted already is counted again by the purge: it stays, and
+# the receipt counts it once.
+@pytest.mark.parametrize("decisions_step", [False, True])
+async def test_a_decision_outside_the_reach_found_by_the_version_purge_is_counted_once(
+    world: World, decisions_step: bool
+) -> None:
+    _quoted_below_a_listed_head(world, deleted=False)
+    there = sw.decision("k9", PLANNING, ns="repo")
+    world.mined[(NS, PLANNING)] = [(there, 1, 2)]
+    world.stored_keys.add(there.key)
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    if decisions_step:
+        await speaker_saga.step_decisions(run)
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    assert world.purged_keys == [] and there.key in world.stored_keys
+    assert set(world.recorded(speaker_items.OUTSIDE)) == {speaker_items.key_text(there.key)}
+    assert run.counts["decisions_outside_scope"] == 1
+
+
 # Fails when the version purge takes a version before the decisions it judged there are
 # recorded and purged: a run cut by a failed decision purge would leave the decision with
 # no map left to tell it. Resumed, the step purges it and then the version, once each.
@@ -1886,13 +1908,14 @@ async def test_the_census_counts_a_scope_version_no_step_recorded_and_reopens_it
     assert await speaker_saga.speaker_residue(run) == {}
 
 
-# Fails when `speaker.purge_versions` purges below a document `speaker.rewrite` recorded
-# `erased` without judging the decisions mined from its versions: a census reopens only the
-# rewrite and the purge, never `speaker.decisions`, so in a saga whose decisions step a
-# build that read heads alone ran, the decision would stay. One quoting another speaker
-# there stays.
+# Fails when `speaker.rewrite` records `erased` a document found past the preview before
+# it judges the decisions mined from its versions: in a saga a build N-1 stored, N-1's
+# `speaker.decisions` read heads alone and never found the document, and N-1 may run
+# `speaker.purge_versions` after this step and purge those versions unjudged. A census
+# reopens only the rewrite, never `speaker.decisions`. One quoting another speaker there
+# stays, and the purge finds nothing more.
 @pytest.mark.parametrize("head", ["live", "deleted", "none"])
-async def test_a_document_recorded_erased_after_the_decisions_step_has_its_decisions_purged(
+async def test_a_document_is_recorded_erased_only_once_its_decisions_are_purged(
     world: World, head: str
 ) -> None:
     _scope_copy_left(world, head)
@@ -1905,12 +1928,38 @@ async def test_a_document_recorded_erased_after_the_decisions_step_has_its_decis
         assert census.steps_to_reopen(residue, "speaker") == {"speaker.rewrite"}
     await speaker_saga.step_rewrite(run)
     assert set(world.recorded("erased", NS)) == {PLANNING}
-    assert world.decisions() == set()
-    await speaker_saga.step_purge_versions(run)
     assert world.decisions() == {hers.key} and world.purged_keys == [[hers.key]]
-    assert (NS, PLANNING) not in world.versions
-    # A resume records nothing again and purges nothing more.
     await speaker_saga.step_purge_versions(run)
+    assert world.purged_keys == [[hers.key]]
+    assert (NS, PLANNING) not in world.versions
+
+
+# Fails when a rewrite cut before the decision purge has recorded the document `erased`:
+# a resume skips a recorded document, so its decisions would wait for this build's purge
+# alone. Resumed, the step purges the decision, then records the document.
+async def test_a_rewrite_cut_before_its_decision_purge_records_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _scope_copy_left(world, "live")
+    hers = sw.decision("k1", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1)]
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    purge = speaker_decisions.purge
+    cut = [True]
+
+    async def cut_once(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> Any:
+        if cut:
+            cut.clear()
+            raise RuntimeError("the decision purge was cut")
+        return await purge(org, keys, erasure_id=erasure_id)
+
+    monkeypatch.setattr(speaker_decisions, "purge", cut_once)
+    with pytest.raises(RuntimeError, match="cut"):
+        await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS) == {} and world.purged_keys == []
+    await speaker_saga.step_rewrite(run)
+    assert set(world.recorded("erased", NS)) == {PLANNING}
     assert world.purged_keys == [[hers.key]]
 
 
