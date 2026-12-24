@@ -18,7 +18,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.domain.index.git_history import merged_change, parse_list, parse_numstat
+from server.code.domain.index.git_history import (
+    merged_change,
+    parse_list,
+    parse_numstat,
+    unix_time,
+)
 from server.code.domain.index.remote import pr_web_url
 from server.memory.app.pr_block import _forge
 from tests.unit.code_fixtures import repo_config
@@ -107,8 +112,18 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
     }
 
 
+def test_a_unix_time_is_one_a_datetime_column_holds() -> None:
+    """Fails when a time past the last second a `DateTime` column holds is read as a
+    time: the history bound would store another in its place, and a path snapshot's
+    header refuses a chain that carries it."""
+    assert unix_time("4294967295") == 4294967295
+    assert unix_time("4294967296") is None
+    assert unix_time("0") == 0 and unix_time(" 1700000000\n") == 1700000000
+
+
 @pytest.mark.parametrize(
-    "when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2", ""]
+    "when",
+    ["9" * 12, "4294967296", pytest.param("9" * 5000, id="5000 digits"), "\u00b2", ""],
 )
 def test_a_record_whose_time_is_no_unix_time_is_skipped(when: str) -> None:
     """Fails when a record's time is read with `str.isdigit` alone, which passes digits

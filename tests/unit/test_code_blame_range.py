@@ -234,6 +234,16 @@ def test_a_pr_number_in_a_subject_has_at_most_nine_digits() -> None:
     assert br.landed_pr_of("Fix x (#300)") == 300
 
 
+def test_a_pr_number_in_a_subject_starts_with_no_zero() -> None:
+    """Fails when a subject's `#0` or a padded `#007` names a pull request: no server
+    numbers one 0, and a padded number would name the one its digits spell."""
+    assert br.pr_number_of("Fix #0") == 0
+    assert br.pr_number_of("Fix x (#007)") == 0
+    assert br.pr_number_of("Fix #007 (#300)") == 300
+    assert br.landed_pr_of("Merge pull request #007 from a/b") == 0
+    assert br.landed_pr_of("Fix x (#0)") == 0
+
+
 def test_a_subject_with_digits_outside_ascii_names_no_pull_request() -> None:
     """Fails when a PR number is matched with `\\d`, which in a text pattern takes any
     Unicode digit: a subject written with fullwidth digits would name a pull request no
@@ -966,12 +976,14 @@ async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2"])
-async def test_a_window_end_whose_time_is_no_unix_time_does_not_resolve(wired, when) -> None:
+@pytest.mark.parametrize("end", ["TO", "BASE"])
+async def test_a_window_end_whose_time_is_no_unix_time_does_not_resolve(wired, when, end) -> None:
     """Fails when the window's commit times are converted unchecked: a time past any a
     `datetime` holds, or digits `int` refuses, would raise out of the op, where a window
-    whose end has no time does not resolve."""
+    with an end that has no time does not resolve. A base with no time would otherwise
+    start the ledger's read at the epoch."""
     _repo, git, _ = wired
-    git.times[TO] = when
+    git.times[{"TO": TO, "BASE": BASE}[end]] = when
     out = await h.handle_code_blame_range(
         CodeBlameRangeInput(
             stage="last_touched",

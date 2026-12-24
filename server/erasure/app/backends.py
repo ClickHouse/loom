@@ -305,8 +305,9 @@ class LangfuseBackend:
         * **A missing `totalPages`.** `int(meta.get("totalPages", page))` defaults
           to the current page, so a response that omits the field ends pagination
           after page 1 — 100 traces deleted out of any number, reported as done.
-        * **A `totalPages` that is no whole number.** `int` reads `true` and `1.5`
-          as 1, which ends pagination after page 1 the same way.
+        * **A `totalPages` that counts no pages.** Only a whole number that reaches
+          the page just read does: `true` or `1.5` read as 1, or a count below a page
+          that held rows, would end pagination early the same way.
         """
         # httpx encodes a list value as repeated params, which the trace list ANDs.
         params: dict[str, str | list[str]] = {"tags": tags}
@@ -343,13 +344,12 @@ class LangfuseBackend:
                     f"langfuse trace lookup {params} matched more than "
                     f"{self._MAX_TRACES} traces; refusing to return a truncated set"
                 )
-            # Only a whole number counts pages: `int` reads `true` as 1 and `1.5` as 1,
-            # which ends the lookup after page 1.
-            if isinstance(total_pages, bool) or not isinstance(total_pages, int):
+            whole = isinstance(total_pages, int) and not isinstance(total_pages, bool)
+            if not whole or total_pages < page:
                 raise ErasureBackendError(
                     f"langfuse trace lookup {params} returned a meta.totalPages that is no "
-                    "whole number; cannot tell whether more exist; refusing to return a "
-                    "truncated set"
+                    f"whole number or is below page {page}, which held rows; cannot tell "
+                    "whether more exist; refusing to return a truncated set"
                 )
             if page >= total_pages:
                 break

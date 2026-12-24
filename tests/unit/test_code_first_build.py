@@ -441,37 +441,57 @@ async def test_every_missing_input_is_a_named_cause(wired) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2"])
-async def test_a_commit_whose_time_is_no_unix_time_is_left_to_the_ledger(wired, when) -> None:
+@pytest.mark.parametrize("sha", [MERGE, pytest.param(MERGE[:9], id="abbreviated")])
+@pytest.mark.parametrize(
+    "when", ["9" * 12, "4294967296", pytest.param("9" * 5000, id="5000 digits"), "\u00b2"]
+)
+async def test_a_commit_whose_time_is_no_unix_time_is_dated_by_the_ledger(wired, when, sha) -> None:
     """Fails when the mirror's commit time is converted unchecked: a time past any a
-    `datetime` holds, or digits `int` refuses, would raise out of the op, where a commit
-    the mirror cannot date is answered as one it does not hold: from the ledger's merge
-    time, with no branch read."""
+    `datetime` holds, or digits `int` refuses, would raise out of the op. Fails too when
+    a commit the indexed head holds and the mirror cannot date is answered as one the
+    mirror does not hold: the ledger is asked for it by its full form, the window is
+    the ledger's merge time's, and its bases are checked against the commit. The mirror
+    is not known for it and no branch is read."""
     _, git, src, _ = wired
     git.commits[MERGE] = (when, ["master"])
     src.after = [_agg(STALE, 5, 11), _agg(NEXT, 30, 5)]
-    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=sha))
     assert out.sha == MERGE and out.ledger_known and not out.mirror_known
     assert out.commit_time == "" and out.containing_branches == []
     assert ("after", (T0, 72)) in src.calls
-    # No base of the window is checked against a commit the mirror did not place.
-    assert (out.verdict, out.causes, out.candidates_checked) == ("not_yet_built", [], 0)
-    del git.commits[MERGE]
-    absent = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
-    assert out.model_dump(exclude={"trace_run_id"}) == absent.model_dump(exclude={"trace_run_id"})
+    assert (out.verdict, out.epistemic, out.candidates_checked) == ("built", "lower_bound", 2)
+    assert out.first_build["kind"] == "carrier" and out.first_build["base_sha"] == NEXT
+    assert [c for c in git.calls if c[0] == "branch"] == []
 
 
 @pytest.mark.asyncio
+async def test_a_commit_with_no_unix_time_and_no_ledger_row_is_a_sha_nobody_dates(wired) -> None:
+    """Fails when a commit the mirror placed and could not date, which the ledger does
+    not hold, is answered `not_yet_built`: no time dates a window, so no base was
+    checked."""
+    repo, git, src, _ = wired
+    repo.ledger.clear()
+    git.commits[MERGE] = ("9" * 12, ["master"])
+    src.after = [_agg(NEXT, 30, 5)]
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    assert (out.verdict, out.causes, out.candidates_checked) == ("unknown", ["sha_unknown"], 0)
+    assert out.sha == MERGE and not out.ledger_known and not out.mirror_known
+    assert [c[0] for c in src.calls] == ["naming"], "no window without a time"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["9" * 12, pytest.param("", id="no time")])
 async def test_a_commit_outside_the_indexed_head_is_outside_it_whatever_its_time(
-    wired, monkeypatch
+    wired, monkeypatch, when
 ) -> None:
     """Fails when the mirror's commit is dated before it is placed: one the indexed head
-    does not contain, with a time that is no Unix time, would be left to the tracker,
-    whose runs name it, where a commit outside the head is a sha nobody knows."""
+    does not contain, with a time that is no Unix time or with none, would be left to
+    the tracker, whose runs name it, where a commit outside the head is a sha nobody
+    knows."""
     repo, git, src, _ = wired
     _readable(monkeypatch)
     repo.heads = {NS: MERGE}
-    git.commits[NEXT] = ("9" * 12, ["master"])
+    git.commits[NEXT] = (when, ["master"])
     src.naming = [_row(NEXT, MERGE, 118800, 30)]
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=NEXT))
     assert (out.verdict, out.causes) == ("unknown", ["sha_unknown"])

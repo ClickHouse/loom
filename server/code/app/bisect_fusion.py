@@ -30,7 +30,10 @@ logger = logging.getLogger(__name__)
 
 _POOL = 60  # fused candidates kept for the answer's ranking (the caller's limit ≤ 25)
 _VECTOR_K = 200
-# not a setting: the digits of a ranking entry's place: nine name any place in the pool
+# not a setting: the digits of a ranking entry's place read before `int`, which refuses
+# a run past 4300. Nine is the bound an index a model writes is read with
+# (`_INDEX_DIGITS` in `server/memory/app/extract/parse.py`); the place is then checked
+# against the list.
 _PLACE_DIGITS = 9
 
 

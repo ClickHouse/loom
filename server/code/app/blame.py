@@ -328,7 +328,8 @@ async def _resolve_window(
     pairs = [line.partition(" ") for line in git_lines(times)]
     by_sha = {sha: when for sha, _, text in pairs if (when := unix_time(text)) is not None}
     w.from_time, w.to_time = by_sha.get(w.base_sha, 0), by_sha.get(w.to_sha, 0)
-    w.ok = bool(w.base_sha and w.to_time)
+    # Both ends dated: a base with no time would start the ledger's read at the epoch.
+    w.ok = bool(w.to_time) and w.base_sha in by_sha
     if not w.ok:
         w.error = "window commits unread"
     return w

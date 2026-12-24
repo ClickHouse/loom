@@ -66,6 +66,9 @@ class Subject:
     commit_time: datetime | None = None
     ledger_known: bool = False
     mirror_known: bool = False
+    # The mirror holds the commit inside the indexed head, dated or not: the bases of a
+    # window can be checked against it.
+    placed: bool = False
     # The ledger or the mirror holds the change outside what the namespace's index
     # holds, or the ledger could not be read to place it.
     outside: bool = False
@@ -114,8 +117,10 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
 async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     """The mirror's word on the sha: its full form, commit time and the
     branches containing it. A sha the mirror does not hold, or holds outside
-    `view`, leaves the subject to the ledger and the tracker record, and so does a
-    commit of `view` whose time is no Unix time: it dates no build."""
+    `view`, leaves the subject to the ledger and the tracker record. A commit of
+    `view` whose time is no Unix time is placed and not known: the ledger is asked for
+    it by its full form and the bases of a window the ledger dates are checked against
+    it, and the mirror dates no window and reads no branch for it."""
     if not sub.sha or not git_dir:
         return
     try:
@@ -129,10 +134,11 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     if not await view.holds(parts[0]):
         sub.outside = True
         return
+    sub.sha, sub.placed = parts[0], True
     when = unix_time(parts[1]) if len(parts) > 1 else None
     if when is None:
         return
-    sub.sha, sub.mirror_known = parts[0], True
+    sub.mirror_known = True
     sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
@@ -232,7 +238,7 @@ async def handle_code_first_build(input: Any) -> Any:
     candidates = fb.candidates_of(after)
     carrier: fb.BaseCandidate | None = None
     checked, exhausted = 0, False
-    if qa_ok and not named and sub.sha and sub.mirror_known and candidates:
+    if qa_ok and not named and sub.sha and sub.placed and candidates:
         with code_span("first_build.descend", seeds=len(candidates)):
             carrier, checked, exhausted = await _first_carrier(git_dir, sub.sha, candidates)
     verdict, causes, epistemic = fb.verdict_of(

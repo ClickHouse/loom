@@ -88,6 +88,18 @@ async def test_a_page_count_that_is_no_number_refuses_a_truncated_set(backend, t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("pages", "total"), [(1, 0), (1, -1), (2, 1)])
+async def test_a_page_count_below_a_page_that_held_rows_refuses_a_truncated_set(
+    backend, pages: int, total: int
+) -> None:
+    """Fails when a `meta.totalPages` below the page just read ends the lookup there: the
+    page held rows, so the count is wrong and more may exist."""
+    c = _Client([_page([f"t{n}"], 2 if n < pages else total) for n in range(1, pages + 1)])
+    with pytest.raises(eb.ErasureBackendError, match=f"below page {pages}"):
+        await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
+
+
+@pytest.mark.asyncio
 async def test_lookup_asks_for_core_fields_and_follows_pages(backend) -> None:
     c = _Client([_page(["a", "b"], 2), _page(["c"], 2)])
     ids = await backend._find_trace_ids_v3(c, tags=["namespace:x", "org:o"], user_id="", first=0)

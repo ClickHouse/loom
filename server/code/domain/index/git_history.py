@@ -31,9 +31,9 @@ NUMSTAT_FORMAT = "%x1e%H"
 TITLE_CHARS = 500
 # not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
 FILES_CAP = 600
-# not a setting: the digits of a Unix time a `datetime` holds: eleven reach the year 5138,
-# and a time of twelve can be past the year 9999
-_UNIX_TIME_DIGITS = 11
+# not a setting: the last second a `DateTime` column holds, in the year 2106: every
+# commit time Loom stores or ships is one
+_UNIX_TIME_MAX = 0xFFFFFFFF
 
 # A PR number, in ASCII digits (`\d` takes any Unicode digit); 0 names none.
 _N = r"([1-9][0-9]{0,8})"
@@ -57,11 +57,12 @@ def git_lines(text: str) -> list[str]:
 
 
 def unix_time(text: str) -> int | None:
-    """`text` as a Unix time, None when it is not one a `datetime` holds: `str.isdigit`
-    passes digits `int` refuses and sets no length."""
+    """`text` as a Unix time, None when it is not one a `DateTime` column holds:
+    `str.isdigit` passes digits `int` refuses and sets no length."""
     digits = text.strip()
-    if digits.isascii() and digits.isdigit() and len(digits) <= _UNIX_TIME_DIGITS:
-        return int(digits)
+    if digits.isascii() and digits.isdigit() and len(digits) <= len(str(_UNIX_TIME_MAX)):
+        when = int(digits)
+        return when if when <= _UNIX_TIME_MAX else None
     return None
 
 
