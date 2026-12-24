@@ -206,10 +206,15 @@ a constant, and not for every read:
   has a class constant read through its class (`Color.RED`).
 - In TypeScript and JavaScript a constant has one where its name is passed, returned,
   assigned or put in an object or array, and where it is read through its module
-  (`limits.MAX`) or by a key (`LIMITS.max`). Many other reads of its bare name have none,
-  such as one inside an operation (`n > MAX`) or a template string, by an index
-  (`LIMITS[key]`), in a loop header (`for (const r of RULES)`), as the result of an arrow
-  function (`() => MAX`) or before a method call (`RULES.map(...)`).
+  (`limits.MAX`). Many other reads of its bare name have none, such as one inside an
+  operation (`n > MAX`) or a template string, by an index (`LIMITS[key]`), in a loop
+  header (`for (const r of RULES)`), as the result of an arrow function (`() => MAX`) or
+  before a method call (`RULES.map(...)`). A read of one key (`LIMITS.max`) has an edge to
+  that key where the key's value is written as a string, a number or a boolean, and none
+  where it is an expression (`60 * 1000`), an object or an array. A constant that no
+  `export` of its file names, such as `const MAX = 10` used in its own file or listed in
+  `module.exports`, has no edge at all, and neither have its keys, unless its value is an
+  object, an array, a call, a `new` or a template string written over several lines.
 
 In C, C++, Go, Rust, Java, Kotlin, Scala, C#, Ruby, PHP, Swift, Lua and shell no read of a
 constant has one. A memory about code whose read of a constant has no edge does not record
