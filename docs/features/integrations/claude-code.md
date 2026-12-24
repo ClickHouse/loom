@@ -2442,10 +2442,12 @@ file read, its key and the file, names no writer. The pack in the primer says so
 its `memories` section on its first line, and a prompt's recall that shows such a
 memory opens its memories with `A memory shown with no by= is your own write.` The plugin wraps every one of these
 in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
-inside it, and that only the closing tag with the opening tag's id ends it. A file's
-block that holds no team rule leaves the note's clause about shared namespaces out, also
-when a row in it is another member's write to your own namespace; the rest of the note
-is in every block.
+inside it, and that only the closing tag with the opening tag's id ends it. The files of
+the primer bundle (`LOOM_CODE_PRIMER_BUNDLE`) and the words of a user-correction offer
+copied from outside Loom go in such a block too. Their blocks, and a file's block that
+holds no team rule, leave the note's clause about shared namespaces out, a file's block
+also when a row in it is another member's write to your own namespace; the rest of the
+note is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
 text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's
