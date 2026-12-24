@@ -17697,17 +17697,24 @@ in ClickHouse as before.
      the top of a repository `/::<name>`, and N-1 names them `root::<name>`, the scope a
      `root/` directory's files have on both builds, so such a definition has another
      symbol id, and its chunks other ids, on each build. Neither build re-reads a file
-     because the other indexed it: while both serve, a top-level file holds the rows of
-     the build that indexed it last, and every code read answers with them. Neither
-     scope holds a `.`, so the name gate of both builds keeps these definitions from a
-     reference in another file, as before. No memory link names an HCL definition: the
-     linker looks a mention up by its last segment (`region` of `var.region`), which no
-     HCL name is. Once N serves alone, re-read the top-level `.tf` and `.hcl` files of
-     each namespace with `loom code backfill --paths-file` and `--embed`
+     because the other indexed it: a top-level file keeps the symbol and chunk rows of
+     the build that indexed it last, and its edges are those of the build that derived
+     them last, which a dependents pass does without indexing the file again. While the
+     two differ, the file's edges name ids its symbol rows do not hold, and `code.callers`
+     and `code.callees` of its definitions can answer empty. Neither scope holds a `.`,
+     so the name gate of both builds keeps these definitions from a reference in another
+     file, as before, and a Markdown code reference holds no `.`: a top-level
+     definition's edges all come from its own file. No memory link names an HCL
+     definition: the linker looks a mention up by its last segment (`region` of
+     `var.region`), which no HCL name is. A vocabulary code ref names one by its
+     qualified name, so a ref written as `<file>#root::<name>` names a definition N does
+     not have; it is written again as `<file>#/::<name>`. As soon as N serves alone,
+     re-read the top-level `.tf` and `.hcl` files of each namespace with
+     `loom code backfill --paths-file` and `--embed`
      ([after upgrading](../features/code-index/overview.md#language-support)). Rollback:
-     the same re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py` and
-     `tests/unit/test_code_link_deps.py` check N's names and the callee a top-level read
-     names; the mixed-version gate does not check this rule.
+     the same re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py` checks
+     N's names and that they bind as before, and `tests/unit/test_code_link_deps.py` the
+     callee a top-level read names; the mixed-version gate does not check this rule.
 
 ## What checks them
 

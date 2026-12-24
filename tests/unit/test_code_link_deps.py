@@ -824,7 +824,9 @@ async def test_a_top_level_terraform_read_is_not_the_namesake_in_a_root_director
     local names, whose row names `root/variables.tf`, so the pass reads neither file for
     the other and follows the `var.region` of `root/` for the link to `aws_s3_bucket.b`,
     which reads the one of its own module. A change there marks the link, and a link
-    computed whole names the commit of that change, not of the change of its own."""
+    computed whole names the commit of that change, not of the change of its own. The link
+    is written directly: the linker looks a mention up by its last segment (`region`),
+    which no HCL name is."""
     region = 'variable "region" {\n  type = string\n}\n'
     mine = region + '\nresource "aws_s3_bucket" "b" {\n  bucket = var.region\n}\n'
     theirs = "root/variables.tf"

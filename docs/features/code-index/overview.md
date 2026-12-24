@@ -494,7 +494,8 @@ of the repository are the module `/`, so `var.region` of `main.tf` is `/::var.re
 that of `root/variables.tf` is `root::var.region`. A reference binds to the definition in
 its own file, else to the one definition of its name in the repository among those whose
 module name holds a `.`: a reference in another file never binds to a definition at the
-top of the repository or in a directory just under it, such as `infra/`.
+top of the repository or in a directory just under it whose name holds no `.`, such as
+`infra/`.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
@@ -521,8 +522,11 @@ build that names the top-level Terraform module `/`, re-read the `.tf` and `.hcl
 the top of the repository once per namespace with `loom code backfill --paths-file` and
 `--embed` at the indexed commit, listed as in
 [repairs](../../operations/code-index-operations.md#repairs) with
-`grep -E '^[^/]+\.(tf|hcl)$'`; a file not re-read keeps its `root::` names until it
-changes.
+`grep -E '^[^/]+\.(tf|hcl)$'`, as soon as every replica runs the build. Until then such a
+file keeps its `root::` definitions, but a pass that derives its edges again gives them
+`/::` ids, so `code.callers` and `code.callees` of its definitions can answer empty. A
+[vocabulary code ref](../team-vocabulary.md#code-refs) written as
+`main.tf#root::var.region` is written again as `main.tf#/::var.region`.
 
 ## How an agent uses it
 
