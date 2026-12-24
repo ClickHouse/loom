@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -82,7 +82,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
-import { focusViewHeading } from "../../lib/place";
+import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
@@ -2506,6 +2506,17 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     [identity.org, identity.namespace, reload],
   );
 
+  // A slow refresh can remove the link after the drawer has already returned focus to it.
+  const beforeRefresh = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const previous = beforeRefresh.current;
+    beforeRefresh.current = null;
+    if (active && previous && !previous.isConnected && document.activeElement === document.body) {
+      const key = previous.dataset.focusKey;
+      if (key) keyedTarget(key)?.focus();
+    }
+  }, [rows, active]);
+
   // A drawer write can restore a retired memory or delete its replacement. Keep the loaded pages and cursor.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   const [checkedVersion, setCheckedVersion] = useState(memoriesVersion);
@@ -2525,6 +2536,8 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           refreshed.push(...part);
         }
         if (!live()) return;
+        const focused = document.activeElement;
+        beforeRefresh.current = focused instanceof HTMLElement && listBox.current?.contains(focused) ? focused : null;
         setRows(refreshed);
         setCheckedVersion(memoriesVersion);
         // Keep local Undo results unless the memory has since been retired or removed again.
@@ -2698,17 +2711,40 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
   const nav = useRowNav({
     enabled: active && !inspected && !!rows?.some((r) => opensMemory(r) || undoState(r) === "undo"),
   });
-  const memoryLink = (kind: "retired" | "replacement", id: string, key: string, primary: boolean) => {
+  // Both links return to the first action left on the same retirement if their opener disappears.
+  const rowFocusKey = (r: AutoResolvedRow) => `retirement:${identity.namespace}:${entryKey(r)}`;
+  const memoryLink = (
+    r: AutoResolvedRow,
+    kind: "retired" | "replacement",
+    id: string,
+    key: string,
+    primary: boolean,
+  ) => {
+    const focusKey = rowFocusKey(r);
     const reason = unavailable(id);
     if (reason) {
+      const lastTarget = kind === "retired" && !opensMemory(r) && undoState(r) !== "undo";
       return (
-        <div className="text-sm text-text-muted">
+        <div
+          className="text-sm text-text-muted"
+          data-focus-key={lastTarget ? focusKey : undefined}
+          tabIndex={lastTarget ? -1 : undefined}
+        >
           <span className="block break-all font-mono text-xs">{key}</span>
           <span>{reason}</span>
         </div>
       );
     }
-    return <MemoryKey primary={primary} kind={kind} beginLookup={beginLookup} memoryId={id} memKey={key} />;
+    return (
+      <MemoryKey
+        focusKey={focusKey}
+        primary={primary}
+        kind={kind}
+        beginLookup={beginLookup}
+        memoryId={id}
+        memKey={key}
+      />
+    );
   };
 
   const status = (r: AutoResolvedRow) => {
@@ -2734,6 +2770,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           type="secondary"
           htmlType="button"
           iconLeft="history"
+          data-focus-key={opensMemory(r) ? undefined : rowFocusKey(r)}
           data-row-open={opensMemory(r) ? undefined : ""}
           onClick={() => undo(r)}
           disabled={busy.has(entryKey(r))}
@@ -2786,7 +2823,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           rows={(rows ?? []).map((r) => ({
             id: entryKey(r),
             items: [
-              { label: memoryLink("retired", r.memory_id, r.memory_key, true) },
+              { label: memoryLink(r, "retired", r.memory_id, r.memory_key, true) },
               {
                 label: (
                   <span className="text-sm">
@@ -2799,7 +2836,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
                 label: CLEAN_UP_REASONS.includes(r.reason) ? (
                   <span className="text-sm text-text-muted">Nothing replaced it</span>
                 ) : r.superseded_by && r.superseded_by_key ? (
-                  memoryLink("replacement", r.superseded_by, r.superseded_by_key, !!unavailable(r.memory_id))
+                  memoryLink(r, "replacement", r.superseded_by, r.superseded_by_key, !!unavailable(r.memory_id))
                 ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
@@ -3022,12 +3059,14 @@ function PeerSide({
 
 /** A key can belong to several writers. Resolve the exact identity on demand. */
 function MemoryKey({
+  focusKey,
   memoryId,
   memKey,
   beginLookup,
   kind,
   primary,
 }: {
+  focusKey?: string;
   primary?: boolean;
   kind?: "retired" | "replacement";
   memoryId: string;
@@ -3077,6 +3116,7 @@ function MemoryKey({
       type="button"
       size="sm"
       weight="mono"
+      data-focus-key={focusKey}
       data-row-open={primary ? "" : undefined}
       aria-label={kind ? `Open ${kind} memory ${memKey}` : `Open memory ${memKey}`}
       aria-disabled={opening || undefined}

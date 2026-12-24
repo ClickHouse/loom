@@ -2,67 +2,94 @@ import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
 import { installApi, memoryDetail, NAMESPACE, posted } from "./fixtures";
 
-test("retirement links distinguish two sessions with the same memory key", async ({ page }) => {
-  await installApi(page);
-  const key = "preferred-format";
-  const shared = { namespace: NAMESPACE, agent: "planner", user_id: "reviewer", memory_key: key };
-  const old = {
-    ...shared,
-    session_id: "s1",
-    memory_id: "older",
-    status: "superseded",
-    superseded_by: "newer",
-    value: "Use a table.",
-  };
-  const current = { ...shared, session_id: "s2", memory_id: "newer", status: "active", value: "Use a list." };
-  await page.route("**/v1/memory.auto_retirements", (route) =>
-    route.fulfill({
-      json: {
-        rows: [
-          {
-            ...old,
-            value: undefined,
-            superseded_by_key: key,
-            reason: "kept_in_review",
-            ts: new Date(Date.now() - 60_000).toISOString(),
-          },
-        ],
-        next_cursor: null,
-      },
-    }),
-  );
-  await page.route("**/v1/memory.statuses", (route) =>
-    route.fulfill({
-      json: { rows: [{ memory_id: old.memory_id, status: old.status, superseded_by: current.memory_id }] },
-    }),
-  );
-  await page.route("**/v1/memory.get_by_id", (route) =>
-    route.fulfill({ json: memoryDetail(key, posted(route).memory_id === old.memory_id ? old : current) }),
-  );
-  await page.route("**/v1/memory.get", (route) => {
-    const body = posted(route);
-    const match = [old, current].find(
-      (row) =>
-        row.session_id === body.session_id &&
-        row.agent === body.agent &&
-        row.user_id === body.user_id &&
-        row.memory_key === body.memory_key &&
-        row.namespace === body.namespace,
+for (const timing of ["immediate", "delayed"]) {
+  test(`retirement links distinguish sessions and keep focus after deletion (${timing} refresh)`, async ({ page }) => {
+    await installApi(page);
+    const key = "preferred-format";
+    const shared = { namespace: NAMESPACE, agent: "planner", user_id: "reviewer", memory_key: key };
+    const old = {
+      ...shared,
+      session_id: "s1",
+      memory_id: "older",
+      status: "superseded",
+      superseded_by: "newer",
+      value: "Use a table.",
+    };
+    const current = { ...shared, session_id: "s2", memory_id: "newer", status: "active", value: "Use a list." };
+    await page.route("**/v1/memory.auto_retirements", (route) =>
+      route.fulfill({
+        json: {
+          rows: [
+            {
+              ...old,
+              value: undefined,
+              superseded_by_key: key,
+              reason: "kept_in_review",
+              ts: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+          next_cursor: null,
+        },
+      }),
     );
-    return route.fulfill({ json: match ? memoryDetail(key, match) : { found: false } });
+    let deleted = false;
+    let release = () => {};
+    const drawerClosed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/v1/memory.delete", (route) => {
+      deleted = true;
+      return route.fulfill({ json: { tombstoned: true } });
+    });
+    await page.route("**/v1/memory.statuses", async (route) => {
+      if (deleted && timing === "delayed") await drawerClosed;
+      return route.fulfill({
+        json: {
+          rows: [
+            { memory_id: old.memory_id, status: old.status, superseded_by: current.memory_id },
+            { memory_id: current.memory_id, status: deleted ? "deleted" : current.status },
+          ],
+        },
+      });
+    });
+    await page.route("**/v1/memory.get_by_id", (route) =>
+      route.fulfill({ json: memoryDetail(key, posted(route).memory_id === old.memory_id ? old : current) }),
+    );
+    await page.route("**/v1/memory.get", (route) => {
+      const body = posted(route);
+      const match = [old, current].find(
+        (row) =>
+          row.session_id === body.session_id &&
+          row.agent === body.agent &&
+          row.user_id === body.user_id &&
+          row.memory_key === body.memory_key &&
+          row.namespace === body.namespace,
+      );
+      return route.fulfill({ json: match ? memoryDetail(key, match) : { found: false } });
+    });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=auto`);
+    for (const [side, value] of [
+      ["retired", old.value],
+      ["replacement", current.value],
+    ]) {
+      await page.getByRole("button", { name: `Open ${side} memory ${key}` }).click();
+      const drawer = page.getByRole("dialog");
+      await expect(drawer.getByText(value, { exact: true })).toBeVisible();
+      if (side === "retired") {
+        await page.keyboard.press("Escape");
+      } else {
+        await drawer.getByRole("button", { name: "Delete", exact: true }).click();
+        await page.getByRole("button", { name: "Delete", exact: true }).last().click();
+      }
+      await expect(drawer).toBeHidden();
+    }
+    if (timing === "delayed")
+      await expect(page.getByRole("button", { name: `Open replacement memory ${key}` })).toBeFocused();
+    release();
+    await expect(page.getByRole("table", { name: "Auto-resolved memories" }).getByText("Deleted")).toBeVisible();
+    await expect(page.getByRole("button", { name: `Open retired memory ${key}` })).toBeFocused();
   });
-  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=auto`);
-  for (const [side, value] of [
-    ["retired", old.value],
-    ["replacement", current.value],
-  ]) {
-    await page.getByRole("button", { name: `Open ${side} memory ${key}` }).click();
-    const drawer = page.getByRole("dialog");
-    await expect(drawer.getByText(value, { exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(drawer).toBeHidden();
-  }
-});
+}
 
 for (const width of [1400, 375]) {
   test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
