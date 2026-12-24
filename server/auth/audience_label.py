@@ -19,12 +19,14 @@ first:
 The label is the namespace's, never the reader's: two readers of one namespace see the
 same label, and namespaces a reader cannot see never change it. A lookup that fails labels
 every namespace of the call `unknown`, never a wider audience, and the read is served.
-Every input is cached (the restricted set, the grant maps, the collection tree, the org's
-label settings), so a label makes no statement. The reply's namespaces are tested against
-each audience's collection reach (`reach.audience_reads`), which skips the walk over every
-repository branch the org-wide set makes. Within one request a namespace keeps its first
-label, under private work too: every task of the request shares its lookups
-(`request_work.audience_label_lookups`), and one in flight is awaited, not made again.
+Every input is read from a cache (the directory's restricted set and repository snapshot,
+the grant maps, the collection tree, the org's label settings), so a label makes no
+statement of its own; a cache that lapsed is renewed as for any read. The reply's
+namespaces are tested against each audience's collection reach (`reach.audience_reads`),
+which skips the walk over every repository branch the org-wide set makes. Within one
+request a namespace keeps its first label, under private work too: every task of the
+request shares its lookups (`request_work.audience_label_lookups`), and one in flight is
+awaited, not made again.
 """
 
 from __future__ import annotations
@@ -89,14 +91,10 @@ async def _looked_up(org: str, asked: set[str]) -> tuple[dict[str, str], set[str
         # A task of its own: a caller cancelled while it runs leaves it to the others.
         lookup = asyncio.ensure_future(_labels(org, missing))
         lookups.update(dict.fromkeys([(org, ns) for ns in missing], lookup))
-    out: dict[str, str] = {}
-    failures: set[str] = set()
-    for ns in asked:
-        found = await asyncio.shield(lookups[(org, ns)])
-        out[ns] = found.labels[ns]
-        if found.failure:
-            failures.add(found.failure)
-    return out, failures
+    # Each lookup awaited once, however many of `asked` it labels.
+    done = {f: await asyncio.shield(f) for f in {lookups[(org, ns)] for ns in asked}}
+    out = {ns: done[lookups[(org, ns)]].labels[ns] for ns in asked}
+    return out, {found.failure for found in done.values() if found.failure}
 
 
 async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:

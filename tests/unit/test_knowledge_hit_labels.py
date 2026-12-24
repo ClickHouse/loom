@@ -250,8 +250,8 @@ def test_a_fetch_of_a_document_a_program_wrote_is_machine_authored(
 
 def test_a_projected_read_keeps_the_label_of_each_document_it_serves() -> None:
     """Fails when `fields` drops the label of a read of one document or of an item of a
-    read of several, which no name can ask for, or when the answer of a read of several
-    carries a label beside its items."""
+    read of several, though it names no label field, or when the answer of a read of
+    several carries a label beside its items."""
     from server.operations import read_projection
 
     keep = read_projection.resolve(FetchItemOut, ["title"], always=read_projection.FETCH_ALWAYS)
@@ -278,6 +278,51 @@ def test_a_projected_read_keeps_the_label_of_each_document_it_serves() -> None:
     several = KnowledgeGetOutput(found=True, source_uri="", items=[item]).model_dump(mode="json")
     assert not set(LABEL_FIELDS) & several.keys()
     assert several["items"][0]["_meta"] == served["_meta"]
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+def test_a_projected_search_keeps_the_label_of_each_document_hit(op: str) -> None:
+    """Fails when `fields` drops a document hit's label from a search reply as HTTP sends
+    it (`reply_shaping.shaped`), though it names no label field."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.memory.api.models_loom_search import SearchInput
+    from server.transport.reply_shaping import shaped
+
+    hit = _hit(audience_label="internal", machine_authored=True).model_dump(mode="json")
+    model = KnowledgeSearchInput if op == "knowledge.search" else SearchInput
+    asked = model.model_validate(
+        {"org": ORG, "namespace": "c", "query": "q", "fields": ["content"]}
+    )
+    section = {"results": [hit]}
+    reply = shaped(section if op == "knowledge.search" else {"knowledge": section}, op, asked)
+    [served] = (reply if op == "knowledge.search" else reply["knowledge"])["results"]
+    assert {k: served[k] for k in LABEL_FIELDS} == {k: hit[k] for k in LABEL_FIELDS}
+    assert served["_meta"]["ifc"]["audience_label"] == "internal"
+    assert served["content"] == hit["content"] and "tags" not in served
+
+
+def test_fields_names_a_label_field_as_it_is_served() -> None:
+    """Fails when `fields` refuses `_meta`, the name a hit and a fetch serve the label
+    under, or takes `meta`, the attribute name no reply holds, on any op that projects
+    document hits or fetches."""
+    from server.core.errors import ValidationError
+    from server.knowledge.api.models_knowledge import KNOWLEDGE_HIT_FIELDS
+    from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS
+    from server.operations import read_projection
+
+    def names(op: str, fields: list[str]) -> frozenset[str] | None:
+        if op == "knowledge.get":
+            always = read_projection.FETCH_ALWAYS
+            return read_projection.resolve(FetchItemOut, fields, always=always)
+        known = KNOWLEDGE_HIT_FIELDS if op == "knowledge.search" else SEARCH_HIT_FIELDS
+        return read_projection.resolve_names(known, fields)
+
+    for op in ("knowledge.search", "search.query", "knowledge.get"):
+        assert set(LABEL_FIELDS) <= (names(op, list(LABEL_FIELDS)) or set()), op
+        with pytest.raises(ValidationError) as refused:
+            names(op, ["meta"])
+        assert refused.value.extra["unknown_fields"] == ["meta"], op
+        assert "_meta" in refused.value.extra["known_fields"], op
 
 
 def test_an_item_keeps_the_label_its_read_gave() -> None:

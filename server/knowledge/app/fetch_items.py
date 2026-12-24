@@ -19,7 +19,9 @@ and takes what the budget leaves beside them; those past `knowledge_fetch_max_it
 deferred under a `cap` cut, and a call that asks for the graph alone reads no document.
 Each item is masked for the caller's field classes as its read masks it, and the graph
 each node by its own item (`field_masking.mask_graph`). Each item is labelled as its read
-labels it, from one label lookup of every item's namespace (`audience_label.look_up`).
+labels it, after one label lookup of every namespace the items name, made before they are
+read (`audience_label.look_up`); an item stored in another namespace, a mirror or a shadow,
+adds a lookup of that namespace when it is read.
 With `fresh` (`fresh_reads`) and no budget, each item is read once with it. Under a
 budget the items are chosen by their reads without it, each holding the room its read
 with it takes, and only those served are read again with it, each under that room: an
@@ -169,8 +171,9 @@ async def handle_items(
             _set_graph(out, input, walk, budget, graph_only=True)
             await field_masking.mask_graph(input.org, out)
             return out
-    # One label lookup for every item: each item's read labels it before its page is
-    # measured (`item_labels.label_answer`), from this lookup.
+    # One label lookup of every namespace the items name: each item's read labels it
+    # before its page is measured (`item_labels.label_answer`), from this lookup unless the
+    # item is stored in another namespace (a mirror, a shadow).
     await audience_label.look_up(input.org, readable)
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:

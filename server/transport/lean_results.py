@@ -748,9 +748,10 @@ def lean_label(item: dict[str, Any]) -> None:
 
 
 def without_item_meta(op_name: str, answer: Any) -> Any:
-    """A copy of a `knowledge.search` or `knowledge.get` answer with no item's `_meta`,
-    which repeats the item's label fields and which the tool result's own `_meta` carries
-    (`result_labels`); the answer itself, whose labels that is built from, is unchanged."""
+    """A copy of a `knowledge.search` answer (or a search's knowledge section) or a
+    `knowledge.get` answer with no item's `_meta`, which repeats the item's label fields
+    and which the tool result's own `_meta` carries (`result_labels`); the answer itself,
+    whose labels that is built from, is unchanged."""
     if not isinstance(answer, dict):
         return answer
     if op_name == "knowledge.get" and "items" not in answer:
@@ -896,13 +897,21 @@ def lean_search_result(
     coverage block stays whole, and an answer for another time (a block with `clock`)
     keeps `PAST_TIME_HIT_KEEP` on each memory hit. A knowledge hit is trimmed by
     `lean_knowledge_hits`, for a reader told to read a hit by its address with
-    `reads_by_address`."""
+    `reads_by_address`. The full answer the assistant toolset reads keeps every field
+    but each document hit's `_meta` (`without_item_meta`)."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
     else:
         out = lean_result(payload, arguments)
-    if out is payload or not isinstance(out, dict):
+    if not isinstance(out, dict):
+        return out
+    if out is payload:
+        knowledge = out.get("knowledge")
+        if isinstance(knowledge, dict) and knowledge.get("results"):
+            # The full answer, as the assistant toolset reads it: a copy whose document
+            # hits leave out only their `_meta`, which the tool result's `_meta` carries.
+            return {**out, "knowledge": without_item_meta("knowledge.search", knowledge)}
         return out
     bodies = (arguments or {}).get("bodies")
     lean_knowledge_hits(

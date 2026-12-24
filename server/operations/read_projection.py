@@ -20,6 +20,7 @@ the whole hits are committed (`server.transport.reply_shaping`).
 from __future__ import annotations
 
 from collections.abc import Collection
+from functools import cache
 from typing import Any
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
@@ -153,11 +154,22 @@ def resolve_names(
     return frozenset(asked) | always
 
 
+@cache
+def wire_names(model_cls: type[BaseModel]) -> frozenset[str]:
+    """The names `model_cls` serves its fields under, which `fields` names: a field's alias
+    where the model serializes by alias (`_meta` for `meta`), its attribute name otherwise."""
+    by_alias = model_cls.model_config.get("serialize_by_alias", False)
+    return frozenset(
+        (info.serialization_alias or name) if by_alias else name
+        for name, info in model_cls.model_fields.items()
+    )
+
+
 def resolve(
     model_cls: Any, fields: list[str] | None, *, always: frozenset[str]
 ) -> frozenset[str] | None:
-    """`resolve_names` against the fields of `model_cls`."""
-    return resolve_names(model_cls.model_fields, fields, always=always)
+    """`resolve_names` against the names `model_cls` serves (`wire_names`)."""
+    return resolve_names(wire_names(model_cls), fields, always=always)
 
 
 def project(data: dict[str, Any], keep: frozenset[str] | None) -> dict[str, Any]:

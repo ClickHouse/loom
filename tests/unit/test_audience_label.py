@@ -1,45 +1,52 @@
 """A namespace's audience label comes from the reach settings it holds, the narrowest rule
 first; a lookup that fails labels every namespace `unknown`, never a wider audience; one
-reply costs one lookup per input, asked of its own namespaces, and no statement; a request
+reply costs one lookup per input, asked of its own namespaces, each read from its cache with
+no statement; a request
 keeps the label it gave first, in every task of it, and a lookup made ahead of its reads
 serves them; and the label is the namespace's, whoever reads."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 
 import pytest
 
 from server.auth import audience_label as al
-from server.auth import context, namespace_labels, reach
+from server.auth import context, namespace_labels, reach, sharing
 from server.auth.directory import ClassificationUnavailable
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import ch, grant_cache, request_work
 from server.core.diagnostics import private_work
+from server.core.grant_cache import GrantMap
 from server.core.ifc import DEFAULT_LABEL, UNKNOWN
-from server.core.principals import PERSONAL_PREFIX
+from server.core.principals import EVERYONE, PERSONAL_PREFIX, PUBLIC
 from server.observability import degradations
 from tests.unit.principals import principal
 
 ORG = "acme"
 MIRROR = "acl-" + "0" * 24
 PERSONAL = PERSONAL_PREFIX + "ana"
-# The reader of the label settings the stub stands in for.
+# The readers of the audiences' reach and of the label settings the stub stands in for.
+_AUDIENCE_READS = reach.audience_reads
 _HIDDEN_NAMES = namespace_labels.hidden_names
 
 
 @dataclass
 class _Reach:
     """Stub reach settings, counting each lookup and the namespaces each audience was
-    asked about."""
+    asked about; as the directory, the repositories each audience grant names, the
+    org-readable repositories and each branch's trunk too."""
 
     restricted: frozenset[str] = frozenset()
     config_restricted: frozenset[str] = frozenset()
     public: frozenset[str] = frozenset()
     everyone: frozenset[str] = frozenset()
     default_label: frozenset[str] = frozenset()
+    repositories: dict[str, frozenset[str]] = field(default_factory=dict)
+    org_readable: frozenset[str] = frozenset()
+    trunks: dict[str, str] = field(default_factory=dict)
     calls: dict[str, int] = field(default_factory=dict)
     asked: list[frozenset[str]] = field(default_factory=list)
 
@@ -52,6 +59,15 @@ class _Reach:
 
     def config_classification(self, org: str, namespace: str) -> str:
         return "restricted" if namespace in self.config_restricted else "standard"
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        return frozenset().union(*(self.repositories.get(g, frozenset()) for g in grants))
+
+    async def org_readable_code_namespaces(self, org: str) -> set[str]:
+        return set(self.org_readable)
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return self.trunks.get(namespace, "")
 
     async def audience_reads(
         self, org: str, namespaces: Iterable[str], audience: reach.Audience
@@ -167,27 +183,50 @@ async def test_a_hundred_namespaces_cost_one_lookup_per_input(stub: _Reach) -> N
     assert stub.asked == [frozenset(names)] * 2
 
 
-async def test_the_label_settings_are_read_from_the_orgs_cached_state_alone(
+async def test_every_input_of_a_label_is_read_from_its_cache_alone(
     stub: _Reach, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a label makes a statement: the default labels come from the org's cached
-    label settings, and no namespace's incarnation is read."""
+    """Fails when a label makes a statement: each audience's reach is read whole
+    (`reach.audience_reads`) from the cached collection tree and grant maps and from the
+    directory, which keeps its own snapshot (the stub here), and the default labels from
+    the org's cached label settings, which read no namespace's incarnation."""
+    monkeypatch.setattr(reach, "audience_reads", _AUDIENCE_READS)
     monkeypatch.setattr(namespace_labels, "hidden_names", _HIDDEN_NAMES)
-    cached = namespace_labels._state_of([{"namespace": "held", "default_label": ["other"]}])
+    monkeypatch.setattr("server.auth.directory.directory", lambda: stub)
+    stub.repositories = {PUBLIC: frozenset({"site"})}
+    stub.org_readable = frozenset({"tools"})
+    stub.trunks = {"site@fix": "site"}
+    collections = ["handbook", "all-hands", "team", "held"]
+    cached: dict[str, object] = {
+        grant_cache.COLLECTIONS: sharing.Tree(parent=dict.fromkeys(collections, "")),
+        namespace_labels.KIND: namespace_labels._state_of(
+            [{"namespace": "held", "default_label": ["other"]}]
+        ),
+    }
+    maps = {PUBLIC: {"handbook": 1}, EVERYONE: {"all-hands": 1, "held": 1}}
     statements: list[object] = []
 
     async def org_value(kind: str, org: str, load: object) -> object:
-        assert kind == namespace_labels.KIND
-        return cached
+        return cached[kind]
+
+    async def grant_map(org: str, subject: str) -> GrantMap:
+        return GrantMap(ranks=maps.get(subject, {}))
 
     def client() -> None:
         statements.append(client)
         raise AssertionError("a label made a statement")
 
     monkeypatch.setattr(grant_cache, "org_value", org_value)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(ch, "get_client", client)
-    assert await al.audience_labels(ORG, ["held", "team"]) == {
+    names = ["held", "handbook", "site", "site@fix", "all-hands", "tools", "team"]
+    assert await al.audience_labels(ORG, names) == {
         "held": "labelled",
+        "handbook": "public",
+        "site": "public",
+        "site@fix": "public",
+        "all-hands": "internal",
+        "tools": "internal",
         "team": "members",
     }
     assert statements == []

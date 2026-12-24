@@ -3781,10 +3781,11 @@ turns, reads `false`, which means not known to be machine-written.
 
 A read of one document labels the answer whatever serves it: a document, a catalogue card
 (from the namespace the card is read in), a read at another time and a read of its graph
-alone. Its label is kept under `fields`, as `source_class` is. A read of several documents
-(`items`) labels each item it finds as that read of one document labels it, from one
-lookup of every item's namespace made before the items are read; a missing or deferred
-item carries none.
+alone. Its label, and a search hit's, is kept under `fields`, as `source_class` is. A read
+of several documents (`items`) labels each item it finds as that read of one document
+labels it, after one lookup of every namespace the items name, made before they are read;
+an item stored in another namespace, a mirror or a shadow, adds a lookup of that namespace
+when it is read. A missing or deferred item carries none.
 
 Over MCP the per-item `_meta` is left out of `structuredContent` and the text, and the tool
 result's own `_meta.ifc` lists the label of every item the reply serves

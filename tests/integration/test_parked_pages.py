@@ -3,10 +3,11 @@ left out, against a running server: following `cut.next` until it is absent serv
 hit of the uncut answer once, in its order, by relevance and by date, and a page runs no
 search. A hit that changed, was excluded or deleted between the call and the page, held
 the words of a person erased in between, or took a label removal that lapsed for the
-caller, is counted `changed_since_page`; a page past its lifetime is answered `page_expired`, over HTTP and over MCP, and no source's
-access bound changes that lifetime. A page presented by another caller or in another
-namespace, and one whose caller lost a grant, are the tenant-isolation cases of
-`test_cross_principal_leakage.py`, which reuses the helpers here.
+caller, is counted `changed_since_page`; a page past its lifetime is answered
+`page_expired`, over HTTP and over MCP, and no source's access bound changes that
+lifetime. A page presented by another caller or in another namespace, and one whose caller
+lost a grant, are the tenant-isolation cases of `test_cross_principal_leakage.py`, which
+reuses the helpers here.
 """
 
 from __future__ import annotations

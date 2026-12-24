@@ -6820,7 +6820,8 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `namespace`, `ref`, `next`, `source_class` and the rest of its label
+  (`audience_label`, `machine_authored`, `_meta`), and under `expand` its `linked` and
   `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
   `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
   `unknown_field`, `field` naming the first unknown name sent and `known_fields` the

@@ -1470,9 +1470,9 @@ def test_a_fetch_result_carries_its_label(monkeypatch: pytest.MonkeyPatch) -> No
 def test_an_explained_result_keeps_every_label_field_but_each_items_meta(
     monkeypatch: pytest.MonkeyPatch, assistant: bool
 ) -> None:
-    """Fails when an explained `knowledge.search` or `knowledge.get` result, or one served
-    to the assistant toolset, repeats an item's label in its `_meta` inside the model's
-    text, or loses the result label, which is read from the answer itself."""
+    """Fails when an explained `loom_search`, `knowledge.search` or `knowledge.get` result,
+    or one served to the assistant toolset, repeats an item's label in its `_meta` inside
+    the model's text, or loses the result label, which is read from the answer itself."""
     monkeypatch.setattr(lean_results, "assistant_call", lambda: assistant)
     hits = [_labelled_hit(1, "members"), _labelled_hit(2, "members")]
     arguments = {"org": "acme", "namespace": "team", "query": "disk"}
@@ -1480,11 +1480,16 @@ def test_an_explained_result_keeps_every_label_field_but_each_items_meta(
         arguments["explain"] = True
     answer = {"results": copy.deepcopy(hits), "embedding_model": "m"}
     searched = _served(monkeypatch, "knowledge.search", arguments, answer)
-    served = searched["structuredContent"]["results"]
-    assert [h["audience_label"] for h in served] == ["members", "members"]
-    assert all(h["machine_authored"] is False and "_meta" not in h for h in served)
-    assert searched["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
-    assert all('"_meta"' not in block["text"] for block in searched["content"])
+    full = {**copy.deepcopy(PAYLOAD), "knowledge": copy.deepcopy(answer)}
+    sections = _served(monkeypatch, "search.query", arguments, full)
+    for result, served in [
+        (searched, searched["structuredContent"]["results"]),
+        (sections, sections["structuredContent"]["knowledge"]["results"]),
+    ]:
+        assert [h["audience_label"] for h in served] == ["members", "members"]
+        assert all(h["machine_authored"] is False and "_meta" not in h for h in served)
+        assert result["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
+        assert all('"_meta"' not in block["text"] for block in result["content"])
     fetch = {**_labelled_hit(3, "internal"), "found": True}
     # A read of one document explains its facets: any `explain` keeps the full answer.
     read = {**arguments, "source_uri": "doc://3"} | ({} if assistant else {"explain": "facets"})

@@ -173,7 +173,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
-from server.operations.read_projection import ProjectedRow, project
+from server.operations.read_projection import ProjectedRow, project, wire_names
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
 
@@ -949,9 +949,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # knowledge_search_recheck_max_items); default 0.
     recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
-    # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
-    # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =
-    # every field but a document hit's `facets`, which are read only when named.
+    # document hit's `source_uri`, `namespace`, `ref`, `next` and label
+    # (`audience_label`, `machine_authored`, `_meta`), a live result's `id`, `url` and
+    # `source`. An unknown name is refused (reason `unknown_field`). Unset = every field
+    # but a document hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: `results` and `live.results` as `columns`, `rows` (one array per hit, null
     # where a hit lacks the field) and `constants` (the columns equal on every hit).
@@ -1256,10 +1257,10 @@ class KnowledgeSearchOutput(AudienceEcho):
 
 
 # The hits `fields` projects on `knowledge.search`: a document hit, and a live source's
-# result; the fields it may name are theirs.
+# result; the fields it may name are theirs, as they are served (`_meta`).
 KNOWLEDGE_HIT_MODELS: tuple[type[BaseModel], ...] = (_SearchHit, KnowledgeLiveHit)
 KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset().union(
-    *(m.model_fields for m in KNOWLEDGE_HIT_MODELS)
+    *(wire_names(m) for m in KNOWLEDGE_HIT_MODELS)
 )
 
 
