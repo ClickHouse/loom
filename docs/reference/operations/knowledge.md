@@ -1909,6 +1909,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `missing_scope` | `str` | With `participants` `unavailable`: the scope the token lacks (Slack: the first of the two). |
 | `missing_scopes` | `list[KnowledgeSourceMissingScope]` | Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. |
 | `users` | `int \| None` | Recording source read by scope: the people whose meetings it reads, exclusions removed; null otherwise. |
+| `users_estimated` | `bool` | True when `users` may count excluded people past the account's first users page; the dashboard and the check summary say "about". |
 | `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether it is the installation's (named by the pages of the installation's list the probe read, or private); [] for other kinds. |
 | `checks` | `list[KnowledgeSourceCheck]` | The check's lines, in order, those it reached when it failed included; [] for a kind that states none (every kind but github). |
 
@@ -1965,7 +1966,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 
 ## `knowledge.source.import_archive`
 
-Preview, confirm or cancel a chat source's import of its platform's workspace export.
+Preview, confirm, cancel or undo a chat source's import of its platform's workspace export.
 
 `POST /v1/knowledge.source.import_archive` · not served over MCP · role `admin` · write · experimental
 
@@ -1982,11 +1983,12 @@ Preview, confirm or cancel a chat source's import of its platform's workspace ex
 | `confirm` | `str` | `''` | The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. |
 | `preview_sha256` | `str` | `''` | The preview_sha256 of the source's unexpired previewed job, which the confirm starts. |
 | `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
+| `undo_job` | `str` | `''` | The id of the source's ended job whose documents to remove: with dry_run for their count and its preview_sha256, or with confirm and that preview_sha256 to start the undo. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source name. |
-| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded, confirmed or stopped. |
+| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded, confirmed or stopped, or whose undo it counted or queued. |
 | `starts_after` | `str` | When the source's next turn may start, ISO UTC; '' when none was requested. |
 
 ## `knowledge.source.inspect`
@@ -2087,7 +2089,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
-| `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
+| `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
 | `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
 | `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
 | `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. |

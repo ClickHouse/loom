@@ -359,7 +359,10 @@ class ValidationError(LoomServerError):
     `@me` from a writer with no personal collection, `declares_derivation_required` for
     `derived_from_complete` from a writer not registered with `--declares-derivation`, and
     `person_entry_user` for a write whose label holds a person's entry while the request
-    names another `user_id`. Nothing was written."""
+    names another `user_id`. Nothing was written. `memory.promote` answers it with
+    `reason` `labelled_row` for a row that carries a label or a removal: the shared layer
+    carries neither, so the copy would reach readers the label leaves out; nothing was
+    written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1183,7 +1186,10 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    the group again and send that version, or 0 to create it. `memory.record.write`
+    answers it with `current_version` when `if_record_version` is not the version of the
+    key's active record the caller is served, '' where it is served none: query the
+    record again and send that version, or `absent`. `org.sso.set`, `org.sso.get`
     and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second
@@ -1292,6 +1298,13 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.links.confirm` answers it with `reason: "finding_changed"` and
     `current_address` when the finding's record names another item than the
     `from_address` sent: nothing was confirmed; read the links again.
+    `knowledge.source.import_archive` answers an undo with `job_id` and `reason:
+    "not_imported"` for a job that ended before it imported anything, `reason:
+    "job_stalled"` for one that stopped without progress (undo it once the source's next
+    sync turn ends it), and `reason: "nothing_to_undo"` once every document the job wrote
+    was rewritten or removed; and a `cancel_job` of an undo with `reason:
+    "undo_not_cancellable"`: wait for it to end, then import the archive again to bring
+    its documents back. Nothing was written.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2086,7 +2099,10 @@ class OverloadedError(LoomServerError):
     live source's add, rotate or remove while another change of the namespace's live
     sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    `retry_after_s` 60; nothing was written); an archive import's undo while a document
+    under the job's addresses still waits on its publication to ClickHouse (`reason:
+    "publication_pending"`, `retry_after_s` 30; nothing was counted or written); a
+    `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
     `retry_after_s` 1); a document write whose text the secret screen's detector failed on
@@ -2568,8 +2584,9 @@ class ProviderRefusedError(LoomServerError):
     """503 — a model or embedding provider refused the call as configured: 401 or 403 for
     the deployment's credentials, 404 for a model it does not serve. Also the answer when
     the served embedder's provider needs a key the server does not have
-    (`EmbedderKeyMissing`), or the `local` embedder lacks its `fastembed` package
-    (`EmbedderExtraMissing`), and nothing was sent. Every later call fails the same way
+    (`EmbedderKeyMissing`), the `local` embedder lacks its `fastembed` package
+    (`EmbedderExtraMissing`), or a job's own model is of a provider without its key
+    (`LLMKeyMissing`), and nothing was sent. Every later call fails the same way
     until an operator fixes the key, the package or the model name, so a resend changes
     nothing. `provider` and `model` name the call, `provider_status` is what the provider
     answered and `provider_code` the error code its body gave, each left out when there is

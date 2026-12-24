@@ -9015,6 +9015,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
+    "memory.record.write": {"if_record_version": "", "audience": "audience"},
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -9266,7 +9267,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.conflicts": {"reply_offset": "", "audience": "audience"},
     "memory.record.history": {"reply_offset": "", "audience": "audience"},
     "memory.record.query": {"reply_offset": "", "audience": "audience"},
-    "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
@@ -9737,7 +9737,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_observe_record": "observe.record",
     "loom_ops_capabilities": "ops.capabilities",
     "loom_ops_incidents": "ops.incidents",
-    "loom_org_identity_source": "org.identity_source",
     "loom_org_model_calls": "org.model_calls",
     "loom_org_retention": "org.retention",
     "loom_policy_check": "policy.check",
@@ -19926,6 +19925,10 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     unchecked_namespaces: NotRequired[list[str]]
     search_forms: NotRequired[list[str]]
     derived_line: NotRequired[str]
+    decisions_reach: NotRequired[Literal["org", "scope"]]
+    outside_rows: NotRequired[list["SpeakerOutsideRow"]]
+    outside_rows_more: NotRequired[int]
+    outside_line: NotRequired[str]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -20079,6 +20082,18 @@ class SpeakerDerivedRow(TypedDict, total=False):
     summary: Required[str]
 
 
+class SpeakerOutsideRow(TypedDict, total=False):
+    "A row an earlier erasure of this person left outside its reach."
+
+    kind: Required[Literal["decision", "document", "memory", "shadow"]]
+    namespace: Required[str]
+    key: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    basis: Required[Literal["quotes", "names"]]
+
+
 class ErasureStatusInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20148,6 +20163,9 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
     held_sentence: NotRequired[Optional[str]]
     derived_line: NotRequired[Optional[str]]
+    reached_namespaces: NotRequired[Optional[list[str]]]
+    outside_left: NotRequired[Optional[int]]
+    outside_line: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -24148,6 +24166,7 @@ class DiscussionParticipant(TypedDict, total=False):
 
     name: Required[str]
     email: NotRequired[Optional[str]]
+    person: NotRequired[Optional[str]]
 
 
 class KnowledgeFacetExplain(TypedDict, total=False):
@@ -27649,6 +27668,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     missing_scope: NotRequired[str]
     missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     users: NotRequired[Optional[int]]
+    users_estimated: NotRequired[bool]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
 
@@ -27756,6 +27776,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     missing_scope: NotRequired[str]
     missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     users: NotRequired[Optional[int]]
+    users_estimated: NotRequired[bool]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
 
@@ -27842,7 +27863,7 @@ class HeldItemOut(TypedDict, total=False):
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
-    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
+    "Preview, confirm, cancel or undo a chat source's import of its platform's workspace export."
 
     org: Required[str]
     namespace: Required[str]
@@ -27855,10 +27876,11 @@ class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
+    undo_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
-    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
+    "Preview, confirm, cancel or undo a chat source's import of its platform's workspace export."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27871,6 +27893,7 @@ class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
+    undo_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveOutput(TypedDict, total=False):
@@ -27890,6 +27913,7 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     requested_by: NotRequired[str]
     confirmed_by: NotRequired[str]
     cancelled_by: NotRequired[str]
+    undone_by: NotRequired[str]
     created_at: NotRequired[str]
     confirmed_at: NotRequired[str]
     started_at: NotRequired[str]
@@ -27899,6 +27923,7 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     preview_expires_at: NotRequired[str]
     counts: NotRequired["ArchiveCountsOut"]
     changed_channels: NotRequired[list[str]]
+    undo: NotRequired[Optional["ArchiveUndoOut"]]
 
 
 class ArchiveCountsOut(TypedDict, total=False):
@@ -27926,6 +27951,17 @@ class ArchiveChannelCountOut(TypedDict, total=False):
     messages: NotRequired[int]
     documents: NotRequired[int]
     days: NotRequired[int]
+
+
+class ArchiveUndoOut(TypedDict, total=False):
+    documents: NotRequired[int]
+    confirmed: NotRequired[int]
+    removed: NotRequired[int]
+    held: NotRequired[int]
+    rewritten: NotRequired[int]
+    outcome: NotRequired[str]
+    preview_sha256: NotRequired[str]
+    expires_at: NotRequired[str]
 
 
 class KnowledgeSourceInspectInput(TypedDict, total=False):
@@ -37301,6 +37337,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37323,6 +37360,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -45972,31 +46010,26 @@ class SkillRow(TypedDict, total=False):
 class SkillReviewInput(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewBody(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewOutput(TypedDict, total=False):
-    audience: NotRequired[Optional[str]]
     revision: Required[int]
     admin_approved: Required[bool]
     published: Required[bool]
@@ -47494,6 +47527,7 @@ class TrackerLinksOutput(TypedDict, total=False):
     record: NotRequired[dict[str, Any]]
     computed_at: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
+    edges: NotRequired[Optional[list["GraphEdge"]]]
 
 
 class TrackerReleaseInput(TypedDict, total=False):
@@ -47722,6 +47756,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     id_note: NotRequired[str]
     dangling_edges: NotRequired[Optional["DanglingEdges"]]
     store: NotRequired[Literal["external", "loom"]]
+    health: NotRequired[Optional["StoreHealth"]]
 
 
 class DanglingEdges(TypedDict, total=False):
@@ -47731,6 +47766,16 @@ class DanglingEdges(TypedDict, total=False):
     dangling: NotRequired[int]
     by_reason: NotRequired[dict[str, int]]
     note: NotRequired[str]
+
+
+class StoreHealth(TypedDict, total=False):
+    "A binding on Loom's store, counted in the read namespaces the caller reads."
+
+    items: NotRequired[Optional[dict[str, int]]]
+    ids_follow_addresses: NotRequired[Optional[int]]
+    columns: NotRequired[Optional[dict[str, float]]]
+    links: NotRequired[Optional[dict[str, int]]]
+    unreadable_namespaces: NotRequired[int]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

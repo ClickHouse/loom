@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
-from server.core.ch import decision_settings, own_write_reads
+from server.core.ch import decision_reads, decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.pg_registry import equals, equals_any, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -34,14 +34,16 @@ async def fetch_row(
     if pg.enabled():
         return await pg_registry.row(org, namespace)
     ch = ch or _default_client()
-    row = await ch.query_one(
-        """
-        SELECT * FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    # A decision statement: whether the name is registered, and to whom, decides a claim.
+    with decision_reads():
+        row = await ch.query_one(
+            """
+            SELECT * FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     return dict(row) if row else None
 
 

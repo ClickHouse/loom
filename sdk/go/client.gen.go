@@ -155,6 +155,9 @@ type ArchiveChannelCountOut = wire.ArchiveChannelCountOut
 // ArchiveCountsOut is a model used by Loom operations.
 type ArchiveCountsOut = wire.ArchiveCountsOut
 
+// ArchiveUndoOut is a model used by Loom operations.
+type ArchiveUndoOut = wire.ArchiveUndoOut
+
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput = wire.AssistantAskInput
 
@@ -6410,6 +6413,9 @@ type SpeakerNameSuggestion = wire.SpeakerNameSuggestion
 // SpeakerNamingDecision is a model used by Loom operations.
 type SpeakerNamingDecision = wire.SpeakerNamingDecision
 
+// SpeakerOutsideRow is a model used by Loom operations.
+type SpeakerOutsideRow = wire.SpeakerOutsideRow
+
 // SpeakerPreviewDocument is a model used by Loom operations.
 type SpeakerPreviewDocument = wire.SpeakerPreviewDocument
 
@@ -6487,6 +6493,9 @@ type StillHeld = wire.StillHeld
 
 // StoreCheck is a model used by Loom operations.
 type StoreCheck = wire.StoreCheck
+
+// StoreHealth is a model used by Loom operations.
+type StoreHealth = wire.StoreHealth
 
 // StoreSpec is a model used by Loom operations.
 type StoreSpec = wire.StoreSpec
@@ -16426,6 +16435,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
 	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16628,7 +16638,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.record.conflicts":                {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.record.history":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.record.query":                    {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.record.write":                    {{"audience", "audience"}},
 	"memory.related":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.search_trace_log":                {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.set_aside":                       {{"audience", "audience"}},

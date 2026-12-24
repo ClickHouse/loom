@@ -1478,14 +1478,15 @@ def mines(src: KnowledgeSource) -> bool:
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
-    private channels are read for their members, or a tracker source whose private teams
-    are read for their members."""
+    private channels are read for their members, a tracker source whose private teams are
+    read for their members, or a recording source whose meetings are read by their
+    attendees."""
     if is_worker_source(src):
         return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
-        or (src.kind in ("slack", "linear") and src.credential_mode == "shared")
+        or (src.kind in ("slack", "linear", "recording") and src.credential_mode == "shared")
     )
 
 
@@ -1499,6 +1500,12 @@ def linear_mirrored(src: KnowledgeSource) -> bool:
     """Whether `src` is a tracker source holding its own credential whose copies live in
     the namespace's mirror, each private team's read by the team's members."""
     return src.kind == "linear" and src.credential_mode == "shared" and mirror_synced(src)
+
+
+def recording_mirrored(src: KnowledgeSource) -> bool:
+    """Whether `src` is a recording source with a participants audience, whose meetings'
+    copies live in the namespace's mirror, each read by its attendees."""
+    return src.kind == "recording" and mirror_synced(src)
 
 
 # The option that names who reads a kind's private containers' copies.
@@ -1626,6 +1633,14 @@ def access_rule(
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if not mirror_synced(src):
         return AccessRule(POLICY_NOT_STATED)
+    if src.kind == "recording":
+        # Each meeting's attendees read its copy in the mirror, which the deployment serves
+        # only with sign-in and mirrored sources on. The meeting store reports no group
+        # membership and none is read for the source: a group on a copy's list admits nobody.
+        if not (auth_on and mirrors_on):
+            return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
+        limits = (LIMIT_GROUPS_NOT_EXPANDED,) if src.config.get("audience_groups") else ()
+        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True, limits=limits)
     if not auth_on:
         return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
     if src.credential_mode in ("connected", "crawl") and not mirrors_on:
@@ -1663,13 +1678,14 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
 def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None) -> tuple[str, ...]:
     """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
     walks no windows, so the keys of a walk by scope it ran before go
-    (`recording_scope.WALK_KEYS`), and a page store source without a workspace item
-    traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the source as it stood
-    before, read its workspace, its `child_pages` go too: the traversal's map holds every
-    page it knew, which a page turn would read as children of its own pages. () for every
-    other source."""
+    (`recording_scope.WALK_KEYS`), with the phase and window end a mirrored source's
+    namespace row keeps of it (`recording_scope.WINDOW_KEYS`), and a page store source
+    without a workspace item traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the
+    source as it stood before, read its workspace, its `child_pages` go too: the
+    traversal's map holds every page it knew, which a page turn would read as children of
+    its own pages. () for every other source."""
     if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
-        return recording_scope.WALK_KEYS
+        return (*recording_scope.WALK_KEYS, *recording_scope.WINDOW_KEYS)
     if src.kind == "notion":
         # It imports this module.
         from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
@@ -2079,7 +2095,11 @@ SYNC_FIELDS: dict[str, type] = {
     # covers and has listed, when it last listed a user's window to its end, the windows
     # a turn walked again for an expired page token, and the users the store does not
     # know. The cursor itself (`window_cursor`, answered as `window_phase` and
-    # `window_end`), `users_gone` and `config_sha256` are the worker's.
+    # `window_end`), `users_gone` and `config_sha256` are the worker's; a mirrored
+    # source's namespace row keeps `window_phase` and `window_end` themselves, its cursor
+    # staying in the mirror.
+    "window_phase": str,
+    "window_end": str,
     "days_listed": int,
     "days_total": int,
     "users_walked": int,
@@ -2375,8 +2395,17 @@ def full_request_waits(
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds. Its upstream hold, a
-# dependency and its times, describes none of it.
-_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status", "dependency_hold"})
+# dependency and its times, describes none of it, and nor does a recording source's walk
+# progress: days, users counted and times, never a user or a meeting.
+_MIRRORED_SYNC_SHOWN = frozenset(
+    {
+        "requested_at",
+        "last_synced_at",
+        "status",
+        "dependency_hold",
+        *recording_scope.SHOWN_KEYS,
+    }
+)
 # What the extraction leg records about documents that wait. With mining off none
 # waits and the leg leaves the source out, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
@@ -2611,6 +2640,7 @@ __all__ = [
     "reads_as_added",
     "reads_issues",
     "recheck_after",
+    "recording_mirrored",
     "repositories_shown",
     "require_propose_patterns",
     "revoked_clock_cleared",

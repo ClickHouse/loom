@@ -357,10 +357,11 @@ const ASK_HEADERS = [
   { label: <span className="sr-only">Assistant</span>, width: "96px" },
 ];
 
-// What matched a hit of a search at another time, in the badge's words and its tooltip's.
+// How the similarity of a hit of a search at another time was measured, in the badge's words
+// and its tooltip's.
 const MATCHED_ON: Record<string, { text: string; tip: string }> = {
-  vector: { text: "by meaning", tip: "matched by the stored vector of a text unchanged since" },
-  words: { text: "by words", tip: "matched by the words of the text held then" },
+  vector: { text: "by meaning", tip: "similarity from the stored vector of a text unchanged since" },
+  words: { text: "by words", tip: "found by the words of the text held then, with no similarity measured" },
 };
 
 // The agent a namespace's shared copies are held under.
@@ -377,8 +378,9 @@ const SHARED_SINCE: typeof SINCE = {
 /** One scored row: the key opens the memory (a button, so the keyboard reaches it), the
  *  score draws Click UI's table bar against the top ranked hit, and the last cell asks the
  *  assistant about the result (its click, even an unavailable one, opens nothing). A hit of
- *  a search at another time also says what matched it, what happened to its key since and
- *  when the version shown was recorded, and a shared copy is labelled as one. */
+ *  a search at another time also says how its similarity was measured, what happened to
+ *  its key since and when the version shown was recorded, and a shared copy is labelled
+ *  as one. */
 function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow) => void, query: string): TableRowType {
   const hit = row.hit;
   const matched = hit?.matched_on ? MATCHED_ON[hit.matched_on] : undefined;
@@ -447,7 +449,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
       },
       {
         className: CARD,
-        // A hit matched by its words has no measured similarity.
+        // A `words` hit has no measured similarity.
         label: <span className={NUMERIC}>{hit && hit.matched_on !== "words" ? hit.similarity.toFixed(3) : "—"}</span>,
       },
       {

@@ -31,7 +31,7 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import HELD_OUTSIDE
 from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE
-from server.erasure.domain.scopes import read_speaker_scope
+from server.erasure.domain.scopes import in_reach, read_speaker_scope
 from server.erasure.store import census, speaker_items
 from server.knowledge.app import document_state, legal_holds, speaker_documents, suppression
 from server.knowledge.app.document_state import HeadFacts
@@ -434,10 +434,12 @@ def _hold_on_plans(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     async def held_set(org: str, ns: str) -> HeldSet:
         return HeldSet({"plans": (7,)}, {})
 
-    async def no_row(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+    async def no_row(org: str, ns: str, uris: Sequence[str], **_: Any) -> dict[str, Any]:
         return {}
 
-    async def committed(org: str, ns: str, uris: Sequence[str]) -> dict[str, frozenset[str]]:
+    async def committed(
+        org: str, ns: str, uris: Sequence[str], **_: Any
+    ) -> dict[str, frozenset[str]]:
         return {u: world.live[(ns, u)].source_names for u in uris if (ns, u) in world.live}
 
     monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
@@ -576,9 +578,11 @@ async def test_a_head_written_during_the_rewrite_that_a_hold_covers_is_listed_an
     committed = legal_holds.store.committed_names_of
     loads_at_each_read: list[int] = []
 
-    async def counted(org: str, ns: str, uris: Sequence[str]) -> dict[str, frozenset[str]]:
+    async def counted(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, frozenset[str]]:
         loads_at_each_read.append(world.loads.count(("current", PLANNING)))
-        return await committed(org, ns, uris)
+        return await committed(org, ns, uris, **kw)
 
     monkeypatch.setattr(legal_holds.store, "committed_names_of", counted)
     # The head written since holds two turns of the person, the planned head one.
@@ -1977,8 +1981,8 @@ def test_a_decision_in_an_included_mirror_is_in_a_namespace_admins_reach() -> No
     scope = sw.run_of(
         sw.stored(sw.request(mirrors={MIRROR: "include", OTHER_MIRROR: "leave"}))
     ).scope
-    keys = {ns: (ns, "-", "-", "-", "d1") for ns in (NS, MIRROR, OTHER_MIRROR, "sales")}
-    assert {ns for ns, k in keys.items() if speaker_saga.in_reach(scope, k)} == {NS, MIRROR}
+    namespaces = (NS, MIRROR, OTHER_MIRROR, "sales")
+    assert {ns for ns in namespaces if in_reach(scope, ns)} == {NS, MIRROR}
 
 
 # Fails when a version purge run after the saga's items ended rebuilds the receipt's counts

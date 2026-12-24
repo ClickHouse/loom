@@ -226,6 +226,7 @@ def test_consolidation_cannot_drop_pending_proposal_provenance():
         version=2,
         now=naive_utc_now(),
         sensitivity="",
+        label=None,
     )
     assert row["requires_review"] == 1
     assert "m.requires_review = 0" in _CONSOLIDATION_CANDIDATES_SQL

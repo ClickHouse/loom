@@ -813,6 +813,7 @@
  "knowledge_query_history_min_users": 3,
  "knowledge_query_history_read_timeout_s": 30.0,
  "knowledge_query_history_window_days": 7,
+ "knowledge_recording_account_max_users": 10000,
  "knowledge_relation_attributes_max": 16,
  "knowledge_relations_max": 256,
  "knowledge_replaces_max": 10,

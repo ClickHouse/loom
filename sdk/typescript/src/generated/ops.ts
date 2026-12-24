@@ -7392,6 +7392,16 @@ export interface SpeakerDerivedRow {
   summary: string;
 }
 
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  namespace: string;
+  key: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  basis: "quotes" | "names";
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -7403,6 +7413,10 @@ export interface ErasureSpeakerPreviewOutput {
   unchecked_namespaces?: string[];
   search_forms?: string[];
   derived_line?: string;
+  decisions_reach?: "org" | "scope";
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  outside_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -7489,6 +7503,9 @@ export interface ErasureStatusOutput {
   held_derived?: HeldDerived[] | null;
   held_sentence?: string | null;
   derived_line?: string | null;
+  reached_namespaces?: string[] | null;
+  outside_left?: number | null;
+  outside_line?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -10390,6 +10407,8 @@ export interface DiscussionParticipant {
   name: string;
   /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
   email?: string | null;
+  /** This participant's person address for you (entity:<kind>/<key>); null when no record you can read holds its identifiers, too many do, or the lookup failed. */
+  person?: string | null;
 }
 
 export interface KnowledgeFacetExplain {
@@ -13057,6 +13076,7 @@ export interface KnowledgeSourceProbe {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13176,6 +13196,7 @@ export interface KnowledgeSourceCheckOutput {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13283,12 +13304,14 @@ export interface KnowledgeSourceImportArchiveInput {
   preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;
+  /** The id of the source's ended job whose documents to remove: with dry_run for their count and its preview_sha256, or with confirm and that preview_sha256 to star */
+  undo_job?: string;
 }
 
 export interface KnowledgeSourceArchiveImport {
   /** The job's id, 'ai_' and 24 hex digits. */
   job_id: string;
-  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed or stalled; a later server may add states. */
+  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed, stalled, undo_queued, undoing or undone; a later serv */
   state: string;
   /** The code the job ended on: archive_wrong_workspace, archive_unreadable, archive_parts_missing, job_stalled or leg_failed; '' when none. */
   error?: string;
@@ -13302,6 +13325,8 @@ export interface KnowledgeSourceArchiveImport {
   confirmed_by?: string;
   /** Who cancelled the job; '' when nobody did. */
   cancelled_by?: string;
+  /** Who confirmed the job's newest undo; '' before any undo, or once a user erasure blanked it. */
+  undone_by?: string;
   /** When the dry run recorded the job, ISO UTC. */
   created_at?: string;
   /** When the preview was confirmed, ISO UTC; '' before a confirm. */
@@ -13320,6 +13345,8 @@ export interface KnowledgeSourceArchiveImport {
   counts?: ArchiveCountsOut;
   /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
   changed_channels?: string[];
+  /** The newest undo dry run's count and hash, and the last undo's count, figures and outcome; null before the job's first undo dry run. */
+  undo?: ArchiveUndoOut | null;
 }
 
 export interface ArchiveCountsOut {
@@ -13360,7 +13387,7 @@ export interface ArchiveChannelCountOut {
   name?: string;
   /** Why the channel imports nothing (a skip reason); '' when it imports. */
   reason?: string;
-  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, stopped, capped, overlap); '' othe */
+  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, reading, stopped, follow_capped, o */
   live_status?: string;
   /** Messages read in the channel's day files. */
   messages?: number;
@@ -13370,10 +13397,29 @@ export interface ArchiveChannelCountOut {
   days?: number;
 }
 
+export interface ArchiveUndoOut {
+  /** Documents the newest undo dry run counted: those the job wrote whose live version still carries the job. A dry run after an undo counts again, so this can diffe */
+  documents?: number;
+  /** Documents the last undo was confirmed with, which its removed, held and rewritten split once it ends; 0 before any undo. */
+  confirmed?: number;
+  /** Documents of the job removed while the last undo ran, by the undo or by any other removal; importing the archive again writes them back. */
+  removed?: number;
+  /** Documents a legal hold kept from the last undo, still live and still carrying the job. */
+  held?: number;
+  /** Confirmed documents that live sync or another path rewrote since the count, or that were removed before the last undo started. */
+  rewritten?: number;
+  /** How the last undo ended: undone; failed after five failing turns in a row, or stalled after seven days without progress, both giving the job back the state it e */
+  outcome?: string;
+  /** The hash an undo confirm sends; '' when the dry run counted nothing, once a confirm used it, or once it expired. */
+  preview_sha256?: string;
+  /** When preview_sha256 stops being accepted, ISO UTC; '' when there is none. */
+  expires_at?: string;
+}
+
 export interface KnowledgeSourceImportArchiveOutput {
   /** The source name. */
   name: string;
-  /** The job the call recorded, confirmed or stopped. */
+  /** The job the call recorded, confirmed or stopped, or whose undo it counted or queued. */
   job: KnowledgeSourceArchiveImport;
   /** When the source's next turn may start, ISO UTC; '' when none was requested. */
   starts_after?: string;
@@ -14015,7 +14061,7 @@ export interface KnowledgeSourceInspectOutput {
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
-  /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
+  /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins o */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
@@ -20782,6 +20828,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  if_record_version?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -26924,19 +26971,15 @@ export interface SkillListOutput {
 }
 
 export interface SkillReviewInput {
-  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
-  audience?: string | null;
   org: string;
   namespace: string;
   name: string;
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
-  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillReviewOutput {
-  audience?: string | null;
   revision: number;
   admin_approved: boolean;
   published: boolean;
@@ -27828,6 +27871,7 @@ export interface TrackerLinksOutput {
   record?: Record<string, unknown>;
   computed_at?: string;
   tracker_unavailable?: boolean;
+  edges?: GraphEdge[] | null;
 }
 
 export interface TrackerReleaseInput {
@@ -28005,6 +28049,14 @@ export interface DanglingEdges {
   note?: string;
 }
 
+export interface StoreHealth {
+  items?: Record<string, number> | null;
+  ids_follow_addresses?: number | null;
+  columns?: Record<string, number> | null;
+  links?: Record<string, number> | null;
+  unreadable_namespaces?: number;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -28017,6 +28069,7 @@ export interface TrackerSourceCheckOutput {
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
   store?: "external" | "loom";
+  health?: StoreHealth | null;
 }
 
 export interface TrackerSourceInspectInput {
@@ -30100,7 +30153,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"if_record_version": "", "audience": "audience"} },
   { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "memory.reindex", group: "memory", method: "reindex", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.reject", group: "memory", method: "reject", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -30688,7 +30741,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_observe_record": "observe.record",
   "loom_ops_capabilities": "ops.capabilities",
   "loom_ops_incidents": "ops.incidents",
-  "loom_org_identity_source": "org.identity_source",
   "loom_org_model_calls": "org.model_calls",
   "loom_org_retention": "org.retention",
   "loom_policy_check": "policy.check",

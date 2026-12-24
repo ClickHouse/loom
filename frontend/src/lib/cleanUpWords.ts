@@ -1,6 +1,7 @@
 // The words of Memories → Clean up, each sentence in one place.
 import type { CleanUpAction, CleanUpGroup, CleanUpResult } from "../api/cleanUp";
 import { memories } from "./bulkChangeWords";
+import { parseChTime } from "./chTime";
 import { fmtInt } from "./format";
 
 export const CLEAN_UP = "Clean up";
@@ -31,10 +32,12 @@ const utcDayAndYear = new Intl.DateTimeFormat("en-GB", { ...DAY, year: "numeric"
 
 const DAY_MS = 86_400_000;
 
-/** A UTC day (`2026-11-03`) in words, and with its year once that day has come round again. */
+/** A UTC day (`2026-11-03`) in words, and with its year once that day has come round again;
+ *  a value that is not a day as sent. */
 function dayOf(day: string): string {
-  const at = Date.parse(day);
-  return (Date.now() - at >= 365 * DAY_MS ? utcDayAndYear : utcDay).format(at);
+  const at = parseChTime(day);
+  if (!at) return day;
+  return (Date.now() - at.getTime() >= 365 * DAY_MS ? utcDayAndYear : utcDay).format(at);
 }
 
 /** Why a group that needs 90 days of kept reads is not judged; `since` is "" where the

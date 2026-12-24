@@ -1772,6 +1772,7 @@ _FILED_UNDER_NO_NAMESPACE = {
     "ops.health": _ORG_ADMIN_ONLY,
     "ops.projection_failures.list": _ORG_ADMIN_ONLY,
     "ops.projection_failures.retry": _ORG_ADMIN_ONLY,
+    "org.set_identity_source": _ORG_ADMIN_ONLY,
     "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
     "code.agent_use": _SEVERAL_CODE_NAMESPACES,
     "code.repos": _SEVERAL_CODE_NAMESPACES,

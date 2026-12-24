@@ -815,7 +815,7 @@ async def test_a_blacklist_sweep_announces_the_rows_it_tombstones(
 
     class _Matches:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": mid, "namespace": "chat"} for mid in rows]
+            return [{"memory_id": mid, "namespace": "chat", "served": 1} for mid in rows]
 
     async def get(memory_id: str, **k: Any) -> MemoryRow:
         return rows[memory_id]
@@ -991,7 +991,7 @@ async def test_run_retention_announces_the_rows_it_revises(
     monkeypatch.setattr(run_retention, "load_run_rows", load)
     monkeypatch.setattr(run_retention, "promoted_keys_of", no_promoted)
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
-    monkeypatch.setattr(memory_apply, "_mirror", mirror)
+    monkeypatch.setattr(memory_apply, "mirror", mirror)
     await run_retention.apply(
         org="acme",
         namespace="chat",
