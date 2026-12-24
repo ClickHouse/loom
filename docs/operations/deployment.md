@@ -397,9 +397,9 @@ back.
   `LOOM_SELF_SIGNUP_ORG` by default: each start with auth on gives it, and every other org
   the configuration names, a directory row with no claim. On the host,
   `loom org admin add --org <org> --claim` prints the org's claim and the page to post it
-  at, and first gives an org in use with no row its row; a platform admin's `org.update`
-  with `reissue_owner_claim` answers a claim too. Where people already hold accounts in the
-  org, `--subject <handle>` in place of `--claim` makes one of them its org admin. The
+  at; a platform admin's `org.update` with `reissue_owner_claim` answers a claim too. Where
+  people already hold accounts in the org, `--subject <handle>` in place of `--claim` makes
+  one of them its org admin. Either form first gives an org in use with no row its row. The
   host's command needs no platform admin and writes an audit row in the org with actor
   `operator:<os user>` ([with no router](../architecture/cells.md#with-no-router)). On Loom
   Lite the command opens the data directory, which a running Lite holds: stop Lite, run the

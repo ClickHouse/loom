@@ -7,13 +7,13 @@ carry, as before; one a platform admin suspended or deleted is refused by every 
 gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, as its
 tombstone, so its name is never used again.
 
-With auth on, each process gives every org its configuration names a row with no owner
-claim when it starts (`configure`), and the host's `loom org admin add --claim` gives one to
-an org in use that has none (`register`); a platform admin's org.update or that command
-issues its claim. A platform admin's org.create of another org already in use (it holds a
-tenant row) registers it with an owner claim; a sign-up refuses such a name. Each write
-reads the org's row and writes its next version under the org's lease, one writer at a time
-across replicas, so two redeems never both spend one claim.
+With auth on, each process gives every org its configuration names a row with no owner claim
+when it starts (`configure`), and the host's `loom org admin add` gives one to an org in use
+that has none (`register`); a platform admin's org.update or that command's --claim issues
+its claim. A platform admin's org.create of another org already in use (it holds a tenant
+row) registers it with an owner claim; a sign-up refuses such a name. Each write reads the
+org's row and writes its next version under the org's lease, one writer at a time across
+replicas, so two redeems never both spend one claim.
 """
 
 from __future__ import annotations
@@ -219,9 +219,14 @@ async def create(
                 raise OrgNameRetiredError(name)
             if row["request_hash"] == digest:
                 return answer(row)
-            if row["origin"] == "config":
+            if not row["request_hash"]:  # a `config` or `backfill` row: no request made it
+                why = (
+                    "the configuration names it"
+                    if row["origin"] == "config"
+                    else "it was in use before it had a row"
+                )
                 raise OrgExistsError(
-                    f"org {quoted_name(name)} exists: the configuration names it; "
+                    f"org {quoted_name(name)} exists: {why}; "
                     "org.update reissue_owner_claim gives it an owner claim",
                     name,
                 )
@@ -286,7 +291,7 @@ async def _give_row(org: str, origin: org_names.OrgOrigin, actor: str) -> bool:
 async def configure(orgs: Iterable[str]) -> list[str]:
     """Give each of `orgs`, the orgs this deployment's configuration names, a row if it has
     none: origin `config`, active, with no owner claim, so no redeem matches it before a
-    reissue. An existing row is kept. The orgs written, in name order."""
+    claim is issued. An existing row is kept. The orgs written, in name order."""
     written = []
     for org in sorted(set(orgs) - cell.ORG_FREE):
         # A read first: once the row exists, a start takes no lease for it.
@@ -297,17 +302,22 @@ async def configure(orgs: Iterable[str]) -> list[str]:
 
 async def register(org: str, actor: str) -> None:
     """Give `org` a row with no owner claim if it has none, for the host's
-    `loom org admin add --claim`: origin `config` where the configuration names it, as a
-    start writes, and `backfill` for another org in use here, which was in use before its
-    row. NotFoundError for a name in no use: org.create makes a new org."""
+    `loom org admin add`: origin `config` where the configuration names it, as a start
+    writes, and `backfill` for another org in use here, which was in use before its row.
+    NotFoundError for a name in no use: org.create makes a new org."""
     if await _read(org) is not None:
         return
-    if org in cell.ORG_FREE or not await in_use(org):
+    free = org in cell.ORG_FREE
+    if not free and org in configured():
+        origin: org_names.OrgOrigin = "config"
+    elif not free and await directory().org_in_use(org):
+        origin = "backfill"
+    else:
         raise NotFoundError(
             f"org {quoted_name(org)} has no row in the org directory and is not in use here: "
             "a platform admin's org.create makes a new org"
         )
-    await _give_row(org, "config" if org in configured() else "backfill", actor)
+    await _give_row(org, origin, actor)
 
 
 async def update(

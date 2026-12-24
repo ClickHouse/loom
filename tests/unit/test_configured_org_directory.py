@@ -20,6 +20,7 @@ from server.auth import local_orgs, org_claims
 from server.cli import org as org_cli
 from server.core import cell, org_admins, org_registry
 from server.core.errors import OrgExistsError
+from server.identity.app import org_admin_changes
 from server.identity.store import namespaces as namespaces_repo
 from server.observability import audit
 from server.settings import DEV_JWT_SECRET, settings
@@ -203,11 +204,24 @@ def host(tables: _Tables, monkeypatch: pytest.MonkeyPatch) -> _Tables:
 def test_the_host_makes_an_account_its_orgs_admin_audited_in_the_org(
     host: _Tables, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """acme is in use with no directory row: the command gives it one, so the admin it makes
+    can make the next one with org.admin.add, which reads the org's row."""
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--subject", "ann")) == 0
     out = capsys.readouterr().out
     assert "ann is now an org admin of acme (from their next sign-in)" in out
     assert asyncio.run(org_admins.is_admin("acme", "ann"))
+    row = asyncio.run(org_admin_changes.org_here("acme"))
+    assert (row["origin"], row["version"], row["owner_claim_sha256"]) == ("backfill", 1, None)
     assert host.audited == [
+        (
+            "org.create",
+            {
+                "org": "acme",
+                "namespace": "-",
+                "actor": "operator:ops",
+                "subject": {"origin": "backfill"},
+            },
+        ),
         (
             "org_admin.granted",
             {
@@ -216,12 +230,13 @@ def test_the_host_makes_an_account_its_orgs_admin_audited_in_the_org(
                 "actor": "operator:ops",
                 "subject": {"subject": "ann", "changed": True},
             },
-        )
+        ),
     ]
     # Again: nothing changes, and the answer says so.
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--subject", "ann")) == 0
     assert capsys.readouterr().out == "ann already is an org admin of acme\n"
     assert len(host.inserts[org_admins.TABLE]) == 1
+    assert len(host.inserts[local_orgs.TABLE]) == 1
 
 
 def test_the_host_refuses_a_subject_with_no_account_in_the_org(
@@ -291,6 +306,19 @@ def test_the_hosts_claim_gives_an_org_in_use_or_configured_its_row_first(
     assert "'gone' has no row in the org directory and is not in use here" in err
     assert "org.create makes a new org" in err
     assert "gone" not in rows and len(host.inserts[local_orgs.TABLE]) == 4
+
+
+def test_an_org_only_the_operators_entries_name_counts_as_configured_on_the_host(
+    host: _Tables, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Before the first start of this build, an org named only by the operator's code or
+    tracker entries has no row and may hold none of its own: the command reads those entries
+    as a start does, so the org gets the `config` row a start would write."""
+    monkeypatch.setattr(boot, "operator_orgs", lambda: {"code-org"})
+    assert org_cli._cmd_admin_add(_parsed("--org", "code-org", "--claim")) == 0
+    claim = _printed_claim(capsys.readouterr().out, "code-org")
+    found = asyncio.run(local_orgs.claimable("code-org"))
+    assert found is not None and found.admits(claim) and found.origin == "config"
 
 
 def test_the_hosts_claim_says_where_to_post_it_with_no_public_url(
