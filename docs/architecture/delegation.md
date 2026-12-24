@@ -195,6 +195,18 @@ repository the person could read and the bot could not. A standard repository ne
 person to have joined it and a restricted one a direct grant, and a refusal of either
 reads as a missing namespace with no hint about joining.
 
+On a restricted namespace the gate also needs the token's own role at the role asked
+(`authz._check_restricted`), which for a delegation token is its role map's entry. A
+person's consent records at most the role their own sign-in reaches without an admin's
+office (`consent.offered`), and that sign-in's own role is `writer`, so on a namespace
+restricted when they approve it records no more than `writer`. A group consent records
+the bot's roles (`delegation.handle_admin_consent_set`). Where the bot is registered at
+`admin` on a restricted namespace, its token reading as a member who holds a direct admin
+grant there passes that gate at `admin`: it decides join requests and grants roles there,
+which the member's own `writer` sign-in cannot. A bot's roles are set only by the
+operator (`/v1/admin/bots.create`, which needs `platform_admin`, or `loom bot create`),
+who can mint such a token in the member's name as well.
+
 The token is served only where every call is gated by its grants: the op endpoint (over
 HTTP and MCP), downloads, uploads, the assistant's chat route and the task-watch stream,
 and `/v1/whoami` describes it. Every other bearer route refuses it 403 `AUTH_INSUFFICIENT`

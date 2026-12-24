@@ -2305,6 +2305,10 @@
               "body",
               "options"
             ],
+            "ontology_verbs": [
+              "body",
+              "options"
+            ],
             "register": [
               "body",
               "options"
@@ -2326,6 +2330,10 @@
               "options"
             ],
             "search_categories": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -2768,6 +2776,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ],

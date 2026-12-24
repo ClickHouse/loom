@@ -49,7 +49,7 @@ from collections.abc import (
     Set,
 )
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -115,6 +115,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceKindOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
+    KnowledgeSourceMissingScope,
     KnowledgeSourceParsedLink,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceParseLinksOutput,
@@ -135,6 +136,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    MissingScopeFeature,
     ProfilePreview,
     ReadsAsLabel,
     RetirementCount,
@@ -667,6 +669,9 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         ],
         participants=found.participants,
         missing_scope=found.missing_scope,
+        missing_scopes=[
+            KnowledgeSourceMissingScope.model_validate(m) for m in found.missing_scopes
+        ],
         users=found.users,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
         checks=[
@@ -1067,14 +1072,21 @@ async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
 
 
 def _participants(detail: dict[str, Any]) -> dict[str, Any]:
-    """`participants` and `missing_scope` as the source's last sync pass found its
-    credential, from its sync-state `detail`; none before the first."""
+    """`participants`, `missing_scope` and `missing_scopes` as the source's last sync pass
+    found its credential, from its sync-state `detail`; none before the first. A stored
+    `missing_scopes` entry this build does not read is left out."""
     found = detail.get("participants")
     if not isinstance(found, dict) or found.get("state") not in ("available", "unavailable"):
         return {}
+    stored = detail.get("missing_scopes")
     return {
         "participants": str(found["state"]),
         "missing_scope": str(found.get("missing_scope") or ""),
+        "missing_scopes": [
+            KnowledgeSourceMissingScope(feature=m["feature"], scope=str(m.get("scope") or ""))
+            for m in (stored if isinstance(stored, list) else ())
+            if isinstance(m, dict) and m.get("feature") in get_args(MissingScopeFeature)
+        ],
     }
 
 
@@ -2088,14 +2100,17 @@ async def _governance(
 def _fill_governance(
     found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
 ) -> None:
-    """Each served source's retention, reaction and exclusion rule fields from its view;
-    a source whose retention or rules cannot be read shows blocked."""
+    """Each served source's retention, reaction and exclusion rule fields from its view,
+    and a recording source's held store deletions in its sync block; a source whose
+    retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
             continue
         for field, value in view.fields().items():
             setattr(entry, field, value)
+        if entry.sync is not None and view.store_deleted_held:
+            entry.sync.store_deleted_held = view.store_deleted_held
         if view.unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RETENTION_UNREADABLE
@@ -3039,10 +3054,10 @@ def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
     """The controls an add sets, its `retention` (follow-the-store included: a new source
-    stores nothing to check, so it is on at once, unless it reads people's meetings) and
-    `recording_links`, validated before any probe (a dry run validates and writes
-    nothing), with the scope it sent; None when it sets nothing. A crawl or connected
-    source keeps its copies elsewhere and takes none."""
+    stores nothing to check, so it is on at once) and `recording_links`, validated before
+    any probe (a dry run validates and writes nothing), with the scope it sent; None when
+    it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
+    none."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
@@ -3061,10 +3076,6 @@ def _add_controls(
         )
         controls = controls_domain.merge(kind, blank, request)
         raw_scope = asked.retention_scope or ""
-        if controls.follow_store and (
-            refused := controls_domain.store_scope_refused(input.config or {}, "follow_store")
-        ):
-            raise refused
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
         raise controls_domain.kind_not_ready(kind)
     return dataclasses.replace(controls, recording_links=input.recording_links), raw_scope
@@ -3336,6 +3347,7 @@ async def _check_by_mode(
         channels=answer.channels,
         participants=answer.participants,
         missing_scope=answer.missing_scope,
+        missing_scopes=answer.missing_scopes,
         users=answer.users,
         repositories=answer.repositories,
         checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
@@ -3769,9 +3781,6 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     if config == src.config:
         return None
     after, notified = recording_scope.parse(sent)
-    from server.knowledge.app import source_controls  # it imports this module
-
-    await source_controls.require_unfollowed(src, config)
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
     if after.scope != "ids" and recording_scope.widens(
@@ -4279,11 +4288,6 @@ async def _commit_update(
         # among those it covers.
         if (plan is not None or config is not None or completed) and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
-        if config is not None:
-            from server.knowledge.app import source_controls  # it imports this module
-
-            # Following turned on during the probe, under this lease (`require_unfollowed`).
-            await source_controls.require_unfollowed(fresh, config)
         change = (
             _updated(fresh, plan.added, plan.removed, plan.include)
             if plan is not None

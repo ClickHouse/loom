@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from scripts.gates import mixed_version
 from server.core.errors import NotFoundError
 from server.core.sql_literal import sql_string
 from server.insights.domain import analysis as boundary
@@ -341,3 +342,24 @@ def test_a_count_reads_on_exactly_the_read_only_ops_that_record_one() -> None:
         op.name for op in recording if (_slo(op.name) in boundary.READ_SLO_CLASSES) != op.read_only
     ]
     assert mismatched == []
+
+
+@needs_clickhouse
+def test_the_gates_stored_read_of_an_ordinary_row_is_what_the_view_answers(
+    events: clickhouse_local.KeptCH,
+) -> None:
+    """The mixed-version gate reads each ordinary event it wrote from loom.agent_events
+    itself (`mixed_version.stored_event_columns`) and expects the ordinary view to answer
+    that row. On every ordinary row the two reads agree, the columns the view computes
+    from the row included."""
+    view = next(t for t in boundary.TABLES if t.name == boundary.ORDINARY_EVENTS_VIEW)
+    named = ", ".join(f"toString({c.name})" for c in view.columns)
+    answered = _read(events, f"SELECT request_id, [{named}] AS row FROM loom.{view.name}")
+    stored = mixed_version.stored_event_columns(view)
+    read = asyncio.run(
+        events.query_all(f"SELECT request_id, [{stored}] AS row FROM loom.agent_events")
+    )
+    assert len(read) == len(answered) == len(ORDINARY)
+    assert {r["request_id"]: r["row"] for r in read} == {
+        r["request_id"]: r["row"] for r in answered
+    }

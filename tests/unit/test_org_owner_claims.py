@@ -1871,13 +1871,15 @@ class _Attempts:
     def __init__(self) -> None:
         self.rows: list[tuple[str, str]] = []
 
-    async def tallies(self, gates: list[Any], *, released: bool) -> dict[tuple[str, str], int]:
+    async def tallies(
+        self, gates: list[Any], *, released: bool
+    ) -> tuple[dict[tuple[str, str], int], datetime]:
         windows = {g.window_s for g, _ in gates}
         if len(windows) != 1:
             raise ValueError("limits counted together share one window")
-        return {pair: self.rows.count(pair) for pair in set(self.rows)}
+        return {pair: self.rows.count(pair) for pair in set(self.rows)}, datetime.now(UTC)
 
-    async def insert(self, kinds_keys: list[tuple[str, str]], _at: Any) -> None:
+    async def insert(self, kinds_keys: list[tuple[str, str]], _at: Any = None) -> None:
         self.rows += [(kind, attempts._digest(key)) for kind, key in kinds_keys]
 
     async def insert_digests(self, pairs: list[tuple[str, str]], at: Any = None) -> datetime:
@@ -1904,7 +1906,6 @@ def signup(
         return True  # the process's new-key budget is not what these tests count
 
     monkeypatch.setattr(attempts, "admit_new", _admit_new)
-    monkeypatch.setattr(attempts, "_at", lambda: None)
     monkeypatch.setattr(attempts, "_known_over", attempts.TtlCache(1.0, name="t", maxsize=10))
     monkeypatch.setattr(settings, "self_signup_new_org", True)
     monkeypatch.setattr(settings, "self_signup", "off")

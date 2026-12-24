@@ -887,6 +887,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", None, "skills.delete", None),
+    Substrate("loom.skill_reviews", None, "skills.delete", None),
     # A namespace's regression suites: cases its administrators wrote, which quote the
     # expected answers. No user axis: a user's erasure does not reach a case.
     Substrate("loom.knowledge_suites", None, "knowledge_suites.delete", None),
@@ -2120,11 +2121,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # rewritten head, and an `erased` document's removal record not yet written
 # (`versions:<table>`), a purged decision's Postgres rows
 # (`decisions:pg:<table>`), an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
-# them (`events:<table>`, tables the census does not count in any scope of its own).
+# (`notes:loom.knowledge_source_rules`), ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own), and
+# the rows of the derived documents, memories and shadow rows it erased or scrubbed
+# (`derived:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
+    "derived:": "speaker.derived",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
 }

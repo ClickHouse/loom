@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 
@@ -190,6 +190,10 @@ class DiscussionDocument(_DiscussionFields):
         default=None,
         description="Send as turns_cursor to read the next 200 turns; null on the last page.",
     )
+    # Where each turn of `turns` a program wrote, as the turn map stores the author
+    # (`TurnMap.author_of`), sits in the document's text. Not served: the answer's
+    # `machine_authored` reads them.
+    _machine_spans: tuple[tuple[int, int], ...] = PrivateAttr(default=())
 
 
 __all__ = [

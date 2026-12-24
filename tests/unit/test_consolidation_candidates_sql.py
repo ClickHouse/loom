@@ -18,8 +18,7 @@ from server.memory.domain.entity_sentinels import (
     PARSE_FAILED_SENTINEL,
     SENTINEL_ENTITIES,
 )
-from server.memory.domain.memory_types import DEFINITION, JUDGED_ALONE_TYPES
-from server.memory.domain.record_kinds import NON_DECISION_KINDS
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.store.rows import MemoryRow
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, ddl, run
 
@@ -87,6 +86,13 @@ def _candidates(
         consolidate._CONSOLIDATION_CANDIDATES_SQL, label_scope.every_row("n"), params
     )
     return run(setup, sql, params)
+
+
+def test_the_candidate_read_runs_only_once_its_places_are_filled() -> None:
+    """Fails when clickhouse-local runs the template as written. ClickHouse then reports a
+    syntax error past the bare place, which names no cause."""
+    with pytest.raises(AssertionError, match=r"/\*label:m\*/ is not filled"):
+        run([], consolidate._CONSOLIDATION_CANDIDATES_SQL, {})
 
 
 def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
@@ -259,13 +265,12 @@ def _record(key: str, status: str = "active") -> list[str]:
 
 
 def test_consolidation_never_merges_kind_rows() -> None:
-    """A requirement, hypothesis or experiment row near a fact, under one identity. Fails
-    when the read answers a kind row: a merge would take its text and leave it live, or
-    retire it with its status and its record."""
-    assert sorted(JUDGED_ALONE_TYPES) == sorted(NON_DECISION_KINDS | {DEFINITION})
+    """A row of each type judged alone (a definition, requirement, hypothesis or
+    experiment) near a fact, under one identity. Fails when the read answers one: a merge
+    would take its text and leave it live, or retire it with its status and its record."""
     kinds = [
         _row(f"k_{kind}", 100, _ONES, ["bowie"], memory_type=kind)
-        for kind in sorted(NON_DECISION_KINDS)
+        for kind in sorted(JUDGED_ALONE_TYPES)
     ]
     rows = _candidates(*kinds, _row("fact", 200, _ONES, ["bowie"]))
     assert [r["memory_key"] for r in rows] == ["fact"]

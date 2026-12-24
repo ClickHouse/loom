@@ -8,6 +8,7 @@ migration file's, so a renumbered file cannot open the gate early.
 from __future__ import annotations
 
 from server.core.paths import MIGRATIONS_DIR
+from server.identity.app.skill_decide import SKILL_REVIEWS_MIGRATION
 from server.identity.app.skill_save import SKILLS_MIGRATION
 
 
@@ -18,3 +19,12 @@ def test_the_gate_names_the_migration_that_made_the_table() -> None:
         if "CREATE TABLE IF NOT EXISTS loom.skills\n" in path.read_text(encoding="utf-8")
     ]
     assert made == [f"{SKILLS_MIGRATION:03d}_skills.sql"]
+
+
+def test_the_review_gate_names_the_migration_that_made_approvals() -> None:
+    made = [
+        path.name
+        for path in MIGRATIONS_DIR.glob("*.sql")
+        if "CREATE TABLE IF NOT EXISTS loom.skill_reviews\n" in path.read_text(encoding="utf-8")
+    ]
+    assert made == [f"{SKILL_REVIEWS_MIGRATION:03d}_skill_reviews.sql"]

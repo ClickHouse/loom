@@ -1565,7 +1565,10 @@ async def delete_skills_by_namespace(
 ) -> int:
     """Every act on every skill of the namespace: the text of each revision, and the
     notes and names its writers and reviewers left."""
-    return await delete_scoped(
+    reviews = await delete_scoped(
+        "loom.skill_reviews", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+    return reviews + await delete_scoped(
         "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 

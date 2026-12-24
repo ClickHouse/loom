@@ -19,12 +19,16 @@ async def test_rust_sdk_live_contracts(control_plane_url: str, mint_test_token: 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as client:
         assert (await client.get("/v1/me/service_accounts")).status_code == 401
     org = unique_org("rust-sdk")
+    # The tests register namespaces owned by the admin: namespace.register refuses an owner
+    # who is nobody in the org.
+    admin = "rust-admin"
     env = {
         **os.environ,
         "LOOM_RUST_LIVE_BASE_URL": control_plane_url,
         "LOOM_RUST_LIVE_ORG": org,
+        "LOOM_RUST_LIVE_ADMIN_SUBJECT": admin,
         "LOOM_RUST_LIVE_ADMIN_TOKEN": mint_test_token(
-            org=org, namespaces=["*"], roles=["admin"], subject="rust-admin"
+            org=org, namespaces=["*"], roles=["admin"], subject=admin
         ),
         "LOOM_RUST_LIVE_WRITER_TOKEN": mint_test_token(
             org=org, namespaces=["rust-live"], subject="rust-writer"

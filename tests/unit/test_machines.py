@@ -1357,7 +1357,7 @@ def test_a_release_that_fails_leaves_the_exchange_charged(auth_attempts, monkeyp
         nonlocal first
         if first:  # read before the other replica's row landed
             first = False
-            return []
+            return [{**row, "tallies": []} for row in await count(sql, params)]
         return await count(sql, params)
 
     async def no_release(table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:

@@ -165,7 +165,7 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
             ["loom.learnings_supporters", "loom.learnings_queue"],
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
-        (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (ledger_steps.delete_skills_by_namespace, ["loom.skill_reviews", "loom.skills"]),
         (
             ledger_steps.delete_knowledge_suites_by_namespace,
             [

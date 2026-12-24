@@ -2939,7 +2939,7 @@
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an entry's chunk counts are cached while it is still building: they move then without a watermark moving."
+          "description": "Seconds an entry's chunk counts, and the compiler producers its tree calls for, are cached while it is still building: the counts move then without a watermark moving."
         },
         "code_status_ledger_passes_ttl_s": {
           "default": 15.0,
@@ -2957,7 +2957,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an indexed entry's chunk counts are cached once it is no longer building."
+          "description": "Seconds an indexed entry's chunk counts, and the compiler producers its tree calls for, are cached once it is no longer building."
         },
         "code_status_symbol_stats_ttl_s": {
           "default": 600.0,
@@ -2969,7 +2969,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again."
+          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again. The process computes a bounded number of statuses at a time, one at a time for each (org, namespace): a status that cannot start before it is one TTL old, counted from its date (taken before the state read it is built on), answers 503 OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for a listing refused on every call."
         },
         "code_summary_churn_days": {
           "default": 365,
@@ -4905,7 +4905,7 @@
           "maximum": 1.0,
           "minimum": 0.0,
           "type": "number",
-          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds."
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies that its store deletions may remove while it follows the store: past it, none is removed until following is turned off. A source of fewer than 20 copies is not held; 1 never holds."
         },
         "knowledge_source_acl_max_entries": {
           "default": 10000,

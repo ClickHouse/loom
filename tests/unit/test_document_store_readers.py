@@ -135,6 +135,7 @@ READS: dict[str, frozenset[str]] = {
             "publication_may_land",
             "purge_residue",
             "purged_heads",
+            "revision_deliveries_left",
             "serving",
             "settled_age",
             "unpublished",
@@ -231,6 +232,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete_own",
             "decode_row",
             "delete_pg_knowledge_by_uris",
+            "delete_revision_deliveries",
             "drop_purged",
             "drop_version",
             "encode_row",
@@ -515,6 +517,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
+    "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
     "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
@@ -537,7 +540,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._free": "retirement and sync",
     "knowledge.app.source_sync._queue_heads": "retirement and sync",
-    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
+    "knowledge.app.source_sync.retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear_teams._read_copies": "retirement and sync",
@@ -552,6 +555,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
     # A speaker preview lists the person's words in every copy the erasure that follows it
     # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.derived_heads": "erasure",
     "knowledge.app.speaker_documents.head_titles": "erasure",
     "knowledge.app.speaker_documents.heads_of": "erasure",
     "knowledge.app.speaker_documents.load_current": "erasure",
@@ -559,10 +563,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.owed_heads": "erasure",
     "knowledge.app.speaker_documents.unpublished_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
-    # namespace's speaker suppression to the maps: a recording or Drive source's copies are
-    # never withheld.
+    # namespace's speaker suppression and attribution opt-out list to the maps: a
+    # recording or Drive source's copies are never withheld.
     "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
-    "knowledge.app.turn_backfill._suppressed_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._kept_out_maps": "retirement and sync",
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
@@ -632,6 +636,7 @@ TABLE_MODULES: dict[str, str] = {
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",
     "server/erasure/store/census.py": "erasure",
+    "server/erasure/store/derived_rows.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
     "server/erasure/store/mutations.py": "erasure",

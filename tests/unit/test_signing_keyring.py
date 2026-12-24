@@ -20,6 +20,7 @@ from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import leases
 from server.core.secrets_at_rest import seal
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 
 class _CH:
@@ -303,6 +304,28 @@ def test_activation_is_judged_on_the_clickhouse_clock() -> None:
     row = {**_row("k1", at=server_now - timedelta(minutes=1)), "server_now": server_now}
     _load([row])
     assert keyring.signing_key().kid == "k1"
+
+
+@pytest.mark.parametrize("step", [timedelta(hours=1), -timedelta(hours=1)])
+def test_the_keyring_clock_counts_on_from_the_read_whatever_the_wall_clock_does(
+    monkeypatch: pytest.MonkeyPatch, step: timedelta
+) -> None:
+    """The keyring's clock is the store's at the read, counted on by `elapsed_s`, which a
+    step of this host's wall clock does not move: after a step either way the signer is
+    still the one the store's clock picks, and a pending key signs once its activation has
+    passed on that clock."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(keyring, "elapsed_s", clock)
+    server_now = _now()
+    k1 = {**_row("k1", at=server_now - timedelta(hours=2)), "server_now": server_now}
+    _load([k1, _row("k2", at=server_now + timedelta(minutes=10))])
+    real = keyring._now
+    monkeypatch.setattr(keyring, "_now", lambda: real() + step)
+    assert keyring.signing_key().kid == "k1"
+    assert keyring.server_now() == server_now
+    clock.advance(601)
+    assert keyring.signing_key().kid == "k2"
+    assert keyring.server_now() == server_now + timedelta(seconds=601)
 
 
 def test_status_names_the_signer_and_the_kids_that_do_not_unseal(

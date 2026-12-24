@@ -2764,7 +2764,11 @@ class CodeSettings(BaseModel):
     # Seconds a code-table compaction waits for its OPTIMIZE to finish.
     code_compaction_timeout_s: Annotated[float, LIVE] = Field(default=900.0, gt=0)
     # Seconds one (org, namespace)'s index status serves every caller before it is
-    # computed again.
+    # computed again. The process computes a bounded number of statuses at a time, one at
+    # a time for each (org, namespace): a status that cannot start before it is one TTL
+    # old, counted from its date (taken before the state read it is built on), answers
+    # 503 OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for
+    # a listing refused on every call.
     code_status_ttl_s: Annotated[float, LIVE] = Field(default=30.0, gt=0)
     # Seconds an entry's symbol statistics are cached for its status.
     code_status_symbol_stats_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)
@@ -2846,10 +2850,11 @@ class CodeSettings(BaseModel):
     code_mirror_gc_timeout_s: Annotated[float, LIVE] = Field(default=4 * 3600.0, gt=0)
     # Seconds before a failed compiler-tier full re-index of an entry is tried again.
     code_scip_full_retry_s: Annotated[int, LIVE] = Field(default=6 * 3600, gt=0)
-    # Seconds an entry's chunk counts are cached while it is still building: they move
-    # then without a watermark moving.
+    # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+    # cached while it is still building: the counts move then without a watermark moving.
     code_status_building_counts_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
-    # Seconds an indexed entry's chunk counts are cached once it is no longer building.
+    # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+    # for, are cached once it is no longer building.
     code_status_steady_counts_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)
     # Milliseconds the history stage of the backport-gap check may run: one grep per
     # path and a few `-S` reads per undecided branch.
@@ -4000,8 +4005,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # The share of the copies of a source assigned to a worker subject that one full turn may
     # retire because its listing no longer names them. A turn that finds more absent retires none
-    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
-    # of fewer than 20 copies is not held; 1 never holds.
+    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
+    # share of a recording source's copies that its store deletions may remove while it follows
+    # the store: past it, none is removed until following is turned off. A source of fewer than
+    # 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
@@ -10508,6 +10515,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.list_mine": 120,
     "namespace.list_ontology": 60,
     "namespace.mark_seen": 50,
+    # The snapshot (cached) and one grouped read of the namespace's triple rows, capped as
+    # the tune report's verb read is.
+    "namespace.ontology_verbs": 400,
     "namespace.register": 30,
     "namespace.register_category": 400,
     # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
@@ -10519,6 +10529,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,
     "namespace.search_categories": 150,
+    # One fleet check and one keyed read under the vocabulary claim, then one insert; a
+    # memory-facts action adds one grouped read of the triple rows of its spellings.
+    "namespace.set_inherited_ontology": 400,
     # Bounded by namespace size.
     "namespace.snapshot": 2000,
     "namespace.summary": 300,
@@ -10708,6 +10721,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # a publish one sequential read of the caller's aliases, one waited audit insert and
     # one waited insert.
     "skill.decide": 600,
+    "skill.review": 600,
     # The claim on the namespace's skills, one read of the name's rows without text, one
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.

@@ -355,6 +355,7 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source
@@ -1632,7 +1633,7 @@ def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None)
     before, read its workspace, its `child_pages` go too: the traversal's map holds every
     page it knew, which a page turn would read as children of its own pages. () for every
     other source."""
-    if src.kind == "recording" and recording_scope.is_id_list(src.config):
+    if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
         return recording_scope.WALK_KEYS
     if src.kind == "notion":
         # It imports this module.
@@ -2013,6 +2014,17 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
+    # A recording source's last turn: the summaries it wrote, found gone at the store and
+    # withheld (a person the opt-out list or a speaker erasure holds, or a list or map it
+    # could not read), and the meetings it found with no transcript, waiting or given up.
+    "summaries_written": int,
+    "summary_gone": int,
+    "summary_withheld": int,
+    "no_transcript": int,
+    # A recording source that follows the store: the meetings the store listed in its
+    # trash or answered deleted whose copies its turns recorded for removal since the last
+    # full listing began (the state's `store_deleted_in` names that listing).
+    "store_deleted": int,
     # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
     # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
     # probe while it failed (`source_probe_state`).

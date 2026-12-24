@@ -786,8 +786,10 @@ otherwise it runs `ensure`.
   to a refused proof's cleanup of its own key).
 - `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
   request, the confirmed write for `ensure`), `unreadable` (the proof passed its
-  deadline or met a store too busy to run a statement) and `unavailable` (every other
-  refusal). A request answered `unreadable` or `unavailable` waits for one more proof
+  deadline; the store could not answer one of its statements: no connection, a busy
+  store, or a state of the store's own that clears by itself; or the process's ClickHouse
+  client reconnected while the proof ran) and `unavailable` (every other refusal). A
+  request answered `unreadable` or `unavailable` waits for one more proof
   while it has time left, and answers 503 or 409 by the last proof it waited for. A
   cancelled proof reached no decision and records nothing. `kept` counts only `absent`
   and `set`: a refusal is never kept.
@@ -952,6 +954,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.knowledge.stt.jobs`                                                        | counter   | transcribe-stage runs of audio and video jobs, by `state` (`transcribed`; `waiting`, the attempt refunded; `retried`; `failed`; `cut`, erased or cancelled while it ran) and `backend` (`none` when no route was read); a job in a mirror is not counted                                                                                                                                                                      |
 | `loom.knowledge.stt.audio_seconds`                                               | counter   | seconds of audio or video the transcriber's answered calls measured, by `backend`; a job in a mirror is not counted                                                                                                                                                                                                                                                                                                           |
 | `loom.knowledge.turn_map.writes`                                                 | counter   | turn maps written beside a stored meeting or chat document, by `outcome`: `written`, or `deferred` when the map insert failed after the document's row (the document then reads `section`); `deferred` above 1% of writes is a defect to investigate                                                                                                                                                                          |
+| `loom.person.identified`                                                         | counter   | turn-map participants identified at a sync write or the turn backfill, by `basis`: `email`, `upstream_id`, `none`, `fleet_wait` or `unavailable` ([person identities](../../architecture/entity-identity.md#person-identities))                                                                                                                                                                                               |
 | `loom.memory.suggestions.made`, `.accepted`, `.rejected`, `.expired`, `.dropped` | counter   | link and kind suggestions by what became of them, by `type` and `relation`: stored pending by the suggestion pass, accepted or rejected by a person, decided after their expiry, or dropped because a row they name was rejected in review, changed or redacted                                                                                                                                                               |
 | `loom.memory.attribute_tagged`                                                   | counter   | rows labelled `attribute:<class>` at write time                                                                                                                                                                                                                                                                                                                                                                               |
 | `loom.ontology.notes`                                                            | counter   | [ontology notes](../team-vocabulary.md#notes-on-a-write) memory writes answered, by `reason`: `alias`, `unregistered`, `pending`, `retired` (a verb), `type_unregistered`, `type_pending`, `type_ambiguous` (a type), `endpoint_type`; counted per write or `memory.bulk_set` entry, and per fact for `memory.set_from_messages`, once the write stored the facts they are about                                              |
@@ -963,6 +966,18 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 `loom drops --namespace NS [--hours 24]` prints the drop counts by stage and reason. An
 extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's `pipeline_errors`.
+
+`loom.person.identified` counts a participant once for each basis its keys come from
+(`email`, `upstream_id`), or as `none` when it has no identifier to look up (such as a
+participant the attribution opt-out list keeps unkeyed in the backfill) or its
+identifiers gave no key. A participant whose store id's record read failed counts as
+`unavailable`, and as `email` as well when its own email gave a key. While
+identification waits for the rollout or the entity hash key, each participant with an
+identifier counts as `fleet_wait` or `unavailable` instead. A rising `fleet_wait` means a
+replica still runs an older build, or the replica heartbeats cannot be read: maps are
+stored without keys until the rollout is done and the heartbeats read. A rising
+`unavailable` means the entity hash key is not loaded or a record read failed:
+participants keep only their own email's keys, or none, until the item's next write.
 
 ### Run coordination
 
