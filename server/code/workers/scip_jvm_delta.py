@@ -358,6 +358,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         await git(
             checkout, *checkout_fetch_args(bare, target), local_remote=bare, timeout_s=fetch_s
         )
+        # asked again right before the clean: the fetch above can take minutes
+        await asyncio.to_thread(tier_checkout.own_checkout, cfg, checkout, PRODUCER, fresh=False)
         await tier_checkout.move_checkout(checkout, target, timeout_s=fetch_s)
         dirs = await asyncio.to_thread(prepare_jvm_dirs, cfg, full=not scip_commit)
         try:

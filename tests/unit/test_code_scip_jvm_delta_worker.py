@@ -692,6 +692,7 @@ async def test_checkout_moved_and_cleaned_before_the_job(
         "resolve",
         "mark",
         ("fetch", "--recurse-submodules=no"),
+        "own",  # again: the fetch can take minutes
         ("checkout", "--force"),
         ("clean", "-ffdxq"),
         "harness",
