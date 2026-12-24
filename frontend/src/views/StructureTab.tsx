@@ -21,6 +21,7 @@ import {
   RECORD_LIMIT,
   clearProfileSchema,
   decideRecordSchema,
+  decisionSpellings,
   getProfileSchema,
   listCategories,
   listDerivedRules,
@@ -849,6 +850,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const { entries, delivery } = vocab;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
+  const decisions = useMemo(() => decisionSpellings(entries), [entries]);
   const rows = useMemo(
     // A derived rule is listed under Derived rules, and edited there.
     () =>
@@ -1041,12 +1043,52 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     [identity, refresh, settle],
   );
 
+  // A shadowed decision relation's own namespace row, retired from the row's menu once
+  // confirmed. The write sends no relation field, so the stored ones stay and the register
+  // takes it by its status; it clears the description and cardinality, never shown here.
+  // It names no digest: the row listed is the seed's, not the namespace's.
+  const retireOwn = useCallback(
+    async (e: OntologyEntry) => {
+      const key = termKey(e);
+      const name = e.name;
+      if (busy.current.has(key)) return;
+      const asked = await confirmAction({
+        title: docsText("ui.structure.relation_retire_title", { name }),
+        message: docsText("ui.structure.relation_retire_body", { name }),
+        confirmLabel: docsText("ui.structure.retire"),
+        danger: true,
+      });
+      if (!asked || busy.current.has(key)) return;
+      settle();
+      busy.current.add(key);
+      setBusyKeys(new Set(busy.current));
+      try {
+        await registerOntologyTerm(identity, {
+          kind: e.kind,
+          name,
+          description: "",
+          cardinality: "",
+          status: "tombstoned",
+        });
+        toast(docsText("ui.structure.relation_retired_own", { name }), "ok");
+        refresh();
+      } catch (err) {
+        toastError(docsText("ui.structure.change_failed", { name }), err);
+      } finally {
+        busy.current.delete(key);
+        setBusyKeys(new Set(busy.current));
+      }
+    },
+    [identity, refresh, settle],
+  );
+
   // "Open {other}" in the dialog's name check, or Reload after a save refused because the
   // term changed: an accepted or pending term opens in the dialog, a retired or rejected one
-  // is shown with the focus on Restore. Either row is drawn, so it can take the focus: as
-  // the dialog read it, which can be after the list was (a retire since), under the filter
-  // that lists it, with a Find that would hide it cleared, and even past Show more. The
-  // rest of the list is read again, as it may have changed too.
+  // is shown with the focus on Restore, and a decision relation, which takes no edit, with
+  // the focus on its name. Either row is drawn, so it can take the focus: as the dialog read
+  // it, which can be after the list was (a retire since), under the filter that lists it,
+  // with a Find that would hide it cleared, and even past Show more. The rest of the list is
+  // read again, as it may have changed too.
   const opened = useRef<OntologyEntry | null>(null);
   const openOther = (other: OntologyEntry) => {
     opened.current = other;
@@ -1091,6 +1133,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     ev.preventDefault();
     const at = (attr: string) => list.current?.querySelector<HTMLElement>(`[${attr}="${CSS.escape(termKey(other))}"]`);
     if (other.status === "tombstoned") return void (at("data-restore") ?? heading())?.focus();
+    if (other.reserved) return void (at("data-key") ?? heading())?.focus();
     // Its row's open button, when drawn, is the next dialog's opener and takes the focus back.
     at("data-key")?.focus();
     setEditing(other);
@@ -1163,6 +1206,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               scope={identity}
               entry={e}
               namesakes={namesakes}
+              decisions={decisions}
               registerReason={registerReason}
               confirmReason={confirmReason}
               busy={busyKeys.has(termKey(e))}
@@ -1174,6 +1218,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               onToggle={toggle}
               onConfirmed={confirmed}
               onChanged={refresh}
+              onRetireOwn={retireOwn}
             />
           ))}
         </ul>
@@ -1348,11 +1393,16 @@ function DerivedRules({ registerReason }: { registerReason: Reason }) {
  *  its state) in full; a possibly stale term's "What changed" panel, or the sentence of the
  *  confirmation that settled it; and the status changes its status allows: one inline, and a
  *  pending term's Reject in the row's menu, as every row list keeps one action beside its
- *  open button. */
+ *  open button. A decision relation's row is Loom's: no edit and no status change, and when
+ *  the namespace's own row of its name is shadowed, that row's Retire in the menu. A
+ *  namespace relation named as a decision relation's inverse says that links no longer use
+ *  it, and one that lists a decision relation's spelling says which spelling links read as
+ *  Loom's. */
 const TermRow = memo(function TermRow({
   scope,
   entry: e,
   namesakes,
+  decisions,
   registerReason,
   confirmReason,
   busy,
@@ -1364,10 +1414,13 @@ const TermRow = memo(function TermRow({
   onToggle,
   onConfirmed,
   onChanged,
+  onRetireOwn,
 }: {
   scope: { org: string; namespace: string };
   entry: OntologyEntry;
   namesakes: ReadonlySet<string>;
+  /** The decision relations' names and inverses (`decisionSpellings`). */
+  decisions: ReadonlySet<string>;
   registerReason: Reason;
   confirmReason: Reason;
   busy: boolean;
@@ -1382,6 +1435,7 @@ const TermRow = memo(function TermRow({
   onToggle: (key: string) => void;
   onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   onChanged: () => void;
+  onRetireOwn: (e: OntologyEntry) => void;
 }) {
   const name = e.name;
   const key = termKey(e);
@@ -1401,6 +1455,13 @@ const TermRow = memo(function TermRow({
   const confirmation = lastConfirmation(e.refs);
   // A relation from a server that serves the relation fields.
   const relation = e.kind === "relation_verb" && e.origin !== undefined;
+  const reserved = relation && e.reserved;
+  // A shadowed namespace relation's inverse and aliases that links read as a decision
+  // relation's; none when its name is one, which takes the whole relation out of links.
+  const lost =
+    relation && e.shadowed && !reserved && !decisions.has(name)
+      ? [e.inverse ?? "", ...(e.aliases ?? [])].filter((s) => decisions.has(s))
+      : [];
   const [action, label, named]: [RowAction, DocsTextKey, DocsTextKey] =
     e.status === "pending"
       ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
@@ -1422,7 +1483,20 @@ const TermRow = memo(function TermRow({
           },
         ]
       : []),
-    ...(e.status === "pending"
+    // A decision relation takes no status change: its menu retires the namespace's own row
+    // of its name, when that row is shadowed.
+    ...(reserved && e.shadowed
+      ? [
+          {
+            label: docsText("ui.structure.relation_retire_own"),
+            danger: true,
+            reason: registerReason,
+            disabled: busy,
+            onSelect: () => onRetireOwn(e),
+          },
+        ]
+      : []),
+    ...(!reserved && e.status === "pending"
       ? [
           {
             label: docsText("ui.structure.reject"),
@@ -1438,39 +1512,53 @@ const TermRow = memo(function TermRow({
       <ListRow
         trailing={
           <div className="list-row-control flex shrink-0 items-center gap-2">
-            <Unavailable reason={registerReason}>
-              <BusyButton
-                type="secondary"
-                htmlType="button"
-                busy={busy}
-                aria-label={docsText(named, { name })}
-                data-restore={action.startsWith("restore") ? termKey(e) : undefined}
-                onClick={() => onAct(e, action)}
-              >
-                {docsText(label)}
-              </BusyButton>
-            </Unavailable>
+            {!reserved && (
+              <Unavailable reason={registerReason}>
+                <BusyButton
+                  type="secondary"
+                  htmlType="button"
+                  busy={busy}
+                  aria-label={docsText(named, { name })}
+                  data-restore={action.startsWith("restore") ? termKey(e) : undefined}
+                  onClick={() => onAct(e, action)}
+                >
+                  {docsText(label)}
+                </BusyButton>
+              </Unavailable>
+            )}
             {menu.length > 0 && <RowMenu name={name} items={menu} />}
           </div>
         }
       >
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="w-24 text-xs text-text-muted">{kindLabel(e.kind)}</span>
-          <Unavailable reason={registerReason}>
-            <button
-              ref={openButton}
-              type="button"
-              data-row-open=""
+          {reserved ? (
+            // Not an open button: the focus lands here when a name check brings the row up.
+            <span
               data-key={key}
-              // A worklist link's arrival focuses it, and Back returns to it.
               data-focus-key={`term:${key}`}
-              aria-label={docsText("ui.structure.edit", { name })}
-              className="list-row-open min-w-0 break-all font-mono text-sm text-text"
-              onClick={() => onEdit(e)}
+              tabIndex={-1}
+              className="min-w-0 break-all font-mono text-sm text-text"
             >
               {name}
-            </button>
-          </Unavailable>
+            </span>
+          ) : (
+            <Unavailable reason={registerReason}>
+              <button
+                ref={openButton}
+                type="button"
+                data-row-open=""
+                data-key={key}
+                // A worklist link's arrival focuses it, and Back returns to it.
+                data-focus-key={`term:${key}`}
+                aria-label={docsText("ui.structure.edit", { name })}
+                className="list-row-open min-w-0 break-all font-mono text-sm text-text"
+                onClick={() => onEdit(e)}
+              >
+                {name}
+              </button>
+            </Unavailable>
+          )}
           {relation && (
             <Badge
               text={docsText(e.origin === "seed" ? "ui.structure.relation_seed" : "ui.structure.relation_namespace")}
@@ -1507,6 +1595,16 @@ const TermRow = memo(function TermRow({
         {e.description && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">{e.description}</p>}
         {e.kind === "entity_type" && e.entity && (
           <p className="m-0 mt-1 break-all font-mono text-xs text-text-muted">{entitySummary(e.entity)}</p>
+        )}
+        {reserved && <p className="m-0 mt-1 text-xs text-text-muted">{docsText("ui.structure.relation_reserved")}</p>}
+        {relation && e.shadowed && (
+          <p className="m-0 mt-1 text-xs">
+            {reserved
+              ? docsText("ui.structure.relation_shadowed", { name })
+              : lost.length > 0
+                ? docsText("ui.structure.relation_alias_shadowed", { spellings: lost.join(", ") })
+                : docsText("ui.structure.relation_spelling_shadowed", { name })}
+          </p>
         )}
         {e.usage_notes && (
           <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">

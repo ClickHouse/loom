@@ -38,8 +38,9 @@ _EMPTY_CALL = re.compile(r"\b[A-Za-z_]\w{3,}(?=\(\))")
 _CAMEL = re.compile(r"\b(?:[a-z]+[A-Z]|[A-Z][a-z0-9]+[A-Z])[A-Za-z0-9]*\b")
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*_[a-z0-9_]{2,}\b")
 _MIN_BARE = 4
-# The names a top-level file's module can give the top level (`_top_level_local`)
-_TOP_LEVEL_NAMES = frozenset({TOP_LEVEL_SCOPE, "root"})
+# The names a top-level file's module or Go package can give the top level: a build that
+# names the top level `root` wrote `root.app::run` and `root.main::Run`
+_TOP_LEVEL_NAMES = (TOP_LEVEL_SCOPE, "root")
 
 
 class Shape(NamedTuple):
@@ -388,11 +389,9 @@ def local_name(qualified_name: str, path: str) -> str:
     file, ext = path.rsplit("/", 1)[-1], extension(path)
     if pathless(path):
         return qualified_name.replace("::", ".")
-    if ext == ".go":
-        scope = go_dir_scope(path.rsplit("/", 1)[0] if "/" in path else "") + "."
-        if qualified_name.startswith(scope):
-            rest = qualified_name[len(scope) :]
-            return (rest.partition("::")[2] or rest).replace("::", ".")
+    if ext == ".go" and (scope := _go_package_scope(qualified_name, path)):
+        rest = qualified_name[len(scope) :]
+        return (rest.partition("::")[2] or rest).replace("::", ".")
     if ext == ".rs":
         scope = module_scope_rust(path) + "::"
         if qualified_name.startswith(scope):
@@ -407,6 +406,16 @@ def local_name(qualified_name: str, path: str) -> str:
         if p and q.startswith(p + "."):
             return q[len(p) + 1 :]
     return q
+
+
+def _go_package_scope(qualified_name: str, path: str) -> str:
+    """The scope of the Go file `path`'s directory as `qualified_name` starts with it, with
+    its `.` (`svc.handler.` for `svc/handler/h.go`); '' when it does not. At the top level
+    either name of the top level counts, as in `_top_level_local`: a link to a top-level
+    package written as `root.main::Run` finds `/.main::Run` again by its local name."""
+    directory = path.rsplit("/", 1)[0] if "/" in path else ""
+    scopes = (go_dir_scope(directory),) if directory else _TOP_LEVEL_NAMES
+    return next((f"{s}." for s in scopes if qualified_name.startswith(f"{s}.")), "")
 
 
 def _top_level_local(qualified_name: str, stem: str) -> str:

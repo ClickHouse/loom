@@ -154,16 +154,21 @@ def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.Monk
     assert auth_refusal_reason(header.value) == "malformed"
 
 
-def test_health_problem_series_splits_the_provider_out_of_the_code() -> None:
+def test_health_problem_series_splits_the_provider_and_the_job_out_of_the_code() -> None:
+    job = "code_search_concept_expand_model"  # whole: the longest of the setting names
     series = health_problem_series(
         [
             {"code": "fake_llm", "severity": "warn"},
+            {"code": "conflict_resolver_off", "severity": "warn"},
             {"code": "provider_failing:embedder", "severity": "error"},
+            {"code": f"job_model_key_missing:{job}", "severity": "warn"},
         ]
     )
     assert series == [
         (1, {"code": "fake_llm", "severity": "warn"}),
+        (1, {"code": "conflict_resolver_off", "severity": "warn"}),
         (1, {"code": "provider_failing", "severity": "error", "provider": "embedder"}),
+        (1, {"code": "job_model_key_missing", "severity": "warn", "job": job}),
     ]
 
 
@@ -1394,8 +1399,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
-        ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
-        ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        ("server/memory/app/id_namespace.py", "_one_reached", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),

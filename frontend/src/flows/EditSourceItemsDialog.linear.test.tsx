@@ -166,11 +166,17 @@ describe("EditSourceItemsDialog for a tracker source's lifecycle options", () =>
   it.each([
     [null, PRIVATE_TEAMS_WORDS.leftOut, PRIVATE_TEAMS_WORDS.change],
     [{ access: "members" as const }, PRIVATE_TEAMS_WORDS.members, PRIVATE_TEAMS_WORDS.change],
-    [{ access: "namespace" as const }, PRIVATE_TEAMS_WORDS.namespace, PRIVATE_TEAMS_WORDS.withdraw],
+    [
+      { access: "namespace" as const },
+      PRIVATE_TEAMS_WORDS.namespace,
+      // The edit view shows no attestation, so the note names the statement it withdraws.
+      "with the statement that every reader of the namespace may read the private teams' issues; to withdraw the statement, remove the source",
+    ],
   ])("shows private teams %j read-only, with how to change them", async (stored, words, how) => {
     classified("restricted");
     open(withOptions({ private_teams: stored, private_teams_attested: stored?.access === "namespace" ? true : null }));
-    expect(screen.getByText(words, { exact: false }).closest("p")).toHaveTextContent(
+    // By its label: the note under it can repeat the words.
+    expect(screen.getByText(`${PRIVATE_TEAMS_WORDS.legend}:`).closest("p")).toHaveTextContent(
       `${PRIVATE_TEAMS_WORDS.legend}: ${words}`,
     );
     expect(screen.getByText(how, { exact: false })).toBeVisible();
@@ -186,6 +192,7 @@ describe("EditSourceItemsDialog for a tracker source's lifecycle options", () =>
     open();
     await waitFor(() => expect(getNamespace).toHaveBeenCalled());
     expect(screen.queryByRole("radio", { name: ARCHIVED_WORDS.keep })).toBeNull();
+    expect(screen.queryByText(`${PRIVATE_TEAMS_WORDS.legend}:`, { exact: false })).toBeNull();
     expect(screen.queryByText(PRIVATE_TEAMS_WORDS.change)).toBeNull();
   });
 });
