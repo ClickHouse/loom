@@ -60,7 +60,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
   ([migrations](../development/migrations.md)).
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty
   table itself and fails the boot on one with rows. Run
-  `python -P -m scripts.ops.table_rebuild --table <t>` for that table before the deploy
+  `python -P -m scripts.ops.table_rebuild --table <t> --dry-run` for that table before the
+  deploy, then again with `--yes` in place of `--dry-run`
   ([upgrade procedure](#upgrade-procedure), step 2); the strict dry run catches it. Loom
   Lite copies the rows at boot instead: the boot takes time in proportion to the table and
   needs free disk about its size

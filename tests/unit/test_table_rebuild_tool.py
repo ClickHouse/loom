@@ -3425,7 +3425,7 @@ def test_a_scripts_import_names_the_files_it_loads() -> None:
             "from scripts.ops import vector_codes_recall\n"
             "from scripts.ops.table_rebuild import main\n"
             "import scripts.ops.materialize_partitions\n"
-            "from scripts import ops\n"
+            "from scripts import gates\n"
             "import json\n"
         )
     ) == {
@@ -3434,6 +3434,7 @@ def test_a_scripts_import_names_the_files_it_loads() -> None:
         PurePosixPath("scripts/ops/vector_codes_recall.py"),
         PurePosixPath("scripts/ops/table_rebuild.py"),
         PurePosixPath("scripts/ops/materialize_partitions.py"),
+        PurePosixPath("scripts/gates/__init__.py"),
     }
 
 
