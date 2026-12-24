@@ -33,7 +33,12 @@ from server.code.app.index.entry_lock import (
     entry_lock,
     pass_lease,
 )
-from server.code.app.index.entry_paths import HOLDS_ENTRY_PATH, holds_entry_path
+from server.code.app.index.entry_paths import (
+    HOLDS_ENTRY_PATH,
+    holds_entry_path,
+    no_directory,
+    physical,
+)
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
 from server.code.app.index.local_paths import path_entry_reason
@@ -655,23 +660,33 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
 def tier_tree(cfg: RepoConfig, producer: str) -> Path:
     """The tier's checkout as the one absolute path that is judged, moved and handed to a
     shell: its parents resolved, since a shell reads `link/..` as text, and its own name
-    kept, so a link there is still seen."""
-    parent, name = os.path.split(checkout_for(cfg, producer).rstrip(os.sep))
+    kept, so a link there is still seen. One `shared_tree` refuses for its path stays as
+    written: resolved, it would name the working directory or a tree beside it."""
+    tree = physical(checkout_for(cfg, producer))
+    if no_directory(tree):
+        return Path(tree)
+    parent, name = os.path.split(tree)
     return Path(os.path.realpath(parent), name)
 
 
 def shared_tree(cfg: RepoConfig, producer: str) -> str:
-    """Why `producer` must not move its checkout, '' when it may. A tier beside the entry's
-    primary one works in a sibling directory: a link there, a link at the entry's checkout
-    that names the sibling, or an entry configured to work in it or inside it would send
-    the tier's forced checkout into a tree someone edits. Paths are compared resolved, so a
-    link whose target is still missing counts. The entry's own checkout may be a link, and
-    so may a parent, which both share. Workers run this in a thread."""
+    """Why `producer` must not move its checkout, '' when it may. No tier moves one with an
+    entry's path inside (`_moves_entry_path`), the filesystem root or one its path does not
+    lead to (`no_directory`). A tier beside the entry's primary one works in a sibling
+    directory: a link there, a link at the entry's checkout that names the sibling, or an
+    entry configured to work in it would send the tier's forced checkout into a tree someone
+    edits. Paths are compared resolved, so a link whose target is still missing counts. The
+    entry's own checkout may be a link, and so may a parent, which both share. Workers run
+    this in a thread."""
     from server.code.domain.index.repos import configured_repos
 
     base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
+    if why := no_directory(base) or no_directory(tree):
+        return why
     if tree == base:
-        return ""
+        return f"it {HOLDS_ENTRY_PATH}" if _moves_entry_path(cfg, tree) else ""
+    if os.path.basename(base.rstrip(os.sep)) in (os.curdir, os.pardir):
+        return "the entry's checkout ends in a dot; write the directory's own name"
     if os.path.islink(tree):
         return "it is a link; give the tier a directory of its own"
     if _same_tree(tree, base):
@@ -687,7 +702,7 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     """Why `producer` must not move `tree`, a checkout the caller names, '' when it may: a
     tier that does not work under the entry lock the caller holds (each of the entry's but
     clang's, any of another entry's) moves it, another entry names it and runs no tier
-    there, or it holds an entry's path (`_holds_entry_path_by_hand`). A folder inside such a
+    there, or it holds an entry's path (`_moves_entry_path`). A folder inside such a
     tree counts, and so does one whose `.git` leads to it. Run in a thread, as
     `shared_tree`."""
     from server.code.domain.index.repos import local_repos
@@ -706,18 +721,16 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
                 return f"it is the {p} tier's checkout of {c.label}"
         if not own and any(_same_tree(t, entry_checkout(c)) for t in named):
             return f"it is the checkout of {c.label}"
-    if any(_holds_entry_path_by_hand(cfg, t) for t in named):
+    if any(_moves_entry_path(cfg, t) for t in named):
         return f"it {HOLDS_ENTRY_PATH}"
     return ""
 
 
-def _holds_entry_path_by_hand(cfg: RepoConfig, tree: str) -> bool:
-    """`holds_entry_path` for a tree a caller names. What git ignores there today counts: the
-    commit it goes to may track it. A source install may name itself, as Loom's repository
-    never tracks its `var/`, where the mirrors and checkouts are. So may the entry its own
-    checkout, which its tier moves the same way."""
-    if _same_tree(tree, entry_checkout(cfg)):
-        return False
+def _moves_entry_path(cfg: RepoConfig, tree: str) -> bool:
+    """`holds_entry_path` for a tree that is force-checked-out and not cleaned. What git
+    ignores there today counts: the commit it goes to may track it. A source install may
+    index itself, as Loom's repository never tracks its `var/`, where the mirrors and
+    checkouts are."""
     var = str(REPO_ROOT / "var") if _same_tree(tree, str(REPO_ROOT)) else ""
     return holds_entry_path(cfg, tree, untracked=var)
 
@@ -775,8 +788,8 @@ def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | 
     """
     checkout = tier_tree(cfg, producer)
     bare = Path(cfg.git_dir)
-    if not bare.exists():
-        return checkout, bare, f"bare clone missing at {bare}"
+    if not cfg.git_dir or not bare.exists():
+        return checkout, bare, f"bare clone missing at {cfg.git_dir or 'an unset git_dir'}"
     if reason := shared_tree(cfg, producer) or _prepare_checkout(checkout, bare.resolve()):
         return checkout, bare, f"checkout missing at {checkout} ({reason})"
     return checkout, bare.resolve(), None

@@ -18,7 +18,7 @@ import stat
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from server.code.app.index.entry_paths import physical
+from server.code.app.index.entry_paths import keeps, no_directory, physical
 from server.code.app.index.sandbox import _spellings
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.app.index.untrusted_files import open_regular
@@ -60,9 +60,9 @@ def unsafe_root(root: str, setting: str = "") -> str:
     root is refused because a tier job can write its checkout, and from there every other
     entry's cache. Each path is compared in every spelling, as the sandbox's toolchain
     check compares them."""
+    if why := no_directory(root):
+        return f"{root} names no directory to keep: {why}"
     forms = _spellings(Path(root))
-    if any(p == p.parent for p in forms):
-        return f"{root} is the filesystem root"
     held = (
         ("HOME", str(Path.home())),
         ("the Loom install", str(REPO_ROOT)),
@@ -180,11 +180,19 @@ def restore_marker(entry: Path, tier: str, cfg: Any) -> None:
 
 
 def empty_entry(entry: Path) -> None:
-    """Every child of `entry` removed with remove_tree, the marker kept."""
+    """Every child of `entry` removed with remove_tree, the marker kept; none when an entry
+    works in it (`_refuse_kept`)."""
+    _refuse_kept(entry)
     with os.scandir(entry) as found:
         children = [Path(child.path) for child in found if child.name != MARKER]
     for child in children:
         remove_tree(child)
+
+
+def _refuse_kept(path: Path) -> None:
+    """Raise ToolOutputError with kind "permission" for a path a job may not remove."""
+    if why := keeps(path):
+        raise ToolOutputError(f"'{path}': permission denied ({why})", kind="permission")
 
 
 def remove_entry(entry: Path) -> None:
@@ -216,7 +224,7 @@ def ensure_dir(path: Path) -> Path:
     try:
         kept = stat.S_ISDIR(os.lstat(path).st_mode)
         if not kept:
-            os.unlink(path)
+            remove_tree(path)
     except FileNotFoundError:
         kept = False
     if not kept:
@@ -230,11 +238,13 @@ def remove_tree(path: Path) -> None:
     at `path` itself is unlinked. When a directory below cannot be listed or emptied (a
     build left it without read, write or search permission; Go makes its module cache
     read-only), the tree is opened up and removed again; a second failure raises
-    ToolOutputError with kind "permission" naming the full path. Absent is fine."""
+    ToolOutputError with kind "permission" naming the full path, and so does a path an entry
+    works in or goes through (`_refuse_kept`). Absent is fine."""
     try:
         is_dir = stat.S_ISDIR(os.lstat(path).st_mode)
     except FileNotFoundError:
         return
+    _refuse_kept(path)
     failed: list[str] = []
 
     def note(_func: Any, where: str, exc: BaseException) -> None:

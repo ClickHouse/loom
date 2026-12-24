@@ -4,13 +4,17 @@ derives or finds by its name asks here first."""
 
 from __future__ import annotations
 
+import logging
 import os
+import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from server.code.domain.index.repos import RepoConfig
+
+logger = logging.getLogger("loom.code_index.entry_paths")
 
 # Why a tier takes no tree `holds_entry_path` is true of, after the tree's name.
 HOLDS_ENTRY_PATH = (
@@ -29,6 +33,12 @@ class Held:
     def __contains__(self, path: object) -> bool:
         real = os.path.realpath(str(path))
         return real in self.names or _inode(real) in self.inodes
+
+    def has_place(self, path: str | os.PathLike[str]) -> bool:
+        """As `in`, for the last name of `path` itself and not for what a link there names."""
+        parent, name = os.path.split(physical(path))
+        place = os.path.join(os.path.realpath(parent), name)
+        return place in self.names or _inode(place) in self.inodes
 
 
 def held(paths: Iterable[str], *, inside: bool = False) -> Held:
@@ -102,14 +112,56 @@ def physical(path: str | os.PathLike[str]) -> str:
     """The one absolute path a job judges, locks, lists, mounts and removes for a configured
     `path`. Git and the kernel follow a link before the `..` after it, where `abspath`, a
     mount and a shell's `cd` fold the two as text: what comes before the last `..` is
-    resolved, the rest kept as written, so a link there is still seen. '' stays ''."""
+    resolved, the rest kept as written, so a link there is still seen. '' stays '', and a
+    path whose `..` leads nowhere keeps it, so it never names the directory beside it."""
     if not path:
         return ""
-    parts = os.path.join(os.getcwd(), path).split(os.sep)
-    if os.pardir not in parts:
+    way, rest = _last_up(path)
+    if not way:
         return os.path.abspath(path)
-    up = len(parts) - parts[::-1].index(os.pardir)
-    return os.path.abspath(os.path.join(os.path.realpath(os.sep.join(parts[:up])), *parts[up:]))
+    if not os.path.isdir(way):
+        return os.path.join(os.getcwd(), path)
+    return os.path.abspath(os.path.join(os.path.realpath(way), *rest))
+
+
+def _last_up(path: str | os.PathLike[str]) -> tuple[str, list[str]]:
+    """The absolute `path` up to its last `..`, '' without one, and the names after that."""
+    parts = os.path.join(os.getcwd(), path).split(os.sep)
+    up = len(parts) - parts[::-1].index(os.pardir) if os.pardir in parts else 0
+    return os.sep.join(parts[:up]), parts[up:]
+
+
+def no_directory(path: str | os.PathLike[str]) -> str:
+    """Why `path` can be no directory of Loom's to work in or to remove, '' when it can."""
+    if not path:
+        return "it is not set"
+    way, _ = _last_up(path)
+    if way and not os.path.isdir(way):
+        return "its `..` leads nowhere"
+    return "" if os.path.realpath(path).strip(os.sep) else "it is the filesystem root"
+
+
+def keeps(path: str | os.PathLike[str], kept: Held | None = None) -> str:
+    """Why no job may remove what is at `path`, '' when one may. `kept` is `configured_paths`
+    unless the caller judges by other entries. A link is judged by its own place: removed,
+    it takes nothing from what it leads to."""
+    kept = kept or configured_paths()
+    if os.path.islink(path):
+        found = kept.has_place(path)
+    elif why := no_directory(path):
+        return why
+    else:
+        found = path in kept
+    return f"it {HOLDS_ENTRY_PATH}" if found else ""
+
+
+def remove_dir(path: str, kept: Held | None = None) -> bool:
+    """Remove a directory Loom found by its name, unless something `keeps` it."""
+    if why := keeps(path, kept):
+        logger.warning("%s not removed: %s", path, why)
+        return False
+    shutil.rmtree(path, ignore_errors=True)
+    return True
 
 
 def links_of(path: str) -> set[str]:

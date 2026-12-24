@@ -9,6 +9,7 @@ import ast
 import asyncio
 import os
 import re
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +28,14 @@ from server.code.app.index import (
     sandbox,
     scip_full,
     tier_caches,
+    tier_checkout,
+)
+from server.code.app.index.tier_health import ToolOutputError
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+from server.code.domain.index.repos import (
+    checkout_for,
+    default_checkout_dir,
+    sibling_checkout,
 )
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -269,6 +278,172 @@ def test_an_empty_root_is_no_directory(tmp_path: Path, monkeypatch) -> None:
     assert mirrors._disk_of("").total == mirrors._disk_of(str(tmp_path)).total
 
 
+@pytest.fixture(params=["file/../d", "missing/../d", "linked/../d"])
+def astray(request: Any, tmp_path: Path) -> SimpleNamespace:
+    """`given` goes up from a file, from nothing or from a link to nothing, which git and the
+    kernel refuse. `beside` is the directory its text folds to."""
+    (tmp_path / "file").write_text("")
+    (tmp_path / "linked").symlink_to("gone", target_is_directory=True)
+    beside = tmp_path / "d"
+    beside.mkdir()
+    return SimpleNamespace(given=f"{tmp_path}/{request.param}", beside=beside, tmp=tmp_path)
+
+
+def _names(tmp: Path) -> list[str]:
+    return sorted(p.name for p in tmp.iterdir())
+
+
+def test_a_path_that_leads_nowhere_is_not_read_as_the_one_beside_it(astray, monkeypatch) -> None:
+    async def none() -> Any:
+        return set()
+
+    async def no_paths() -> Any:
+        return set(), set()
+
+    before = _names(astray.tmp)
+    for name in ("checkout-old", "x.git", "x.git.partial-1-2", "scip_full_old", "o/gone"):
+        _old(astray.beside / name)
+    tier_caches.write_marker(astray.beside / "o" / "gone", tier_caches.MARKER, "jvm", "a cache")
+    os.utime(astray.beside / "o" / "gone", (time.time() - OLD_S,) * 2)
+    kept = sorted(astray.beside.rglob("kept.txt"))
+    monkeypatch.setattr(settings, "code_repos_root", astray.given)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "code_scip_go_modcache", "")
+    monkeypatch.setattr(settings, "code_scip_jvm_cache", astray.given)
+    monkeypatch.setattr(settings, "code_scip_work_dir", astray.given)
+    monkeypatch.setattr(mirrors, "_named_entries", none)
+    monkeypatch.setattr(mirrors, "_named_paths", no_paths)
+    _entries(monkeypatch)
+
+    assert asyncio.run(mirrors.sweep()) == []
+    assert mirrors._sweep_root(astray.given, set(), set()) == []
+    assert asyncio.run(mirrors.sweep_caches()) == []
+    assert tier_caches.unsafe_root(astray.given)
+    for git_dir in (f"{astray.given}/x.git", f"{astray.beside}/x.git"):
+        cfg = repo_config(git_dir=git_dir)
+        assert not asyncio.run(retire.remove_mirror_if_orphaned(cfg, []))
+    clone = repo_config(git_dir=f"{astray.given}/x.git")
+    assert asyncio.run(bootstrap.clone_mirror(clone)).startswith("clone failed")
+    with pytest.raises(OSError):
+        scip_full.work_dir()
+    assert sorted(astray.beside.rglob("kept.txt")) == kept
+    assert _names(astray.tmp) == before
+
+
+def test_a_tier_takes_no_checkout_its_path_does_not_lead_to(astray, monkeypatch) -> None:
+    """Nor may its text make the tree beside it one the JVM tier derives, and so cleans."""
+    subprocess.run(["git", "init", "-q", str(astray.beside)], check=True)
+    before = _names(astray.tmp)
+    for primary in ("clang", "go", "python", "typescript", "jvm"):
+        cfg = repo_config(
+            scip_checkout_dir=astray.given, scip_producer=primary, git_dir=str(astray.beside)
+        )
+        _entries(monkeypatch, cfg)
+        for producer in {primary, "go"}:
+            assert ".." in compiler_tier.tier_tree(cfg, producer).parts
+            assert "leads nowhere" in compiler_tier.shared_tree(cfg, producer)
+            assert "leads nowhere" in (compiler_tier.resolve_checkout(cfg, producer)[2] or "")
+    monkeypatch.setattr(settings, "code_scip_checkout_dir", astray.given)
+    assert not tier_checkout.derived_checkout(repo_config(), astray.beside, "jvm")
+    assert _names(astray.tmp) == before
+
+
+@pytest.mark.parametrize("given", ["/", "//", "/usr/..", ""])
+@pytest.mark.parametrize("primary", ["clang", "go", "jvm"])
+def test_no_tier_works_in_the_filesystem_root_or_in_an_unset_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str, primary: str
+) -> None:
+    """The process runs inside a clone, which `/` with its separators stripped would name."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "code_scip_checkout_dir", given)
+    cfg = repo_config(scip_checkout_dir=given, scip_producer=primary, git_dir=str(tmp_path))
+    _entries(monkeypatch, cfg)
+    for producer in TIER_PRODUCERS:
+        tree = compiler_tier.tier_tree(cfg, producer)
+        assert compiler_tier.shared_tree(cfg, producer)
+        assert compiler_tier.resolve_checkout(cfg, producer)[2]
+        if given:
+            assert os.path.realpath(checkout_for(cfg, producer)) == os.path.realpath(tree)
+            assert not tree.resolve().is_relative_to(tmp_path.resolve())
+    assert [p.name for p in tmp_path.iterdir()] == [".git"]
+
+
+def test_a_name_beside_the_filesystem_root_stays_absolute() -> None:
+    assert default_checkout_dir("/", "code-x") == "/checkout-code-x"
+    assert default_checkout_dir("/srv/checkout/", "code-x") == "/srv/checkout-code-x"
+    assert default_checkout_dir("checkout", "code-x") == "./checkout-code-x"
+    assert sibling_checkout("/", "go") == "/.go"
+    assert sibling_checkout("/srv/checkout/", "go") == "/srv/checkout.go"
+
+
+@pytest.mark.parametrize("full", [True, False], ids=["full", "window"])
+@pytest.mark.parametrize("inner", ["tree", "work/tree", "m2"])
+def test_a_jvm_pass_clears_no_cache_that_holds_an_entry_s_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full: bool, inner: str
+) -> None:
+    """Another entry works in the cache directory: in the entry's own, in `work`, which every
+    pass makes new, or behind a link where the pass makes a directory."""
+    from server.code.workers import scip_jvm_delta
+
+    cache = tmp_path / "cache"
+    held, other = cache / "o" / "held", tmp_path / "other"
+    held.mkdir(parents=True)
+    tier_caches.write_marker(held, tier_caches.MARKER, "jvm", "a test cache")
+    (held / "dep.jar").write_text("x")
+    _old(other)
+    if inner == "m2":
+        (held / inner).symlink_to(other, target_is_directory=True)
+    else:
+        _old(held / inner)
+    monkeypatch.setattr(settings, "code_scip_jvm_cache", str(cache))
+    cfg = repo_config(org="o", namespace="held", scip_producer="go")
+    _entries(monkeypatch, cfg, repo_config(namespace="b", scip_checkout_dir=str(held / inner)))
+    if full or inner != "tree":
+        with pytest.raises(ToolOutputError, match="holds the checkout or the mirror of an entry"):
+            scip_jvm_delta.prepare_jvm_dirs(cfg, full=full)
+    else:
+        scip_jvm_delta.prepare_jvm_dirs(cfg, full=full)
+    assert (held / inner / "kept.txt").read_text() == "edited\n"
+    assert (held / "dep.jar").exists()
+
+
+def test_a_link_a_build_left_in_its_cache_is_unlinked_and_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No entry's path goes through the link: unlinking it takes nothing from the checkout it
+    leads to, and refusing it would let a build stop its own tier."""
+    theirs, cache = _old(tmp_path / "theirs"), tmp_path / "cache"
+    cache.mkdir()
+    _entries(monkeypatch, repo_config(scip_checkout_dir=str(theirs)))
+    (cache / "m2").symlink_to(theirs, target_is_directory=True)
+    tier_caches.ensure_dir(cache / "m2")
+    assert (cache / "m2").is_dir() and not (cache / "m2").is_symlink()
+    assert (theirs / "kept.txt").read_text() == "edited\n"
+
+
+@pytest.mark.parametrize("producer", TIER_PRODUCERS)
+def test_an_entry_s_own_checkout_that_holds_another_one_s_is_not_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, producer: str
+) -> None:
+    app, bare = tmp_path / "app", tmp_path / "x.git"
+    for tree in (app, app / "sub", bare):
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    cfg = repo_config(git_dir=str(bare), scip_checkout_dir=str(app), scip_producer=producer)
+    inner = repo_config(namespace="b", git_dir=str(bare), scip_checkout_dir=str(app / "sub"))
+    _entries(monkeypatch, cfg)
+    assert compiler_tier.resolve_checkout(cfg, producer)[2] is None
+    _entries(monkeypatch, cfg, inner)
+    why = compiler_tier.resolve_checkout(cfg, producer)[2] or ""
+    assert "holds the checkout or the mirror of an entry" in why
+    assert compiler_tier.others_tree(cfg, producer, app)
+    # Loom's repository tracks nothing under its `var/`, where a source install keeps them
+    monkeypatch.setattr(compiler_tier, "REPO_ROOT", app.resolve())
+    inner = repo_config(namespace="b", git_dir=str(bare), scip_checkout_dir=f"{app}/var/b")
+    _entries(monkeypatch, cfg, inner)
+    assert compiler_tier.resolve_checkout(cfg, producer)[2] is None
+
+
 def test_physical_keeps_a_last_link_and_a_path_without_dots(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "real" / "sub").mkdir(parents=True)
     (tmp_path / "link").symlink_to("real/sub", target_is_directory=True)
@@ -294,8 +469,6 @@ CODE = (
 AS_TEXT: dict[tuple[str, str], str] = {
     ("entry_paths.py", "physical"): "the one reading; the text it folds holds no `..`",
     ("entry_paths.py", "links_of"): "one name at a time, its parent resolved",
-    ("sandbox.py", "_binds"): "what a job is handed went through `physical`",
-    ("sandbox.py", "_forms"): "as `_binds`, beside the resolved spelling",
     ("sandbox.py", "_spellings"): "one of three spellings, the resolved one among them",
     ("sandbox.py", "_inside"): "as `_spellings`",
     ("sandbox.py", "_readonly_paths"): "a toolchain, read-only",
@@ -341,3 +514,36 @@ def test_no_harness_captures_a_checkout_s_path_from_a_command() -> None:
         lines = script.read_text(encoding="utf-8").splitlines()
         assert [n for n in lines if captured.search(n) and named.search(n)] == [], script.name
         assert not any("os.path.abspath" in n for n in lines), script.name
+
+
+# (file, function) of each call that removes a tree or force checks one out, and what keeps
+# an entry's checkout or mirror, the filesystem root and a neighbour out of it.
+REMOVES: dict[tuple[str, str], str] = {
+    ("entry_paths.py", "remove_dir"): "`keeps`; every tree found by its name goes through it",
+    ("tier_caches.py", "remove_tree"): "`keeps`; every removal in a cache goes through it",
+    ("bootstrap.py", "clone_mirror"): "the temp tree this clone made",
+    ("sandbox.py", "_probe_seatbelt"): "the temp directory it made",
+    ("sandbox.py", "_probe_job"): "the temp directory it made",
+    ("sandbox.py", "run_sandboxed"): "the temp directory it made",
+    ("evaluate.py", "remove"): "the checkout this run made",
+    ("tier_checkout.py", "move_checkout"): "`own_checkout`, asked by the JVM worker before",
+    ("compiler_tier.py", "checkout_lead_steps"): "`shared_tree`, `others_tree` for a named tree",
+    ("scip_go_delta.py", "_run_repo"): "`shared_tree` in `resolve_checkout`",
+    ("scip_py_delta.py", "_run_repo"): "`shared_tree` in `resolve_checkout`",
+    ("scip_ts_delta.py", "_run_repo"): "`shared_tree` in `resolve_checkout`",
+}
+
+
+def test_every_removal_of_a_tree_is_listed() -> None:
+    """A new `rmtree`, forced checkout or clean in the code index: remove through
+    `entry_paths.remove_dir`, or list the call with what guards it."""
+    found = set()
+    for path in (p for pattern in CODE for p in ROOT.glob(pattern)):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                (isinstance(n, ast.Attribute) and n.attr == "rmtree")
+                or (isinstance(n, ast.Constant) and n.value in ("--force", "-ffdxq"))
+                for n in ast.walk(node)
+            ):
+                found.add((path.name, node.name))
+    assert not found - set(REMOVES), "use entry_paths.remove_dir or list the call"

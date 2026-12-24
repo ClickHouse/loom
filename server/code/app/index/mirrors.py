@@ -50,7 +50,7 @@ from server.code.app.index.bootstrap import (
     network_refusal,
     restrict_if_restricted,
 )
-from server.code.app.index.entry_paths import Held, held, physical
+from server.code.app.index.entry_paths import Held, held, physical, remove_dir
 from server.code.app.index.mirror_locks import (
     fetch_lock_path,
     gc_lock_path,
@@ -708,12 +708,11 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
         elif path in kept:  # asked before the name: an active tree can be named as anything
             continue
         elif (mirror := partial_mirror(path)) is not None:
-            gone = _remove_under_lock(path, f"{mirror}.clone-lock")
+            gone = _remove_under_lock(path, kept, f"{mirror}.clone-lock")
         elif name.endswith(".git"):
-            gone = _remove_under_lock(path, *(f"{path}{suffix}" for suffix in _LOCK_SUFFIXES))
+            gone = _remove_under_lock(path, kept, *(f"{path}{suffix}" for suffix in _LOCK_SUFFIXES))
         elif name.startswith("checkout-"):
-            shutil.rmtree(path, ignore_errors=True)
-            gone = True
+            gone = remove_dir(path, kept)
         else:
             continue
         if gone:
@@ -821,7 +820,7 @@ def _real_dirs(path: str) -> list[os.DirEntry[str]]:
         return []
 
 
-def _remove_under_lock(path: str, *locks: str) -> bool:
+def _remove_under_lock(path: str, kept: Held, *locks: str) -> bool:
     """Remove `path` while holding every one of `locks` (a clone, a fetch and a gc each
     hold theirs while they write in a mirror), False when another process holds one."""
     fds: list[int] = []
@@ -831,8 +830,7 @@ def _remove_under_lock(path: str, *locks: str) -> bool:
             if fd is None:
                 return False
             fds.append(fd)
-        shutil.rmtree(path, ignore_errors=True)
-        return True
+        return remove_dir(path, kept)
     finally:
         for fd in fds:
             os.close(fd)

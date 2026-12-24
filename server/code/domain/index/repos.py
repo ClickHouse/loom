@@ -329,16 +329,20 @@ def checkout_for(cfg: RepoConfig, producer: str) -> str:
     return sibling_checkout(base, producer)
 
 
+def parent_dir(path: str) -> str:
+    """The directory `path` is in, '' for a bare name; the filesystem root is in itself."""
+    return os.path.dirname(path.rstrip("/") or path[:1])
+
+
 def sibling_checkout(base: str, producer: str) -> str:
     """The tree a tier other than the entry's primary one indexes, beside `base`."""
-    return f"{base.rstrip('/')}.{producer}"
+    return os.path.join(parent_dir(base), f"{os.path.basename(base.rstrip('/'))}.{producer}")
 
 
 def default_checkout_dir(scalar_checkout: str, namespace: str) -> str:
     """An operator entry's default checkout: `checkout-<namespace>` beside the scalar
     checkout (code_scip_checkout_dir)."""
-    parent = os.path.dirname(scalar_checkout.rstrip("/")) or "."
-    return os.path.join(parent, f"checkout-{namespace}")
+    return os.path.join(parent_dir(scalar_checkout) or ".", f"checkout-{namespace}")
 
 
 def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
@@ -1107,7 +1111,7 @@ def _entry_clone_fields(
     if not git_remote:
         git_remote = derived_git_remote(repo_name)
     if not git_dir:
-        root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
+        root = (parent_dir(base.git_dir) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
 

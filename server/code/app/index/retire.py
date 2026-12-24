@@ -19,10 +19,9 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 from typing import Any
 
-from server.code.app.index.entry_paths import entry_paths, held, physical
+from server.code.app.index.entry_paths import entry_paths, held, physical, remove_dir
 from server.code.domain.index.repos import externally_indexed
 
 logger = logging.getLogger("loom.code_index.retire")
@@ -123,12 +122,16 @@ def mirror_still_used(git_dir: str, org: str, namespace: str, repos: list[Any]) 
     """True when another active entry (config or registry) shares the mirror, reaches it by
     another path or has a path inside. An entry another Loom instance indexes has no mirror
     here, so it keeps none."""
-    others = [
+    others = _others(org, namespace, repos)
+    return any(c.git_dir == git_dir for c in others) or git_dir in held(entry_paths(others))
+
+
+def _others(org: str, namespace: str, repos: list[Any]) -> list[Any]:
+    return [
         c
         for c in repos
         if not (c.org == org and c.namespace == namespace) and not externally_indexed(c)
     ]
-    return any(c.git_dir == git_dir for c in others) or git_dir in held(entry_paths(others))
 
 
 def _under_self_service_root(git_dir: str) -> bool:
@@ -156,6 +159,8 @@ async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
         return False
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         return False
-    await asyncio.to_thread(shutil.rmtree, git_dir, True)
+    kept = await asyncio.to_thread(held, entry_paths(_others(cfg.org, cfg.namespace, repos)))
+    if not await asyncio.to_thread(remove_dir, git_dir, kept):
+        return False
     logger.info("retire %s: removed mirror %s", cfg.label, git_dir)
     return True

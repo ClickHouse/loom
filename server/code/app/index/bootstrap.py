@@ -32,7 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from server.code.app.index.entry_paths import configured_paths, physical
+from server.code.app.index.entry_paths import configured_paths, no_directory, physical, remove_dir
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
@@ -372,10 +372,9 @@ def _drop_stale_clones(git_dir: str) -> None:
         if (mirror := partial_mirror(path)) is not None
         and os.path.basename(mirror) == os.path.basename(git_dir)
     ]
-    kept = configured_paths() if stale else ()
+    kept = configured_paths() if stale else None
     for path in stale:
-        if path not in kept:
-            shutil.rmtree(path, True)
+        remove_dir(path, kept)
 
 
 async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
@@ -407,6 +406,9 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     tmp = partial_temp_dir(git_dir)
     lock = -1
     try:
+        if why := await asyncio.to_thread(no_directory, git_dir):
+            logger.warning("mirror clone refused: %s: %s", git_dir, why)
+            return "clone failed: the entry's git_dir names no directory"
         lock = await lock_file(f"{git_dir}.clone-lock")
         if await asyncio.to_thread(os.path.isdir, git_dir):
             return ""

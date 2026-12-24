@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index import compiler_tier, tier_caches
-from server.code.app.index.entry_paths import HOLDS_ENTRY_PATH, holds_entry_path
+from server.code.app.index.entry_paths import HOLDS_ENTRY_PATH, holds_entry_path, no_directory
 from server.code.app.index.repo_registry import checkout_dir_for
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index.repos import default_checkout_dir, sibling_checkout
@@ -93,7 +93,9 @@ def derived_checkout(cfg: RepoConfig, checkout: Path, tier: str) -> bool:
     )
     # realpath makes each absolute against the working directory, as checkout_for's
     # callers do, and folds a trailing slash, a `..` segment and a link
-    return os.path.realpath(checkout) in {os.path.realpath(p) for p in derived if p}
+    return os.path.realpath(checkout) in {
+        os.path.realpath(p) for p in derived if not no_directory(p)
+    }
 
 
 def own_checkout(cfg: RepoConfig, checkout: Path, tier: str, *, fresh: bool) -> None:
