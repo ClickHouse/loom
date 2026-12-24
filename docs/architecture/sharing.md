@@ -468,6 +468,20 @@ and every draft of an item that holds a value under a hidden field an empty one,
 or not it is served with its text, since a hash would confirm a guessed value: such an
 answer cannot be sent as `expected_sha256` or `approved_sha256`.
 
+Facet aggregates count a hidden field's values under the one value `masked`
+(`server/knowledge/app/facet_reads.py`). A search's `facet_counts` counts each item that
+holds a value of the field once under `masked`, with `distinct_values` 1, and a field
+hidden in one namespace of the search and not in another counts as each namespace stores
+it, a mirrored copy as its namespace's. A `knowledge.query` facets dataset reads one
+namespace and the mirrors of its own sources, so a field is hidden from the whole plan or
+not at all: a group by it answers the one group `masked`, its `count` the items holding a
+value, and every other aggregate of it null. A facet filter on a hidden field, a search's
+`facets` condition or a facets dataset's `where`, is refused 403
+`field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
+refusal names a field and a class the caller sees in the namespace's facet rules. Counts
+whose masking cannot be read are not served: the search answers its hits with the counts
+`unavailable`, as for any failed count.
+
 Search (every path that renders a page, at another time too), fetch, list, grep, outline,
 the repository docs a context pack lists, an ingestion's status, a document's datasets and
 their approval, `knowledge.covering` and the documents part of a file read
@@ -486,8 +500,8 @@ bytes cannot be masked. The reads that serve many items' text and mask none of i
 the same way: `knowledge.inspect`, `knowledge.source.inspect` (whose profile's facet rules
 spell the values they derive) and the profile preview of `knowledge.source.update` in a
 namespace where a class is hidden from the caller, and `knowledge.query`, and a
-synthesis's calculation, which runs it, over a dataset whose item holds a value of such a
-class, since a row can join several items. Those two refuse only over the documents the
+synthesis's calculation, which runs it, over a source's dataset whose item holds a value of
+such a class, since a row can join several items. Those two refuse only over the documents the
 caller reads: a deleted one, or one the label condition hides, answers 404 as an absent
 one does. `insights.query` refuses a call that names `doc_sets`, or whose statement may
 read the documents table, in a namespace where a class is hidden from the caller: a

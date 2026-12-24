@@ -53,18 +53,21 @@ from server.knowledge.app import (
     copy_freshness,
     datasets,
     discussion_hits,
+    facet_reads,
     field_masking,
     ingest,
     ingest_jobs,
     synthesize,
 )
+from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.domain.hidden_text import Served
 from server.knowledge.store import datasets as datasets_store
+from server.knowledge.store import document_facets, mirrors
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import field_classes as store
-from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
 from server.live.app import broker
 from server.live.domain.jsonrows import rows_sha256
@@ -229,6 +232,20 @@ async def test_a_search_hit_masks_the_items_values_in_its_text_and_moves_its_spa
     (items, pairs, limit) = world.reads[0]
     assert items == [("support", "t/1")] and pairs == [("support", "customer")]
     assert ("customer_id", "search", 3) in world.counted
+
+
+async def test_a_hits_facets_read_a_hidden_field_as_masked_in_their_declared_shape(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a hidden field's cell reads a bare MASKED, which no typed client of
+    `facets` (a field to its values) decodes, or another field's value keeps the hidden
+    one in its text."""
+    world.value("t/1", "ACME-7")
+    hit = _hit("Ticket", facets={"customer": ["ACME-7"], "component": ["A", "ACME-7 tier"]})
+    await field_masking.mask_search_hits(ORG, [hit])
+    assert hit.facets == {"customer": [MASKED], "component": ["A", f"{MASKED} tier"]}
+    hit.model_dump(mode="json", warnings="error")  # the declared type, serialized
+    assert ("customer_id", "search", 2) in world.counted  # the cell and the other value
 
 
 async def test_a_mirrored_hit_is_masked_under_the_address_that_stores_it(
@@ -477,9 +494,82 @@ async def test_a_live_row_masks_hidden_cells_and_the_rows_own_values_elsewhere(
     (out,) = await field_masking.mask_live_results([(ORG, _leg(table))])
     assert out.table is not None
     assert out.table.rows == ((MASKED, f"{MASKED} called", {"customer": MASKED, "x": 1}),)
+    # A list under a hidden key keeps its shape.
+    listed = (("x", "y", {"customer": ["ACME-9", "ACME-8"]}),)
+    (out,) = await field_masking.mask_live_results(
+        [(ORG, _leg(dataclasses.replace(table, rows=listed)))]
+    )
+    assert out.table is not None and out.table.rows[0][2] == {"customer": [MASKED]}
     assert out.table.rows_sha256 == rows_sha256(out.table.rows)
     (untouched,) = await field_masking.mask_live_results([(ORG, _leg(table, ns="sales"))])
     assert untouched.table is table
+
+
+# --------------------------------------------------------------------------- facets
+
+COUNTED = {
+    "customer": DeclaredField(frozenset({"keyword"})),
+    "component": DeclaredField(frozenset({"keyword"})),
+}
+
+
+async def test_a_facet_filter_on_a_hidden_field_is_refused_and_a_count_of_it_is_served(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search keeps the items a filter on a hidden field selects, which would
+    confirm the value, or refuses a count of the field, a filter where the caller reads
+    the class, or one in a namespace that hides nothing."""
+
+    async def declared(org: str, namespaces: Any, **_: Any) -> dict[str, DeclaredField]:
+        return COUNTED
+
+    monkeypatch.setattr(facet_reads, "declared", declared)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await facet_reads.resolve(ORG, ["sales", "support"], {"customer": "ACME-7"}, None, None)
+    assert refused.value.extra == {"reason": "field_class_not_granted", "field": "customer"}
+    assert "customer_id" in refused.value.message and "support" in refused.value.message
+    assert "ACME-7" not in refused.value.message
+    ask = await facet_reads.resolve(ORG, ["support"], {"component": "A"}, ["customer"], None)
+    assert ask.count_fields == ("customer",) and [f.field for f in ask.filters] == ["component"]
+    await facet_reads.resolve(ORG, ["sales"], {"customer": "ACME-7"}, None, None)
+    world.held["support"] = Held(False, frozenset({"customer_id"}))
+    await facet_reads.resolve(ORG, ["support"], {"customer": "ACME-7"}, None, None)
+
+
+async def test_facet_counts_group_a_hidden_field_under_masked_where_it_is_stored(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the counts statement is not told which (storage namespace, field) pairs
+    to count under MASKED, a mirror's copy among them, or the masking goes uncounted."""
+    mirror = "acl-0123456789abcdef01234567"
+    world.owners[(ORG, mirror)] = "support"
+    sent: list[list[tuple[str, str]]] = []
+
+    async def count_set(q: Any, plan: Any) -> facet_reads.CountSet:
+        return facet_reads.CountSet(["x"], {}, (mirror,), None)
+
+    async def counts(*_: Any, masked: Any = (), **__: Any) -> list[dict[str, Any]]:
+        sent.append(list(masked))
+        return [
+            {"part": "v", "field": "customer", "value": MASKED, "n": 2, "pairs": 2,
+             "distinct_values": 1, "f": 2},
+            {"part": "t", "field": "", "value": "", "n": 3, "pairs": 0, "distinct_values": 0,
+             "f": 0},
+        ]  # fmt: skip
+
+    monkeypatch.setattr(facet_reads, "count_set", count_set)
+    monkeypatch.setattr(document_facets, "counts", counts)
+    q = HybridSearchQuery(
+        org=ORG, namespaces=("sales", "support"), embedding_model="m", query_vec=[], top_k=1
+    )
+    ask = facet_reads.FacetAsk(count_fields=("customer", "component"), count_values=5)
+    got = await facet_reads.counts(q, ask, None)
+    assert sent == [[(mirror, "customer"), ("support", "customer")]]
+    assert got.counts["customer"].values[0].value == MASKED
+    assert world.counted == [("customer_id", "aggregate", 1)]  # once per statement
+    world.held["support"] = Held(False, frozenset({"customer_id"}))
+    await facet_reads.counts(q, ask, None)
+    assert sent[1] == [] and len(world.counted) == 1
 
 
 # --------------------------------------------------------------------------- declarations

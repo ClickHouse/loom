@@ -1,5 +1,6 @@
-"""A facets dataset's statement (`facet_query.compile_facet_plan`) and the presence read
-beside it (`document_facets.presence`), run on clickhouse-local over the production
+"""A facets dataset's statement (`facet_query.compile_facet_plan`), the presence read
+beside it (`document_facets.presence`) and a search's counts of a field hidden from the
+caller (`document_facets.counts`), run on clickhouse-local over the production
 `document_facets` and `chunks` tables.
 
 A defect these fail on: an aggregate over raw facet rows, which counts an item's
@@ -8,8 +9,9 @@ count set or another namespace counted; a combinator that answers 0 for a group 
 value of the field; a datetime averaged as a DateTime64 or returned in another zone; a
 month bucket that wraps; a multi-valued group counted once; a quantile that is not the
 interpolated exact one; an overall count that leaves out the items holding none of the
-named fields; and a value stored under another type than the one declared read as the
-field's."""
+named fields; a value stored under another type than the one declared read as the
+field's; and a hidden field's values grouped, measured or counted apart, or an item
+holding two of them counted twice."""
 
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import pytest
 
 from server.knowledge.api.models_query import KnowledgeQueryInput
 from server.knowledge.domain.docset import facet_sql
-from server.knowledge.domain.facet_counts import DeclaredField
+from server.knowledge.domain.facet_counts import DeclaredField, fold_counts
 from server.knowledge.domain.facet_query import FacetPlan, resolve_facets
 from server.knowledge.store import document_facets
 from server.knowledge.store import facet_query as store
@@ -114,8 +116,11 @@ SCOPE = ["org = {org:String}", "namespace IN {nss:Array(String)}", "embedding_di
 BOUND = {"org": "acme", "nss": ["eng"]}
 
 
-def _plan(setup: list[str] | None = None, **kw: Any) -> tuple[FacetPlan, list[dict[str, Any]]]:
-    """The plan of `kw` and the rows its statement returns over SETUP (or `setup`)."""
+def _plan(
+    setup: list[str] | None = None, hidden: frozenset[str] = frozenset(), **kw: Any
+) -> tuple[FacetPlan, list[dict[str, Any]]]:
+    """The plan of `kw`, the fields of `hidden` hidden, and the rows its statement returns
+    over SETUP (or `setup`)."""
     body = {
         "org": "acme",
         "namespace": "eng",
@@ -123,7 +128,9 @@ def _plan(setup: list[str] | None = None, **kw: Any) -> tuple[FacetPlan, list[di
         **kw,
     }
     plan = resolve_facets(
-        KnowledgeQueryInput.model_validate(body).model_dump(exclude={"org", "namespace"}), DECLARED
+        KnowledgeQueryInput.model_validate(body).model_dump(exclude={"org", "namespace"}),
+        DECLARED,
+        hidden=hidden,
     )
     terms, bound = facet_sql(plan.filters)
     sql, params = store.compile_facet_plan(plan, SCOPE + terms, BOUND | bound, mirrors=False)
@@ -310,6 +317,49 @@ def test_quantiles_are_the_interpolated_exact_ones() -> None:
     cuts = statistics.quantiles(values, n=100, method="inclusive")
     assert row["c0"] == pytest.approx(cuts[49])
     assert row["c1"] == pytest.approx(cuts[94])
+
+
+def test_a_hidden_column_groups_its_items_once_under_masked_and_measures_only_its_count() -> None:
+    _, rows = _plan(
+        hidden=frozenset({"component", "ttr"}),
+        group_by=[_col("component")],
+        aggregates=[
+            {"fn": "count", "name": "n"},
+            {"fn": "count", **_col("ttr"), "name": "timed"},
+            {"fn": "sum", **_col("ttr"), "name": "total"},
+            {"fn": "count_distinct", **_col("component"), "name": "d"},
+        ],
+    )
+    # r2 holds A and B, and counts once; r5 holds no component.
+    assert [(r["c0"], int(r["c1"]), int(r["c2"]), r["c3"], r["c4"]) for r in rows] == [
+        ("masked", 4, 3, None, None)
+    ]
+
+
+def test_counts_of_a_hidden_field_answer_one_value_masked() -> None:
+    def counted(masked: list[tuple[str, str]]) -> Any:
+        rows = asyncio.run(
+            document_facets.counts(
+                SCOPE,
+                BOUND,
+                fields=["component"],
+                values=5,
+                mirrors=False,
+                masked=masked,
+                ch=LocalCH(*SETUP),
+            )
+        )
+        return fold_counts(rows, ["component"])["component"]
+
+    hidden = counted([("eng", "component")])
+    assert (hidden.values, hidden.other_count, hidden.distinct_values, hidden.missing) == (
+        (("masked", 4),),
+        0,
+        1,
+        1,
+    )
+    # A pair of another namespace masks nothing here.
+    assert counted([("ops", "component")]).values == (("B", 3), ("A", 2))
 
 
 def test_presence_counts_the_items_holding_each_field_under_its_type() -> None:

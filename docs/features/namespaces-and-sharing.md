@@ -309,9 +309,12 @@ grant](../guides/tokens-and-grants.md#field-classes-on-a-grant)).
 Masking hides a value where an answer serves it, not that the item exists. Search,
 fetch, list, grep, outline, synthesis, downloads, live sources, the passages a
 correction's citations show and the other reads of an item's text mask, as do the
-answers of a metadata update and a draft decision; an original file whose item holds a
+answers of a metadata update and a draft decision. A search's facet counts and a
+`knowledge.query` facets dataset count a hidden field's values under the one value
+`masked`, and a facet filter on the field is refused. An original file whose item holds a
 classed value is refused instead, as are the reads that mask nothing, such as
-`knowledge.inspect`, `knowledge.query` and a source profile's preview. Its limits: a
+`knowledge.inspect`, `knowledge.query` over a source's dataset and a source profile's
+preview. Its limits: a
 value shorter than three characters is masked in its own cell but not in text; a query or
 a quote that names a value still finds the item; an address, a link or an entity key that
 spells a value shows it; the same value in another record, such as another document, a

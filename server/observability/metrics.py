@@ -2090,7 +2090,8 @@ def record_security_event(*, outcome: str) -> None:
 def record_masked_values(*, cls: str, surface: str, n: int) -> None:
     """`n` on `loom.read.masked_values`; `surface` is `search`, `fetch`, `list`, `grep`,
     `outline`, `synthesize`, `download`, `live`, `ingest_status`, `dataset`, `covering`,
-    `citations`, `corrections`, `metadata` or `draft`. Never raises."""
+    `for_file`, `citations`, `corrections`, `metadata`, `draft` or `aggregate`. Never
+    raises."""
     if _masked_values is None or n <= 0:
         return
     try:

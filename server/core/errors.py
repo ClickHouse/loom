@@ -844,11 +844,13 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `knowledge.download` answers `reason: field_class_not_granted` for an original file
     whose item holds a value of a field class the caller's access does not include: its
     bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
-    and `knowledge.synthesize` with `datasets`, answer it for a dataset whose item holds
-    such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile preview
-    of `knowledge.source.update` (`dry_run`), and an `insights.query` that names
+    and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
+    holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
+    preview of `knowledge.source.update` (`dry_run`), and an `insights.query` that names
     `doc_sets` or whose statement may read the documents table, in a namespace with a
-    field of such a class: they mask no value.
+    field of such a class: they mask no value. A search's `facets` condition, and a
+    facets dataset's `where`, answer it, with `field`, for a facet field of such a class:
+    the items a filter keeps would confirm its value.
     """
 
     code = "AUTH_INSUFFICIENT"

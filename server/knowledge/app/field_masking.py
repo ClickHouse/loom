@@ -323,8 +323,8 @@ class _Walk:
         depth: int = 0,
     ) -> Any:
         """`v` masked, `v` itself when nothing in it changes. Under `text`, a string is
-        masked and a mapping's value under a hidden key reads MASKED; anything else only
-        has the models in it walked."""
+        masked and a mapping's value under a hidden key reads MASKED, a list of values
+        [MASKED] (`_masked_cell`); anything else only has the models in it walked."""
         masker = item if text else None
         if isinstance(v, str):
             return masker.text(v, cut=cut) if masker is not None else v
@@ -337,7 +337,7 @@ class _Walk:
             return MASKED if masker is not None else v
         if isinstance(v, dict):
             out = {
-                k: MASKED
+                k: _masked_cell(x)
                 if masker is not None and masker.cell(str(k))
                 else self.value(x, item, text=text, cut=cut, depth=depth + 1)
                 for k, x in v.items()
@@ -354,6 +354,12 @@ class _Walk:
     def at(self, key: Item) -> ItemMasking | None:
         """The masking of the item stored at `key`, the one lookup of a walk."""
         return self._by_item.get(key, self.default)
+
+
+def _masked_cell(v: Any) -> Any:
+    """What a cell under a hidden name reads: [MASKED] for a list or tuple of values, so a
+    typed answer (a hit's `facets`, a field to its values) keeps its shape, else MASKED."""
+    return type(v)((MASKED,)) if isinstance(v, list | tuple) else MASKED
 
 
 def _named(m: BaseModel) -> Item | None:
@@ -827,6 +833,35 @@ async def refuse_hidden(
             f"{instead}, or ask an admin of the namespace to add the class to your grant.",
             reason="field_class_not_granted",
         )
+
+
+def refuse_hidden_filters(masking: Masking, fields: Iterable[str]) -> None:
+    """403 `field_class_not_granted` for the first of `fields` (sorted), facet fields a
+    read filters on, that `masking` hides in a namespace: the items a filter keeps would
+    confirm a value the caller does not see. Counting such a field is served, as MASKED.
+    It names a field and a class the caller sees in the namespace's facet rules, and a
+    namespace it reads, so it confirms no value."""
+    for field in sorted(set(fields)):
+        found = sorted((ns, names[field]) for ns, names in masking.hidden.items() if field in names)
+        if found:
+            ns, cls = found[0]
+            raise AuthInsufficientError(
+                f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
+                f"your access to namespace {quoted_name(ns)} does not include, so it cannot be "
+                "filtered on; drop the filter, or ask an admin of the namespace to add the "
+                "class to your grant.",
+                reason="field_class_not_granted",
+                field=field,
+            )
+
+
+def record_aggregate(masking: Masking, fields: Iterable[str]) -> None:
+    """Count each of `fields` that an aggregate statement grouped or measured and that
+    `masking` hides, once per statement under each class it is hidden by
+    (`loom.read.masked_values`, surface `aggregate`)."""
+    wanted = set(fields)
+    hidden = {(f, cls) for names in masking.hidden.values() for f, cls in names.items()}
+    _record(Counter(cls for f, cls in hidden if f in wanted), "aggregate")
 
 
 async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None:

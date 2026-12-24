@@ -17,7 +17,11 @@ left out and the answer says so.
 
 A `knowledge.query` facets dataset (docs/features/knowledge.md#facet-aggregates): the same
 count set over one namespace and its sources, grouped and aggregated by facet values in
-one statement, with the share of its items holding each named field."""
+one statement, with the share of its items holding each named field.
+
+A field whose class the caller's access does not include (docs/architecture/sharing.md,
+Field classes) is counted and grouped by under the one value `masked`, and a filter on it
+is refused (`field_masking.refuse_hidden_filters`)."""
 
 from __future__ import annotations
 
@@ -58,7 +62,13 @@ from server.knowledge.api.models_query import (
     QueryReceipt,
     QueryResultColumn,
 )
-from server.knowledge.app import coverage_sources, hit_documents, search, source_access
+from server.knowledge.app import (
+    coverage_sources,
+    field_masking,
+    hit_documents,
+    search,
+    source_access,
+)
 from server.knowledge.app.datasets import json_value
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import facet_query, kinds
@@ -488,13 +498,18 @@ async def resolve(
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
-    it sent one, read once and only when either of the first two is set. Refuses (422)
-    before any search read. For a search whose source filter `selects_nothing`, no
-    declared field is read: it keeps no condition, and each asked field counts empty
-    (`counts`)."""
+    it sent one, read once and only when either of the first two is set. Refuses before
+    any search read: 422, and 403 for a condition on a field hidden from the caller in one
+    of `namespaces` (`field_masking.refuse_hidden_filters`). For a search whose source
+    filter `selects_nothing`, no declared field is read: it keeps no condition, and each
+    asked field counts empty (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
     known = None if selects_nothing else await declared(org, namespaces, sources=sources)
+    filters = predicates(facets, known) if facets and known is not None else ()
+    if filters:
+        masking = await field_masking.masking_for(org, namespaces)
+        field_masking.refuse_hidden_filters(masking, (f.field for f in filters))
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -507,7 +522,7 @@ async def resolve(
             ),
         )
     return FacetAsk(
-        filters=predicates(facets, known) if facets and known is not None else (),
+        filters=filters,
         count_fields=count_fields(fields, known) if fields else (),
         count_values=min(values or ceiling, ceiling),
         applied=applied,
@@ -665,11 +680,15 @@ class CountsRead(NamedTuple):
 
 async def counts(q: search.HybridSearchQuery, ask: FacetAsk, plan: ReadPlan | None) -> CountsRead:
     """The counts of the asked fields over the count set of the filters-only query `q`:
-    one statement, whose time is recorded. A query of no namespace, such as one whose
-    source filter selects nothing, counts an empty set and runs none."""
+    one statement, whose time is recorded. Every value of a field hidden from the caller
+    where it is stored, a mirror's copy as its namespace's, counts under `masked`. A query
+    of no namespace, such as one whose source filter selects nothing, counts an empty set
+    and runs none."""
     if not q.namespaces:
         return CountsRead(_field_counts((), ask.count_fields))
     cs = await count_set(q, plan)
+    masking = await field_masking.masking_for(q.org, [*q.namespaces, *cs.mirrors])
+    asked = set(ask.count_fields)
     began = time.monotonic()
     with query_tag("knowledge.facets.counts"), private_work() if cs.mirrors else nullcontext():
         rows = await document_facets.counts(
@@ -678,8 +697,10 @@ async def counts(q: search.HybridSearchQuery, ask: FacetAsk, plan: ReadPlan | No
             fields=ask.count_fields,
             values=ask.count_values,
             mirrors=bool(cs.mirrors),
+            masked=[(ns, f) for ns, f in masking.pairs() if f in asked],
         )
     metrics.record_facet_query("counts", (time.monotonic() - began) * 1000)
+    field_masking.record_aggregate(masking, asked)
     return CountsRead(_field_counts(rows, ask.count_fields), cs.partial, bool(cs.mirrors))
 
 
@@ -820,7 +841,11 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
     by side under the caller-shaped ceilings: a plan that needs more fails rather than
     returning part of an aggregate. The receipt binds the plan, the statement and its
     parameters, the share of the items holding each field and how many were read; a count
-    set that left readable items out says so in `incomplete`."""
+    set that left readable items out says so in `incomplete`. A field hidden from the
+    caller in the namespace is a hidden column (`facet_query.resolve_facets`): the
+    namespace's mirrors hold copies of its own sources, which its declarations mask, so a
+    field is hidden from the whole plan or not at all. A `where` on one is refused before
+    the count set is read (`field_masking.refuse_hidden_filters`)."""
     facet_query.only_dataset(plan)  # a mixed plan is refused before any read
     (dataset,) = input.datasets
     narrowed = bool(dataset.sources or dataset.kinds)
@@ -828,7 +853,9 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
         input.org, input.namespace, dataset.sources or (), dataset.kinds or ()
     )
     known = await declared_of(input.org, sources)
-    fp = facet_query.resolve_facets(plan, known)
+    masking = await field_masking.masking_for(input.org, [input.namespace])
+    fp = facet_query.resolve_facets(plan, known, hidden=masking.names(input.namespace).keys())
+    field_masking.refuse_hidden_filters(masking, (f.field for f in fp.filters))
     read_plan = await source_access.prepare(input.org, [input.namespace])
     q = search.HybridSearchQuery(
         org=input.org,
@@ -869,6 +896,7 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
             raise first from first.__cause__
     rows, present = aggregated.result(), presence.result()
     metrics.record_facet_query("aggregate", (time.monotonic() - began) * 1000)
+    field_masking.record_aggregate(masking, {o.column.field for o in fp.outputs if o.column})
     total = present.get("", 0)
     outputs = fp.outputs
     return KnowledgeQueryOutput(

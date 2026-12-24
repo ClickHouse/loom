@@ -1,14 +1,17 @@
 """A facet rule's field class against a ClickHouse server, through the profile, sync write,
-grant and fetch calls in this process: once a source's profile gives a facet field a
-class, `knowledge.get` serves a namespace viewer the field's value masked in its facets
-and its explanation and in the item's text, without the text's digest, and
-`insights.query` refuses the viewer an analysis of a document set; a viewer whose grant
-lists the class, a person's or a bot's, and a namespace admin read them as stored.
+grant, fetch, search and query calls in this process: once a source's profile gives a
+facet field a class, `knowledge.get` serves a namespace viewer the field's value masked in
+its facets and its explanation and in the item's text, without the text's digest; a
+search's facet counts, its hits' facets and a facets dataset group the value under
+`masked`, and a facet filter on the field is refused; and `insights.query` refuses the
+viewer an analysis of a document set. A viewer whose grant lists the class, a person's or
+a bot's, and a namespace admin read them as stored.
 
 A defect these fail on: a declaration the profile apply does not store or the read does
 not find, a hidden field's value read from another item or not at all, a text served
-with its value or with the digest of the unmasked text, and a grant's class the read
-does not honour. The masking of each answer shape is the unit tests'
+with its value or with the digest of the unmasked text, a count, a hit's facets or a
+facets dataset that serve the value, a filter on it that keeps items, and a grant's class
+the read does not honour. The masking of each answer shape is the unit tests'
 (`test_field_masking.py`). Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
@@ -29,12 +32,16 @@ from server.identity.app import grants
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis
 from server.knowledge.api.models_docset import DocSetSpec
-from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeSearchInput
+from server.knowledge.api.models_query import KnowledgeQueryInput
 from server.knowledge.app import (
+    coverage_sources,
     document_reads,
     item_links_read,
     item_links_write,
+    knowledge_search,
     links_expand,
+    query,
     source_profile,
     source_sync,
 )
@@ -99,7 +106,9 @@ def gates_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
     monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
     monkeypatch.setattr(field_access, "require_rollout", ready)
+    coverage_sources.reset()
     yield
+    coverage_sources.reset()
 
 
 async def _as[T](org: str, subject: str, role: Role, call: Callable[[], Awaitable[T]]) -> T:
@@ -220,3 +229,76 @@ async def test_a_grant_listing_the_class_and_an_admin_read_the_value(
         assert got["facets"] == {"component": ["A"], "customer": ["ACME-7"]}
         assert "ACME-7" in got["content"]
         assert got["content_sha256"]
+
+
+async def _search(org: str, subject: str, role: Role, **kw: Any) -> dict[str, Any]:
+    out = await _as(
+        org,
+        subject,
+        role,
+        lambda: knowledge_search.handle_knowledge_search(
+            KnowledgeSearchInput(
+                org=org, namespace=NS, namespace_scope="this", query="checkout", **kw
+            )
+        ),
+    )
+    return out.model_dump()
+
+
+async def _facets(org: str, subject: str, role: Role, **plan: Any) -> dict[str, Any]:
+    """A facets dataset over `customer` and `component`, counted by `plan`'s groups."""
+    body = {
+        "org": org,
+        "namespace": NS,
+        "datasets": [{"kind": "facets", "fields": ["customer", "component"]}],
+        "aggregates": [{"fn": "count", "name": "n"}],
+        **plan,
+    }
+    out = await _as(
+        org,
+        subject,
+        role,
+        lambda: query.handle_knowledge_query(KnowledgeQueryInput.model_validate(body)),
+    )
+    return out.model_dump()
+
+
+async def test_facet_aggregates_group_a_classed_value_under_masked_and_refuse_a_filter(
+    ch_client: Any, gates_open: None
+) -> None:
+    """Fails when a viewer's facet counts, a hit's facets or a facets dataset serve the
+    classed value, or a filter on the field keeps the items holding it; an admin reads
+    the value and filters on it."""
+    org = unique_org("field-classes-facets")
+    customer = {"column": {"column": "customer"}}
+    async with stores():
+        await _classed_item(ch_client, org)
+        viewer = await _search(
+            org, JANE, Role.VIEWER, facet_counts=["customer", "component"], fields=["facets"]
+        )
+        grouped = await _facets(org, JANE, Role.VIEWER, group_by=[customer])
+        with pytest.raises(AuthInsufficientError) as filtered:
+            await _search(org, JANE, Role.VIEWER, facets={"customer": "ACME-7"})
+        with pytest.raises(AuthInsufficientError) as where:
+            await _facets(org, JANE, Role.VIEWER, where=[{**customer, "op": "eq", "value": "x"}])
+        admin = await _search(
+            org, ADMIN, Role.ADMIN, facets={"customer": "ACME-7"}, facet_counts=["customer"]
+        )
+        admin_grouped = await _facets(org, ADMIN, Role.ADMIN, group_by=[customer])
+    assert viewer["facet_counts"]["customer"] == {
+        "values": [{"value": MASKED, "count": 1}],
+        "other_count": 0,
+        "distinct_values": 1,
+        "missing": 0,
+    }
+    assert viewer["facet_counts"]["component"]["values"] == [{"value": "A", "count": 1}]
+    assert viewer["results"]
+    for hit in viewer["results"]:
+        assert hit["facets"] == {"component": ["A"], "customer": [MASKED]}
+    assert grouped["columns"][0] == {"name": "customer", "type": "string"}
+    assert grouped["rows"] == [[MASKED, 1]]
+    for refused in (filtered, where):
+        assert refused.value.extra == {"reason": "field_class_not_granted", "field": "customer"}
+    assert {h["source_uri"] for h in admin["results"]} == {URI}
+    assert admin["facet_counts"]["customer"]["values"] == [{"value": "ACME-7", "count": 1}]
+    assert admin_grouped["rows"] == [["ACME-7", 1]]
