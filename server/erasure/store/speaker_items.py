@@ -101,6 +101,16 @@ def dumps(value: Mapping[str, Any]) -> str:
     return json.dumps(dict(value), sort_keys=True, separators=(",", ":"))
 
 
+def loads(value: str | None) -> dict[str, Any]:
+    """An item's value as `dumps` stored it; {} for none, one unreadable, or one that is
+    no object."""
+    try:
+        v = json.loads(value or "{}")
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
 def _rev(value: str) -> int:
     try:
         return int(json.loads(value or "{}").get("rev") or 0)
@@ -568,6 +578,7 @@ __all__ = [
     "insert_items",
     "key_of",
     "key_text",
+    "loads",
     "outside_item",
     "page",
     "preview_holds",

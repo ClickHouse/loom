@@ -77,6 +77,8 @@ NO_OUTCOME = {
     # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
     "org.domain.verify",
     "org.scim.issue",
+    # Its answer is the designation as it stands after the call, the same for a repeat.
+    "org.set_identity_source",
     "org.set_model_calls",
     "org.update",
 }

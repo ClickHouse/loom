@@ -480,6 +480,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # The older versions of a membership row that named an erased user, beside the
         # rewrite that left them out: a few rows among every source's memberships.
         "loom.knowledge_group_members",
+        "loom.speaker_outside_rows",  # keys and hashes, a namespace's few
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",

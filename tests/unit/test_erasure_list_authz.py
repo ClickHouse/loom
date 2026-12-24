@@ -181,8 +181,8 @@ _SAGAS = [
 
 
 async def _rows_listed(scope, sagas) -> list[str]:
-    """The scope values of `sagas`, (scope_type, scope_value, requester) rows, that
-    `_list_scope`'s answer `scope` lists, run on clickhouse-local; none for None."""
+    """The scope values of `sagas`, (scope_type, scope_value, requester[, detail]) rows,
+    that `_list_scope`'s answer `scope` lists, run on clickhouse-local; none for None."""
     from tests.unit.clickhouse_local import LocalCH
 
     if scope is None:
@@ -190,10 +190,11 @@ async def _rows_listed(scope, sagas) -> list[str]:
     where, params = scope
     rows = await LocalCH().query_all(
         "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
-        " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
+        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester,"
+        " tupleElement(s, 4) AS detail"
+        " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String, String))}) AS s))"
         f" WHERE 1 {where}",
-        {**params, "sagas": list(sagas)},
+        {**params, "sagas": [(*s, "")[:4] for s in sagas]},
     )
     return sorted(r["scope_value"] for r in rows)
 
@@ -474,7 +475,6 @@ async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served
     from server.auth.directory import repositories_read_once
     from server.core import grant_cache
     from server.erasure.app import handlers as h
-    from tests.unit.clickhouse_local import LocalCH
 
     sagas = [("namespace_list", _named(*n), "human:root") for n in _NAMES]
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
@@ -484,15 +484,8 @@ async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served
         with repositories_read_once():
             scope = await h._list_scope("dev")
         assert scope is not None, label
-        where, params = scope
-        rows = await LocalCH().query_all(
-            "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
-            " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
-            f" WHERE 1 {where}",
-            {**params, "sagas": sagas},
-        )
-        assert sorted(r["scope_value"] for r in rows) == sorted(_named(*n) for n in expected), label
+        listed = await _rows_listed(scope, sagas)
+        assert listed == sorted(_named(*n) for n in expected), label
 
 
 @pytest.mark.asyncio
@@ -886,11 +879,14 @@ def _speaker_world(monkeypatch, who: str) -> None:
     monkeypatch.setattr(service_accounts, "_creator_row", registry)
 
 
-async def _served(scope: Any) -> bool:
+async def _served(scope: Any, reached: list[str] | None = None) -> bool:
     from server.erasure.app import handlers as h
 
     row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(scope)}
-    return await h._authorize_status_read(row)
+    if reached:
+        row["detail"] = json.dumps({"reached": reached})
+    # A speaker saga served answers the view its read was decided on.
+    return bool(await h._authorize_status_read(row))
 
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
@@ -950,6 +946,76 @@ async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(
     sagas = [("speaker", v, "human:ops") for v in values]
     listed = await _rows_listed(await h._list_scope("dev"), sagas)
     assert [v in listed for v in values] == _SERVED[who]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
+async def test_a_speaker_saga_that_erased_a_row_elsewhere_is_served_to_that_namespaces_admin(
+    monkeypatch, classified, who
+) -> None:
+    """A saga of B that erased a decision or derived row in A (its receipt's reached
+    namespaces) is served, and listed, to an admin of A whose view reaches B too."""
+    from server.erasure.app import handlers as h
+
+    _speaker_world(monkeypatch, who)
+    served = await _served(["B"], reached=["A"])
+    assert served == (_SERVED[who][1] or who in ("admin_of_a", "delegated_star"))
+    # Reaching A shows nothing more of a saga whose scope the caller's view does not reach.
+    assert await _served(["A", "R"], reached=["A"]) == _SERVED[who][2]
+    sagas = [("speaker", _speaker_value(["B"]), "human:ops", json.dumps({"reached": ["A"]}))]
+    assert bool(await _rows_listed(await h._list_scope("dev"), sagas)) == served
+
+
+@pytest.mark.asyncio
+async def test_a_speaker_status_reads_its_readers_view_once(monkeypatch, classified) -> None:
+    """Who reads a speaker saga and which namespaces past its scope its receipt names are
+    decided on one read of the caller's view: A's admin reads a saga of A that reached B
+    and R, and the receipt names B, never R, which the view hides."""
+    from datetime import datetime
+
+    from server.erasure.api.erasure import ErasureStatusInput
+    from server.erasure.app import handlers as h
+    from server.erasure.app import speaker_authz, speaker_derived
+
+    _speaker_world(monkeypatch, "admin_of_a")
+    at = datetime(2026, 1, 1)
+    row = {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "org": "dev",
+        "scope_type": "speaker",
+        "scope_value": _speaker_value(["A"]),
+        "requester": "human:ops",
+        "status": "completed",
+        "current_step": 9,
+        "failure_reason": "",
+        "requested_at": at,
+        "completed_at": at,
+        "detail": json.dumps({"reached": ["B", "R"]}),
+    }
+    reads = []
+    view = speaker_authz.org_wide_view_read
+
+    async def counted(auth, org, **kw):
+        reads.append(org)
+        return await view(auth, org, **kw)
+
+    async def fetch(*_a, **_k):
+        return row
+
+    async def unread(*_a, **_k):
+        raise RuntimeError("no holds here")
+
+    async def no_holds(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr(speaker_authz, "org_wide_view_read", counted)
+    monkeypatch.setattr(h.erasure_ledger, "fetch_request_status", fetch)
+    monkeypatch.setattr(speaker_derived, "status_fields", unread)
+    monkeypatch.setattr(h, "_hold_fields", no_holds)
+    out = await h.handle_erasure_status(ErasureStatusInput(erasure_id=row["id"]))
+    assert out.found and out.reached_namespaces == ["A", "B"]
+    assert reads == ["dev"]
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,7 @@ import {
   type SpeakerDerivedRow,
   type SpeakerMatchedId,
   type SpeakerMirrorLine,
+  type SpeakerOutsideRow,
   type SpeakerPreview,
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
@@ -210,6 +211,41 @@ interface Choices {
   leaveMirrors: string[];
 }
 
+/** What a confirmation of the preview does with the decisions and derived rows counted
+ *  outside the caller's reach: an org-wide admin's reaches them (`org`); a namespace
+ *  admin's leaves those outside its namespaces and records each it would erase
+ *  (`recorded`); an answer from a server a release behind says neither and records none
+ *  (`older`). */
+type OutsideFate = "org" | "recorded" | "older";
+
+function outsideFate(answer: SpeakerPreview): OutsideFate {
+  if (answer.decisions_reach === "org") return "org";
+  return answer.decisions_reach === "scope" && answer.outside_line ? "recorded" : "older";
+}
+
+/** The line on `n` decisions in namespaces the caller doesn't administer. */
+function decisionsOutsideLine(n: number, fate: OutsideFate): string {
+  const them = n === 1 ? "it" : "them";
+  const head = `${plural(n, "decision that quotes or names", "decisions that quote or name")} this person ${n === 1 ? "is" : "are"} in namespaces you don't administer`;
+  if (fate === "org") return `${head}: as an org-wide admin, this erasure reaches ${them} too.`;
+  if (fate === "recorded")
+    return `${head}: this erasure leaves ${them} and records each it would erase for a later preview.`;
+  return `${head}: only an org admin's erasure can change ${them}.`;
+}
+
+/** The line on `n` derived records the caller can't list: in namespaces it doesn't
+ *  administer, or shadow rows whose label holds a namespace it can't read. */
+function derivedOutsideLine(n: number, fate: OutsideFate): string {
+  const them = n === 1 ? "it" : "them";
+  const head = `${plural(n, "derived record that quotes or names", "derived records that quote or name")} this person ${n === 1 ? "is" : "are"}`;
+  if (fate === "org")
+    return `${head} where you can't list ${them}: as an org-wide admin, this erasure reaches ${them} too.`;
+  if (fate === "recorded") {
+    return `${head} where you can't list ${them}: this erasure reaches any in its own namespaces and leaves the rest, recording each it would erase for a later preview.`;
+  }
+  return `${head} in namespaces this erasure does not reach: only an org admin's erasure can change ${them}.`;
+}
+
 /** The confirm step's summary, from the answer on screen and the choices made against it. */
 export function confirmSummary(answer: SpeakerPreview, choices: Choices): string[] {
   const docs = answer.namespaces.flatMap((b) => b.documents);
@@ -263,12 +299,9 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
       );
     }
   }
+  const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
-  if (outside > 0) {
-    lines.push(
-      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
-    );
-  }
+  if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
   // The rows not listed are judged the same way, so they count as rows that may go.
   const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
   const derived =
@@ -279,12 +312,25 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
     );
   }
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
-  if (derivedOutside > 0) {
+  if (derivedOutside > 0) lines.push(derivedOutsideLine(derivedOutside, fate));
+  if (answer.derived_line) lines.push(answer.derived_line);
+  const earlier = answer.outside_rows?.length ?? 0;
+  const earlierMore = answer.outside_rows_more ?? 0;
+  if (earlier > 0) {
+    const verb = choices.includeNamingDecisions
+      ? earlier === 1
+        ? "it quotes or names"
+        : "they quote or name"
+      : earlier === 1
+        ? "it quotes"
+        : "they quote";
     lines.push(
-      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces this erasure does not reach and ${derivedOutside === 1 ? "stays" : "stay"}; an org admin's erasure reaches ${derivedOutside === 1 ? "it" : "them"}.`,
+      `${plural(earlier, "record an earlier erasure left", "records earlier erasures left")} outside ${earlier === 1 ? "its" : "their"} reach ${earlier === 1 ? "is" : "are"} judged again, and erased while ${verb} this person.`,
     );
   }
-  if (answer.derived_line) lines.push(answer.derived_line);
+  if ((outside > 0 || derivedOutside > 0 || earlier > 0 || earlierMore > 0) && answer.outside_line) {
+    lines.push(answer.outside_line);
+  }
   return lines;
 }
 
@@ -956,8 +1002,9 @@ function PreviewStep({
         )),
       )}
       <Titles blocks={blocks} />
-      <Decisions blocks={blocks} />
-      <Derived blocks={blocks} line={answer.derived_line ?? ""} />
+      <Decisions blocks={blocks} fate={outsideFate(answer)} />
+      <Derived blocks={blocks} line={answer.derived_line ?? ""} fate={outsideFate(answer)} />
+      <LeftOutside answer={answer} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -1330,6 +1377,65 @@ function CodeRows({ block }: { block: SpeakerPreviewNamespace }) {
   );
 }
 
+const OUTSIDE_NOUNS: Record<SpeakerOutsideRow["kind"], string> = {
+  decision: "decision",
+  document: "derived document",
+  memory: "derived memory",
+  shadow: "shadow row",
+};
+
+/** A listed row's agent, user and session, each that is set: what tells two memories of
+ *  one key in a namespace apart. */
+function outsideIdentity(r: SpeakerOutsideRow): string[] {
+  const parts: [string, string][] = [
+    ["agent", r.agent],
+    ["user", r.user_id],
+    ["session", r.session_id],
+  ];
+  return parts.filter(([, v]) => v && v !== "-").map(([label, v]) => `${label} ${v}`);
+}
+
+/** The rows earlier erasures of the person left outside their reach: listed where the
+ *  caller administers, counted elsewhere, with the line on who erases such a copy, which
+ *  also shows when this preview's confirmation would leave one. */
+function LeftOutside({ answer }: { answer: SpeakerPreview }) {
+  const rows = answer.outside_rows ?? [];
+  const more = answer.outside_rows_more ?? 0;
+  const leaves = answer.namespaces.some((b) => b.decisions_outside_scope > 0 || (b.derived_outside_scope ?? 0) > 0);
+  if (!rows.length && !more && !leaves) return null;
+  return (
+    <section className="space-y-1 text-sm">
+      {rows.length > 0 && (
+        <>
+          <p>
+            {plural(rows.length, "record an earlier erasure left", "records earlier erasures left")} outside{" "}
+            {rows.length === 1 ? "its" : "their"} reach; this erasure judges {rows.length === 1 ? "it" : "them"} again:
+          </p>
+          <ul className="list-disc pl-5">
+            {rows.map((r) => (
+              <li key={JSON.stringify([r.kind, r.namespace, r.agent, r.user_id, r.session_id, r.key])}>
+                {[
+                  OUTSIDE_NOUNS[r.kind],
+                  `${r.namespace}/${r.key}`,
+                  ...outsideIdentity(r),
+                  r.basis === "quotes" ? "quoted them" : "named them",
+                ].join(" · ")}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {more > 0 && (
+        <p>
+          {plural(more, "more record", "more records")} left outside the reach of earlier erasures, where you can't list{" "}
+          {more === 1 ? "it" : "them"} or past the 500 listed.
+        </p>
+      )}
+      {answer.outside_line && <p className="text-xs text-text-muted">{answer.outside_line}</p>}
+    </section>
+  );
+}
+
 const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: string }[] = [
   { kind: "document", one: "derived document", many: "derived documents" },
   { kind: "memory", one: "derived memory", many: "derived memories" },
@@ -1339,7 +1445,7 @@ const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: strin
 /** The rows built from the person's items that quote or name them, per kind, each with its
  *  basis and the link it records; the counts of those in the erasure's reach it does not
  *  list and of those outside its reach; and the fixed line on how an erasure judges them. */
-function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: string }) {
+function Derived({ blocks, line, fate }: { blocks: SpeakerPreviewNamespace[]; line: string; fate: OutsideFate }) {
   const rows = blocks.flatMap((b) => b.derived_rows ?? []);
   const more = blocks.reduce((n, b) => n + (b.derived_more ?? 0), 0);
   const outside = blocks.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
@@ -1356,13 +1462,7 @@ function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: st
           {more === 1 ? "it" : "them"}; an erasure judges {more === 1 ? "it" : "them"} too.
         </p>
       )}
-      {outside > 0 && (
-        <p>
-          {plural(outside, "derived record that quotes or names", "derived records that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure does not reach: only an org admin's erasure can
-          change {outside === 1 ? "it" : "them"}.
-        </p>
-      )}
+      {outside > 0 && <p>{derivedOutsideLine(outside, fate)}</p>}
       {line && <p className="text-xs text-text-muted">{line}</p>}
     </section>
   );
@@ -1438,7 +1538,7 @@ function Titles({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
   );
 }
 
-function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
+function Decisions({ blocks, fate }: { blocks: SpeakerPreviewNamespace[]; fate: OutsideFate }) {
   const quoting = blocks.flatMap((b) => b.decisions_quoting);
   const naming = blocks.flatMap((b) => b.decisions_naming);
   const outside = blocks.reduce((n, b) => n + b.decisions_outside_scope, 0);
@@ -1454,13 +1554,7 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
           {kept > 0 ? `, ${kept.toLocaleString()} of them kept by a person` : ""}.
         </p>
       )}
-      {outside > 0 && (
-        <p>
-          {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
-          {outside === 1 ? "it" : "them"}.
-        </p>
-      )}
+      {outside > 0 && <p>{decisionsOutsideLine(outside, fate)}</p>}
       {naming.length > 0 && (
         <p>
           {plural(naming.length, "decision names", "decisions name")} this person without quoting them; an erasure keeps
