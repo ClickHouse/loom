@@ -51,7 +51,7 @@ const person: WhoAmI = {
   roles: ["USER"],
   namespaces: ["acme/app", "home"],
 };
-const team = { org: "dev", namespace: "acme/app", agent: "*" };
+const team = { org: "dev", namespace: "acme/app", agent: "loom-ui" };
 const home = { org: "dev", namespace: "home", agent: "bot", user_id: "-", session_id: "-" };
 
 describe("MemoryInspector on a private note", () => {
@@ -63,7 +63,7 @@ describe("MemoryInspector on a private note", () => {
       authed: true,
       whoami: person,
       myNamespaces: [membership, { ...membership, namespace: "home", role: "admin" }],
-      identity: { ...team, agent: "loom-ui" },
+      identity: team,
       inspectedMemoryKey: "coffee",
       view: "memories",
     });

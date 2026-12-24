@@ -21,8 +21,8 @@ interface Props {
   onOpenTeam: (key: string) => void;
 }
 
-/** Moves a private note to the team it is about. When the team holds the key with another
- *  text, the dialog shows both and offers another key or the team's memory. */
+/** Moves a private note to the team it is about. When another memory of the team holds the key,
+ *  the dialog shows both texts and offers another key or the team's memory. */
 export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpenTeam }: Props) {
   const [newKey, setNewKey] = useState("");
   const [taken, setTaken] = useState<KeyTakenDetail | null>(null);
@@ -33,6 +33,8 @@ export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpe
     key === "" || /^[a-z][a-z0-9_]{0,79}$/.test(key)
       ? null
       : "Must be lower_snake_case, start with a letter, ≤80 chars";
+
+  const sameText = !!taken && formatValue(taken.private.value) === formatValue(taken.team.value);
 
   const onSubmit = async () => {
     if (busy || (taken && (!key || keyError))) return;
@@ -75,6 +77,8 @@ export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpe
                   <>
                     <strong>Not moved.</strong> {team} already has another memory under{" "}
                     <code className="font-mono">{taken.team.key}</code>.
+                    {sameText &&
+                      " Its text is the same, but it applies to another repository, session, branch or person, or no search returns it."}
                   </>
                 }
               />

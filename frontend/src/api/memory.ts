@@ -306,8 +306,9 @@ export async function setMemory(
 }
 
 /** Move the caller's own private note to the team's namespace `team`, whose every reader then
- *  sees it with the caller's name. A key the team holds with another text answers 409
- *  `KEY_TAKEN` with both texts (`KeyTakenDetail`); `newKey` moves the note under another. */
+ *  sees it with the caller's name. A key the team holds with another text, with the same one
+ *  in another scope or repository, or in a row no read serves, answers 409 `KEY_TAKEN` with
+ *  both texts (`KeyTakenDetail`); `newKey` moves the note under another. */
 export async function moveToTeam(
   org: string,
   team: string,

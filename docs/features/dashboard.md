@@ -1116,9 +1116,11 @@ A private note opens in the namespace that holds it, and its edits, its deletion
 restore act there. **Copy live to namespace…**, **Propose to namespace…** and the two sharing
 items are not in its **More** menu. **Move to** the team's namespace gives it to the team, for
 someone who can write there: everyone who can read that namespace then sees the note with the
-person's name and its date, and the drawer shows the team's memory. When the team holds the
-note's key with another text, nothing moves and the dialog shows both texts: give the note a
-new key with **Rename**, or choose **Open the team's memory**.
+person's name and its date, and the drawer shows the team's memory. A note kept for one
+session, branch or person applies everywhere there. When another memory of the team holds the
+note's key, nothing moves and the dialog shows both texts: give the note a new key with
+**Rename**, or choose **Open the team's memory**. A memory with the same text holds the key
+too when it applies to another repository, session, branch or person, or no search returns it.
 
 ### A repository's trunk
 

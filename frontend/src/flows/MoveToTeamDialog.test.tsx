@@ -69,6 +69,14 @@ describe("MoveToTeamDialog", () => {
     expect(vi.mocked(moveToTeam).mock.calls[1]).toEqual(["dev", "acme/app", "coffee", "coffee_mine"]);
   });
 
+  // Fails when two equal texts leave the person without the reason the note stayed.
+  it("says why the same text is no reason to move", async () => {
+    vi.mocked(moveToTeam).mockRejectedValue(taken("oat milk", "m1"));
+    mount();
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Its text is the same, but it applies to another");
+  });
+
   it("does not show a team's text the server withholds", async () => {
     vi.mocked(moveToTeam).mockRejectedValue(taken(null, ""));
     mount();
