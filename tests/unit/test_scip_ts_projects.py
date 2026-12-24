@@ -7546,14 +7546,20 @@ def test_the_copy_check_reads_each_climbing_target_once_a_window_not_once_an_ent
     assert calls["unread"] <= 2 * len(added)
 
 
-def test_a_manifest_target_that_holds_a_nul_fails_no_window(tmp_path: Path) -> None:
-    """`@x/lib`'s `types` is `../\\u0000/x.d.ts`, which names no file the system can hold:
-    a window that adds a source of `app`, which `node_modules/@x` linked to `packages`
-    leads `@x/lib` to, reads the field and moves nothing by it."""
+@pytest.mark.parametrize(
+    "target", ["../\u0000/x.d.ts", "/\ud800/x.d.ts"], ids=["nul", "lone-surrogate"]
+)
+def test_a_manifest_target_no_file_system_path_spells_fails_no_window(
+    tmp_path: Path, target: str
+) -> None:
+    """`@x/lib`'s `types` is `target`, which holds a NUL, or a lone surrogate the file
+    system's encoding cannot spell, so it names no file the system can hold: a window that
+    adds a source of `app`, which `node_modules/@x` linked to `packages` leads `@x/lib` to,
+    reads the field and moves nothing by it."""
     _write(tmp_path, ".gitignore", "node_modules\n")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules/@x").symlink_to("../packages")
-    manifest = {"name": "@x/lib", "types": "../\u0000/x.d.ts"}
+    manifest = {"name": "@x/lib", "types": target}
     _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
     _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
     _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
@@ -7569,6 +7575,148 @@ def test_a_manifest_target_that_holds_a_nul_fails_no_window(tmp_path: Path) -> N
     assert moved == (False, frozenset())
     out = _run("filter", tmp_path, added, "--base", base, "--", "packages/app")
     assert out.returncode == 0, out.stderr
+
+
+def test_an_include_entry_no_file_system_path_spells_fails_no_window(tmp_path: Path) -> None:
+    """`app`'s config includes `../\\ud800/*.ts` beside `src`, a lone surrogate the file
+    system's encoding cannot spell, so the entry names no directory: a window that adds a
+    source of `app` selects `app` and moves no import."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src", "../\ud800/*.ts"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    added = "packages/app/src/new.ts"
+    _write(tmp_path, added, "export const g = 1;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/app"], paths=False)
+    assert moved == (False, frozenset())
+    out = _run("filter", tmp_path, added, "--base", base, "--", "packages/app")
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/app"]
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/app")
+    assert out.returncode == 1, out.stderr
+
+
+_NODE_NEXT_WEB = {
+    "compilerOptions": {"module": "NodeNext", "moduleResolution": "NodeNext"},
+    "include": ["src"],
+}
+
+
+@pytest.mark.parametrize("field", ["imports", "type"])
+def test_a_member_s_import_moves_by_a_package_s_imports_or_type_alone(
+    tmp_path: Path, field: str
+) -> None:
+    """`@x/lib` lies in `packages/lib`, which `node_modules/@x` links to, and `web`'s
+    `src/use.ts` imports it under NodeNext, from a file of module format. Its `index.d.ts`
+    re-exports `#impl`, which its `imports` maps to `a.d.ts`, or its `index.ts` imports
+    `dep`, whose `exports` sends `import` to `esm.d.ts` and `require` to `cjs.d.ts`, from a
+    package of `type` `commonjs`. The window switches only `imports` to `b.d.ts`, or
+    `type` to `module`: the compiler takes `b.d.ts` for `#impl`, or `esm.d.ts` for `dep`,
+    at the head and the other at the base (tsc 5.9.3), so `web`'s program moves though
+    none of its files does, and the filter selects it, as a link it reads leads to
+    `@x/lib`."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    if field == "imports":
+        lib = {"name": "@x/lib", "type": "module", "types": "./index.d.ts"}
+        before, after = (
+            {**lib, "imports": {"#impl": "./a.d.ts"}},
+            {**lib, "imports": {"#impl": "./b.d.ts"}},
+        )
+        _write(tmp_path, "packages/lib/index.d.ts", 'export * from "#impl";\n')
+        _write(tmp_path, "packages/lib/a.d.ts", "export declare const a: 1;\n")
+        _write(tmp_path, "packages/lib/b.d.ts", "export declare const a: 2;\n")
+        use = 'import { a } from "@x/lib";\nexport { a };\n'
+    else:
+        lib = {"name": "@x/lib", "types": "./index.ts"}
+        before, after = {**lib, "type": "commonjs"}, {**lib, "type": "module"}
+        dep = {"name": "dep", "exports": {".": {"import": "./esm.d.ts", "require": "./cjs.d.ts"}}}
+        _write(tmp_path, "node_modules/dep/package.json", json.dumps(dep))
+        _write(tmp_path, "node_modules/dep/esm.d.ts", "export declare const v: 1;\n")
+        _write(tmp_path, "node_modules/dep/cjs.d.ts", "export declare const v: 2;\n")
+        _write(tmp_path, "packages/lib/index.ts", 'import { v } from "dep";\nexport { v };\n')
+        use = 'import { v } from "@x/lib";\nexport { v };\n'
+    manifest = "packages/lib/package.json"
+    _write(tmp_path, manifest, json.dumps(before))
+    _write(tmp_path, "apps/web/package.json", json.dumps({"name": "web", "type": "module"}))
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps(_NODE_NEXT_WEB))
+    _write(tmp_path, "apps/web/src/use.ts", use)
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, manifest, json.dumps(after))
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], ["apps/web"], paths=False)
+    assert moved.aliased is True
+    out = _run("filter", tmp_path, manifest, "--base", base, "--", "apps/web")
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == ["apps/web"]
+
+
+@pytest.mark.parametrize(
+    ("manifest", "after", "ignore"),
+    [
+        ("packages/lib/node_modules/left-pad/package.json", {"version": "1.1.0"}, "/node_modules/"),
+        ("packages/lib/.fixtures/demo/package.json", {"version": "1.1.0"}, "node_modules"),
+        (
+            ".github/actions/x/node_modules/core/package.json",
+            {"version": "3.2.0"},
+            "/node_modules/",
+        ),
+        (".github/actions/x/node_modules/core/package.json", {"main": "b.js"}, "/node_modules/"),
+    ],
+    ids=["dependency-in-a-package", "fixture-in-a-package", "action-dependency", "action-main"],
+)
+def test_a_manifest_in_a_node_modules_or_dot_directory_no_import_reads_selects_no_member(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest: str,
+    after: dict[str, str],
+    ignore: str,
+) -> None:
+    """`web` and `core`, the latter unscoped, are members, and `node_modules/@x` links to
+    `packages`, where `@x/lib` lies. The window changes only `manifest`: a tracked
+    dependency's or a dot-directory fixture's `version` in `@x/lib`, whose own `node_modules`
+    no member reads, or a dependency's `version` or `main` in a GitHub action's
+    `node_modules`, at the name `core` begins with: no member's import reads it, so the
+    filter selects none, and a window that moves no field the compiler resolves by reads
+    no link at all."""
+    _write(tmp_path, ".gitignore", f"{ignore}\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    for name, pkg in (("web", "@x/web"), ("core", "core")):
+        _write(tmp_path, f"packages/{name}/package.json", json.dumps({"name": pkg}))
+        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"compilerOptions": options}))
+        _write(
+            tmp_path,
+            f"packages/{name}/src/index.ts",
+            'import { f } from "@x/lib";\nexport { f };\n',
+        )
+    _write(tmp_path, ".github/actions/x/package.json", json.dumps({"name": "x-action"}))
+    before = {"name": Path(manifest).parent.name, "version": "1.0.0", "main": "a.js"}
+    _write(tmp_path, manifest, json.dumps(before))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, manifest, json.dumps({**before, **after}))
+    _commit(tmp_path, "head")
+    members = ["packages/web", "packages/core"]
+    if "main" not in after:  # no field the compiler resolves by moves: the check ends early
+        monkeypatch.setattr(_MOD, "_Links", None)
+    moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], members, paths=False)
+    assert moved == (False, frozenset())
+    monkeypatch.undo()
+    out = _run("filter", tmp_path, manifest, "--base", base, "--", *members)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == []
 
 
 def test_a_manifest_in_a_dot_directory_no_entry_leads_into_selects_no_member(

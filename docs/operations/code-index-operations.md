@@ -1202,7 +1202,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   without the rewrite, the compiler resolves an import it follows the workspace's link in
   `node_modules` for, or that names no package and moves one of those fields, as a
   relative import of its directory resolves by its `main`, `types`, `typings` and
-  `typesVersions`; a `package.json` that is a link changes when the file it names does),
+  `typesVersions`, or, where a link a member reads leads to the package, its `imports` or
+  `type`, which its own files' imports read; a `package.json` link changes with its file),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. So does a window whose added or deleted files move the source the
   workspace `paths` rewrite maps an export to, or that changes a link (a
@@ -1300,8 +1301,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/node_modules/@x/lib/index.ts`, `src/node_modules/@x/lib.ts`,
   `src/node_modules/@x/chart.ts` for `@x/chart.js`, or
   `src/node_modules/@types/x__lib/index.d.ts`, and so does a change to the copy's
-  `package.json` alone, by any field, as its fields name the file the compiler takes, or
-  to the file a `package.json` link leads to. Any other name that begins so counts too,
+  `package.json` alone, of those fields, which name the file the compiler takes, or to
+  the file a `package.json` link leads to. Any other name that begins so counts too,
   which rebuilds more than the copy needs, as for a dependency the checkout commits,
   `webpack/` for a package `web` or `typescript/` for `types`. A link on the way to such a
   name leads it elsewhere, whether a link reaches the package or not, so a path the window
@@ -1322,7 +1323,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   `packages/app/node_modules/@x/lib`, `lib.d.ts` at the checkout's root; and so does such
   a target of a package an entry leads to, where that join names another place than the
   package's own path does. A `package.json` the window changes in a dot-directory counts,
-  by any field, where a `node_modules/<name>` a member reads leads into it, and one no
+  by those fields, where a `node_modules/<name>` a member reads leads into it, and one no
   entry leads to, as in `.github/actions/`, counts for nothing. The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
   Node10, which reads no `exports`, under `bundler` with
