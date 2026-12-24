@@ -469,11 +469,13 @@ describe("ReviewQueue", () => {
     const ask = () => screen.findByRole("button", { name: "Show resolver suggestions" });
     const button = await ask();
     const deadline = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
-    onTestFinished(() => {
-      timeout.mockRestore();
-    });
-    await user.click(button);
+    // The browser can supply a deadline without supporting AbortSignal.any.
+    vi.stubGlobal("AbortSignal", { timeout: () => deadline.signal });
+    try {
+      await user.click(button);
+    } finally {
+      vi.unstubAllGlobals();
+    }
     act(() => deadline.abort());
     await user.click(await ask());
     expect(await screen.findByText(/No resolver judgement was found/)).toBeVisible();
