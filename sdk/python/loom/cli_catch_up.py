@@ -74,7 +74,7 @@ NOT_REMEMBERED: Mapping[str, str] = {
     "already_past": (
         "Not remembered: your last catch-up here is past the newest pull request listed"
     ),
-    "write_failed": "Not remembered: the cursor could not be written; run again",
+    "write_failed": "Not remembered: the position could not be confirmed; run again",
 }
 
 

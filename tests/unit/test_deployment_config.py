@@ -112,15 +112,18 @@ def test_drift_names_the_embedding_endpoint_only_with_hosts() -> None:
 
 
 @pytest.mark.usefixtures("deployment")
-def test_the_log_names_the_drifted_values(caplog: pytest.LogCaptureFixture) -> None:
-    """The lines a reader without a platform admin's token reads name no host; the
-    operator's log names both values."""
-    url = "https://embed.example/v1"
+def test_the_log_names_the_drifted_values(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lines a reader without a platform admin's token reads name no host
+    (`test_drift_names_the_embedding_endpoint_only_with_hosts`); the operator's log names
+    both values, this process's and the deployment's."""
+    mine, url = "https://mine.example/v1", "https://embed.example/v1"
+    monkeypatch.setattr(settings, "embedding_base_url", mine)
     caplog.set_level(logging.ERROR, logger=dc.log.name)
     asyncio.run(dc.check(_Ch({**dc.snapshot(settings), "embedding_base_url": url})))
     (line,) = [r.getMessage() for r in caplog.records if r.name == dc.log.name]
-    assert repr(url) in line
-    assert "embed.example" not in "; ".join(dc.drift())
+    assert repr(mine) in line and repr(url) in line
 
 
 @pytest.mark.usefixtures("deployment")

@@ -986,7 +986,7 @@ async def note_catch_up(
     except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
         log.warning(
-            "catch-up position of %s not confirmed, it may have been kept (non-fatal): %s",
+            "catch-up position of %s not confirmed and may have been kept (non-fatal): %s",
             namespace,
             e,
         )

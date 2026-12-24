@@ -62,7 +62,7 @@ export const REMEMBER_WORDS: Partial<Record<CatchUpRememberCause, string>> = {
   receipts_off: "Your catch-up position can't be saved: read receipts are off on this deployment.",
   replicas_behind: "Your catch-up position wasn't saved yet: try again in a minute.",
   already_past: "Your catch-up position is already past these PRs, so it stays.",
-  write_failed: "Your catch-up position couldn't be saved. Try again.",
+  write_failed: "Your catch-up position couldn't be confirmed. Try again.",
 };
 
 /** Why Mark as caught up kept no position; never empty. */
