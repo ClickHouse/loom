@@ -244,6 +244,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         subject_canonical_expanded=["user", "me"] if c["accessible"] else None,
         since=_AS_OF if c["accessible"] else None,
         rule=_PACK_RULE if c["accessible"] else None,
+        probation=c["triples"],  # as memory.ask's searches read it
     )
 
 
