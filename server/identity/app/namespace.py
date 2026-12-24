@@ -83,7 +83,7 @@ from server.identity.app import (
     reviewers,
 )
 from server.identity.app.grants import listed_subject, public_reserved
-from server.identity.app.namespace_autoregister import refuse_new_name
+from server.identity.app.namespace_autoregister import classify_kind, refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -203,7 +203,9 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
     )
 
 
-def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) -> str:
+def _row_kind(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, *, holds_rows: bool = False
+) -> str:
     """The kind of the registry row a call writes. A new name takes the kind sent; with
     none sent, `bench` for a bench traffic class, else the name's (`classify_kind`), the
     same call the first-write hook makes, so registering a bench-prefixed name first and
@@ -211,14 +213,24 @@ def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) ->
     namespace takes the kind sent, else its stored one (an empty one reads as `memory`),
     whatever its name or the class sent. `bench` is a new name's only: the idle collection
     (`namespace_gc`) erases a bench namespace, so a registered namespace of another kind
-    refuses it."""
-    # Lazy: the auto-register module imports the operation registry, which imports this one.
-    from server.identity.app.namespace_autoregister import classify_kind
-
+    refuses it, and a name with no registry row that holds rows (`holds_rows`) takes
+    `bench` from its name only: outside the bench prefixes it refuses the kind sent and
+    keeps its name's kind under a bench class."""
     if existing is None:
+        named = classify_kind(input.namespace)
+        if holds_rows and named != "bench":
+            if input.kind == "bench":
+                raise ValidationError(
+                    f"{quoted_name(input.namespace)} holds rows, and kind 'bench' is given "
+                    "to a name that holds rows only under a bench prefix: leave kind out to "
+                    f"register it as a {named} namespace, or register a new name as bench",
+                    field="kind",
+                    reason="bench_on_in_use",
+                )
+            return input.kind or named
         if input.kind is None and input.traffic_class == "bench":
             return "bench"
-        return input.kind or classify_kind(input.namespace)
+        return input.kind or named
     stored = str(existing.get("kind") or "memory")
     if input.kind == "bench" and stored != "bench":
         raise ValidationError(
@@ -238,6 +250,7 @@ def registry_row(
     *,
     retention_lowered: bool = False,
     retention_lengthened: bool = False,
+    holds_rows: bool = False,
 ) -> dict[str, Any]:
     """The loom.namespaces row `namespace.register` writes for `input`.
 
@@ -245,6 +258,7 @@ def registry_row(
     first-write auto-registration — so a row born from a bare write carries the same
     defaults and preserve-on-update rules as one born from the form. The row is the whole
     write: per-namespace TTL policy is never applied here, so inserting it issues no ALTER.
+    `holds_rows` is the handler's read of a name with no registry row (`_row_kind`).
     """
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
@@ -293,7 +307,7 @@ def registry_row(
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),
-        "kind": _row_kind(input, existing),
+        "kind": _row_kind(input, existing, holds_rows=holds_rows),
         "tags": tags,
         # The classification is carried forward, and set from the form only to restrict
         # (`admit_restrict` judged it). A restricted row stays restricted through every
@@ -1007,6 +1021,23 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
     await refuse_new_name(org, namespace, ch=ch)
 
 
+async def _bench_name_holds_rows(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
+) -> bool:
+    """Whether a first registration that would make its name `bench` names one outside
+    the bench prefixes that holds rows (`directory().in_use`, less the rows a request
+    writes about itself). Read only for that call, whoever the caller is: a name under a
+    bench prefix is `bench` by its name, and any other call writes no `bench`. Raises
+    when the census cannot be read."""
+    from server.auth.directory import directory
+
+    if existing is not None or classify_kind(input.namespace) == "bench":
+        return False
+    if _row_kind(input, None) != "bench":
+        return False
+    return await directory().in_use(input.org, input.namespace, ch=ch, skip_request_traces=True)
+
+
 async def _write_registered(
     ch: CHClient,
     org: str,
@@ -1135,7 +1166,12 @@ async def handle_namespace_register(
         types = [declared_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(
-            input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
+            input,
+            existing,
+            now,
+            retention_lowered=lowers,
+            retention_lengthened=lengthens,
+            holds_rows=await _bench_name_holds_rows(input, existing, ch),
         )
         if opt_out is not None:
             row.update(opt_out.column())

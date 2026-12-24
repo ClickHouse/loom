@@ -36,7 +36,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.datasets import handle_knowledge_dataset_get
 from server.knowledge.app.document_reads import served_chunks
-from server.knowledge.app.query import handle_knowledge_query
+from server.knowledge.app.query import dataset_slot, handle_knowledge_query, refuse_facets_datasets
 from server.knowledge.domain import answer_plan as ap
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import mark_notes
@@ -64,6 +64,7 @@ async def handle_knowledge_synthesize(
     dataset's schema needs an answer, the model would need to ask first or proposes no
     plan that holds, or the answer is empty as written or once citations of what it did
     not read are removed."""
+    refuse_facets_datasets(input.datasets)  # before any read
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     from server.settings import settings
@@ -271,17 +272,18 @@ async def _schemas(
     live is not found, as knowledge.query answers."""
     out = []
     for d in input.datasets:
+        source_uri, dataset_id = dataset_slot(d)
         got = await handle_knowledge_dataset_get(
             KnowledgeDatasetGetInput(
                 org=input.org,
                 namespace=input.namespace,
-                source_uri=d.source_uri,
-                dataset_id=d.dataset_id,
+                source_uri=source_uri,
+                dataset_id=dataset_id,
             )
         )
-        found = next((x for x in got.datasets if x.dataset_id == d.dataset_id), None)
+        found = next((x for x in got.datasets if x.dataset_id == dataset_id), None)
         if found is None:
-            raise NotFoundError(f"no live dataset {d.dataset_id!r} of {d.source_uri!r}")
+            raise NotFoundError(f"no live dataset {dataset_id!r} of {source_uri!r}")
         if found.schema_state == "needs_clarification":
             asks = ds.asks([c.model_dump() for c in found.clarifications])
             return _abstain(

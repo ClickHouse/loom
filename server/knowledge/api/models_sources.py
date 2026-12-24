@@ -42,6 +42,7 @@ from server.knowledge.api.models_contract import (
     ModesField,
     TermsField,
 )
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -1583,6 +1584,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    skipped_blocks: dict[str, int] = Field(
+        default_factory=dict,
+        description="notion only: the blocks the pages the last sync pass wrote left out, "
+        "summed by block type (child_database, file, pdf, audio, ...); a page's own count is "
+        "its copy's `skipped_blocks` metadata. Empty for other kinds and when no page the "
+        "pass wrote left one out.",
+    )
     secrets_masked: int = Field(
         default=0,
         description="The credential-shaped values the last sync pass masked in the "
@@ -2332,6 +2340,14 @@ class KnowledgeSourceListOutput(AudienceEcho):
         None,
         description="The reference extractors Loom ships, by id and version, sorted by id: "
         "a profile names one as {default: id}.",
+    )
+    # The facets the namespace's active sources declare, by field, each with the value
+    # types they declare it as; empty when none does, null when they could not be read.
+    facet_fields: list[FacetFieldDeclared] | None = Field(default_factory=list)
+    facet_count_fields_max: int | None = Field(
+        None,
+        description="The most fields one facet_counts request may count: the setting "
+        "knowledge_facet_count_max_fields.",
     )
 
 
@@ -3160,9 +3176,9 @@ class KnowledgeSourceDocument(BaseModel):
     )
     time_precision: str = Field(
         default="",
-        description="Its turn map's precision: turn, marker or section; '' with no map (as "
-        "for a document that is no meeting or chat) or for a caller not shown the source's "
-        "details.",
+        description="Its turn map's precision: turn, marker or section (a page store's page, "
+        "whose map holds its blocks' authors, is section); '' with no map (as for a document "
+        "that is no meeting, chat or page) or for a caller not shown the source's details.",
     )
 
     @model_serializer(mode="wrap")

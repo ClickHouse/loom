@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.knowledge.api.models_facets import FacetField
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -54,6 +55,7 @@ MAX_SELECTED = 32  # not a setting: the wire contract's bound
 MAX_FILTER_VALUES = 1000  # not a setting: the wire contract's bound
 MAX_ROWS = 1000  # not a setting: the wire contract's bound
 MAX_ORDER = 4  # not a setting: the wire contract's bound
+FACET_DATASET_SOURCES_MAX = 32  # not a setting: the wire contract's bound
 
 _NAME = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
 
@@ -77,10 +79,39 @@ AggregateFn = Literal["count", "count_distinct", "sum", "avg", "min", "max"]
 class QueryDataset(BaseModel):
     # The name column references use for this dataset (default d); each dataset needs its own.
     alias: str = Field(default="d", pattern=r"^[a-z][a-z0-9_]{0,31}$")
-    # The ingested source the dataset belongs to.
-    source_uri: str = Field(min_length=1)
-    # The dataset, as knowledge.dataset_get names it; its live snapshot is read.
-    dataset_id: str = Field(min_length=1)
+    # `dataset`: an ingested source's table, named by `source_uri` and `dataset_id`.
+    # `facets`: the namespace's live readable items, one row per item and a column per
+    # named facet field, which this server refuses with `facets_not_served`.
+    kind: Literal["dataset", "facets"] = "dataset"
+    # The ingested source the dataset belongs to; a `dataset` names it.
+    source_uri: str | None = Field(default=None, min_length=1)
+    # The dataset, as knowledge.dataset_get names it; its live snapshot is read. A
+    # `dataset` names it.
+    dataset_id: str | None = Field(default=None, min_length=1)
+    # A `facets` dataset only: the sources and kinds whose items are rows; unset reads
+    # every source.
+    sources: list[Annotated[str, Field(min_length=1, max_length=256)]] | None = Field(
+        default=None, max_length=FACET_DATASET_SOURCES_MAX, fail_fast=True
+    )
+    kinds: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None, max_length=FACET_DATASET_SOURCES_MAX, fail_fast=True
+    )
+    # A `facets` dataset only: the facet fields the plan names as columns.
+    fields: list[FacetField] | None = Field(
+        default=None, min_length=1, max_length=MAX_SELECTED, fail_fast=True
+    )
+
+    @model_validator(mode="after")
+    def _kind_fields(self) -> QueryDataset:
+        if self.kind == "dataset" and (not self.source_uri or not self.dataset_id):
+            raise ValueError("a dataset names source_uri and dataset_id")
+        if self.kind == "dataset" and (self.sources or self.kinds or self.fields):
+            raise ValueError("sources, kinds and fields apply to a facets dataset")
+        if self.kind == "facets" and (self.source_uri or self.dataset_id):
+            raise ValueError("a facets dataset takes sources, kinds and fields, not source_uri")
+        if self.kind == "facets" and not self.fields:
+            raise ValueError("a facets dataset names its fields")
+        return self
 
 
 class QueryColumn(BaseModel):

@@ -353,6 +353,7 @@ server/knowledge/app/source_sync_linear_teams.py::_remove_for_privacy::1        
 server/knowledge/app/source_sync_linear_teams.py::_write::1                            logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
 server/knowledge/app/source_sync_linear_teams.py::turn::timeout::1                     logged_only_nonanswer  # the sync worker's Linear team turn; recorded as credential_invalid
 server/knowledge/app/source_sync_notion.py::read_page::1                               logged_only_nonanswer  # the sync worker's page fetch; the page waits for a later pass
+server/knowledge/app/source_sync_notion.py::stored_pages::1                            logged_only_nonanswer  # the sync turn's read of its copies' turn maps: unread, it marks no copy for a re-read and the next turn reads them again
 server/knowledge/app/source_sync_notion.py::_write::1                                  logged_only_nonanswer  # the sync worker's page write; the page waits for a later pass
 server/knowledge/app/source_sync_notion.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
 server/knowledge/app/source_sync_recording.py::fetch_and_write::1                      logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass

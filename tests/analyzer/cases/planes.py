@@ -1258,8 +1258,9 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads of `session.receipt` and `session.list`, with and without background work
-    that names an MCP connection's run alone."""
+    """The reads of `session.receipt`, `session.list` and the memory half of
+    `code.agent_sessions`, with and without background work that names an MCP connection's
+    run alone."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -1280,12 +1281,11 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
+    await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"])
     await run_state.recent_sessions(
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
-    await receipt_reads.served_counts(
-        ORG, ["s1"], admin=[NS], own_subjects=["ana@x"], since=_DT, ch=ch
-    )
+    await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:

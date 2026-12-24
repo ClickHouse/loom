@@ -1402,6 +1402,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` | `int` | `64` | live | The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`). |
 | `LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX` | `int` | `256` | live | The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`. |
 | `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` | `int` | `32` | live | The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties. |
+| `LOOM_KNOWLEDGE_FACET_COUNT_MAX_FIELDS` | `int` | `8` | live | The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with 422 `limit_exceeded` naming this setting. |
+| `LOOM_KNOWLEDGE_FACET_COUNT_MAX_VALUES` | `int` | `50` | live | The values a search's facet counts list per field, most frequent first, 1 to 1,000; the rest sum in `other_count`. A larger `facet_values` is served at this value. |
+| `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` | `int` | `1000` | live | The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial. |
 
 ## Live
 

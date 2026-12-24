@@ -9,6 +9,7 @@ import {
   okChannelNames,
   proposeLine,
   repositoryLine,
+  skippedBlocks,
   slackChannelsOf,
   slackFollowLine,
   STUCK_HINT,
@@ -197,12 +198,32 @@ export function Derivation({ detail }: { detail: KnowledgeSourceDetail }) {
   );
 }
 
+/** What a page store source's last turn left out of the copies it wrote: each block type,
+ *  with how many, in name order. Nothing when it left none out. */
+export function BlocksLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
+  const left = skippedBlocks(detail.sync);
+  if (!left.length) return null;
+  const when = listTimeTitle(detail.sync.last_synced_at);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label={when ? `Blocks left out, last pass (${when})` : "Blocks left out, last pass"} level={4} />
+      <ul aria-label="Blocks left out, by type" className="space-y-0.5 text-xs">
+        {left.map(([type, n]) => (
+          <li key={type}>
+            <span className="font-mono">{type}</span> {fmtInt(n)}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /**
  * How much of a source Loom has read: its progress line and the re-derivation of its
  * items for every reader, and for the place's administrator the controls over what it
  * reads (a Slack source's channels, and those its follow item found that wait for their
- * notice) and what its last turn did to its items' links. Another reader is told how many
- * channels wait, never which.
+ * notice), what its last turn did to its items' links and the blocks it left out of a page
+ * store's copies. Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -235,6 +256,7 @@ export function Coverage({
       </MetaList>
       <Derivation detail={detail} />
       {admin && <LinksLastPass detail={detail} />}
+      {admin && <BlocksLeftOut detail={detail} />}
       {controls ? (
         <>
           <WaitingChannels

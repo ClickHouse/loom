@@ -288,6 +288,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind names `expand` in `ignored_args`, and its hits carry no
     # `linked`, which a hit with no readable link lacks too. One a release behind serves
     # documents without the link filters, and names `linked_to` and `not_linked`.
+    # One a release behind serves hits without the facet filter and counts nothing;
+    # `ignored_args` alone tells, since a current server's answer lacks `facet_counts`
+    # when it could not read them.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -295,6 +298,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -420,7 +426,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
     # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
-    # as for knowledge.search.
+    # as for knowledge.search, and so are the facet fields.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -430,6 +436,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",
