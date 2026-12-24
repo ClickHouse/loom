@@ -1113,15 +1113,16 @@ def ingest_leg(lad: Ladder, point: Point) -> dict[str, Any]:
             parameters={"org": ORG, "ns": ns},
         ).result_rows[0][0]
     )
-    figures = {"error": "no document landed"} if not landed else {}
+    short = landed < docs
+    figures = {"error": f"{landed:,} of {docs:,} documents landed"} if short else {}
     return lad.row(
         "ingest",
         point,
         **figures,
         documents=docs,
         failed=dict(failed),
-        # An acked call is not a rate until its documents land.
-        docs_per_s=round(docs / acked_s, 1) if landed and not failed else None,
+        # An acked call is not a rate until every document lands.
+        docs_per_s=round(docs / acked_s, 1) if not short and not failed else None,
         commit_p99_ms=round(_pct(lat, 0.99), 1),
         commit_p50_ms=round(_pct(lat, 0.50), 1),
         documents_landed=landed,
