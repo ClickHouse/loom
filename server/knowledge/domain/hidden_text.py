@@ -442,14 +442,17 @@ def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
 
 
 def frontmatter_text(text: str, ranges: Sequence[tuple[int, int]]) -> str:
-    """The start of `text` with `ranges` (in order) blanked that a frontmatter is read
-    from (`section_split.frontmatter_block`): through the first `---` line after the
-    opening one that no range touches, as a blanked line is no `---` line; '' when the
-    text opens no frontmatter so blanked. `read_frontmatter` of it equals that of the
-    whole text blanked, and only the ranges before its end are blanked."""
+    """The start of `text` with `ranges` (in order and apart) blanked that a frontmatter
+    is read from (`section_split.frontmatter_block`): through the first `---` line after
+    the opening one that no range touches, as a blanked line is no `---` line; '' when
+    the text opens no frontmatter so blanked. `read_frontmatter` of it equals that of the
+    whole text blanked, and only the ranges before its end are blanked. Each `---` line
+    is checked against the ranges by bisection, not one range at a time."""
+    ends = [e for _, e in ranges]
 
     def touched(start: int, end: int) -> bool:
-        return any(s < end and start < e for s, e in ranges)
+        i = bisect_right(ends, start)  # the first range that ends past `start`
+        return i < len(ends) and ranges[i][0] < end
 
     first = text.find("\n")
     if first < 0 or touched(0, first) or text[:first].lstrip("\ufeff").rstrip("\r") != "---":

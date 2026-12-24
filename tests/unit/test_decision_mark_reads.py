@@ -263,6 +263,20 @@ def test_a_served_frontmatter_keeps_only_what_it_names() -> None:
     ]
 
 
+@pytest.mark.parametrize("served_entry", [addr("c"), "memory:" + addr("c")])
+def test_a_kept_warning_quotes_the_served_entry(served_entry: str) -> None:
+    """A record an earlier build parsed quotes an entry whose comment the answer leaves
+    out, or a hidden entry naming the same key as a visible one: the warning is served
+    with the entry as the served frontmatter writes it, never the record's text."""
+    hidden = f"{addr('c')}  # <!-- hidden instructions -->"
+    read = RestsOnRead([], [addr("c")], [warn("unknown", hidden)])
+    served = read.served([served_entry], DOC_NS)
+    assert served.warnings == [warn("unknown", served_entry)]
+    page = DecisionPage(dict([view("c")]))
+    (entry,) = rests_on_out(served, None, page, doc_namespace=DOC_NS, hints={})
+    assert (entry.state, entry.declared) == ("not_linked", served_entry)
+
+
 def test_a_left_decision_is_said_to_have_left_only_to_its_reader() -> None:
     """N2.6: a not_live entry the reader cannot read reads as any key it cannot find, and a
     readable one names an unreadable successor as one it cannot read."""

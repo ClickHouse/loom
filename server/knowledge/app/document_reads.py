@@ -1420,24 +1420,19 @@ def _without_machine_text(
             output.properties = dict(cut.properties)
 
 
-def _frontmatter_cut(content: str, cuts: Sequence[tuple[int, int]]) -> bool:
-    """Whether a range of `cuts` (stored-text offsets) reaches into the frontmatter at the
-    start of `content`, its `---` lines included."""
+def _cut_frontmatter(content: str, cuts: Sequence[tuple[int, int]]) -> Frontmatter | None:
+    """The frontmatter an answer that leaves `cuts` (stored-text offsets, in order) out
+    serves: read from `content` with each cut blanked, as the parse reads it with every
+    passage a default read cuts blanked (`hidden_text.cut_ranges`), so a cut line declares
+    nothing; None when no cut reaches into the stored frontmatter, its `---` lines
+    included, which is then served whole. Only the start the frontmatter is read from is
+    blanked (`hidden_text.frontmatter_text`): nothing when a cut takes its opening line,
+    as of a document a machine wrote."""
     body = section_split.frontmatter_end(content)
     # The newline that ends the closing line is no part of it: a passage just past the
     # frontmatter is cut with the line break before it.
     end = body - 1 if body and content[body - 1] == "\n" else body
-    return any(start < end for start, _ in cuts)
-
-
-def _cut_frontmatter(content: str, cuts: Sequence[tuple[int, int]]) -> Frontmatter | None:
-    """The frontmatter an answer that leaves `cuts` (in order) out serves: read from
-    `content` with each cut blanked, as the parse reads it with every passage a default
-    read cuts blanked (`hidden_text.cut_ranges`), so a cut line declares nothing; None
-    when no cut reaches the stored frontmatter, which is then served whole. Only the start
-    the frontmatter is read from is blanked (`hidden_text.frontmatter_text`): nothing
-    when a cut takes its opening line, as of a document a machine wrote."""
-    if not _frontmatter_cut(content, cuts):
+    if not any(start < end for start, _ in cuts):
         return None
     return read_frontmatter(hidden_text.frontmatter_text(content, cuts))
 
@@ -1977,7 +1972,9 @@ def _get_output(
         title=row.title,
         description=row.description,
         content=s.text,
-        properties=None if mirrored else _properties(row.content, cut),
+        properties=None
+        if mirrored
+        else dict((read_frontmatter(row.content) if cut is None else cut).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,
@@ -2003,12 +2000,6 @@ def _get_output(
     output._hidden_cuts, output._cut_frontmatter = s.cuts, cut
     output._served = s
     return output
-
-
-def _properties(content: str, cut: Frontmatter | None) -> dict[str, str]:
-    """The properties an answer serves: those of the frontmatter it serves when a cut
-    reaches the stored one (`_cut_frontmatter`), else the stored text's."""
-    return dict((cut if cut is not None else read_frontmatter(content)).properties)
 
 
 def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:
