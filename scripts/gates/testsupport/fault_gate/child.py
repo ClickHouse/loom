@@ -633,7 +633,9 @@ async def _differing(conn: Any, ports: Iterable[int], orgs: list[str]) -> Parts:
     return parts
 
 
-async def _memory_heads(conn: Any, where: str, args: list[Any]) -> dict[Any, Any]:
+async def _memory_heads(
+    conn: Any, where: str, args: list[Any]
+) -> dict[oracle.Ident, tuple[str, int, bool]]:
     rows = await conn.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
         " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone"
