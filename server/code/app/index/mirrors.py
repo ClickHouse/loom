@@ -738,16 +738,19 @@ async def sweep_caches() -> list[str]:
     known for sure, nothing under a root tier_caches.unsafe_root refuses (an overlapping
     root included), and nothing that another tier or no tier marked. Returns what it
     removed. One process per host sweeps a root at a time."""
-    named = await _named_entries()
-    if named is None:
+    named, paths = await _named_entries(), await _named_paths()
+    if named is None or paths is None:
         return []
+    kept = await asyncio.to_thread(held, set.union(*paths))
     removed: list[str] = []
     for cache in tier_caches.CACHE_ROOTS:
-        removed += await asyncio.to_thread(_sweep_cache_root, cache, named)
+        removed += await asyncio.to_thread(_sweep_cache_root, cache, named, kept)
     return removed
 
 
-def _sweep_cache_root(cache: tier_caches.CacheRoot, named: set[tuple[str, str]]) -> list[str]:
+def _sweep_cache_root(
+    cache: tier_caches.CacheRoot, named: set[tuple[str, str]], kept: Held
+) -> list[str]:
     """`sweep_caches` for one root, holding its sweep lock: every entry `named` is kept
     while the root's tier is on here, none once it is off."""
     root = os.path.abspath(str(getattr(settings, cache.setting)))
@@ -761,19 +764,21 @@ def _sweep_cache_root(cache: tier_caches.CacheRoot, named: set[tuple[str, str]])
         return []
     try:
         if getattr(settings, cache.switch):
-            return _remove_unnamed(root, cache.tier, named, "no active entry names it")
-        return _remove_unnamed(root, cache.tier, set(), f"{cache.switch} is off on this host")
+            return _remove_unnamed(root, cache.tier, named, kept, "no active entry names it")
+        return _remove_unnamed(root, cache.tier, set(), kept, f"{cache.switch} is off on this host")
     finally:
         os.close(fd)
 
 
-def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) -> list[str]:
-    """Remove each <org>/<namespace> directory under `root` that is not in `keep`, whose
-    marker names `tier` and that is older than _SWEEP_MIN_AGE_S, its marker last
-    (tier_caches.remove_entry), then its org directory once that is empty. Links, files
-    and directories another tier or no tier marked stay; a directory the tier cannot
-    remove keeps its marker and is logged, a later sweep tries it again, and the walk
-    goes on."""
+def _remove_unnamed(
+    root: str, tier: str, keep: set[tuple[str, str]], kept: Held, why: str
+) -> list[str]:
+    """Remove each <org>/<namespace> directory under `root` that is not in `keep`, holds no
+    entry's mirror or checkout (`kept`), whose marker names `tier` and that is older than
+    _SWEEP_MIN_AGE_S, its marker last (tier_caches.remove_entry), then its org directory once
+    that is empty. Links, files and directories another tier or no tier marked stay; a
+    directory the tier cannot remove keeps its marker and is logged, a later sweep tries it
+    again, and the walk goes on."""
     removed: list[str] = []
     now = time.time()
     for org in _real_dirs(root):
@@ -781,6 +786,8 @@ def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) 
         for entry in _real_dirs(org.path):
             path = Path(entry.path)
             if (org.name, entry.name) in keep or tier_caches.marker_tier(path) != tier:
+                continue
+            if path in kept:
                 continue
             try:
                 if now - entry.stat(follow_symlinks=False).st_mtime < _SWEEP_MIN_AGE_S:

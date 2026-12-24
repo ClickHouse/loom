@@ -45,6 +45,29 @@ def held(paths: Iterable[str], *, inside: bool = False) -> Held:
     return found
 
 
+def entry_paths(cfgs: Iterable[RepoConfig]) -> set[str]:
+    """The mirror, the checkout each entry configures and the one of each tier it may run."""
+    from server.code.app.index.producer_inference import runnable_producers
+    from server.code.domain.index.repos import checkout_for, entry_checkout
+
+    return {
+        path
+        for c in cfgs
+        for path in (
+            c.git_dir,
+            entry_checkout(c),
+            *(checkout_for(c, p) for p in runnable_producers(c)),
+        )
+    }
+
+
+def configured_paths() -> Held:
+    """`held` for every configured entry: what no job may remove for its name alone."""
+    from server.code.domain.index.repos import configured_repos
+
+    return held(entry_paths(configured_repos()))
+
+
 def holds_entry_path(cfg: RepoConfig, tree: str | os.PathLike[str]) -> bool:
     """Whether a checkout or a mirror of an entry, `cfg` included, or a link on the way to
     one lies inside `tree`: a forced checkout or a clean of `tree` could overwrite or remove

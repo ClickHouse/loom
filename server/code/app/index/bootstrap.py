@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from server.code.app.index.entry_paths import configured_paths
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
@@ -363,6 +364,20 @@ async def clone_in_background(cfg: Any, repo: Any) -> tuple[bool, str]:
     return False, job_state(cfg.git_dir)[1]
 
 
+def _drop_stale_clones(git_dir: str) -> None:
+    """Remove the temp trees killed clones of `git_dir` left, less one an entry works in."""
+    stale = [
+        path
+        for path in glob.glob(f"{glob.escape(git_dir)}.partial-*")
+        if (mirror := partial_mirror(path)) is not None
+        and os.path.basename(mirror) == os.path.basename(git_dir)
+    ]
+    kept = configured_paths() if stale else ()
+    for path in stale:
+        if path not in kept:
+            shutil.rmtree(path, True)
+
+
 async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     """Clone `cfg`'s remote into its bare mirror; '' on success (or when another
     clone got there first), else why not. The processes of one host share the
@@ -396,10 +411,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         if await asyncio.to_thread(os.path.isdir, git_dir):
             return ""
         # Under the lock no clone is running: what is left was a killed one's.
-        for stale in await asyncio.to_thread(glob.glob, f"{glob.escape(git_dir)}.partial-*"):
-            mirror = partial_mirror(stale)
-            if mirror is not None and os.path.basename(mirror) == os.path.basename(git_dir):
-                await asyncio.to_thread(shutil.rmtree, stale, True)
+        await asyncio.to_thread(_drop_stale_clones, git_dir)
         # Set to `repo_dir_mode` before git writes into it: closed to other users, and in
         # the shared group the other uid can remove it if this clone is killed.
         await asyncio.to_thread(os.makedirs, tmp, PRIVATE_DIR_MODE)

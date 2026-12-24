@@ -455,6 +455,25 @@ def test_a_crashed_runs_work_dir_is_removed_and_a_live_one_kept(tmp_path, monkey
     assert not old.exists() and live.exists()
 
 
+def test_a_checkout_in_the_work_dir_is_no_crashed_run(tmp_path, monkeypatch) -> None:
+    """An entry can keep its checkout in the work directory under a run's prefix."""
+    import os
+
+    from server.code.app.index.scip_full import work_dir
+    from server.code.domain.index import repos
+
+    old = tmp_path / "scip_checkout"
+    old.mkdir()
+    day_ago = time.time() - 25 * 3600
+    os.utime(old, (day_ago, day_ago))
+    monkeypatch.setattr(settings, "code_scip_work_dir", str(tmp_path))
+    monkeypatch.setattr(
+        repos, "configured_repos", lambda: [repo_config(scip_checkout_dir=str(old))]
+    )
+    work_dir()
+    assert old.exists()
+
+
 @pytest.mark.asyncio
 async def test_a_killed_weekly_run_is_retried_after_six_hours_not_a_week(tmp_path, monkeypatch):
     """The start is stamped and the pod is replaced mid-run: no completion was
