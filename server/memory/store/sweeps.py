@@ -570,7 +570,7 @@ async def _escaped_documents(
         params |= {f"end_{k}": v for k, v in end._asdict().items() if k != "at"}
     documents = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, toString(scope) AS scope,
+        SELECT agent, user_id, session_id, memory_key, scope,
                content_excerpt AS stored_excerpt, {{walk:Int64}} AS created_at_s
         FROM loom.memory_embeddings FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
