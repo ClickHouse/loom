@@ -1085,6 +1085,43 @@ or not it is pinned. Adding a tag or changing the expiry writes the memory's own
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
 
+### Private notes
+
+**Add memory** has a **Private** switch under **Value**, off by default. A note saved with it
+on goes to the person's own namespace, so the team cannot read it; the organisation's admins
+can ([private notes](../architecture/security.md#private-notes)). Where the server cannot keep
+a note private for the caller, the switch is off and disabled, and the line under it says why
+and what to do. If a save asked for a private note and its answer does not say the note was
+kept private, the dialog stays open as an error that names the namespace the note is in, with
+**Open** to delete it there. When the save is done but its answer cannot say where the note is,
+the page looks for it: a note it cannot find yet is reported as not confirmed private, with
+**Open** to check for the badge. When the team holds another memory under the key, the report
+says to look for the note and its badge on the Memories page.
+
+On a team's Memories page the person's private notes about that team stand among its memories
+at their dates, each with a **Private** badge. Only their owner is sent them.
+
+- **Counts.** The toolbar reads "312 memories, 4 private to you". The pager counts the team's
+  memories alone, so a page can show more cards than its size. Under an agent filter or
+  **Verified**, only the private notes read so far are counted.
+- **Filters, search and Recently deleted** show the notes that match, counted apart. A search
+  returns at most three by similarity, and up to 50 that hold the words typed. When the team
+  has no strong match, the low-confidence notice speaks of the team's memories alone.
+- **More than 50.** The list first carries the newest 50. **Show all your private notes** reads
+  the others.
+- **Bulk actions leave them out.** A private note has no checkbox, and while memories are
+  ticked the toolbar says "Private notes are not included."
+
+A private note opens in the namespace that holds it, and its edits, its deletion and its
+restore act there. **Copy live to namespace…**, **Propose to namespace…** and the two sharing
+items are not in its **More** menu. **Move to** the team's namespace gives it to the team, for
+someone who can write there: everyone who can read that namespace then sees the note with the
+person's name and its date, and the drawer shows the team's memory. A note kept for one
+session, branch or person applies everywhere there. When another memory of the team holds the
+note's key, nothing moves and the dialog shows both texts: give the note a new key with
+**Rename**, or choose **Open the team's memory**. A memory with the same text holds the key
+too when it applies to another repository, session, branch or person, or no search returns it.
+
 ### A repository's trunk
 
 A repository's trunk code namespace, the one that indexes its default branch, opens on
@@ -4339,6 +4376,9 @@ routes serve the dashboard; they are not an integration surface.
 - `decision.precedents`: a question's panel reads the precedents like it when it opens,
   with the viewer role on the question's namespace and on the asking run's namespace when
   the person reads that one.
+- `memory.move_to_team`: **Move to** the team, in the drawer of a
+  [private note](#private-notes), sends it, with the writer role on the team's namespace and
+  on the person's own.
 - `memory.chain`: the memory drawer's [Why section](#kinds-and-the-why-section) reads it
   when it is opened, at **Show what rests on it** and at **Retry**, three edges out, with
   the viewer role on the memory's namespace. It counts the linked rows the caller cannot
