@@ -1669,14 +1669,17 @@ async def guided_file_rows(
     memory_id. `names` also sets on each row its marks of a replaced decision
     (`names_replaced`), which a listing of standing guidance has no legend for."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
-    code_states, source_states, flags, upstream, trust, marked, _ = await asyncio.gather(
-        guidance_code_states(org, rows),
-        guidance_source_states(org, rows),
-        guidance_event_flags(org, [_with_status(row) for row in rows]),
-        row_flags(org, rows, op="memory.for_file"),
-        trust_fields(org, rows, want=want | GUIDANCE_WIRE),
-        names_replaced.marks(
-            org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+    # Nested: gather's types name six awaitables at most.
+    (code_states, source_states, flags, upstream, trust, marked), _ = await asyncio.gather(
+        asyncio.gather(
+            guidance_code_states(org, rows),
+            guidance_source_states(org, rows),
+            guidance_event_flags(org, [_with_status(row) for row in rows]),
+            row_flags(org, rows, op="memory.for_file"),
+            trust_fields(org, rows, want=want | GUIDANCE_WIRE),
+            names_replaced.marks(
+                org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+            ),
         ),
         _set_procedure_fields(org, rows),
     )
