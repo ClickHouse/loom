@@ -2439,6 +2439,10 @@
               "body",
               "options"
             ],
+            "identity_source": [
+              "body",
+              "options"
+            ],
             "issuers_delete": [
               "body",
               "options"
@@ -2468,6 +2472,10 @@
               "options"
             ],
             "scim_revoke": [
+              "body",
+              "options"
+            ],
+            "set_identity_source": [
               "body",
               "options"
             ],

@@ -165,6 +165,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     # Bound here, not on first use, so every task the request spawns shares one memo.
     namespace_labels.scope_memo.set(None if auth is None else (auth, {}))
     namespace_labels.reach_memo.set(None if auth is None else {})
+    namespace_labels.reader_memo.set({})
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 

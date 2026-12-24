@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a `recording` source with an account scope or an audience
+-- (`RECORDING_AUDIENCE_MIGRATION` in server/knowledge/domain/recording_scope.py).
+-- knowledge.source.add and knowledge.source.update write such a source only once every
+-- live process runs this version (`machines.fleet_at`): an older build refuses its config,
+-- and would never keep a participants audience's copies in the namespace's mirror.

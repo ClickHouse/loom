@@ -5,10 +5,12 @@ activity.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.tracker.domain.contract import REL_FIXES
+from server.tracker.domain.store_loom import EDGE_TYPE, ItemBound, spelled
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, split_source, str_list, upstream_dt
 from server.tracker.store.source.sql import ORIGINAL_PR_PRED, all_tokens, text_tokens
@@ -25,6 +27,67 @@ CAUSE_RE = (
     r"regressed (?:in|by)|broken (?:in|by)|broke in)[:\s]+"
     r"(?:https://github\.com/[\w.-]+/[\w.-]+/pull/|#)([0-9]{3,7})"
 )
+
+
+# What a fixing change answers with, read by its ref over Loom's store, and the keys each
+# fix reader returns of it.
+_FIX_COLS = (
+    "pr_number",
+    "title",
+    "url",
+    "state",
+    "base_branch",
+    "minor_version",
+    "is_merged",
+    "is_backport_pr",
+    "is_cherrypick_pr",
+    "closed_at",
+)
+_ONE_FIX_KEYS = frozenset(
+    {
+        "repo",
+        "pr_number",
+        "title",
+        "url",
+        "base_branch",
+        "minor_version",
+        "is_merged",
+        "is_backport_pr",
+        "is_cherrypick_pr",
+        "closed_at",
+    }
+)
+_ISSUE_FIX_KEYS = frozenset(
+    {
+        "pr_number",
+        "title",
+        "state",
+        "base_branch",
+        "minor_version",
+        "is_merged",
+        "is_backport_pr",
+        "merged_at",
+    }
+)
+
+
+def _fix_row(r: Mapping[str, Any]) -> dict[str, Any]:
+    repo, num = split_source(str(r.get("source_id") or ""))
+    closed = upstream_dt(r.get("closed_at"))
+    return {
+        "repo": repo,
+        "pr_number": int(r.get("pr_number") or num),
+        "title": str(r.get("title") or ""),
+        "url": str(r.get("url") or ""),
+        "state": str(r.get("state") or ""),
+        "base_branch": str(r.get("base_branch") or ""),
+        "minor_version": str(r.get("minor_version") or ""),
+        "is_merged": int(r.get("is_merged") or 0),
+        "is_backport_pr": int(r.get("is_backport_pr") or 0),
+        "is_cherrypick_pr": int(r.get("is_cherrypick_pr") or 0),
+        "closed_at": closed,
+        "merged_at": closed,
+    }
 
 
 class PrReads(SourceBase):
@@ -54,6 +117,7 @@ class PrReads(SourceBase):
                 "lim": len(nums),
             },
             cache_key=["pr_files", nums, repos, max_paths],
+            bound=ItemBound(refs=tuple(f"{repo}#{n}" for repo in repos for n in nums)),
         )
         out: dict[int, list[str]] = {}
         for r in rows:
@@ -92,6 +156,7 @@ class PrReads(SourceBase):
             sql,
             {"refs": refs, "hunk_re": _HUNK_CONTEXT_RE},
             cache_key=refs,
+            bound=ItemBound(refs=tuple(refs)),
             budget_ms=self._text_budget(),
         )
         if not rows:
@@ -151,6 +216,7 @@ class PrReads(SourceBase):
             sql,
             {"refs": refs, "skip_re": skip_pattern()},
             cache_key=refs,
+            bound=ItemBound(refs=tuple(refs)),
             budget_ms=self._text_budget(),
         )
         if not rows:
@@ -190,6 +256,7 @@ class PrReads(SourceBase):
             sql,
             {"refs": refs, "names": want},
             cache_key=[refs, want],
+            bound=ItemBound(refs=tuple(refs)),
             budget_ms=self._text_budget() if want else None,
         )
         out: dict[int, dict[str, Any]] = {}
@@ -220,10 +287,11 @@ class PrReads(SourceBase):
         candidate. One bounded read, without FINAL (a replaced row repeats a
         statement; the caller dedupes, and FINAL tripled the scan); each row
         carries the naming PR's number, title, merge time, changed files and
-        the numbers it names."""
+        the numbers it names. [] over Loom's store, where it would scan the body of
+        every merged change request."""
         repos = self.repos()
         wanted = sorted({int(n) for n in numbers if int(n or 0) > 0})[:40]
-        if not repos or not wanted:
+        if not repos or not wanted or self.on_loom:
             return []
         needles = [f"#{n}" for n in wanted] + [f"/pull/{n}" for n in wanted]
         refs = "arrayMap(x -> toUInt32OrZero(x), extractAll(body, {re:String}))"
@@ -262,9 +330,37 @@ class PrReads(SourceBase):
             {"re": CAUSE_RE, "n": int(number)},
             cache_key=["causes_named_by", int(number), repos],
             budget_ms=self._text_budget(),
+            bound=ItemBound(refs=tuple(f"{repo}#{int(number)}" for repo in repos)),
         )
         names = [int(x) for x in ((rows[0].get("names") or []) if rows else []) if int(x or 0) > 0]
         return [n for n in dict.fromkeys(names) if n != int(number)]
+
+    async def _loom_fix_prs(self, issue_refs: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+        """Over Loom's store: each issue ref's fixing changes, from the issues' own `fixes`
+        links (`_loom_edges`), each change read by its ref, merged first, then trunk
+        before backports, then newest. An issue no change fixes has no key."""
+        edges = await self._loom_edges(issue_refs, [REL_FIXES])
+        fixing: dict[str, list[str]] = {}
+        for e in edges:
+            if e["direction"] == "in" and e["dst_kind"] == EDGE_TYPE["change"]:
+                fixing.setdefault(e["src_ref"], []).append(e["dst_ref"])
+        refs = sorted({ref for prs in fixing.values() for ref in prs})
+        if not refs:
+            return {}
+        rows = await self._item_rows(
+            "issue_fixes",
+            refs,
+            tables=("github_prs",),
+            cols=_FIX_COLS,
+            budget_ms=self._text_budget(),
+        )
+        by_ref = {str(r["source_id"]): r for r in rows}
+        out: dict[str, list[dict[str, Any]]] = {}
+        for sid, prs in fixing.items():
+            held = [_fix_row(by_ref[ref]) for ref in dict.fromkeys(prs) if ref in by_ref]
+            held.sort(key=lambda p: (-p["is_merged"], p["is_backport_pr"], -p["pr_number"]))
+            out[sid] = held
+        return out
 
     async def fix_prs_of_issue(self, org: str, ns: str, number: int) -> list[dict[str, Any]]:
         """The PRs whose `fixes` edge points at issue `number`,
@@ -280,6 +376,14 @@ class PrReads(SourceBase):
         n = int(number)
         if n <= 0 or not repos:
             return []
+        if self.on_loom:
+            by_issue = await self._loom_fix_prs([ref_of(repo, n) for repo in repos])
+            by_pr = {(p["repo"], p["pr_number"]): p for prs in by_issue.values() for p in prs}
+            ordered = sorted(
+                by_pr.values(),
+                key=lambda p: (-p["is_merged"], p["is_backport_pr"], -p["pr_number"]),
+            )
+            return [{k: v for k, v in p.items() if k in _ONE_FIX_KEYS} for p in ordered[:32]]
         fixes = await self._spellings(REL_FIXES)
         if not fixes:
             return []
@@ -330,7 +434,8 @@ class PrReads(SourceBase):
     ) -> dict[tuple[str, int], list[dict[str, Any]]]:
         """`fix_prs_of_issue` for every issue an answer shows,
         in one statement. `issues` are (repo, number); a repo the namespace
-        does not index is dropped. The edge's issue end (`to_id`) comes back
+        does not index is dropped, and over Loom's store a repo is read as the binding's
+        addresses spell it (`store_loom.spelled`). The edge's issue end (`to_id`) comes back
         with each PR row so the rows map to their issue: the issue rows are read
         by key under the scope first, with every id an edge may name each by, and a
         PR row joins its edge under every form an edge end names it by."""
@@ -339,13 +444,22 @@ class PrReads(SourceBase):
         repos = set(self.repos())
         if not repos:
             return {}
-        wanted = {
-            ref_of(repo, int(n)): (repo, int(n))
-            for repo, n in issues
-            if repo in repos and int(n) > 0
-        }
+        # an external source has no spec, so `spelled` keeps its repos as given
+        spec = self.cfg.store_spec if self.cfg is not None else None
+        wanted: dict[str, tuple[str, int]] = {}
+        for repo, n in issues:
+            held = spelled(spec, repo)
+            if held in repos and int(n) > 0:
+                wanted[ref_of(held, int(n))] = (repo, int(n))
         if not wanted:
             return {}
+        if self.on_loom:
+            fixed = await self._loom_fix_prs(sorted(wanted))
+            return {
+                wanted[sid]: [{k: v for k, v in p.items() if k in _ISSUE_FIX_KEYS} for p in prs]
+                for sid, prs in fixed.items()
+                if prs
+            }
         ours = await self._our_items(sorted(wanted), tables=("github_issues",))
         by_id = {form: wanted[sid] for form, sid in ours.items()}
         if not by_id:

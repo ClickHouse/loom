@@ -35,7 +35,13 @@ from loom.errors import (
 )
 from loom.transport import Transport, unreachable_error
 
-from server.core.errors import AnswerAlreadyStartedError, LoomServerError, WrongCellError
+from server.core.errors import (
+    AnswerAlreadyStartedError,
+    DerivationPendingError,
+    LoomServerError,
+    WrongCellError,
+    classified,
+)
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -580,6 +586,20 @@ def test_an_answer_the_server_classes_configuration_is_not_retried() -> None:
 
     err = _sent("memory.get", answer, attempts=3)
     assert (err.retryable, len(calls)) == (False, 1)
+
+
+def test_a_write_from_a_run_that_lost_reads_is_sent_once() -> None:
+    """Only a new run passes it, so an idempotent write is not resent."""
+    calls: list[str] = []
+    refused = DerivationPendingError("m", run_incomplete=True)
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        detail = classified(refused.to_detail(), refused.status_code)
+        return httpx.Response(503, json={"detail": detail}, headers=refused.headers())
+
+    err = _sent("memory.set", answer, attempts=3)
+    assert (err.detail["reason"], err.retryable, len(calls)) == ("derivation_pending", False, 1)
 
 
 def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:

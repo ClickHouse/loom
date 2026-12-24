@@ -104,6 +104,26 @@ def is_person_entry(entry: str) -> bool:
     return entry.startswith(PERSON_ENTRY_PREFIX)
 
 
+# What a build before person entries appends to every entry it reads from a run, a person
+# entry this build recorded too (`entry_parts`, at incarnation 0): a write it labels from
+# such a run carries `user:<P>#0` or `user:<P>/<bot>#0`.
+OLDER_PERSON_SUFFIX: Final = "#0"
+
+
+def person_parts(entry: str) -> tuple[str, str]:
+    """`(<p>, <bot>)` of a person entry `user:<P>/<bot>`, the person lower-cased, and
+    `(<p>, '')` of the plain `user:<P>`; either form read without the `OLDER_PERSON_SUFFIX`
+    an older build's write carries."""
+    named = entry.removeprefix(PERSON_ENTRY_PREFIX).removesuffix(OLDER_PERSON_SUFFIX)
+    person, _, bot = named.partition("/")
+    return person.lower(), bot
+
+
+def person_of(entry: str) -> str:
+    """The person a person entry names, lower-cased (`person_parts`)."""
+    return person_parts(entry)[0]
+
+
 def entry_namespace(entry: str) -> str:
     """The namespace of a label entry (`<namespace>` of `<namespace>#<incarnation>`); a
     person entry whole."""
@@ -260,14 +280,49 @@ def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
 class AdmitContext:
     """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
     namespaces its effective reach reads now (its caller's, under its delegation and its
-    audience)."""
+    audience); the person it reads as, lower-cased (`reader`: a person's own or personal
+    token, a delegation's or a strict acting-for caller's person; '' for none); the run
+    family of a request that follows the bot rules (`bot`); and the audience it reads for
+    (`audience`, lower-cased; '' for the caller alone)."""
 
     allowed: frozenset[str] = frozenset()
+    reader: str = ""
+    bot: str = ""
+    audience: str = ""
+    # The person entries the context holds exactly, and the prefix of the bot forms it
+    # holds ('' for none), worked out once: every entry of every label set a read checks
+    # asks for them.
+    persons: tuple[frozenset[str], str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """The person read as holds their own entry and every bot's form of it, with no
+        audience or with their own; the request's bot holds its form of the person its
+        audience names alone, when it reads as nobody or as that person (a delegation
+        reads no further than its person)."""
+        exact: set[str] = set()
+        prefix = ""
+        own = f"{PERSON_ENTRY_PREFIX}{self.reader}"
+        if self.reader and self.audience in ("", own):
+            exact.add(own)
+            prefix = f"{own}/"
+        if (
+            self.bot
+            and is_person_entry(self.audience)
+            and self.reader in ("", person_of(self.audience))
+        ):
+            exact.add(f"{self.audience}/{self.bot}")
+        object.__setattr__(self, "persons", (frozenset(exact), prefix))
 
 
 def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
-    """Whether `ctx` holds one label entry. A person entry is held by no request yet."""
-    return not is_person_entry(entry) and entry in ctx.allowed
+    """Whether `ctx` holds one label entry. A person entry `user:<P>` is held by P read as
+    with no audience or the audience `user:<P>`; its bot form `user:<P>/<bot>` by those too,
+    and by that bot's request under the audience exactly `user:<P>` that reads as nobody
+    else, never under no audience, where the bot's answer could reach a group."""
+    if not is_person_entry(entry):
+        return entry in ctx.allowed
+    exact, prefix = ctx.persons
+    return entry in exact or bool(prefix and entry.startswith(prefix))
 
 
 def set_admitted(entries: Iterable[str], ctx: AdmitContext) -> bool:
@@ -339,7 +394,7 @@ class LabelScope:
         key render one condition. Two that render one condition can still differ in key (an
         `allowed` set the condition does not read), which costs a cache entry, never another
         reader's answer. A shadow judged in SQL (`_shadow_term`) binds the org and what the
-        request holds (`admit`), so both are part of it."""
+        request holds (`admit`, its person entries too), so both are part of it."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -348,7 +403,7 @@ class LabelScope:
             tuple(sorted(self.allowed)),
             tuple(sorted(self.capped)),
             self.org,
-            None if self.admit is None else tuple(sorted(self.admit.allowed)),
+            None if self.admit is None else (tuple(sorted(self.admit.allowed)), self.admit.persons),
         )
 
 
@@ -390,10 +445,11 @@ def beside_write(scope: LabelScope, label_set_id: int) -> LabelScope:
 def sql_admitted(scope: LabelScope) -> dict[str, frozenset[str]]:
     """Each capped shadow whose term judges its sets in SQL (`_shadow_term`), with the
     entries the request holds: a row served there carries a set made of them alone,
-    whether the loader read that set or not."""
+    whether the loader read that set or not. A bot's form of the person the request reads
+    as, held by its prefix, is noted as the person's plain entry, which reads no wider."""
     if scope.admit is None:
         return {}
-    return dict.fromkeys(scope.capped, scope.admit.allowed)
+    return dict.fromkeys(scope.capped, scope.admit.allowed | scope.admit.persons[0])
 
 
 def _readable_shadows(scope: LabelScope, targets: Iterable[str]) -> list[tuple[str, list[int]]]:
@@ -500,12 +556,29 @@ def _shadow_term(
         params[ids_name] = ids
         ids_sql = f"{{{ids_name}:Array(UInt64)}}"
         return f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN {ids_sql})"
-    params[f"{ids_name}_org"], params[f"{ids_name}_a"] = scope.org, sorted(scope.admit.allowed)
+    params[f"{ids_name}_org"] = scope.org
+    rule = _admitted_sql(scope.admit, params, f"{ids_name}_a")
     return (
         f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN (SELECT label_set_id"
         f" FROM loom.label_sets FINAL WHERE org = {{{ids_name}_org:String}}"
-        f" AND namespace = {{{shadow_name}:String}} AND removed = 0"
-        f" AND arrayAll(e -> has({{{ids_name}_a:Array(String)}}, e), input_namespaces)))"
+        f" AND namespace = {{{shadow_name}:String}} AND removed = 0 AND {rule}))"
+    )
+
+
+def _admitted_sql(ctx: AdmitContext, params: dict[str, Any], name: str) -> str:
+    """`set_admitted` over a label set's `input_namespaces`, for `ctx`, each value bound in
+    `params` under a name that starts with `name`: every entry a namespace entry `ctx`
+    holds, or a person entry it holds exactly or by its bot-form prefix."""
+    exact, prefix = ctx.persons
+    params[name], params[f"{name}_pe"], params[f"{name}_pp"] = (
+        sorted(ctx.allowed),
+        sorted(exact),
+        prefix,
+    )
+    return (
+        f"arrayAll(e -> has({{{name}:Array(String)}}, e) OR has({{{name}_pe:Array(String)}}, e)"
+        f" OR ({{{name}_pp:String}} != '' AND startsWith(e, {{{name}_pp:String}})),"
+        " input_namespaces)"
     )
 
 

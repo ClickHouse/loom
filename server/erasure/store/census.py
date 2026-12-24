@@ -70,6 +70,7 @@ from server.erasure.store.predicates import (
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
+    ORG_IDENTITY_MEMBERS,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
@@ -750,8 +751,18 @@ _CENSUS: tuple[Substrate, ...] = (
     # namespace's refresh marker, which holds a time alone.
     # Derived and rebuilt by the next refresh; no user's content, so no user step.
     Substrate("loom.knowledge_catalog_index", None, "knowledge_catalog_index.delete", None),
-    # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
-    Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
+    # Source-scoped ACL evidence, under the mirror: retain none after its erasure. The org
+    # identity source's rows sit under no namespace (org scope), which no namespace erasure
+    # reaches: a user erasure rewrites those naming the user without them and deletes every
+    # older version that does, after writing the user's addresses `erased`, so no later
+    # turn writes them back. Counted with sequential consistency, every version.
+    Substrate(
+        "loom.knowledge_group_members",
+        ORG_IDENTITY_MEMBERS,
+        "knowledge_group_members.delete",
+        "org_identity_members.rewrite",
+        sequential=True,
+    ),
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
@@ -1460,9 +1471,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.qa_sources": (
         "A tracker source a person registered (host, database, read-only user, "
-        "an encrypted password, the tracker namespaces reading it) — deployment configuration "
-        "keyed by (org, name), holding no memory or record content; retired by active=false, "
-        "a version that keeps no password."
+        "an encrypted password, the tracker namespaces reading it, or for store loom a "
+        "store_spec of namespace names, kinds, facet fields and relation names) — deployment "
+        "configuration keyed by (org, name), holding no memory or record content; retired by "
+        "active=false, a version that keeps no password."
     ),
     "loom.task_inboxes": (
         "An inbox a namespace admin registered (owner agent, posters, "
@@ -1713,6 +1725,17 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "durable deletion consent fingerprints; no removed plaintext or TTL. "
         "Retained so erasure cannot permit the same value to be learned again."
     ),
+    "loom.org_identity_people": (
+        "org-scoped: each address the org identity source's directory lists or listed, only "
+        "as its keyed hash, with a state. A refusal record that outlives the person on "
+        "purpose: a user erasure writes the user's addresses `erased` "
+        "(`org_identity_members.rewrite`), which keeps them out of every later directory "
+        "turn; deleted with the org."
+    ),
+    "loom.org_identity_groups": (
+        "org-scoped: the org identity source's directory groups, their ids, display names, "
+        "addresses and the ids of the groups they hold; no person. Deleted with the org."
+    ),
     # -- tracker plane: org-shared reference data mirrored from CI, not anyone's
     # memory; rebuilt from the source, never read into a memory answer.
     "loom.qa_test_daily": (
@@ -1788,6 +1811,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.namespaces": _PRINCIPALS,
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
+    "loom.org_identity_groups": (
+        "none: the org directory's groups by id, display name and the group's own "
+        "addresses, no person's; their members are rows of loom.knowledge_group_members"
+    ),
     # A Loom user's extra sign-in addresses, which `person_aliases.delete` deletes.
     "loom.person_aliases": _PRINCIPALS,
     "loom.principal_groups": _PRINCIPALS,

@@ -70,7 +70,7 @@ skill_get = Operation(
     # continues by replay.
     reply_shape=ReplyShape(
         kind="items",
-        paths=("files", "unserved_files", "operations", "evidence", "history"),
+        paths=("files", "unserved_files", "operations", "evidence", "history", "approvals"),
         lead=("content", "unserved_content"),
         narrow=("include_files", "path", "history", "include_evidence"),
         resume=OFFSET,

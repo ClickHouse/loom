@@ -25,11 +25,12 @@ hold. Its model calls are attributed to the mirror."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import functools
 import itertools
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from operator import itemgetter
 from typing import Any, Literal
@@ -48,6 +49,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import access_list
 from server.knowledge.domain.sources import (
@@ -127,10 +129,56 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     return result
 
 
+@contextlib.asynccontextmanager
+async def in_mirror(
+    src: KnowledgeSource, state: Mapping[str, str]
+) -> AsyncIterator[tuple[KnowledgeSource, dict[str, Any], str]]:
+    """A mirrored source's turn in its namespace's mirror, made under the sources lease
+    when the namespace has none: `src` naming the mirror, the turn's own state from under
+    it with the sync request of `state`, the namespace row (`_with_request`), and the
+    stamp of its last complete listing kept there (`sync._write_mirrored_state`). Its
+    model calls are attributed to the mirror and the worker identity is the mirror's
+    before anything is written. SourceGone for a source removed meanwhile."""
+    await sync.require_current(src)
+    current = functools.partial(sync.require_current, src)
+    mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=current)
+    own = await sync.mirror_state(src, mirror)
+    detail = _with_request(json_object(own.get("detail", "")), json_object(state.get("detail", "")))
+    src = dataclasses.replace(src, mirror=mirror)
+    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
+        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+        yield src, detail, own.get("state_value", "")
+
+
+async def save_own_detail(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:
+    """Merge `changes` into the turn's own state under `src.mirror` now, every other key
+    kept, under the namespace's sources lease as every write of a source's state:
+    insurance against a crash, which the turn's end records again. SourceGone for a
+    source removed or replaced meanwhile."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        await sync.require_current(src)
+        with sequential_reads():
+            own = await sync.mirror_state(src, src.mirror)
+        await store.write_state(
+            src.org,
+            src.mirror,
+            src.source_id,
+            source_id=src.source_id,
+            state_value=own.get("state_value", ""),
+            detail=json_object(own.get("detail", "")) | dict(changes),
+        )
+
+
 async def own_state(src: KnowledgeSource, mirror: str, asked: dict[str, Any]) -> dict[str, Any]:
     """The turn's state from under `mirror` ({} without one), with the namespace row's
-    sync request, a retry request's classes included."""
+    sync request `asked` (`_with_request`)."""
     own = json_object((await sync.mirror_state(src, mirror)).get("detail", "")) if mirror else {}
+    return _with_request(own, asked)
+
+
+def _with_request(own: dict[str, Any], asked: Mapping[str, Any]) -> dict[str, Any]:
+    """The turn's own state `own` with the sync request of the namespace row's `asked`, a
+    retry request's classes included."""
     return own | {k: asked[k] for k in sync.REQUEST_KEYS if k in asked}
 
 
@@ -193,7 +241,7 @@ async def _in_mirror(
 
 async def write_listing(
     src: KnowledgeSource,
-    cycle: ListsCycle,
+    cycle: ListsCycle | None,
     result: sync.TurnResult,
     *,
     owed: str,
@@ -202,12 +250,14 @@ async def write_listing(
     """Write the listing row with `vouched`, the start the turn's list reads vouch for,
     unless a publication was owed when the copies were read (`owed`, from
     `documents.publications_owed`) or is now: a copy whose head was owed was not among
-    those read and kept its list, so the row and the cycle stay as they were."""
+    those read and kept its list, so the row and the cycle stay as they were. A source
+    that reads each copy's list once, when it writes the copy, has no cycle."""
     # Parked at the end outranks owed at the read (that head was not among the copies).
     suffix = mirror_uri_suffix(src.source_id)
     held_back = await documents.publications_owed(src.org, src.mirror, suffix) or owed
     if held_back:
-        cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
+        if cycle is not None:
+            cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
         why = _HELD_BACK[held_back]
         if result.error:  # the state shows the error alone: the note goes with it
             result.error = f"{why}; {result.error}"
@@ -492,9 +542,11 @@ __all__ = [
     "PERMISSIONS_PACE_S",
     "REWRITE_BATCH",
     "ListsCycle",
+    "in_mirror",
     "note",
     "own_state",
     "refresh_lists",
+    "save_own_detail",
     "turn",
     "unwritten_note",
     "write_listing",
