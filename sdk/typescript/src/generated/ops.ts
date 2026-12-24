@@ -12598,6 +12598,7 @@ export interface KnowledgeLiveHit {
   content?: string;
   source: LiveSourceRef;
   source_class?: "external";
+  audience_label?: "personal";
 }
 
 export interface LiveSourceOutcome {
@@ -17475,6 +17476,7 @@ export interface MemorySearchHit {
   next?: string;
   source_resource_id?: string;
   source_class?: string;
+  audience_label?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   event?: EventFlag | null;
@@ -26141,6 +26143,7 @@ export interface LiveSearchHit {
   live?: true;
   source_class?: "external";
   source?: LiveSourceRef | null;
+  audience_label?: "personal";
 }
 
 export interface LiveRowHit {
@@ -26211,6 +26214,7 @@ export interface CatalogSearchHit {
   probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
+  audience_label?: string;
 }
 
 export interface SearchQueryOutput {

@@ -1399,7 +1399,8 @@ async def read_turns_around(
     outside the reach and a held-back turn answer alike, so a turn the caller may not read
     looks missing. The fan-out, the reach, the writers' labels and who may delete are read
     once for all the refs; each session's holder, thread and turns once, its turns those
-    some ref's window holds, `_SESSION_READS_AT_ONCE` sessions at a time."""
+    some ref's window holds, `_SESSION_READS_AT_ONCE` sessions at a time. A found answer
+    keeps, off the wire, whether its namespace records conversations (`_recorded`)."""
     from server.core.ch import sequential_reads
 
     out = [ConversationGetOutput(found=False, thread_id=ref.session_id) for ref in refs]
@@ -1479,6 +1480,7 @@ async def read_turns_around(
             ],
             deletable=(ns, sid) in may_delete,
         )
+        out[i]._recorded = reach.by_ns[ns].recording
     return out
 
 
@@ -1793,7 +1795,12 @@ async def handle_conversation_search(
     may_delete = await deletable_sessions(input.org, sessions, page.mine) if deletable else set()
     return ConversationSearchOutput(
         hits=[
-            _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
+            _wire_hit(
+                h,
+                home=input.namespace,
+                deletable=(h.namespace, h.session_id) in may_delete,
+                recorded=h.namespace in page.recording,
+            )
             for h in page.hits
         ],
         coverage=fanout_coverage("conversations", unread=skipped, hits=len(page.hits), view=view),
@@ -1837,8 +1844,8 @@ async def _parked_page(
     return output
 
 
-def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHit:
-    return _ConversationHit(
+def _wire_hit(hit: SessionHit, *, home: str, deletable: bool, recorded: bool) -> _ConversationHit:
+    wire = _ConversationHit(
         ref=hit.ref,
         thread_id=hit.session_id,
         msg_id=hit.msg_id,
@@ -1852,6 +1859,8 @@ def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHi
         match=hit.match,
         deletable=deletable,
     )
+    wire._recorded = recorded
+    return wire
 
 
 async def handle_conversation_search_saved_messages(
