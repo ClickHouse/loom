@@ -13681,6 +13681,8 @@ export interface KnowledgeSourceListInput {
   org: string;
   /** The namespace the sources live in. */
   namespace: string;
+  /** Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, wi */
+  unresolved?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -13786,6 +13788,7 @@ export interface KnowledgeSourceEntry {
   extractors?: SourceExtractor[];
   /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
   derivation?: KnowledgeSourceDerivation | null;
+  unresolved?: KnowledgeSourceUnresolved | null;
 }
 
 export interface SourceExtractor {
@@ -13800,6 +13803,26 @@ export interface SourceExtractor {
   labels?: number | null;
   lower_bound?: number | null;
   labels_to_pass?: number | null;
+}
+
+export interface KnowledgeSourceUnresolved {
+  links: number;
+  unresolved: number;
+  unresolvable: number;
+  groups?: UnresolvedGroup[];
+  truncated?: boolean;
+  checked_at?: string | null;
+  complete?: boolean;
+}
+
+export interface UnresolvedGroup {
+  relation: string;
+  scheme: string;
+  container: string;
+  links: number;
+  unresolved: number;
+  unresolvable: number;
+  samples?: string[];
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -13830,6 +13853,7 @@ export interface FacetFieldDeclared {
 export interface KnowledgeSourceListOutput {
   audience?: string | null;
   sources?: KnowledgeSourceEntry[];
+  applied?: Applied[];
   /** How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespa */
   copy_counts?: KnowledgeSourceCopyCounts;
   enabled?: boolean;
@@ -29200,7 +29224,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.held", group: "knowledge", method: "sourceHeld", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"unresolved": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false, appliedFields: {"kinds": "", "states": ""} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },

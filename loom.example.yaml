@@ -4765,6 +4765,10 @@ settings:
   # A lead-serving version stays on the admins' worklist until it passes. [live]
   # knowledge_extractor_audit_min_labels: 50
 
+  # The distinct sample addresses each group of a source's unresolved-reference report
+  # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
+  # knowledge_unresolved_samples_max: 20
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its

@@ -3253,6 +3253,9 @@ FACET_RULES_CEILING: Final = 2_048
 # The most facet fields one search may ever count: the wire bound of `facet_counts` and
 # knowledge_facet_count_max_fields's ceiling.
 FACET_COUNT_FIELDS_CEILING: Final = 32
+# The most sample addresses one group of a source's unresolved-reference report may ever
+# list: the wire bound of `samples` and knowledge_unresolved_samples_max's ceiling.
+UNRESOLVED_SAMPLES_CEILING: Final = 200
 
 
 class KnowledgeSettings(BaseModel):
@@ -4137,6 +4140,11 @@ class KnowledgeSettings(BaseModel):
     # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
     # A lead-serving version stays on the admins' worklist until it passes.
     knowledge_extractor_audit_min_labels: Annotated[int, LIVE] = Field(default=50, ge=20, le=1_000)
+    # The distinct sample addresses each group of a source's unresolved-reference report
+    # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none.
+    knowledge_unresolved_samples_max: Annotated[int, LIVE] = Field(
+        default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -10907,6 +10915,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
     # measured.
     "knowledge.restore": {"decisions": 3000},
+    # "unresolved": a list with each source's unresolved-reference report: one admin
+    # check, the namespace's holder namespaces (cached a minute) and a reach check per
+    # holder beside a keyed read of the check worker's cursor, then one aggregate over the
+    # namespace's check rows with FINAL (cached a minute per readable set and cursor
+    # state). Priced for a node on which ClickHouse runs a statement on 8 threads or more:
+    # 8 cores and 8 GiB of free server memory, since it gives a query one thread per GiB
+    # of it (`max_threads_min_free_memory_per_thread`). At 10 million check rows in one
+    # namespace, a list that misses both caches (the holder read, then the aggregate)
+    # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
+    # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
+    # threads six unmerged parts take 1,550 ms, past the budget.
+    "knowledge.source.list": {"unresolved": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the

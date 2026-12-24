@@ -13322,6 +13322,7 @@ type KnowledgeSourceEntry struct {
 	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
 	Extractors              *[]SourceExtractor                   `json:"extractors,omitempty"`
 	Derivation              Optional[KnowledgeSourceDerivation]  `json:"derivation,omitempty"`
+	Unresolved              Optional[KnowledgeSourceUnresolved]  `json:"unresolved,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -13541,6 +13542,7 @@ type KnowledgeSourceListInput struct {
 	ReplySet        Optional[string] `json:"reply_set,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
+	Unresolved      *bool            `json:"unresolved,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -13558,6 +13560,7 @@ type KnowledgeSourceListOutput struct {
 	Degraded             *[]string                      `json:"degraded,omitempty"`
 	Audience             Optional[string]               `json:"audience,omitempty"`
 	Sources              *[]KnowledgeSourceEntry        `json:"sources,omitempty"`
+	Applied              *[]Applied                     `json:"applied,omitempty"`
 	CopyCounts           *KnowledgeSourceCopyCounts     `json:"copy_counts,omitempty"`
 	Enabled              *bool                          `json:"enabled,omitempty"`
 	AcceptsSources       *bool                          `json:"accepts_sources,omitempty"`
@@ -13997,6 +14000,17 @@ type KnowledgeSourceTraversal struct {
 	PartitionedQueries *int64  `json:"partitioned_queries,omitempty"`
 	Excluded           *int64  `json:"excluded,omitempty"`
 	AncestryUnknown    *int64  `json:"ancestry_unknown,omitempty"`
+}
+
+// KnowledgeSourceUnresolved is a model used by Loom operations.
+type KnowledgeSourceUnresolved struct {
+	Links        int64              `json:"links"`
+	Unresolved   int64              `json:"unresolved"`
+	Unresolvable int64              `json:"unresolvable"`
+	Groups       *[]UnresolvedGroup `json:"groups,omitempty"`
+	Truncated    *bool              `json:"truncated,omitempty"`
+	CheckedAt    Optional[string]   `json:"checked_at,omitempty"`
+	Complete     *bool              `json:"complete,omitempty"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
@@ -29177,6 +29191,17 @@ type UIVitalsOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Recorded    *bool              `json:"recorded,omitempty"`
 	Route       *string            `json:"route,omitempty"`
+}
+
+// UnresolvedGroup is a model used by Loom operations.
+type UnresolvedGroup struct {
+	Relation     string    `json:"relation"`
+	Scheme       string    `json:"scheme"`
+	Container    string    `json:"container"`
+	Links        int64     `json:"links"`
+	Unresolved   int64     `json:"unresolved"`
+	Unresolvable int64     `json:"unresolvable"`
+	Samples      *[]string `json:"samples,omitempty"`
 }
 
 // UpgradeSeparated is a model used by Loom operations.
