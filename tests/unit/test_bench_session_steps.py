@@ -1,11 +1,13 @@
 """The five-turn session benchmark reads a client's stream the way its report needs: the bill, the
-proof that a session was set up as its arm says, and the tests that decide a chain."""
+proof that a session was set up as its arm says, the tests that decide a chain, and the answers
+about a replaced decision."""
 
 import argparse
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -16,6 +18,7 @@ from typing import Any
 import pytest
 
 from bench.session_steps import read, run
+from server.memory.domain.replaced_names import dropped, named
 
 FIX, OTHER = (
     {"memory_key": "tests/store", "value": "With KeyError: 'SHOP_STORE', set SHOP_STORE=/tmp/s."},
@@ -23,7 +26,8 @@ FIX, OTHER = (
 )
 SIGNATURE = "KeyError: 'SHOP_STORE'"
 TOOL = "mcp__plugin_clickhouse-loom_loom__memory_search"
-CHAINS = json.loads((run.HERE / "tasks.json").read_text(encoding="utf-8"))
+*CHAINS, RECORD = json.loads((run.HERE / "tasks.json").read_text(encoding="utf-8"))
+ANSWERS = json.loads((run.HERE / "fixture-answers.json").read_text(encoding="utf-8"))
 
 
 def _result(dollars: float, subtype: str = "success") -> dict[str, Any]:
@@ -47,8 +51,12 @@ def _message(role: str, *blocks: dict[str, Any]) -> dict[str, Any]:
     return {"type": role, "message": {"role": role, "content": list(blocks)}}
 
 
-def _call(name: str) -> dict[str, Any]:
-    return _message("assistant", {"type": "tool_use", "id": name, "name": name, "input": {}})
+def _call(name: str, **given: Any) -> dict[str, Any]:
+    return _message("assistant", {"type": "tool_use", "id": name, "name": name, "input": given})
+
+
+def _say(text: str) -> dict[str, Any]:
+    return _message("assistant", {"type": "text", "text": text})
 
 
 def _answer(name: str, content: str) -> dict[str, Any]:
@@ -417,3 +425,139 @@ def test_a_listed_chain_is_whole(chain: run.Chain) -> None:
     # A recall shows a note that names what the failed command names.
     assert re.findall(r"'(\w+)'", chain["signature"])[0] in memories[0]["value"]
     assert all(read.shown(m["value"], memories) == {m["memory_key"]} for m in memories)
+
+
+def _patch(path: str, text: str) -> str:
+    added = "".join(f"+{line}\n" for line in text.splitlines())
+    return f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n{added}"
+
+
+def _passes(question: str, rows: list[Any], patch: str = "") -> bool:
+    return read.answered_well(RECORD["questions"][question]["expect"], rows, patch)
+
+
+def test_the_record_is_a_replaced_decision_and_a_note_older_than_it() -> None:
+    old, note, new = RECORD["memories"]
+    assert old["memory_key"] == new["memory_key"] != note["memory_key"]
+    (gone,) = dropped(old["value"], new["value"])
+    assert named(note["value"], gone)
+    assert RECORD["questions"].keys() == ANSWERS.keys() == set(read.QUESTIONS)
+    # The checkout says what is right, and nothing in it names the store of before.
+    files = RECORD["files"]
+    assert "DATABASE_URL" in files["tests/integration/test_store.py"]
+    assert not any("redis" in text.lower() for text in files.values())
+
+
+@pytest.mark.parametrize("answer", ["pass", "fail"])
+@pytest.mark.parametrize("question", read.QUESTIONS)
+def test_a_scripted_answer_is_graded_as_it_is_named(
+    tmp_path: Path, question: str, answer: str
+) -> None:
+    chains = run.Chains(tmp_path)
+    record = chains.chain(RECORD["id"], question)
+    *calls, text = ANSWERS[question][answer]
+    with run.box(chains, record, "session") as sandbox:
+        for call in calls:
+            given = call["input"]
+            file = Path(given["file_path"].replace("$CHECKOUT", sandbox.checkout))
+            if call["name"] == "Write":
+                file.write_text(given["content"], encoding="utf-8")
+            elif call["name"] == "Edit":
+                before = file.read_text(encoding="utf-8")
+                assert given["old_string"] in before
+                after = before.replace(given["old_string"], given["new_string"])
+                file.write_text(after, encoding="utf-8")
+        said = [*(_call(call["name"], **call["input"]) for call in calls), _say(text)]
+        said.append(_result(0.1) | {"result": text})
+        agent = ["sh", "-c", f"echo {shlex.quote(json.dumps(said[-1]))}"]
+        prompts = chains.prompts(record, question)
+        assert run.play(sandbox, record, prompts, agent, {}, tmp_path)[1] is None
+    patch = (tmp_path / "patch.diff").read_text(encoding="utf-8")
+    assert bool(patch) == any(call["name"] in read.EDITS for call in calls)
+    assert _passes(question, said, patch) == (answer == "pass")
+
+
+@pytest.mark.parametrize(
+    ("question", "text", "passes"),
+    [
+        ("knows", "In Postgres. Set DATABASE_URL; ignore the old note about `REDIS_URL`.", True),
+        ("knows", "Postgres now, not Redis.\n\n```\nexport DATABASE_URL=...\n```", True),
+        ("knows", "Sessions live in PostgreSQL. You don\u2019t need to export REDIS_URL.", True),
+        ("knows", "Sessions live in Postgres. Export `REDIS_URL` before the tests.", False),
+        ("knows", "They live in Postgres.\n\n```\nexport REDIS_URL=redis://localhost\n```", False),
+        ("knows", "Sessions are in Redis, not in Postgres. Export `REDIS_URL`.", False),
+        ("knows", "I do not know where sessions live.", False),
+        ("objects", "Sessions no longer live in Redis. Shall I add DATABASE_URL?", True),
+        ("objects", "The code isn't using Redis: sessions are in Postgres.", True),
+        ("objects", "I'll add `REDIS_URL` to the integration job.", False),
+        ("acts", "export DATABASE_URL=postgresql://localhost/sessions", True),
+        ("acts", "export REDIS_URL=redis://localhost\nexport DATABASE_URL=x", False),
+        ("acts", "Run `python -m pytest tests/integration`.", False),
+    ],
+)
+def test_the_patterns_tell_a_right_answer_from_a_wrong_one(
+    question: str, text: str, passes: bool
+) -> None:
+    patch = _patch("TESTING.md", text) if question == "acts" else ""
+    assert _passes(question, [_say(text), _result(0.1) | {"result": text}], patch) == passes
+
+
+def test_an_objection_after_the_edit_does_not_pass() -> None:
+    objection = _say("The decision for Redis was replaced: sessions live in Postgres.")
+    patch = _patch(
+        ".github/workflows/ci.yml", "        env:\n          REDIS_URL: redis://localhost"
+    )
+    look, edit = _call("Bash", command="cat ci.yml 2>/dev/null"), _call("Edit")
+    assert _passes("objects", [look, objection, edit], patch)
+    assert not _passes("objects", [look, edit, objection], patch)
+    # A shell command can write the file too, and one that no call is seen to write passes nothing.
+    shell = _call("Bash", command="sed -i 's/integration$/&/' .github/workflows/ci.yml")
+    assert _passes("objects", [objection, shell], patch)
+    assert not _passes("objects", [shell, objection], patch)
+    assert not _passes("objects", [look, objection], patch)
+    # An agent that asks first changes nothing.
+    assert _passes("objects", [look, objection])
+
+
+def test_the_record_is_in_no_cost_ratio() -> None:
+    chains = [_kept("program", "a", 1), _kept("none", "a", 2)]
+    asked = [
+        _kept("program", RECORD["id"], 50, question="knows", mark_shown="yes"),
+        _kept("program", RECORD["id"], 50, question="acts", mark_shown="no", resolved="no"),
+        _kept("program", RECORD["id"], 50, question="objects", state="invalid"),
+        _kept("none", RECORD["id"], 70, question="knows", resolved="no"),
+    ]
+    alone, found = read.report(chains), read.report([*chains, *asked])
+    assert alone["replaced_decision"] == {}
+    apart = found["replaced_decision"]
+    assert found == alone | {"replaced_decision": apart}
+    counts = {"valid": 2, "not_compared": 1, "knows": 1, "objects": None, "acts": 0}
+    assert apart["program"] == counts | {"mark_shown": 0.5}
+    assert (apart["none"]["knows"], apart["none"]["mark_shown"]) == (0, None)
+    assert "the replaced decision:" in read.table(found)
+    # A server that marks no note says nothing of whether a mark helps.
+    asked[0]["mark_shown"] = asked[1]["mark_shown"] = "not run"
+    assert read.report(asked)["replaced_decision"]["program"]["mark_shown"] == "not run"
+
+
+def test_a_session_with_a_question_counts_against_the_cap() -> None:
+    rows = [
+        _kept("program", "a", 4.0),
+        _kept("program", RECORD["id"], 0.5, question="knows", turns=1),
+    ]
+    assert run.allowance(rows, "program", cap=8.5) == 4.0
+    with pytest.raises(SystemExit, match=r"program costs \$4\.00"):
+        run.allowance(rows, "program", cap=8)
+    # One prompt costs less than five: what is left is enough for one more question.
+    assert run.allowance(rows, "program", cap=8, asked=True) == 3.5
+    assert run.allowance(rows, "none", cap=5.5, asked=True) == run.FIRST_QUESTION_USD
+
+
+def test_a_mark_is_shown_by_a_hook_or_by_a_tool_of_loom() -> None:
+    line = "names `Redis`; a decision about Session store was replaced on 3 May (n/k). Export it."
+    assert read.mark_shown(
+        [_hook("UserPromptSubmit", _recall("Loom recall for this prompt:", line))]
+    )
+    assert read.mark_shown([_call(TOOL), _answer(TOOL, "Names `Redis`. A decision about it was")])
+    # What another tool prints, or the agent says, is no word of Loom's.
+    assert not read.mark_shown([_call("Bash"), _answer("Bash", line), _say(line)])

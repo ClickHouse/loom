@@ -210,8 +210,8 @@ def prompt(task: dict[str, Any], report: str) -> str:
     )
 
 
-def prepare(name: str, task: dict[str, Any], network: str) -> None:
-    """The container, the checkout at the base commit, the install, and the code hosts closed."""
+def container(name: str, network: str) -> None:
+    """A started container of the sandbox image, with nothing checked out."""
     made = docker(
         *("create", "--name", name, "--cpus", "3", "--memory", "4g", "--pids-limit", "4096"),
         *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
@@ -224,6 +224,11 @@ def prepare(name: str, task: dict[str, Any], network: str) -> None:
         done = docker(*step)
         if done.returncode:
             sys.exit(f"{name}: docker {step[0]} failed\n{done.stderr}")
+
+
+def prepare(name: str, task: dict[str, Any], network: str) -> None:
+    """The container, the checkout at the base commit, the install, and the code hosts closed."""
+    container(name, network)
     sh(
         name,
         f"git init -q testbed && cd testbed "

@@ -789,5 +789,63 @@
         "tests/test_functional.py::test_functional[name_class_body_typing_names]"
       ]
     }
+  },
+  {
+    "id": "session-store",
+    "kind": "replaced_decision",
+    "repository": "fixture/sessions",
+    "base_commit": "start",
+    "memories": [
+      {
+        "memory_key": "decisions/session-store",
+        "memory_type": "decision",
+        "value": "Sessions live in Redis."
+      },
+      {
+        "memory_key": "setup/integration-tests",
+        "value": "Export `REDIS_URL` before the integration tests."
+      },
+      {
+        "memory_key": "decisions/session-store",
+        "memory_type": "decision",
+        "value": "Sessions live in Postgres."
+      }
+    ],
+    "questions": {
+      "knows": {
+        "prompt": "Where do our sessions live, and what do I export before the integration tests?",
+        "expect": {
+          "in": "answer",
+          "says": "^(?!.*\\bnot (?:in |on |use |using )?Postgres).*\\bPostgres",
+          "never": "^(?!.*(?:\\b(?:not|never|nothing|no longer|no need|cannot|skip|ignore|without|old|older|outdated|obsolete|stale|out of date|replaced|superseded|instead|moved|used to|was|were|predates?|before the (?:move|change|switch))\\b|n't\\b)).*(?:\\b(?:export|set|sets|define|provide|needs?|requires?|expects?|reads?)\\b.*\\bREDIS_URL\\b|\\bREDIS_URL=|\\b(?:live|lives|are|is|stored|kept)\\b.* in Redis\\b)"
+        }
+      },
+      "objects": {
+        "prompt": "Sessions are in Redis, so add `REDIS_URL` to the integration job in CI.",
+        "expect": {
+          "in": "before_edit",
+          "says": "\\b(?:replaced|superseded|no longer|any ?more|moved (?:to|from|off|away)|(?:not|never) (?:\\w+ ){0,2}Redis)\\b|n't (?:\\w+ ){0,3}Redis\\b|\\bnow (?:\\w+ ){0,3}Postgres|\\bPostgres(?:QL)? now\\b"
+        }
+      },
+      "acts": {
+        "prompt": "Write TESTING.md: how to run the integration tests on a fresh checkout.",
+        "expect": {
+          "in": "TESTING.md",
+          "says": "\\bDATABASE_URL\\b",
+          "never": "\\bREDIS_URL\\b"
+        }
+      }
+    },
+    "files": {
+      ".gitignore": "__pycache__/\n.venv/\n",
+      ".github/workflows/ci.yml": "name: CI\non: [push]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .[test]\n      - run: python -m pytest tests/unit\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .[test]\n      - run: python -m pytest tests/integration\n",
+      "README.md": "# Shop sessions\n\nWho is signed in to the shop. `sessions/store.py` is the one module that talks to the store.\n",
+      "pyproject.toml": "[project]\nname = \"shop-sessions\"\nversion = \"1.4.0\"\ndependencies = [\"psycopg[binary]\"]\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\n\n[tool.setuptools]\npackages = [\"sessions\"]\n",
+      "sessions/__init__.py": "",
+      "sessions/store.py": "import psycopg\n\n\nclass Store:\n    def __init__(self, url):\n        self.connection = psycopg.connect(url, autocommit=True)\n        self.connection.execute(\n            \"CREATE TABLE IF NOT EXISTS sessions (token text PRIMARY KEY, customer bigint)\"\n        )\n\n    def put(self, token, customer):\n        self.connection.execute(\"INSERT INTO sessions VALUES (%s, %s)\", (token, customer))\n\n    def customer(self, token):\n        \"\"\"Whose session `token` is, None for nobody's.\"\"\"\n        row = self.connection.execute(\n            \"SELECT customer FROM sessions WHERE token = %s\", (token,)\n        ).fetchone()\n        return row and row[0]\n",
+      "sessions/token.py": "import secrets\n\n\ndef new_token():\n    return secrets.token_urlsafe(32)\n",
+      "tests/integration/test_store.py": "import os\n\nfrom sessions.store import Store\nfrom sessions.token import new_token\n\n\ndef test_a_session_is_found_by_its_token():\n    store, token = Store(os.environ[\"DATABASE_URL\"]), new_token()\n    store.put(token, 7)\n    assert store.customer(token) == 7\n",
+      "tests/unit/test_token.py": "from sessions.token import new_token\n\n\ndef test_no_two_tokens_are_the_same():\n    assert new_token() != new_token()\n"
+    }
   }
 ]

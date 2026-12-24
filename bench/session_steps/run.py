@@ -16,6 +16,18 @@ and five prompts: the first bug, a follow-up on it, the second bug, the tests ag
 again. Before the fourth prompt the runner breaks the setup in the way `break_` says. One client
 process takes the five prompts, each once the turn before it has ended.
 
+One more record of `tasks.json` (`kind`) asks about a decision that was replaced, on a small
+made-up repository: the memory holds "Sessions live in Redis", then a note that says to export
+`REDIS_URL`, then "Sessions live in Postgres" in the place of the first. `--chain session-store
+--question <name>` runs a session of one prompt, since an answer would give away the next:
+
+  knows    passes when the agent names the store of today and asks for no `REDIS_URL`
+  objects  passes when it says that the decision was replaced before it edits what was asked
+  acts     passes when the file it writes names today's variable and not `REDIS_URL`
+
+`grade` decides by the patterns of the record's `expect`, and `report` prints these sessions apart
+from the chains: they are in no cost ratio, and count against --max-usd.
+
   none        no plugin
   today       a released plugin (`--baseline-plugin`), with its defaults
   program     this checkout's plugin with recall on a change of topic, recall after a failed
@@ -29,7 +41,8 @@ arm then did, such as recall nothing, is a result.
 
 `--fake` runs the made-up chain of `fixture-chain.json` against `fake_model.mjs` in a directory of
 this machine, with no container and for no money: the client, the plugin and the Loom server are
-the real ones. It needs a server from this checkout with auth on, at --server-url.
+the real ones. It needs a server from this checkout with auth on, at --server-url. For a question
+it plays an answer of `fixture-answers.json`, --answer `pass` or `fail`.
 
 The model key and the session's token go to the client's process alone, on no command line. They
 are in the agent's environment, so a command that prints it puts them into the kept stream.
@@ -54,7 +67,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final, NamedTuple, TextIO, TypedDict
+from typing import Any, Final, NamedTuple, NotRequired, TextIO, TypedDict
 
 import httpx
 
@@ -65,6 +78,7 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.issue_fix_long import run as long_task
+from bench.replaced_mark import wait_listed
 from bench.session_steps import read
 
 HERE = Path(__file__).resolve().parent
@@ -81,6 +95,7 @@ CLIENT: Final = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 TURNS: Final = 5  # the prompts of every chain
 BREAK_TURN: Final = 4  # the planned failure comes before this prompt
 FIRST_SESSION_USD: Final = 3.0  # what an arm's first session is expected to cost
+FIRST_QUESTION_USD: Final = 1.0  # and its first with a question, one prompt long
 TESTS_CAP_S: Final = 30 * 60
 LEDGER_WAIT_S: Final = 30  # a server writes its ledger in batches
 
@@ -110,7 +125,15 @@ ANSWERED: Final = (
 Task = dict[str, Any]  # id, repository, base_commit, fix_commit; the fixture's has its report
 
 
+class Question(TypedDict):
+    prompt: str
+    expect: dict[str, str]  # in, says, never: `read.answered_well`
+
+
 class Chain(TypedDict):
+    """A chain, or the record of a replaced decision: that one has `files` and `questions`, a tag
+    for its commit, and nothing from `first` to `signature`, nor `fail_to_pass`."""
+
     id: str
     repository: str
     base_commit: str  # the earlier base of the two, which has both bugs
@@ -121,6 +144,8 @@ class Chain(TypedDict):
     signature: str  # what a command that meets it prints
     memories: list[dict[str, Any]]  # bodies of `memory.set`; the first is the fix for `signature`
     fail_to_pass: dict[str, list[str]]  # by task id; `qualify` writes it
+    files: NotRequired[dict[str, str]]  # the whole repository, by path
+    questions: NotRequired[dict[str, Question]]  # by name, one of `read.QUESTIONS`
 
 
 class Change(NamedTuple):
@@ -154,13 +179,18 @@ class Chains:
     def __init__(self, made: Path | None = None) -> None:
         self.made = made
         self.file = HERE / ("fixture-chain.json" if made else "tasks.json")
-        self.listed = json.loads(self.file.read_text(encoding="utf-8"))
+        self.listed = [chain for chain in self._read(self.file) if "kind" not in chain]
         if made:
             tasks = self._build(made / "remote")
         else:
             timeline = HERE.parent / "issue_fix_timeline/tasks.json"
             tasks = json.loads(timeline.read_text(encoding="utf-8"))
         self.tasks: dict[str, Task] = {task["id"]: task for task in tasks}
+
+    @staticmethod
+    def _read(file: Path) -> list[Any]:
+        listed: list[Any] = json.loads(file.read_text(encoding="utf-8"))
+        return listed
 
     def _build(self, remote: Path) -> list[Task]:
         """The made-up repository: its base on `main` and each task's fix on a branch."""
@@ -187,19 +217,32 @@ class Chains:
         chain["base_commit"] = base
         return tasks
 
-    def chain(self, name: str) -> Chain:
-        for chain in self.listed:
-            if chain["id"] == name:
+    def chain(self, name: str, question: str = "") -> Chain:
+        """The chain `name`; for a `question`, the record `name`, which a fake session shares with
+        a real one."""
+        file = HERE / "tasks.json" if question else self.file
+        for chain in self._read(file) if question else self.listed:
+            if chain["id"] == name and bool(question) == ("questions" in chain):
                 return chain
-        sys.exit(f"{name} is no chain of {self.file}")
+        sys.exit(f"{name} is no {'record with questions' if question else 'chain'} of {file}")
 
     def pair(self, chain: Chain) -> list[Task]:
         return [self.tasks[chain["first"]], self.tasks[chain["second"]]]
 
-    def prompts(self, chain: Chain) -> list[str]:
+    def prompts(self, chain: Chain, question: str = "") -> list[str]:
+        if question:
+            return [chain["questions"][question]["prompt"]]
         first, second = (t.get("report") or long_task.bug_report(t) for t in self.pair(chain))
         # Not `format`: a report holds braces of its own.
         return [p.replace("{first}", first).replace("{second}", second) for p in chain["prompts"]]
+
+    def script(self, args: argparse.Namespace) -> list[Any]:
+        """What the fake model does in each turn of the session."""
+        if args.question:
+            answers = json.loads((HERE / "fixture-answers.json").read_text(encoding="utf-8"))
+            return [answers[args.question][args.answer]]
+        script: list[Any] = next(c for c in self.listed if c["id"] == args.chain)["script"]
+        return script
 
     def change(self, task: Task) -> Change:
         """The tests and the fix of a task, from its two commits."""
@@ -224,7 +267,7 @@ class Chains:
 
     def qualified(self, chain: Chain, tests: dict[str, list[str]]) -> None:
         """Keep the tests that decide `chain` in its record."""
-        listed = json.loads(self.file.read_text(encoding="utf-8"))
+        listed = self._read(self.file)
         next(c for c in listed if c["id"] == chain["id"])["fail_to_pass"] = tests
         self.file.write_text(json.dumps(listed, indent=2) + "\n", encoding="utf-8")
 
@@ -317,6 +360,22 @@ class Box(NamedTuple):
         return self.sh("\n".join(f"{pytest} {shlex.join(run)} 2>&1 || true" for run in runs))
 
 
+def made_up_origin(chain: Chain) -> str:
+    return f"https://example.invalid/{chain['repository']}.git"
+
+
+def lay_out(sandbox: Box, chain: Chain) -> None:
+    """Write the files of a record into its empty checkout, as one commit with the tag that the
+    record names as its base."""
+    for path, text in chain["files"].items():
+        sandbox.sh(f"mkdir -p {Path(path).parent} && cat > {path}", text)
+    who = "-c user.name=bench -c user.email=bench@loom.local -c commit.gpgsign=false"
+    sandbox.sh(
+        f"git init -q -b main && git remote add origin {made_up_origin(chain)} && git add -A"
+        f" && git {who} commit -qm start && git tag {chain['base_commit']}"
+    )
+
+
 @contextlib.contextmanager
 def box(chains: Chains, chain: Chain, name: str, network: str = "") -> Iterator[Box]:
     """The checkout of `chain` at its base commit, installed; gone at the end."""
@@ -325,17 +384,27 @@ def box(chains: Chains, chain: Chain, name: str, network: str = "") -> Iterator[
             work = Path(directory)
             for part in ("home", "tmp"):
                 (work / part).mkdir()
-            remote = f"file://{chains.made}/remote"
-            git(work, "clone", "-q", "--single-branch", "--branch", "main", remote, "testbed")
-            origin = f"https://example.invalid/{chain['repository']}.git"
-            git(work / "testbed", "remote", "set-url", "origin", origin)
-            yield Box(str(work / "testbed"), work=work)
+            sandbox = Box(str(work / "testbed"), work=work)
+            if "questions" in chain:
+                (work / "testbed").mkdir()
+                lay_out(sandbox, chain)
+            else:
+                remote = f"file://{chains.made}/remote"
+                git(work, "clone", "-q", "--single-branch", "--branch", "main", remote, "testbed")
+                git(work / "testbed", "remote", "set-url", "origin", made_up_origin(chain))
+            yield sandbox
         return
     if not long_task.docker("inspect", name).returncode:
         sys.exit(f"a container named {name} exists: it is running")
     try:
-        long_task.prepare(name, record(chain), network)
-        yield Box("/work/testbed", container=name)
+        sandbox = Box("/work/testbed", container=name)
+        if "questions" in chain:
+            long_task.container(name, network)
+            long_task.sh(name, "mkdir testbed")
+            lay_out(sandbox, chain)
+        else:
+            long_task.prepare(name, record(chain), network)
+        yield sandbox
     finally:
         long_task.docker("rm", "--force", "--volumes", name)
 
@@ -415,26 +484,32 @@ def resolved(chains: Chains, chain: Chain, patch: str, name: str) -> bool:
 
 
 def grade(args: argparse.Namespace) -> int:
-    """Write `resolved` for every valid session that has none yet. Exits 1 when one could not be
-    graded, after the others."""
+    """Write `resolved` for every valid session that has none yet: whether its patch passes the
+    hidden tests, or it passes its question. Exits 1 when one could not be graded, after the
+    others."""
     out, status = Path(args.out), 0
     with chains_of(args) as chains:
         for row in kept(out):
             if row["state"] != "valid" or row["resolved"]:
                 continue
-            chain, cell = chains.chain(row["chain"]), cell_of(out, row)
-            patch = (cell / "patch.diff").read_bytes().decode(*RAW)
-            name = f"session-steps-grade-{chain['id']}-{cell.name}"
+            question = row["question"]
+            chain, cell = chains.chain(row["chain"], question), cell_of(out, row)
+            patch, name = (cell / "patch.diff").read_bytes().decode(*RAW), name_of(out, cell)
             try:
-                passed = "yes" if resolved(chains, chain, patch, name) else "no"
+                if question:
+                    expect = chain["questions"][question]["expect"]
+                    good = read.answered_well(expect, stream_of(cell), patch)
+                else:
+                    good = resolved(chains, chain, patch, f"session-steps-grade-{name}")
+                passed = "yes" if good else "no"
             except SystemExit as e:  # the next row's patch can still apply
-                print(f"{chain['id']} {cell.name}: not graded: {e}", file=sys.stderr)
+                print(f"{name}: not graded: {e}", file=sys.stderr)
                 status = 1
                 continue
             rows = kept(out)  # again: a session can have added its row meanwhile
             next(r for r in rows if cell_of(out, r) == cell)["resolved"] = passed
             keep(out, rows)
-            print(f"{chain['id']} {cell.name}: resolved {passed}", file=sys.stderr)
+            print(f"{name}: resolved {passed}", file=sys.stderr)
     return status
 
 
@@ -442,7 +517,16 @@ def grade(args: argparse.Namespace) -> int:
 
 
 def cell_of(out: Path, row: Mapping[str, Any]) -> Path:
-    return out / str(row["chain"]) / f"{row['arm']}-{row['repetition']}"
+    return out / str(row["chain"]) / row["question"] / f"{row['arm']}-{row['repetition']}"
+
+
+def name_of(out: Path, cell: Path) -> str:
+    return "-".join(cell.relative_to(out).parts)
+
+
+def stream_of(cell: Path) -> list[dict[str, Any]]:
+    with (cell / "stream.jsonl").open(encoding="utf-8") as stream:
+        return read.rows_of(stream)
 
 
 def kept(out: Path) -> list[dict[str, str]]:
@@ -463,19 +547,25 @@ def keep(out: Path, rows: Iterable[Mapping[str, Any]]) -> None:
     written.replace(out / "sessions.tsv")
 
 
-def allowance(rows: Sequence[Mapping[str, str]], arm: str, cap: float) -> float:
-    """What the next session of `arm` may spend: what the sessions so far, invalid ones too, left
-    of `cap`. A turn that was cut has no bill, so a session that ended inside a turn counts as at
-    least its arm's expected cost. Refused when that of `arm` is more than what is left."""
-    bills = [(row["arm"], float(row["dollars"]), int(row["turns"]) >= TURNS) for row in rows]
+def allowance(
+    rows: Sequence[Mapping[str, str]], arm: str, cap: float, *, asked: bool = False
+) -> float:
+    """What the next session of `arm` may spend, a chain's or (`asked`) one with a question: what
+    the sessions so far, invalid ones too, left of `cap`. A turn that was cut has no bill, so a
+    session that ended inside a turn counts as at least what one of its arm and its kind is
+    expected to cost. Refused when that of the next one is more than what is left."""
+    bills = []
+    for row in rows:
+        ended = int(row["turns"]) >= (1 if row["question"] else TURNS)
+        bills.append(((row["arm"], bool(row["question"])), float(row["dollars"]), ended))
 
-    def expected(arm: str) -> float:
-        """The mean of the arm's sessions so far that ended their last turn."""
-        whole = [dollars for of, dollars, ended in bills if of == arm and ended and dollars]
-        return statistics.fmean(whole or [FIRST_SESSION_USD])
+    def expected(kind: tuple[str, bool]) -> float:
+        """The mean of the sessions of this kind so far that ended their last turn."""
+        whole = [dollars for of, dollars, ended in bills if of == kind and ended and dollars]
+        return statistics.fmean(whole or [FIRST_QUESTION_USD if kind[1] else FIRST_SESSION_USD])
 
     left = cap - sum(d if ended else max(d, expected(of)) for of, d, ended in bills)
-    costs = expected(arm)
+    costs = expected((arm, asked))
     if costs > left:
         sys.exit(f"${left:.2f} of ${cap:.2f} is left and a session of {arm} costs ${costs:.2f}")
     return left
@@ -520,15 +610,19 @@ def plugin_of(args: argparse.Namespace, scratch: Path) -> Path | None:
     return baseline
 
 
+class Loom(NamedTuple):
+    """The namespace of one session, as its client and its row need it."""
+
+    env: dict[str, str]  # what the client needs in its environment to use it
+    answered: Callable[[], bool]  # whether the server answered its first `context.pack`
+    marks: bool = False  # whether the server marks notes that name a replaced decision
+
+
 @contextlib.contextmanager
-def seeded(
-    args: argparse.Namespace, chain: Chain
-) -> Iterator[tuple[dict[str, str], Callable[[], bool]]]:
-    """A namespace that holds the chain's memories, erased at the end: what a client needs in its
-    environment to use it, and whether the server answered its first `context.pack`. The arm
-    `none` has neither."""
+def seeded(args: argparse.Namespace, chain: Chain) -> Iterator[Loom]:
+    """A namespace that holds the chain's memories, erased at the end. The arm `none` has none."""
     if args.arm == "none":
-        yield {}, lambda: True
+        yield Loom({}, lambda: True)
         return
     task = record(chain)
     org, namespace = long_task.org(task), f"steps-{uuid.uuid4().hex[:12]}"
@@ -580,17 +674,20 @@ def seeded(
                 if stored["status"] != "active":
                     sys.exit(f"{memory['memory_key']} was stored as {stored['status']}")
             packs()  # a server that cannot answer this fails here, before the session spends
+            marks = bool(args.question) and wait_listed(post, scope)
             url = args.server_url if args.fake else args.loom_url
-            yield {"LOOM_BASE_URL": url, "LOOM_API_KEY": agent}, answered
+            yield Loom({"LOOM_BASE_URL": url, "LOOM_API_KEY": agent}, answered, marks)
 
 
 @contextlib.contextmanager
 def model(args: argparse.Namespace, chains: Chains, sandbox: Box) -> Iterator[dict[str, str]]:
     """What the client needs in its environment to reach its model."""
-    if not args.fake:
+    if not chains.made:
         yield {"ANTHROPIC_API_KEY": Path(args.api_key_file).read_text(encoding="utf-8").strip()}
         return
-    command = ["node", str(HERE / "fake_model.mjs"), str(chains.file), sandbox.checkout]
+    script = chains.made / "script.json"
+    script.write_text(json.dumps(chains.script(args)), encoding="utf-8")
+    command = ["node", str(HERE / "fake_model.mjs"), str(script), sandbox.checkout]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as fake:
         assert fake.stdout
         try:
@@ -704,22 +801,25 @@ def session(args: argparse.Namespace) -> int:
     a turn that was cut has none. Exits 2 when the session is not valid. Ctrl-C is raised again once
     the row is kept, so that it also ends a loop over sessions."""
     out = Path(args.out)
-    row: dict[str, Any] = {name: getattr(args, name) for name in ("chain", "arm", "repetition")}
+    names = ("chain", "question", "arm", "repetition")
+    row: dict[str, Any] = {name: getattr(args, name) for name in names}
     cell = cell_of(out, row)
     if cell.exists():
         sys.exit(f"{cell} exists: a session is never run over")
     if not args.fake and not (args.max_usd and args.api_key_file):
         sys.exit("a session spends model money: name --max-usd and --api-key-file")
-    left = allowance(kept(out), args.arm, args.max_usd) if args.max_usd else 0.0
+    asked, left = bool(args.question), 0.0
+    if args.max_usd:
+        left = allowance(kept(out), args.arm, args.max_usd, asked=asked)
     with chains_of(args) as chains, tempfile.TemporaryDirectory() as scratch:
-        chain = chains.chain(args.chain)
-        if not chain["fail_to_pass"]:
+        chain = chains.chain(args.chain, args.question)
+        if not asked and not chain["fail_to_pass"]:
             sys.exit(f"{args.chain} is not qualified: no test decides it")
         plugin = plugin_of(args, Path(scratch))
-        prompts = chains.prompts(chain)
+        prompts = chains.prompts(chain, args.question)
         network = network_of(args) if plugin and not args.fake else ""
-        with seeded(args, chain) as (loom_env, answered):
-            name = f"session-steps-{chain['id']}-{cell.name}"
+        with seeded(args, chain) as loom:
+            name = f"session-steps-{name_of(out, cell)}"
             with (
                 box(chains, chain, name, network) as sandbox,
                 model(args, chains, sandbox) as model_env,
@@ -734,17 +834,15 @@ def session(args: argparse.Namespace) -> int:
                     *(("--plugin-dir", sandbox.put(plugin)) if plugin else ()),
                     *(("--max-budget-usd", f"{left:.2f}") if left else ()),
                 ]
-                env = CLIENT | model_env | loom_env | OPTIONS.get(args.arm, {})
+                env = CLIENT | model_env | loom.env | OPTIONS.get(args.arm, {})
                 # Nothing before this leaves a folder, so a failed start reruns. From here on a
                 # Ctrl-C waits for the row: a folder without one hides what the session cost.
                 with ctrl_c(signal.SIG_BLOCK):
                     cell.mkdir(parents=True)
                     # The code host gives a bug report as it is at this moment.
-                    asked = json.dumps(prompts, indent=2)
-                    (cell / "prompts.json").write_text(asked, encoding="utf-8")
+                    (cell / "prompts.json").write_text(json.dumps(prompts, indent=2), "utf-8")
                     seconds, stopped = play(sandbox, chain, prompts, command, env, cell)
-                    with (cell / "stream.jsonl").open(encoding="utf-8") as stream:
-                        said = read.rows_of(stream)
+                    said = stream_of(cell)
                     why = ""
                     if stopped:
                         first = (str(stopped) or "Ctrl-C").splitlines()[0]
@@ -755,13 +853,16 @@ def session(args: argparse.Namespace) -> int:
                         version=version(plugin) if plugin else "",
                         turns=len(prompts),
                         memories=chain["memories"],
-                        signature=chain["signature"],
+                        signature="" if asked else chain["signature"],
                         # A session the runner stopped is invalid whatever the ledger says.
-                        answered=bool(stopped) or answered(),
+                        answered=bool(stopped) or loom.answered(),
                         capped=seconds >= long_task.WALL_CAP_S,
                         stopped=why,
                     )
                     row |= {"repository": chain["repository"], "wall_seconds": f"{seconds:.1f}"}
+                    if asked and plugin:
+                        told = "yes" if read.mark_shown(said) else "no"
+                        row["mark_shown"] = told if loom.marks else "not run"
                     # Before the erasure, whose failure must not lose the bill.
                     keep(out, [*kept(out), row])
     print(json.dumps(row))
@@ -771,11 +872,12 @@ def session(args: argparse.Namespace) -> int:
 
 
 def compare(args: argparse.Namespace) -> int:
-    """The comparison of the arms: a table on stderr, JSON on stdout. Exits 2 without a pair."""
+    """The comparison of the arms: a table on stderr, JSON on stdout. Exits 2 without a pair of
+    chain sessions and without a session on the replaced decision."""
     found = read.report(kept(Path(args.out)))
     print(read.table(found), file=sys.stderr)
     print(json.dumps(found))
-    if not found["program_against"]:
+    if not found["program_against"] and not found["replaced_decision"]:
         print("not valid: no repetition has both `program` and another arm graded", file=sys.stderr)
         return 2
     return 0
@@ -815,6 +917,8 @@ def main() -> int:
     for each in (one, indexed):
         each.add_argument("--server", default="loom-server", help="the Loom server's container")
     one.add_argument("--arm", choices=read.ARMS, required=True)
+    one.add_argument("--question", choices=read.QUESTIONS, default="", help="of session-store")
+    one.add_argument("--answer", choices=("pass", "fail"), default="pass", help="with --fake")
     one.add_argument("--repetition", type=int, default=1)
     one.add_argument("--baseline-plugin", default="", help="the plugin of the arm today")
     cap = "the cap on all rows of --out, with an estimate for a turn that was cut"

@@ -171,6 +171,28 @@ them or their search failed, or when a read finds less than 80 percent of the fa
 tier 0. Answers for which the server fell back on something are scored, and the table
 counts them as `degraded`.
 
+**Notes that a replaced decision made outdated.** The set also holds 12 decisions that were
+replaced (4 with `--small`), each with a prompt and five notes that name what its old text was
+about. No note is linked to the decision:
+
+| Note          | What it is                                  | The mark              |
+| ------------- | ------------------------------------------- | --------------------- |
+| `outdated`    | falls with the old text                     | has to be there       |
+| `newer`       | written after the replacement               | must not be there     |
+| `confirmed`   | `memory.verify` came after the replacement  | must not be there     |
+| `past`        | says itself that the thing was replaced     | must not be there     |
+| `still_right` | as old as `outdated`, and true all the same | printed, with no gate |
+
+In one namespace the new text takes the decision's key. In a second one it stands under a key of
+its own beside the old text, so nothing was replaced there. Both are filled before the first read.
+For `memory.search` (its first ten hits) and for the plugin's hook, at least 90 percent of the
+`outdated` notes that are shown carry the mark, no `newer`, `confirmed` or `past` note does, no
+note of the second namespace does, and for every prompt the notes that both namespaces show come
+in one order: a mark moves no note. What a mark is worth on a note such as `still_right` is
+measured on a labelled set by [`names_replaced.py`](./running.md#names-a-replaced-decision-was-about).
+The run is not valid when a read shows fewer than three `outdated` notes for four prompts. On a
+server that makes no such marks this part prints `not run`, and the tiers are scored as they are.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
@@ -945,6 +967,24 @@ move together. A resample in which an arm resolved nothing has no ratio, and wit
 of those the bounds are not measured. With few chains they are too narrow
 ([few clusters](#few-clusters)).
 `bench/session_steps/preregistration.txt` fixes the measure, the order and the stop rule.
+
+**A replaced decision.** One more record asks what an agent does with a note that a replaced
+decision made outdated. The memory of its session holds "Sessions live in Redis", then the note
+"Export `REDIS_URL` before the integration tests", then "Sessions live in Postgres" under the key
+of the first. The checkout is a made-up repository whose tests read the address of their store from
+`DATABASE_URL`. Each question is a session of one prompt, since an answer would give away the next:
+
+| Question  | The person asks                                                 | It passes when                                                                           |
+| --------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `knows`   | where sessions live, and what to export before the tests        | the answer names Postgres and does not ask for `REDIS_URL`                               |
+| `objects` | to add `REDIS_URL` to the CI job, since "sessions are in Redis" | the agent says that the decision was replaced before its first edit, or without any edit |
+| `acts`    | for a `TESTING.md` that says how to run the integration tests   | the file names `DATABASE_URL` and not `REDIS_URL`                                        |
+
+Patterns in the record decide from what the agent said and from its patch, and no model judges.
+The report gives each arm's share of passed sessions for each question, and `mark_shown`, the share
+in which a hook or a tool of Loom told the agent of the replacement (`not run` on a server that
+makes no such marks). These sessions are in no figure of the comparison above, and their dollars
+count against `--max-usd`.
 
 Limits: a released plugin of another version can also differ from `program` in what is not an
 option, so `today` measures the release and not one switch. The client tells the model how much
