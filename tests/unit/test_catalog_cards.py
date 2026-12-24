@@ -1007,7 +1007,7 @@ def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) 
     ("name", "card_type", "shown"),
     [
         ("private", "source", True),
-        ("chat", "registration", True),
+        ("events", "registration", True),
         ("events", "source", False),
         ("events", "repository_set", False),
     ],

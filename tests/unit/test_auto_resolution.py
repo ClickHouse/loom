@@ -457,6 +457,8 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
 
 class _Input:
     org, namespace, agent = "o", "ns", "a"
+    # One entry with no trace: not an import's batch.
+    entries = (SimpleNamespace(source_trace=""),)
 
 
 async def test_intra_batch_newest_wins_records_the_earlier_row(emitted) -> None:

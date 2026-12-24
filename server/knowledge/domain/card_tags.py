@@ -31,6 +31,7 @@ from server.knowledge.domain.source_fields import (
     CATALOG_TAGS_KEY,
     CREATED_KEY,
     ITEM_TYPE_KEY,
+    SOURCE_CONTAINER,
 )
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, served
 
@@ -113,11 +114,12 @@ def managed(
     w: Wanted, *, uri: str, metadata: Mapping[str, Any], channel_name: str = ""
 ) -> tuple[str, ...]:
     """The managed tags of the copy at `uri` with `metadata`, sorted and distinct: the
-    admin tags, its item's tags, `channel:<name>` for a chat address (`channel_name` when
-    the writer has it, else the state's name for the channel, else its id),
+    admin tags, its item's tags (a chat channel's, or a tracker team's by the copy's
+    `source_container`), `channel:<name>` for a chat address (`channel_name` when the
+    writer has it, else the state's name for the channel, else its id),
     `created:<YYYY-MM>` from `source_created_at`, `author:<name>` when its
     `source_item_type` is one the source tags, and the repository tag."""
-    item = item_key_of(uri)
+    item = item_key_of(uri, str(metadata.get(SOURCE_CONTAINER) or ""))
     tags = [*w.admin, *w.item_tags.get(item, ())]
     if CHANNEL_PREFIX in w.prefixes and item.startswith(CHANNEL_ITEM):
         cid = item.removeprefix(CHANNEL_ITEM)

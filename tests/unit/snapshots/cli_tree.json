@@ -52142,6 +52142,7 @@
                 "private_repositories_attested",
                 "private_channels",
                 "audience_attested",
+                "private_teams_attested",
                 "kind_option",
                 "declared_rps",
                 "burst",
@@ -52682,6 +52683,21 @@
                "type": null,
                "required": false,
                "help": "slack: state that the namespace's readers are the intended audience of the private channels the source reads; only a person gives it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--private-teams-attested"
+               ],
+               "dest": "private_teams_attested",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "linear: attest that every reader of the namespace may read the issues of the private teams the source reads, which --kind-option private_teams:='{\"access\": \"namespace\"}' needs; only a person gives it",
                "metavar": null
               },
               {

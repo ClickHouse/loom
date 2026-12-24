@@ -3334,11 +3334,14 @@ The reasons, and what bounds the read:
   the job. A program started there has no network, the listed directory read-only, and
   the job's writable directory: none for `ls-remote`, the clone's target, or the
   mirror for a fetch. The sandbox protects nothing past that directory. The server's
-  git reads a mirror outside any job, as a plain process, so a program that ran once
-  inside a clone or a fetch could leave configuration or a hook in the mirror that
-  runs outside it. That holds for every mirror, a network remote's included. What
-  keeps a checkout's config from running a program inside the job is git: the host's
-  git must be a release whose `upload-pack` fetches no object the repository lacks
+  git reads a mirror outside any job, as a plain process. For both a job and a
+  mirror read, Loom sets the hooks directory to the null device, turns off the file
+  system monitor and signature display, and overrides the signature programs,
+  alternate refs command and SSH command. The sandbox supplies its own SSH relay.
+  Local `upload-pack` receives the same settings on its command line. History and
+  diff reads use Git's own diff and the stored bytes, even where attributes select
+  a diff driver. Other local settings still apply. The host's git must be a release
+  whose `upload-pack` fetches no object the repository lacks
   from a promisor remote. Each such job also carries `GIT_NO_LAZY_FETCH=1`, which asks
   the same of a git that knows the variable. Loom checks the host's git for neither.
   So list only directories whose checkouts the account that runs the server would run

@@ -541,7 +541,9 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
     job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
     it timed out."""
     argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
-    proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.DEVNULL, env=gitrepo.auth_env()
+    )
     rc = -1
     try:
         rc = await asyncio.wait_for(proc.wait(), settings.code_mirror_gc_timeout_s)

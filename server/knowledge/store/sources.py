@@ -2711,7 +2711,8 @@ async def source_revisions(
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
     was written (`text_sha256`) and the archive import job that wrote it (`import_job`),
-    and for a tracker copy its team or data set (`source_container`). A tag filter over
+    and for a tracker copy its team or data set (`source_container`) and an issue's comment
+    count (`comment_count`, '0' for any other copy). A tag filter over
     the namespace's key prefix like `source_documents`, read in pages of addresses
     (`_revisions`), so no document is left out.
 
@@ -2926,8 +2927,9 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_import_job') AS import_job, "
         # When a rolling source's copy was derived; '' for any other copy.
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
-        # A tracker copy's team or data set.
+        # A tracker copy's team or data set, and an issue's comment count.
         f"{_CONTAINER} AS source_container, "
+        "toString(JSONExtractInt(metadata, 'source_comment_count')) AS comment_count, "
         # The strip rules that removed text from the copy, joined by commas (no rule id
         # holds one).
         "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
@@ -2980,6 +2982,7 @@ async def _with_liveness(
             "source_container": str(r.get("source_container") or ""),
             "stripped_by": str(r.get("stripped_by") or ""),
             "document_id": str(r.get("document_id") or ""),
+            "comment_count": str(r.get("comment_count") or "0"),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
