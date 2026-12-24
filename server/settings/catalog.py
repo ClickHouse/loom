@@ -3180,9 +3180,8 @@ class KnowledgeSettings(BaseModel):
     # Most candidates a search asks of an HNSW graph, 100 to 10,000. A search that needs
     # more for its page is ranked by the scan; a filtered read asks for at most this many.
     vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
-    # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000. A slower read
-    # is answered by the namespace's scan, which its namespace then takes for 30 seconds
-    # in this process.
+    # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
+    # answered by the scan, and that namespace scans for 30 seconds in this process.
     vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the

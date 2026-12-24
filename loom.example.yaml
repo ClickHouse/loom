@@ -3697,9 +3697,9 @@ settings:
   # [live]
   # vector_index_candidate_ceiling: 1000
 
-  # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000. A slower read
-  # is answered by the namespace's scan, which its namespace then takes for 30 seconds
-  # in this process. [live]
+  # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read
+  # is answered by the scan, and that namespace scans for 30 seconds in this process.
+  # [live]
   # vector_index_read_timeout_ms: 1000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before

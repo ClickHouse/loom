@@ -9595,7 +9595,7 @@
           "maximum": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000. A slower read is answered by the namespace's scan, which its namespace then takes for 30 seconds in this process."
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
         },
         "vector_method_default_code": {
           "default": "codes_first",

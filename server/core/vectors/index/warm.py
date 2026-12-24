@@ -61,10 +61,12 @@ log = logging.getLogger(__name__)
 # How long a process keeps the replicas' starts: it bounds how late a restart is seen.
 # not a setting: the restart bound the read gate promises.
 REPLICA_CACHE_SECONDS: Final = 5.0
-# The time limit of that read, and of the reads of the cache misses and of the searches
-# each namespace served.
-# not a setting: short reads of system tables and of the ledger.
+# The time limit of the replica list read.
+# not a setting: a short read of a system table.
 _REPLICAS_SECONDS: Final = 1
+# The time limit of the reads of the cache misses and of the searches each namespace
+# served.
+# not a setting: short reads of a system table and of the ledger.
 _LOG_SECONDS: Final = 5
 # The query tag of the replicas read, which a search sends.
 REPLICAS_TAG: Final = "vector.replicas"

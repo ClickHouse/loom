@@ -980,7 +980,9 @@ async def _build(turn: _Turn) -> str:
             return await turn.write(vi.BUILDING)
         # The graphs were checked in the staging table, and nothing the swap or the
         # time without a stamp can change is the checks': the walk copied what was
-        # missing, and the counts say whether the index is worn.
+        # missing, and the counts say whether the index is worn. The parts the swap
+        # moved in are loaded nowhere yet: `_look` warms them, and searches read them
+        # once every replica has.
         await _look(turn)
         return await _audited(turn, first=not turn.was_ready)
     # A phase this release does not know: the build begins again.
@@ -1388,9 +1390,6 @@ async def _audited(turn: _Turn, *, first: bool = False) -> str:
     if not first:
         return await turn.write(vi.READY, vi.AUDITED_AT)
     d[vi.SERVING] = vi.HNSW
-    # The parts the swap moved in are loaded nowhere yet: searches read them once
-    # every replica has.
-    await _warm(turn)
     written = await turn.write(vi.READY, vi.AUDITED_AT, vi.READY_AT)
     org, namespace = turn.scope
     log.info(

@@ -3733,6 +3733,20 @@ async def test_the_first_ready_row_holds_the_warm_up_of_every_replica(ch: _CH) -
     assert warm.is_warm(ch.state().detail, reps)
 
 
+async def test_the_first_ready_row_warms_once_and_counts_a_silent_replica_once(ch: _CH) -> None:
+    """The pass that first writes `ready` sends one warm-up read, the build's only one:
+    no graph served before it. A replica that did not answer is counted cold once."""
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+
+    await _until(ch, vi.READY)
+
+    assert len(ch.statements(WARM)) == 1 and set(_warm(ch)) == {"ch-1"}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 1}}
+
+
 async def test_a_replica_that_does_not_answer_stays_cold_and_is_counted(ch: _CH) -> None:
     """A replica the warm-up did not reach has no entry, so searches scan, and the
     pass's gauge counts the index cold on it. The index is vouched for all the same."""
