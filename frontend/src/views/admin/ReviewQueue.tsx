@@ -2702,6 +2702,12 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     if (state === "undo") return "undo";
     // Without the row it retired behind, an Undo could only be an unguarded restore.
     if (!r.superseded_by) return null;
+    // A guarded restore cannot undo a later deletion or a different retirement.
+    if (
+      r.current?.status === "deleted" ||
+      (r.current?.status === "superseded" && r.current.superseded_by !== r.superseded_by)
+    )
+      return "gone";
     return known(r) ? "undo" : "checking";
   };
   const opensMemory = (r: AutoResolvedRow) =>

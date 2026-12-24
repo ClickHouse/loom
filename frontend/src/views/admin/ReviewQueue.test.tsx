@@ -4330,6 +4330,26 @@ describe("ReviewQueue", () => {
     expect(screen.queryByRole("button", { name: "Open retired memory user_city" })).toBeNull();
   });
 
+  it("removes Undo when a drawer refresh finds a later delete or a different retirement", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    const first = retired("first", { superseded_by_key: "replacement" });
+    const second = retired("second");
+    vi.mocked(listAutoResolved).mockResolvedValue(page([first, second]));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByRole("button", { name: "Undo retirement of first" });
+    screen.getByRole("button", { name: "Open retired memory first" }).focus();
+    vi.mocked(autoResolvedNow).mockResolvedValueOnce([
+      { ...first, current: { status: "deleted", superseded_by: "" } },
+      { ...second, current: { status: "superseded", superseded_by: "another" } },
+    ]);
+    act(() => useStore.getState().bumpMemoriesVersion());
+    expect(await screen.findByText("Deleted")).toBeVisible();
+    expect(screen.getAllByText("Changed since")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Undo retirement/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open replacement memory replacement" })).toHaveFocus();
+  });
+
   it("offers Undo only for a record that names the row it retired behind", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listAutoResolved).mockResolvedValue(
