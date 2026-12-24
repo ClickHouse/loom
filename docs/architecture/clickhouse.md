@@ -1270,16 +1270,19 @@ search reads; on the index table, which searches read, it issues the catch-up's 
 audit's `INSERT`, `REPLACE PARTITION` from the staging table and `DROP PARTITION ID`,
 and nothing else: no row delete, no mutation and no `OPTIMIZE`. Rows leave the index
 table one by one only by the TTL of `chunks`, which both tables share: an index row
-carries its chunk's `created_at` and retention stamps, a revision copy gives the chunk
-and its index row one time, and in a namespace whose chunks expire the build copies no
-chunk past its expiry and builds the index again when its audit counts rows more than
-`merge_with_ttl_timeout` past it. A part `REPLACE PARTITION` moves keeps the TTL it was
-written under. A `MATERIALIZE TTL` on these tables records each part's expiry and
-rewrites no part (`materialize_ttl_recalculate_only`), so it builds no graph again. A pass reads the state
-table once, one row per
-namespace with every age computed by ClickHouse from its own clock. With no namespace
-whose method is `hnsw` that read is the whole pass, and once an hour a read of the
-table's partition metadata.
+carries its chunk's `created_at`, a revision copy gives the chunk and its index row one
+time, and in a namespace whose chunks expire the build copies no chunk past its expiry
+and builds the index again when its audit counts rows more than
+`merge_with_ttl_timeout` past it, the old graph serving until then. A part
+`REPLACE PARTITION` moves keeps the TTL it was written under. A `MATERIALIZE TTL` on
+these tables records each part's expiry and rewrites no part
+(`materialize_ttl_recalculate_only`), so it builds no graph again. The staging table's
+merges leave the graph out, so its TTL drops only a part whose every row expired
+(`ttl_only_drop_parts`): the rows that expire during a build move in with their part,
+and the index table's TTL merge removes them. A pass reads the state table once, one row
+per namespace with every age computed by ClickHouse from its own clock. With no
+namespace whose method is `hnsw` that read is the whole pass, and once an hour a read of
+the table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
@@ -1974,8 +1977,9 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume, and another on `memory_vectors_staging`: a part keeps the TTL facts it was
   written under when the build moves it into the index table, and a TTL merge selects a
-  part by them. An index row carries its source row's retention stamps. Under the Postgres
-  authority neither table has a TTL.
+  part by them. The staging table's TTL drops only whole parts, as the documents' does.
+  An index row carries its source row's retention stamps. Under the Postgres authority
+  neither table has a TTL.
 
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
 no change in the index: the audit counts the copy dead.

@@ -131,9 +131,13 @@ def _fill(table: str, expiring: bool) -> str:
     )
 
 
-MISSING = f"SELECT count() AS n {_missing_rows(_INDEX, False)}"
+def _missing(table: str, expiring: bool) -> str:
+    return f"SELECT count() AS n {_missing_rows(table, expiring)}"
+
+
+MISSING = _missing(_INDEX, False)
 FILL = _fill(_INDEX, False)
-MISSING_STAGING = f"SELECT count() AS n {_missing_rows(_STAGING, False)}"
+MISSING_STAGING = _missing(_STAGING, False)
 FILL_STAGING = _fill(_STAGING, False)
 # The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {
@@ -269,25 +273,27 @@ LOAD_PROBE_STAGING = (
 )
 
 # The build's statements that read or fill one table, by whether it is the staging
-# table and whether the namespace's rows expire.
+# table.
 _BUILD_READS: Final = {
-    (False, False): staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
-    (True, False): staging.BuildReads(
+    False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    True: staging.BuildReads(
         MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
     ),
-    (False, True): staging.BuildReads(
-        f"SELECT count() AS n {_missing_rows(_INDEX, True)}",
-        _fill(_INDEX, True),
-        PARTITION_IDS,
-        SAMPLE_ONE,
-    ),
-    (True, True): staging.BuildReads(
-        f"SELECT count() AS n {_missing_rows(_STAGING, True)}",
-        _fill(_STAGING, True),
-        PARTITION_IDS_STAGING,
-        SAMPLE_ONE_STAGING,
-    ),
 }
+# The same in a namespace whose rows expire: a walk's read of missing rows and its fill
+# leave out the heads past their expiry.
+_EXPIRING: Final = {
+    staged: _BUILD_READS[staged]._replace(missing=_missing(table, True), fill=_fill(table, True))
+    for staged, table in ((False, _INDEX), (True, _STAGING))
+}
+
+
+def _walk_reads(staged: bool, days: int) -> staging.BuildReads:
+    """The build's statements on the staging table with `staged`, else the index table,
+    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
+    return (_EXPIRING if days else _BUILD_READS)[staged]
+
+
 # The namespaces that hold a row of the index table and no `method` row.
 ORPHANS = (
     "SELECT org, namespace FROM "
@@ -395,7 +401,7 @@ async def missing(
     table with `staged`; in a namespace whose rows expire `days` after their
     `created_at`, those not past it."""
     rows = await (ch or _default_client()).query_all(
-        _BUILD_READS[staged, days > 0].missing,
+        _walk_reads(staged, days).missing,
         _range_params(org, namespace, model, dim, after, upto, days),
         settings=SOURCE_SETTINGS,
     )
@@ -422,7 +428,7 @@ async def fill(
     params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _BUILD_READS[staged, days > 0].fill,
+            _walk_reads(staged, days).fill,
             params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -462,8 +468,7 @@ async def _scopes(
     the staging table with `staged`, by partition id, read under the namespace's own
     predicate and checked to be hexadecimal before it names a partition."""
     rows = await ch.query_all(
-        _BUILD_READS[staged, False].partition_ids,
-        params={"org": org, "ns": namespace, "model": model},
+        _BUILD_READS[staged].partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
     scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
     staging.checked_ids(_STAGING if staged else _INDEX, scopes)
@@ -528,7 +533,7 @@ async def stored_key(
     """The key of one stored vector of the index, or of the staging table with
     `staged`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staged, False].sample_one, {"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 

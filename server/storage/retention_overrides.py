@@ -589,8 +589,6 @@ def ttl_days(table: str, settings_obj: Any, own_or_org_days: int) -> int:
     retention, else its org's default, is `own_or_org_days` (0: neither), as the TTL
     `compute_alters` gives the table decides it; 0: never. Under the Postgres authority
     a table Postgres holds the rows of takes no TTL."""
-    from server.core import pg
-
     if table in _PG_HELD and pg.enabled():
         return 0
     if own_or_org_days and namespace_retention_applies(table):

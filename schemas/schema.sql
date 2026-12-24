@@ -664,7 +664,7 @@ CREATE TABLE IF NOT EXISTS loom.chunk_vectors_staging
 ENGINE = MergeTree
 PARTITION BY (org, namespace, embedding_model)
 ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
-SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, ttl_only_drop_parts = 1;
 
 -- loom.chunks
 CREATE TABLE IF NOT EXISTS loom.chunks
@@ -5652,7 +5652,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors_staging
 ENGINE = MergeTree
 PARTITION BY (org, namespace, embedding_model, scope)
 ORDER BY (org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)
-SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, ttl_only_drop_parts = 1;
 
 -- loom.memory_versions
 CREATE TABLE IF NOT EXISTS loom.memory_versions

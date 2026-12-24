@@ -177,9 +177,9 @@ async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], d
     and one time, to the second, so the two rows cross their expiry together."""
     from server.identity.app import retention_stamp
 
-    stamp = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
-    days = (stamp.retention_days, stamp.org_retention_days, stamp.warm_days)
-    return days, naive_utc_now_seconds()
+    found = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
+    stamp = (found.retention_days, found.org_retention_days, found.warm_days)
+    return stamp, naive_utc_now_seconds()
 
 
 async def unretire(

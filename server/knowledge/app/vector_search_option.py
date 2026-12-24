@@ -190,7 +190,7 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
     # A chunk past its expiry has no index row (`server/knowledge/store/vector_index.py`).
-    days = await ttl_days(org, namespace)
+    days = (await ttl_days({(org, namespace)}))[org, namespace]
     chunks_live = await repo.live_chunks(org, namespace, model=model, days=days)
     cost = reference.estimate(
         chunks=chunks_live,

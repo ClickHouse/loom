@@ -109,7 +109,7 @@ class VectorSearchStatusOutput(BaseModel):
     embedding_model: str
     # The vector width, in dimensions, the build is of, or would be.
     embedding_dim: int
-    # The namespace's live chunks of that model.
+    # The namespace's live chunks of that model, not past their expiry under a retention.
     chunks_live: int
     # The rows the index holds.
     chunks_indexed: int = 0

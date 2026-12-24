@@ -2908,7 +2908,7 @@ Set a namespace's document vector search method.
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_live` | `int` | The namespace's live chunks of that model, not past their expiry under a retention. |
 | `chunks_indexed` | `int` | The rows the index holds. |
 | `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
 | `parts` | `int` | The parts the index is stored in. |
@@ -2947,7 +2947,7 @@ Read a namespace's document vector search method and the status of its index.
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_live` | `int` | The namespace's live chunks of that model, not past their expiry under a retention. |
 | `chunks_indexed` | `int` | The rows the index holds. |
 | `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
 | `parts` | `int` | The parts the index is stored in. |

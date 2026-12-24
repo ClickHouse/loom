@@ -28,3 +28,11 @@ ALTER TABLE loom.chunk_vectors MODIFY SETTING materialize_ttl_recalculate_only =
 ALTER TABLE loom.chunk_vectors_staging MODIFY SETTING materialize_ttl_recalculate_only = 1;
 ALTER TABLE loom.memory_vectors MODIFY SETTING materialize_ttl_recalculate_only = 1;
 ALTER TABLE loom.memory_vectors_staging MODIFY SETTING materialize_ttl_recalculate_only = 1;
+
+-- A staging table's merges write a part without its graph, so a TTL merge that rewrote a
+-- built part would send the build back to materialize its graphs, or move a part with
+-- none into the index table. Its TTL drops only a part whose every row expired; the rows
+-- that expire during a build move in with their part, whose TTL the index table's merges
+-- apply.
+ALTER TABLE loom.chunk_vectors_staging MODIFY SETTING ttl_only_drop_parts = 1;
+ALTER TABLE loom.memory_vectors_staging MODIFY SETTING ttl_only_drop_parts = 1;

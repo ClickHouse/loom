@@ -5,34 +5,37 @@ namespace's retention stamps, and take the TTL of `loom.chunks` without its tier
 build reads the same window (`retention_overrides.ttl_days`): it copies no chunk past its
 expiry and counts the index rows a TTL merge left past it.
 
-A defect these fail on: an index row that outlives its chunk, a namespace override, an
-org default or a stamp applied to the chunks and not to their copies, a copy's window
-under the Postgres authority that differs from its chunk's, a graph moved to the warm
-volume, a window the build reads that differs from the TTL, an expiry term that wraps at
-DateTime's ceiling, and a fill that copies a row due to expire on arrival.
+A defect these fail on: an index row that outlives its chunk, a namespace override or an
+org default applied to the chunks and not to their copies, a copy's window under the
+Postgres authority that differs from its chunk's, a graph moved to the warm volume, a
+window the build reads that differs from the TTL, an expiry term that wraps at
+DateTime's ceiling or at a parameter's, a fill that copies a row due to expire on
+arrival, a `MATERIALIZE TTL` that rewrites a part and its graph, and a staging table
+whose TTL merges rewrite a part its build gave a graph.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.vectors.index.domain import UNEXPIRED_SQL
+from server.erasure.store import retention_recalc
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import vector_index as memory_repo
 from server.storage import retention_overrides
-from server.storage.retention_state import RETENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, KeptCH, ddl, run
 from tests.unit.test_retention_overrides import _FakeSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 TWINS = ("loom.chunk_vectors", "loom.chunk_vectors_staging")
 OVERRIDE = {"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 0}
-STAMPED = {t: frozenset({RETENTION}) for t in ("loom.chunks", *TWINS)}
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -46,27 +49,46 @@ def _clause(sql: str) -> str:
     return sql.split(" MODIFY TTL ", 1)[1]
 
 
+def _deletes(sql: str) -> str:
+    """The clause of a `MODIFY TTL` without its tiering part."""
+    return _clause(sql).split(" TO VOLUME 'warm', ", 1)[-1]
+
+
+def _planned() -> dict[str, frozenset[str]]:
+    """The stamps the Postgres authority's clauses read once every backfill finished,
+    with the warm volume on every table: the copies' clauses read none, as the memory
+    index's do."""
+    return {
+        t.table: stamps
+        for t in retention_overrides.TARGETS
+        if (stamps := retention_overrides.stamp_targets(t.table, frozenset({t.table})))
+    }
+
+
 @pytest.mark.parametrize(
     ("postgres", "kwargs"),
     [
         (False, {}),
         (False, {"namespace_overrides": [OVERRIDE]}),
         (False, {"namespace_overrides": [OVERRIDE], "org_defaults": {"o": 9}}),
-        (False, {"namespace_overrides": [OVERRIDE], "stamps": STAMPED}),
         (True, {"namespace_overrides": [OVERRIDE]}),
+        (True, {"namespace_overrides": [OVERRIDE], "stamps": _planned}),
     ],
-    ids=["window", "override", "org-default", "stamps", "postgres"],
+    ids=["window", "override", "org-default", "postgres", "postgres-stamps"],
 )
 def test_the_copies_take_the_chunks_clause_without_its_tiering(
     monkeypatch: pytest.MonkeyPatch, postgres: bool, kwargs: dict[str, Any]
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    tiered = _alters(_FakeSettings(retention_chunks_days=30, tiering_chunks_warm_days=10), **kwargs)
-    untiered = _alters(_FakeSettings(retention_chunks_days=30), **kwargs)
-    assert "TO VOLUME" in tiered["loom.chunks"]
+    if "stamps" in kwargs:
+        stamps = kwargs["stamps"]()
+        assert "loom.chunks" in stamps and not set(TWINS) & set(stamps)
+        kwargs = {**kwargs, "stamps": stamps}
+    alters = _alters(_FakeSettings(retention_chunks_days=30, tiering_chunks_warm_days=10), **kwargs)
+    assert "TO VOLUME" in alters["loom.chunks"]
     for twin in TWINS:
-        assert "TO VOLUME" not in tiered[twin]
-        assert _clause(tiered[twin]) == _clause(untiered["loom.chunks"])
+        assert "TO VOLUME" not in alters[twin]
+        assert _clause(alters[twin]) == _deletes(alters["loom.chunks"])
 
 
 def test_no_chunk_window_puts_no_ttl_on_the_copies(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,11 +144,20 @@ _CHUNK = (
     "SELECT 'o', 'docs', {uri:String}, 0, 'text', 'm', 3072, "
     f"{VECTOR}, 1, 'a1', 'u1', 's1', now() - toIntervalDay({{age:UInt16}})"
 )
-_INDEXED = (
+_COPY = (
     "INSERT INTO loom.chunk_vectors SELECT org, namespace, embedding_model, source_uri, "
     "chunk_idx, doc_version, agent, user_id, session_id, embedding, created_at, 0, 0, 0 "
-    "FROM loom.chunks WHERE source_uri = {uri:String} "
-    "SETTINGS materialize_skip_indexes_on_insert = 0"
+    "FROM loom.chunks "
+)
+_INDEXED = (
+    f"{_COPY}WHERE source_uri = {{uri:String}} SETTINGS materialize_skip_indexes_on_insert = 0"
+)
+# Every chunk's index row, in one part that holds its graph.
+_GRAPHED = f"{_COPY}SETTINGS materialize_skip_indexes_on_insert = 1"
+# The index table's active part: its rows and its graph's bytes.
+_PART = (
+    "SELECT name, partition_id, rows, secondary_indices_uncompressed_bytes AS graph "
+    "FROM system.parts WHERE database = 'loom' AND table = 'chunk_vectors' AND active"
 )
 _SCOPE = {"org": "o", "ns": "docs", "model": "m"}
 _RANGE = {**_SCOPE, "dim": 3072, "after": "doc://a", "upto": "doc://z"}
@@ -155,7 +186,7 @@ def test_the_build_copies_no_chunk_past_its_expiry_and_counts_the_rows_left(
         run(["USE loom"], _CHUNK, {"uri": uri, "age": age}, path=tmp_path)
     run(["USE loom"], _INDEXED, {"uri": "doc://old"}, path=tmp_path)
 
-    expiring = repo._BUILD_READS[False, True]
+    expiring = repo._EXPIRING[False]
     assert _n(tmp_path, expiring.missing, **_RANGE, days=7) == 2
     assert _n(tmp_path, repo.MISSING, **_RANGE) == 2  # the old one's row is there already
     run(["USE loom"], expiring.fill, {**_RANGE, "days": 7, "rows": 9}, path=tmp_path)
@@ -167,6 +198,11 @@ def test_the_build_copies_no_chunk_past_its_expiry_and_counts_the_rows_left(
     assert _n(tmp_path, repo.LIVE_CHUNKS, **_SCOPE) == 3
     # DateTime arithmetic wraps past 2106: the terms widen it.
     assert _n(tmp_path, repo.LIVE_UNEXPIRED_CHUNKS, **_SCOPE, days=36_500) == 3
+    # A deployment's window has no upper bound, and a UInt16 parameter would wrap 70,000
+    # days to 4,464: a row 5,000 days old would read as expired.
+    aged = "SELECT now() - toIntervalDay(5000) AS created_at"
+    (row,) = run([], f"SELECT {UNEXPIRED_SQL} AS kept FROM ({aged})", {"days": 70_000})
+    assert int(row["kept"]) == 1
 
     # A TTL merge removed the old chunk, not yet its index row.
     run(
@@ -210,7 +246,7 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     ):
         span = {**_SCOPE, "dim": 3072, "after": after, "upto": upto, **expiry}
         for staged in (False, True):
-            reads = store._BUILD_READS[staged, True]
+            reads = store._EXPIRING[staged]
             run(["USE loom"], reads.missing, span, path=tmp_path)
             run(["USE loom"], reads.fill, {**span, "rows": 1}, path=tmp_path)
         for tail in (False, True):
@@ -218,36 +254,60 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
             assert [int(counted[0]["expired"])] == [0]
 
 
+def test_the_index_tables_keep_their_graphs_through_their_ttl() -> None:
+    """A `MATERIALIZE TTL` on an index table or its staging table records each part's
+    expiry and rewrites no part. A staging table's merges leave the graph out, so its TTL
+    drops only a part whose every row expired; the index table's TTL merges rewrite a
+    part with its graph."""
+    for spec in (DOCUMENT_INDEX, MEMORY_INDEX):
+        index, staged = (
+            ddl(t.removeprefix("loom.")) for t in (spec.index_table, spec.staging_table)
+        )
+        assert all("materialize_ttl_recalculate_only = 1" in t for t in (index, staged))
+        assert "ttl_only_drop_parts = 1" in staged and "ttl_only_drop_parts" not in index
+
+
 @needs_clickhouse
 @pytest.mark.asyncio
-async def test_on_the_index_table_the_chunks_clause_deletes_what_it_deletes_of_the_chunks(
+async def test_on_the_index_table_the_chunks_clause_leaves_rows_and_graphs_to_the_ttl_merge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The clause that names each namespace and the one that reads each row's stamps
-    both apply to the index table's own columns, and a TTL merge removes the rows past
-    them."""
+    """The clause that names each namespace applies to the index table's own columns.
+    The retention recalculation's `MATERIALIZE TTL` records each part's expiry and
+    rewrites no part: the row past it stays, and the part keeps the graph it was built
+    with, which the candidate read uses. The TTL merge removes the row and builds the
+    merged part's graph."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    ch = KeptCH(tmp_path, "SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_vectors"))
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        ddl("chunk_vectors"),
+        # No TTL merge runs in the background between the statements: the test merges.
+        "ALTER TABLE loom.chunk_vectors MODIFY SETTING max_number_of_merges_with_ttl_in_pool = 0",
+    )
     for uri, age in (("doc://fresh", 1), ("doc://old", 10)):
         await ch.execute(_CHUNK, {"uri": uri, "age": age})
-        await ch.execute(_INDEXED, {"uri": uri})
-
-    async def merged() -> list[str]:
-        await ch.execute("OPTIMIZE TABLE loom.chunk_vectors FINAL")
-        left = await ch.query_all("SELECT source_uri FROM loom.chunk_vectors ORDER BY source_uri")
-        return [r["source_uri"] for r in left]
-
+    await ch.execute(_GRAPHED)
     override = {"org": "o", "namespace": "docs", "retention_days": 7, "warm_days": 0}
     named = _alters(_FakeSettings(), namespace_overrides=[override])
     await ch.execute(retention_overrides.alter_statement(named["loom.chunk_vectors"]))
-    assert await merged() == ["doc://fresh"]
 
-    stamped = _alters(_FakeSettings(), namespace_overrides=[override], stamps=STAMPED)
-    await ch.execute(retention_overrides.alter_statement(stamped["loom.chunk_vectors"]))
-    await ch.execute(_INDEXED, {"uri": "doc://old"})
-    assert await merged() == ["doc://fresh", "doc://old"]  # stamped with no retention
-    await ch.execute(
-        "ALTER TABLE loom.chunk_vectors UPDATE retention_days = 7 WHERE 1 "
-        "SETTINGS mutations_sync = 2"
-    )
-    assert await merged() == ["doc://fresh"]
+    (built,) = await ch.query_all(_PART)
+    table, pid, since = "loom.chunk_vectors", built["partition_id"], datetime(2000, 1, 1)
+    assert not await retention_recalc.check_or_submit_recalculation(table, pid, since=since, ch=ch)
+    assert await retention_recalc.check_or_submit_recalculation(table, pid, since=since, ch=ch)
+    (recalculated,) = await ch.query_all(_PART)
+    assert recalculated["name"] != built["name"]  # the mutation wrote the part's expiry
+    assert int(recalculated["rows"]) == 2 and int(built["graph"]) > 0
+    assert recalculated["graph"] == built["graph"]
+    scope = {"org": "o", "idx": ["docs"], "model": "m", "c": 10, "q": [0.1] * 3072}
+    plan = await ch.query_all(f"EXPLAIN indexes = 1 {repo.CANDIDATES}", scope)
+    assert any(row["explain"].endswith("Name: embedding_hnsw") for row in plan)
+
+    await ch.execute("OPTIMIZE TABLE loom.chunk_vectors FINAL")
+    left = await ch.query_all("SELECT source_uri FROM loom.chunk_vectors")
+    assert [r["source_uri"] for r in left] == ["doc://fresh"]
+    (merged,) = await ch.query_all(_PART)
+    assert int(merged["rows"]) == 1 and int(merged["graph"]) > 0

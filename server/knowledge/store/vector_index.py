@@ -366,22 +366,27 @@ EXACT_NEIGHBOURS_STAGING = (
 LOAD_PROBE_STAGING = f"SELECT hostName() AS replica, count() AS n FROM ({_CANDIDATES_STAGED})"
 
 # The build's statements that read or fill one table, by whether it is the staging
-# table and whether the namespace's rows expire.
+# table.
 _BUILD_READS: Final = {
-    (False, False): staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
-    (True, False): staging.BuildReads(
+    False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    True: staging.BuildReads(
         MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
     ),
-    (False, True): staging.BuildReads(
-        _missing(_INDEX, True), _fill(_INDEX, True), PARTITION_IDS, SAMPLE_ONE
-    ),
-    (True, True): staging.BuildReads(
-        _missing(_STAGING, True),
-        _fill(_STAGING, True),
-        PARTITION_IDS_STAGING,
-        SAMPLE_ONE_STAGING,
-    ),
 }
+# The same in a namespace whose rows expire: a walk's read of missing rows and its fill
+# leave out the chunks past their expiry.
+_EXPIRING: Final = {
+    staged: _BUILD_READS[staged]._replace(missing=_missing(table, True), fill=_fill(table, True))
+    for staged, table in ((False, _INDEX), (True, _STAGING))
+}
+
+
+def _walk_reads(staged: bool, days: int) -> staging.BuildReads:
+    """The build's statements on the staging table with `staged`, else the index table,
+    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
+    return (_EXPIRING if days else _BUILD_READS)[staged]
+
+
 # The namespaces that hold a row of the index table, read from the table's partition
 # metadata, and of those the ones that hold no `method` row.
 INDEXED = "SELECT org, namespace FROM loom.chunk_vectors GROUP BY org, namespace"
@@ -540,7 +545,7 @@ async def missing(
     staging table with `staged`; in a namespace whose rows expire `days` after their
     `created_at`, those not past it."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staged, days > 0].missing,
+        _walk_reads(staged, days).missing,
         _range_params(org, namespace, model, dim, after, upto, days),
     )
     return int((row or {}).get("n") or 0)
@@ -566,7 +571,7 @@ async def fill(
     params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _BUILD_READS[staged, days > 0].fill,
+            _walk_reads(staged, days).fill,
             params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -605,8 +610,7 @@ async def partition_ids(
     """The ids of the namespace's partitions of `model` in the index table, or the
     staging table with `staged`, read under the namespace's own predicate."""
     rows = await (ch or _default_client()).query_all(
-        _BUILD_READS[staged, False].partition_ids,
-        params={"org": org, "ns": namespace, "model": model},
+        _BUILD_READS[staged].partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
     table = _STAGING if staged else _INDEX
     return staging.checked_ids(table, (str(row["partition_id"]) for row in rows))
@@ -657,7 +661,7 @@ async def stored_key(
     """The key of one stored vector of the index, or of the staging table with
     `staged`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staged, False].sample_one, {"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 

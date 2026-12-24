@@ -260,9 +260,9 @@ finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 The vector index tables follow their source rows: `memory_vectors` takes the window of
 `memory_embeddings`, and `chunk_vectors` that of `chunks`, each with its staging table,
 the same namespace overrides and no warm tier. An index row carries its source row's
-`created_at` and retention stamps, so it expires at the same instant. The index build
-copies no row past its expiry, and builds a namespace's index again when its hourly audit
-finds rows a TTL merge left past it
+`created_at`, so it expires at the same instant. The index build copies no row past its
+expiry, and builds a namespace's index again when its hourly audit finds rows a TTL
+merge left past it
 ([document vector search](../document-vector-search.md#retention)).
 
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
@@ -362,9 +362,9 @@ automatic TTL merges would not pick those rows until the part merged for another
 - **A table TTL deletes physically** at the part's next TTL merge. ClickHouse runs one
   per partition at most every `merge_with_ttl_timeout`: a day on `agent_events`,
   `agent_events_private` and `memory_usage_events`, 4 hours by default on the other
-  tables. A row may stay up to that long past its expiry, and a vector index row an audit
-  period and a rebuild longer; erasure, not retention, is the deletion guarantee. There is no restore window, and tombstones age out with the rows
-  they hide.
+  tables. A row may stay up to that long past its expiry, and a vector index row an
+  audit period and a rebuild longer; erasure, not retention, is the deletion guarantee.
+  There is no restore window, and tombstones age out with the rows they hide.
 - **An Undo holds while its record does.** The conflict resolver honours a person's Undo
   of a retirement by its `memory.unsupersede` row in `audit_log`. With an `audit_log` TTL
   shorter than a pair's life, an aged-out Undo stops holding, and the resolver may judge

@@ -34,8 +34,9 @@ A namespace's turn, by its `build` row:
   `building`, waits in later turns until no search still reads the index under the
   state it held and no earlier fill statement can still commit, and drops the
   namespace's partitions: of the staging table, and of the index table unless the
-  graph of the build it replaces keeps serving (a worn index: then only the index
-  table's partitions of other models). Then, by the `phase` of its detail:
+  graph of the build it replaces keeps serving (a worn, expired or unstamped index:
+  then only the index table's partitions of other models). Then, by the `phase` of
+  its detail:
   - `fill`: it copies the live rows into the staging table in batches along the
     store's cursor;
   - `merge`: it waits until the staging table holds one part a partition, or until
@@ -202,8 +203,9 @@ _GRAPH_FACTS = (
 # What a turn answers while a process below the staging table's migration is live.
 WAITING_FLEET = "waiting_fleet"
 # Why a build begins whose ready graph keeps serving until it moves its own parts in:
-# each row of that graph is still a source row's copy, which the keyed read checks.
-_KEEPS_GRAPH = frozenset({vi.BEGAN_WORN, vi.BEGAN_UNSTAMPED})
+# each row of that graph is a source row's copy, and the keyed read drops a candidate
+# whose source row is gone, a dead row's or one a TTL merge removed.
+_KEEPS_GRAPH = frozenset({vi.BEGAN_WORN, vi.BEGAN_EXPIRED, vi.BEGAN_UNSTAMPED})
 # The audit events of a build: it moved searches to its graph, or it failed.
 METHOD_SERVING_EVENT = "vector_index.method_serving"
 BUILD_FAILED_EVENT = "vector_index.build_failed"
@@ -360,9 +362,9 @@ class BuildHooks:
     audit: AuditHook
     # The serving embedder's model name.
     model: Callable[[], str]
-    # The days after `created_at` a row of the namespace (org, namespace) expires, as the
-    # index table's TTL decides it; 0: never.
-    ttl_days: Callable[[str, str], Awaitable[int]]
+    # The days after `created_at` a row of each of the namespaces (org, namespace)
+    # expires, as the index table's TTL decides it, in one read; 0: never.
+    ttl_days: Callable[[Collection[tuple[str, str]]], Awaitable[dict[tuple[str, str], int]]]
     # The worker's pass context.
     check_stop: Callable[[], None]
     note_failure: Callable[[BaseException, str], None]
@@ -413,6 +415,9 @@ class Pass:
     # The index table's TTL merge period (`merge_with_ttl_timeout`): a row a walk counts
     # this long past its expiry is one a TTL merge was due to remove.
     ttl_grace_s: int = 0
+    # The days after `created_at` the rows of each indexed namespace expire, by (org,
+    # namespace) (`BuildHooks.ttl_days`); 0 or none: never.
+    ttl_days: dict[tuple[str, str], int] = field(default_factory=dict)
     # The loaded bytes each namespace's graphs take in the cache (`IndexState.room_bytes`):
     # of an index that is ready, or has been and is catching up, of the graph a build
     # keeps serving, and of a build the budget admitted, by (index table, org,
@@ -477,9 +482,10 @@ async def graph_bytes_by_namespace(
 
 async def read_pass(plane: Plane, states: Sequence[IndexState], refused: list[str] | None) -> Pass:
     """The pass's own reads: the fleet, the serving model, the declared width, the
-    index table's TTL merge period, the graphs and the builds in flight of every index
-    of the deployment, and the memory budget. `refused` is the orgs that take no work
-    (`org_registry.work_refused`): their builds hold no slot. Raises when one but the
+    index table's TTL merge period, the window of each indexed namespace, the graphs and
+    the builds in flight of every index of the deployment, and the memory budget.
+    `refused` is the orgs that take no work (`org_registry.work_refused`): their builds
+    hold no slot and their namespaces' windows are not read. Raises when one but the
     budget cannot be read, so the pass writes no stamp; an unread budget is noted and
     leaves `limit` None."""
     spec = plane.spec
@@ -510,6 +516,13 @@ async def read_pass(plane: Plane, states: Sequence[IndexState], refused: list[st
         staging_live=staging_live,
         unstamped_live=unstamped_live,
         ttl_grace_s=await table_setting(get_client(), spec.index_table, "merge_with_ttl_timeout"),
+        ttl_days=await plane.hooks.ttl_days(
+            {
+                (s.org, s.namespace)
+                for s in states
+                if s.method == vi.HNSW and org_registry.takes_work(s.org, refused)
+            }
+        ),
         ready_graphs=graphs,
         limit=limit,
         flights=budget.flights(s for s in every if org_registry.takes_work(s.org, refused)),
@@ -615,8 +628,8 @@ class _Turn:
         self.fresh = False
         # The phase the row says as last written, or its value where it names none.
         self.phase: str = state.detail.get("phase") or state.build or "-"
-        # The days after `created_at` the namespace's rows expire (`BuildHooks.ttl_days`).
-        self.days = 0
+        # The days after `created_at` the namespace's rows expire (`Pass.ttl_days`).
+        self.days = env.ttl_days.get(self.scope, 0)
 
     @property
     def scope(self) -> tuple[str, str]:
@@ -676,11 +689,11 @@ class _Turn:
         the drop to a later turn. A search that read the row this one replaces may
         still read the index, so the drop waits `unread_after_ms()` from this write.
         Of the held row's times only the last fill start is kept: the drop waits it
-        out too. A worn or unstamped index this turn vouched for keeps serving until the
-        build moves its own parts in: the row keeps its graph's figures and its stamp.
-        Once no process below the plane's `stamped_migration` is live, the row says
-        the build's rows carry their source row's time (`STAMPED`). `reason` is counted
-        (`_count_build`)."""
+        out too. A worn, expired or unstamped index this turn vouched for keeps serving
+        until the build moves its own parts in: the row keeps its graph's figures and
+        its stamp. On a plane with a `stamped_migration`, once no process below it is
+        live, the row says the build's rows carry their source row's time (`STAMPED`).
+        `reason` is counted (`_count_build`)."""
         state, env = self.state, self.env
         serves = (
             reason in _KEEPS_GRAPH
@@ -698,7 +711,7 @@ class _Turn:
             vi.STAGING: True,
             vi.SERVING: vi.HNSW if serves else vi.BRUTE_FORCE,
         }
-        if not env.unstamped_live:
+        if self.plane.spec.stamped_migration and not env.unstamped_live:
             self.detail[vi.STAMPED] = True
         stamps = [vi.STARTED_AT]
         if serves:
@@ -742,7 +755,6 @@ async def advance(state: IndexState, env: Pass) -> str:
         # the table declares no index: no build and no stamp.
         return "waiting"
     turn = _Turn(state, env)
-    turn.days = await env.plane.hooks.ttl_days(state.org, state.namespace)
     if state.build not in _HOLDS_PARTITIONS or state.detail.get("reset") != state.reset:
         return await _begin(turn, state.reset_reason or vi.RESET_SET)
     if state.build in (vi.FAILED, vi.HELD):
@@ -889,11 +901,12 @@ async def _queue(turn: _Turn, limit: str) -> str:
 async def _hold(turn: _Turn, limit: str) -> str:
     """Hold the build behind `limit`, the setting its graphs would pass or, once they
     fit, the one whose slots are taken: nothing is dropped, the staging rows stay,
-    writers keep copying into the index table, and searches read the graph a worn
-    index's rebuild replaces until the build stops serving it, the scan otherwise. Each
-    pass takes the checks again in the phase the build was held in. Nothing is written
-    when the row already names `limit` and the graphs' figure: an observed figure, or a
-    model changed by merges, is always written."""
+    writers keep copying into the index table, and searches read the graph a worn,
+    expired or unstamped index's rebuild replaces until the build stops serving it
+    (`_KEEPS_GRAPH`), the scan otherwise. Each pass takes the checks again in the phase
+    the build was held in. Nothing is written when the row already names `limit` and the
+    graphs' figure: an observed figure, or a model changed by merges, is always
+    written."""
     state = turn.state
     turn.detail.update({"reason": vi.REASON_BUDGET, vi.LIMIT: limit})
     if state.build == vi.HELD and all(
@@ -965,9 +978,9 @@ async def _walk(
                 days=turn.days,
                 grace_s=env.ttl_grace_s,
             )
-            held = d.setdefault(_COUNTED, dict.fromkeys(vi.COUNT_NAMES, 0))
-            for name in vi.COUNT_NAMES:
-                held[name] += seen[name]
+            # A row a release before `expired` wrote mid-walk holds no such count.
+            held = _counted(d)
+            d[_COUNTED] = {name: held[name] + seen[name] for name in vi.COUNT_NAMES}
         if upto:
             d[_CURSOR] = upto
         if last:
@@ -1384,12 +1397,13 @@ async def _audited(turn: _Turn, *, first: bool = False) -> str:
     """End a walk that reached the last row of the index: build it again when the
     walk's counts hold rows a TTL merge was due to remove, or say it is worn, else
     write `ready` with what the walk copied and the dead rows it counted. The build
-    copies no row past its expiry, so it removes them. Such an index keeps serving
-    until the next audit while a process below the staging table's migration is live:
-    no build begins then. With `first`, the catch-up of a build whose parts the staging
-    table moved in: rows that expired while it ran are left to a TTL merge, which the
-    parts it moved in carry their TTL to, and to the next audit; the row says the graph
-    serves, and the audit log records that searches moved to it."""
+    copies no row past its expiry, so it removes them, and the graph keeps serving
+    until it does. Such an index keeps serving unbuilt until the next audit while a
+    process below the staging table's migration is live: no build begins then. With
+    `first`, the catch-up of a build whose parts the staging table moved in: rows that
+    expired while it ran are left to a TTL merge, which the parts it moved in carry
+    their TTL to, and to the next audit; the row says the graph serves, and the audit
+    log records that searches moved to it."""
     d = turn.detail
     counts = _counted(d)
     if counts["expired"] and not first and not turn.env.staging_live:

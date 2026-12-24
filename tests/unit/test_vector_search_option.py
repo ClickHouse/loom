@@ -148,8 +148,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert migration == DOCUMENT_INDEX.migration
         return w.fleet
 
-    async def ttl_days(org: str, namespace: str) -> int:
-        return w.ttl_days
+    async def ttl_days(scopes: Any) -> dict[tuple[str, str], int]:
+        return dict.fromkeys(scopes, w.ttl_days)
 
     async def live_chunks(org: str, namespace: str, *, model: str, days: int = 0) -> int:
         assert days == w.ttl_days  # the chunks an index holds: none past their expiry

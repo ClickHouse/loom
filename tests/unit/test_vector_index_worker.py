@@ -71,8 +71,13 @@ S = index_state.sql(DOCUMENT_INDEX)
 # The fills, the reads of missing rows and the counts the build sends: whether a fill or a
 # read of missing rows is of the staging table, whether a count's range has no end, and
 # whether the namespace's rows expire.
-FILLS = {reads.fill: key for key, reads in repo._BUILD_READS.items()}
-MISSINGS = {reads.missing: key for key, reads in repo._BUILD_READS.items()}
+WALKS = {
+    (staged, expiring): reads
+    for expiring, by_table in ((False, repo._BUILD_READS), (True, repo._EXPIRING))
+    for staged, reads in by_table.items()
+}
+FILLS = {reads.fill: key for key, reads in WALKS.items()}
+MISSINGS = {reads.missing: key for key, reads in WALKS.items()}
 COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
 # The staging statements every plane shares, as the document index sends them.
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
@@ -535,8 +540,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
         assert actor == DOCUMENT_INDEX.actor
         client.audits.append((event, (org, namespace), dict(subject)))
 
-    async def ttl_days(org: str, namespace: str) -> int:
-        return client.days
+    async def ttl_days(scopes: Any) -> dict[tuple[str, str], int]:
+        return dict.fromkeys(scopes, client.days)
 
     hooks = replace(build.HOOKS, delete_build_row=delete_build_row, audit=audit, ttl_days=ttl_days)
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
@@ -2807,7 +2812,8 @@ async def test_rows_past_their_expiry_and_the_ttl_merge_period_rebuild(
 ) -> None:
     """In a namespace whose rows expire, the audit counts the index rows a TTL merge was
     due to remove, which are no dead rows. With none the index stays ready; with any it
-    is built again, and the build copies no chunk past its expiry."""
+    is built again, its graph serving meanwhile, and the build copies no chunk past its
+    expiry."""
     reasons = _counted(monkeypatch)
     ch.days = 30
     ch.add(1, 2, 3, 4, 5)
@@ -2821,10 +2827,33 @@ async def test_rows_past_their_expiry_and_the_ttl_merge_period_rebuild(
     await build.run_once()
 
     assert reasons == [vi.BEGAN_EXPIRED] and ch.written()[1:] == [vi.BUILDING]
-    assert ch.state().serving_graph() is None and ch.state().detail[vi.STAMPED] is True
+    # The graph serves until the build moves its own parts in: the keyed read drops a
+    # candidate whose chunk a TTL merge removed.
+    assert ch.state().serving_graph() is not None and ch.state().detail[vi.STAMPED] is True
     await _until(ch, vi.READY, passes=12)
     assert sorted(ch.index[SCOPE]) == sorted(_doc(2) + _doc(3) + _doc(4) + _doc(5))
     assert ch.state().detail["dead"] == 0 and reasons == [vi.BEGAN_EXPIRED]
+
+
+@pytest.mark.parametrize("walk", ["audit", "catch_up"])
+async def test_a_walk_goes_on_from_counts_a_release_before_expiry_wrote(ch: _CH, walk: str) -> None:
+    """A row the release before `expired` wrote in the middle of a counting walk, of a
+    ready index's audit or of a catch-up, holds the counts it knew of: the walk goes on
+    from its cursor and adds its own counts to them."""
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    if walk == "audit":
+        ch.ready(audited_at=3601)
+    else:
+        ch.swapped()
+    detail = json.loads(ch.rows[SCOPE]["build_detail"])
+    old = {"cursor": "doc://001", "counted": {"n": 2, "keys": 2, "dead": 1}}
+    ch.rows[SCOPE]["build_detail"] = json.dumps(detail | old)
+
+    await _until(ch, vi.READY)
+
+    counted = [p["after"] for _, sql, p, _ in ch.calls if sql in COUNTS]
+    assert counted[0] == "doc://001" and ch.state().detail["dead"] == 1
 
 
 async def test_rows_that_expire_while_the_build_runs_wait_for_the_next_audit(

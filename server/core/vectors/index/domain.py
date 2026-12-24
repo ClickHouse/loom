@@ -335,10 +335,11 @@ _DUE_SKEW_MS: Final = 60_000
 # or by the build its count begins.
 COUNT_NAMES: Final = ("n", "keys", "dead", "expired")
 # A row's expiry, `{days}` after its `created_at`, widened to DateTime64: DateTime ends
-# in 2106, so a window of a century computed on it wraps.
-_EXPIRY_SQL: Final = "toDateTime64(created_at, 0) + toIntervalDay({days:UInt16})"
-# A row of a namespace whose rows expire that has not, and one past its expiry and
-# `{grace}` seconds more.
+# in 2106, so a window of a century computed on it wraps. `{days}` is a UInt32: the
+# deployment's windows have no upper bound, and a UInt16 parameter wraps past 65,535.
+_EXPIRY_SQL: Final = "toDateTime64(created_at, 0) + toIntervalDay({days:UInt32})"
+# UNEXPIRED_SQL: the row has not reached its expiry. OVERDUE_SQL: the row is `{grace}`
+# seconds past it.
 UNEXPIRED_SQL: Final = f"{_EXPIRY_SQL} > now()"
 OVERDUE_SQL: Final = f"{_EXPIRY_SQL} + toIntervalSecond({{grace:UInt32}}) <= now()"
 
