@@ -7145,6 +7145,34 @@ def test_a_member_s_import_moves_by_the_manifest_of_a_nearer_copy_wherever_it_li
     assert out.returncode == 0, out.stderr
 
 
+def test_a_file_in_a_package_whose_name_begins_with_another_s_moves_no_import_of_either(
+    tmp_path: Path,
+) -> None:
+    """pnpm links `@x/ui-kit`, in `packages/ui-kit`, into `app`'s `node_modules/@x`, and
+    no `@x/ui` there, though `@x/ui` lies in `packages/ui`. `app`'s `src/use.ts` imports
+    `@x/ui-kit` under Node10, which takes its `index.ts`; the window adds
+    `packages/ui-kit/src/extra.ts`, which no import takes. `ui-kit` begins with `ui`, but
+    its own entry leads to its package, whose files the check reads by its entries, so
+    the window moves nothing (tsc 5.9.3)."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    for name in ("ui", "ui-kit"):
+        _write(tmp_path, f"packages/{name}/package.json", json.dumps({"name": f"@x/{name}"}))
+        _write(tmp_path, f"packages/{name}/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/ui-kit";\nexport { f };\n')
+    (tmp_path / "packages/app/node_modules/@x").mkdir(parents=True)
+    (tmp_path / "packages/app/node_modules/@x/ui-kit").symlink_to("../../../ui-kit")
+    base = _commit(tmp_path, "base")
+    added = "packages/ui-kit/src/extra.ts"
+    _write(tmp_path, added, "export const g = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/app"], paths=False)
+    assert moved == (False, frozenset())
+
+
 def test_an_import_moves_by_the_manifest_of_a_package_in_a_dot_directory(tmp_path: Path) -> None:
     """`@x/lib` lies in `.packages/lib`, a dot-directory the walk of the package scopes
     does not go into, and the root's `node_modules/@x/lib` is a link to it; its
@@ -7172,6 +7200,105 @@ def test_an_import_moves_by_the_manifest_of_a_package_in_a_dot_directory(tmp_pat
     out = _run("filter", tmp_path, manifest, "--base", base, "--", "packages/app")
     assert out.returncode == 0, out.stderr
     assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/app"]
+
+
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize(
+    ("copy", "field", "target", "moves"),
+    [
+        (
+            "apps/node_modules/@x/lib",
+            {"types": "../../../../shared/lib.d.ts"},
+            "shared/lib.d.ts",
+            True,
+        ),
+        (
+            "apps/node_modules/@x/lib",
+            {"typesVersions": {"*": {"*": ["../../../../types/*"]}}},
+            "types/index.d.ts",
+            True,
+        ),
+        ("vendor/lib", {"types": "../../../../shared/lib.d.ts"}, "apps/shared/lib.d.ts", True),
+        ("libs/lib", {"types": "../shared/lib.d.ts"}, "vendor/shared/lib.d.ts", True),
+        ("vendor/lib", {"types": "../../shared/lib.d.ts"}, "shared/lib.d.ts", False),
+    ],
+    ids=[
+        "tracked-copy",
+        "tracked-copy-types-versions",
+        "copy-behind-a-scope-link",
+        "package-behind-an-entry-link",
+        "elsewhere-behind-a-scope-link",
+    ],
+)
+def test_an_import_moves_by_a_file_a_copy_s_manifest_names_outside_it(
+    tmp_path: Path,
+    copy: str,
+    field: dict[str, Any],
+    target: str,
+    moves: bool,
+    deletes: bool,
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
+    `node_modules/@x` is a link to `packages`; `web`'s `src/use.ts` imports `@x/lib` under
+    Node10. A nearer copy of it, with an `index.d.ts`, has a `package.json` whose `field`
+    climbs out of it: `apps/node_modules/@x/lib`, which git tracks where `.gitignore` names
+    the root's `/node_modules/` alone, or `vendor/lib`, where `apps/web/node_modules/@x`
+    is a link to `vendor`; or the package itself lies in `libs/lib`, which
+    `apps/web/node_modules/@x/lib` is a link to, beside the link
+    `apps/web/node_modules/@x/shared` to `vendor/shared`. The compiler joins the field to
+    the path it reads the copy at, not to its real path, so it takes `target`, which the
+    window adds or deletes, at one end and the copy's `index.d.ts`, or the package's
+    `index.ts`, at the other (tsc 5.9.3), which moves the import; through
+    `apps/web/node_modules/@x/lib`, `vendor/lib`'s `../../shared/lib.d.ts` names
+    `apps/web/node_modules/shared/lib.d.ts`, so `shared/lib.d.ts` moves nothing."""
+    tracked = copy.startswith("apps/node_modules")
+    _write(tmp_path, ".gitignore", "/node_modules/\n" if tracked else "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "apps/web/package.json", json.dumps({"name": "web"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "apps/web/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    named = copy == "libs/lib"
+    if named:
+        (tmp_path / "packages/lib/package.json").unlink()
+        (tmp_path / "packages/lib/index.ts").unlink()
+        _write(tmp_path, "libs/lib/index.ts", "export const f = 1;\n")
+    else:
+        _write(tmp_path, f"{copy}/index.d.ts", "export declare const a: 1;\n")
+    _write(
+        tmp_path,
+        f"{copy}/package.json",
+        json.dumps({**field, **({"name": "@x/lib"} if named else {})}),
+    )
+    if not tracked:
+        (tmp_path / "apps/web/node_modules/@x").mkdir(parents=True)
+    if copy == "vendor/lib":
+        (tmp_path / "apps/web/node_modules/@x").rmdir()
+        (tmp_path / "apps/web/node_modules/@x").symlink_to("../../../vendor")
+    elif named:
+        (tmp_path / "apps/web/node_modules/@x/lib").symlink_to("../../../../libs/lib")
+        (tmp_path / "apps/web/node_modules/@x/shared").symlink_to("../../../../vendor/shared")
+    for keep in ("shared", "types", "vendor", "apps/shared"):
+        _write(tmp_path, f"{keep}/notes.txt", "notes\n")
+    if deletes:
+        _write(tmp_path, target, "export declare const b: 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / target).unlink()
+    else:
+        _write(tmp_path, target, "export declare const b: 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [target]) if deletes else ([target], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["apps/web"], paths=False)
+    assert moved.aliased is moves
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("filter", tmp_path, target, "--base", base, "--", "apps/web", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == (["apps/web"] if moves else [])
 
 
 @pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])

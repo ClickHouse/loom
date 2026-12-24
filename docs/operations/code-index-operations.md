@@ -1315,9 +1315,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   `node_modules/@types` is one to `vendor/types`, as for a nearer `node_modules` linked to
   `vendor/nm`, one that leads nowhere at the head among them, or a `node_modules/@x/lib`
   linked to `vendor/lib`. A link in such a copy counts by what it leads to, `shared/x.ts`
-  for a copy's `index.ts` linked to it. The check does not read a
-  subpath import no entry of `exports` names, which the compiler resolves by path: under
-  Node10, which reads no `exports`, under `bundler` with
+  for a copy's `index.ts` linked to it, and so does the directory a `types`, `typings`,
+  `main` or `typesVersions` target of its `package.json` climbs out to, joined to the path
+  the copy is read at, as the compiler joins it, not to its real path:
+  `../../../../shared/lib.d.ts` of `vendor/lib` read at `packages/app/node_modules/@x/lib`
+  counts any path in `packages/shared/`; and so does such a target of a package an entry
+  leads to, where that join names another directory than the package's own path does. The
+  check does not read a subpath import no entry of `exports` names, which the compiler
+  resolves by path: under Node10, which reads no `exports`, under `bundler` with
   `resolvePackageJsonExports: false`, and for a package with no `exports` under any
   resolution. A window that adds, deletes or renames a module below such a package, or
   changes a link below it, can move what such an import takes without counting: one that
