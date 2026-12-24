@@ -26,10 +26,12 @@ from server.memory.api.models_bulk import (
     LOCKED,
     PINNED,
     PROTECTED,
+    REFUSED,
     REJECTED_BEFORE,
     REVIEW_REQUIRED,
     UNCHECKED,
     MemoryBulkSetInput,
+    _BulkSetEntry,
     _BulkSetResult,
 )
 from server.memory.api.models_common import ChecksHeld, set_next_hint
@@ -54,6 +56,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
+from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
@@ -681,6 +684,8 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     own tags read undecided (a rule only the assistant said) says otherwise only by the
     `decision:proposed` it removes."""
     said = entry.tags or ()
+    if entry._branch_unknown:
+        said = fact_scope.without_fallback(said, held.tags)
     rescoped = (state.states_scope or fact_scope.is_scoped(said)) and (
         fact_scope.scope_key(said, session) != fact_scope.scope_key(held.tags, session)
     )
@@ -698,12 +703,17 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     )
 
 
-def _scoped_tags(state: _BulkWriteState, tags: list[str], entry_sha: str, held: _Held) -> list[str]:
+def _scoped_tags(
+    state: _BulkWriteState, entry: Any, tags: list[str], entry_sha: str, held: _Held
+) -> list[str]:
     """`tags` of an entry with the scope its row takes: one that repeats the held bytes and
     names no scope keeps theirs (`fact_scope.restated_tags`), but in a batch whose tags say
-    it in full (`states_scope`), where it keeps their repositories alone."""
+    it in full (`states_scope`), where it keeps their repositories alone. So does one for a
+    branch nobody named, over a branch's row (`fact_scope.without_fallback`)."""
     if held.sha != entry_sha:
         return tags
+    if entry._branch_unknown:
+        tags = fact_scope.without_fallback(tags, held.tags)
     kept = fact_scope.joined_repositories if state.states_scope else fact_scope.restated_tags
     return kept(tags, held.tags, protected=protection_gate.holds(held.row))
 
@@ -714,7 +724,7 @@ def _pinned_holder(
     """The pinned row that holds an entry's key in the scope it takes over the stored row,
     whose team a private note keeps."""
     stored = _stored_held(state, entry.memory_key)
-    tags = _scoped_tags(state, _carried_tags(state, entry), entry_sha, stored)
+    tags = _scoped_tags(state, entry, _carried_tags(state, entry), entry_sha, stored)
     return state.pinned_holders.get((entry.memory_key, fact_scope.scope_id(tags, session)))
 
 
@@ -730,7 +740,7 @@ def _row_tags(
     (`_scoped_tags`), and its level's. An entry repeating the held bytes leaves an idea
     undecided when it neither names a `stage` nor pins it, but in a batch whose tags say it
     all (`states_scope`)."""
-    tags = _scoped_tags(state, base_tags, entry_sha, held)
+    tags = _scoped_tags(state, entry, base_tags, entry_sha, held)
     if held.sha == entry_sha and not state.states_scope:
         undecided = held.undecided and not (entry.stage or entry.pinned)
         if undecided and PROPOSED_TAG not in tags:
@@ -1070,6 +1080,19 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             state.skipped_locked.append(res.memory_key)
         elif step.outcome is StepOutcome.COPY:
             _copy_verdict(state, plan, step)
+
+
+def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) -> None:
+    """Each result of an entry for a branch nobody named says that it is kept for its
+    session (`fact_scope.branch_advisory`), but one a refusal left out and one that keeps
+    the branch its key's row is kept for (`_scoped_tags`). Once the replay is done."""
+    settled = {id(step.result): step.row["tags"] for step in state.steps}
+    for entry, result in zip(entries, state.results, strict=True):
+        if not entry._branch_unknown or result.conflict_verdict in REFUSED:
+            continue
+        tags = settled.get(id(result)) or _stored_held(state, entry.memory_key).tags
+        if fact_scope.fact_scope_of(tags) != "branch":
+            result.advisories = [fact_scope.branch_advisory(entry.tags, current_request_repo())]
 
 
 def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) -> None:

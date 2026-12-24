@@ -1258,6 +1258,7 @@ _WHY_SKIP = {
     "code_changed_places",
     "upstream_changed_places",
     "not_current_places",
+    "not_here_places",
 }
 
 
@@ -1276,12 +1277,13 @@ def why_note(hit: dict[str, Any]) -> str:
         moved = comps.get("rerank_delta")
         if isinstance(moved, int | float) and moved:
             parts.append(f"reranked{int(moved):+d}")
-        # places a memory whose code or upstream changed, or a refuted or set-aside one,
-        # was moved down
+        # places a memory whose code or upstream changed, a refuted or set-aside one, or
+        # one that is undecided or applies elsewhere, was moved down
         for term, label in (
             ("code_changed_places", "code_changed"),
             ("upstream_changed_places", "upstream_changed"),
             ("not_current_places", "not_current"),
+            ("not_here_places", "undecided_or_elsewhere"),
         ):
             stale = comps.get(term)
             if isinstance(stale, int | float) and stale:

@@ -1090,7 +1090,7 @@ changes the stage the server reads from the tags.
 
 **Add memory** has a **Private** switch under **Value**, off by default. A note saved with it
 on goes to the person's own namespace, so the team cannot read it; the organisation's admins
-can ([private notes](../architecture/security.md#private-notes)). Where the server cannot keep
+can ([private notes](namespaces-and-sharing.md#private-notes)). Where the server cannot keep
 a note private for the caller, the switch is off and disabled, and the line under it says why
 and what to do. If a save asked for a private note and its answer does not say the note was
 kept private, the dialog stays open as an error that names the namespace the note is in, with
@@ -1100,7 +1100,10 @@ the page looks for it: a note it cannot find yet is reported as not confirmed pr
 says to look for the note and its badge on the Memories page.
 
 On a team's Memories page the person's private notes about that team stand among its memories
-at their dates, each with a **Private** badge. Only their owner is sent them.
+at their dates, each with a **Private** badge. Only their owner is sent them. A team memory
+that [applies to one person](memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)
+is not private: the tooltip of its badge **applies to you** says "Everyone in this namespace
+can read it."
 
 - **Counts.** The toolbar reads "312 memories, 4 private to you". The pager counts the team's
   memories alone, so a page can show more cards than its size. Under an agent filter or
@@ -1195,7 +1198,7 @@ as documents** is on, documents drafted from its code, and what agents write the
 
 A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once the
 item merges or closes after the memory was written
-([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+([out-of-date memories](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 Its drawer shows the event, such as "Out of date: PR #4127 merged {day}, after this memory
 was written", with three actions:
 
@@ -2498,7 +2501,7 @@ server's counts, flags and sentences and adds none of its own.
   to choose a shorter window.
 - **A row is one revision**, the most recently served first: its versions, when a memory
   revision was written, when it was first and last served, the runs that read it, their
-  grades (Pass, Fail, Ungraded), for a memory whether those runs reported relying on it
+  grades (Pass, Fail, Ungraded), for a memory whether those runs reported using it
   (Reported, Retrieved only, Unknown), and its readers. Under the row stand the server's
   sentence for the revision and its flags. A document has no write time column, and a
   skill's table has the versions, the runs and the grades only. The reads whose revision
@@ -4200,7 +4203,7 @@ items are in each review state and how many have nobody to act, the inbox of the
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
-and facts relied on by runs graded fail; a reported fact's count links to its report in
+and facts used by runs graded fail; a reported fact's count links to its report in
 the Reports tab, or to its reports there when it has several; under a reported fact's
 reason one line says where the newest correction on its report stands, such as
 "Correction prepared", with **Open the correction**, which opens it in the Corrections

@@ -184,7 +184,7 @@ describe("Recall at another time", () => {
     expect(screen.queryByText(/more versions than one read counts/)).not.toBeInTheDocument();
   });
 
-  it("says which kind a search cut short may miss, the private rows or the shared copies", async () => {
+  it("says which kind a search cut short may miss, the namespace's own rows or the shared copies", async () => {
     // A search lists `cut` for each kind whose candidates may be missing.
     vi.mocked(searchMemory).mockResolvedValue({
       results: HITS,

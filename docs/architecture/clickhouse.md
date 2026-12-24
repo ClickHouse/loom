@@ -1785,7 +1785,7 @@ and no search reads it yet. It shares the document index's build, its state slot
 its checks (`server/core/vectors/index/`); what differs is below.
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's private rows or its shared rows, so each scope has its own graph. A row is
+namespace's own rows or its shared rows, so each scope has its own graph. A row is
 the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
 and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
 

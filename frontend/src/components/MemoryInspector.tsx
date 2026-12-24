@@ -102,7 +102,7 @@ import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { CODE_STATE, codeMark } from "../lib/codeState";
-import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
+import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -2278,6 +2278,7 @@ export function MemoryInspector({
     menuId,
   );
   const scopeText = detail?.found ? scopeBadge(detail) : "";
+  const scopeAbout = detail?.found ? scopeTip(detail) : "";
   const kindState = detail?.found ? detail.kind_state : undefined;
 
   return (
@@ -2345,7 +2346,12 @@ export function MemoryInspector({
                   )}
                 </>
               )}
-              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
+              {scopeText &&
+                (scopeAbout ? (
+                  <AboutBadge state="neutral" text={scopeText} about={scopeAbout} label="Who can read this memory" />
+                ) : (
+                  <Badge size="sm" state="neutral" text={scopeText} />
+                ))}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -4462,11 +4468,21 @@ function LifecycleBadge({
 }
 
 /** A badge of the Inspector header with what it means on an info button beside it. */
-function AboutBadge({ state, text, about }: { state: BadgeState; text: string; about: string }) {
+function AboutBadge({
+  state,
+  text,
+  about,
+  label = `About ${text.toLowerCase()}`,
+}: {
+  state: BadgeState;
+  text: string;
+  about: string;
+  label?: string;
+}) {
   return (
     <span className="inline-flex items-center gap-0.5">
       <Badge size="sm" state={state} text={text} />
-      <IconButton icon="info-in-circle" size="sm" label={`About ${text.toLowerCase()}`} tooltip={about} />
+      <IconButton icon="info-in-circle" size="sm" label={label} tooltip={about} />
     </span>
   );
 }

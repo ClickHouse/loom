@@ -799,7 +799,7 @@ class _Report:
     def _readers_line(self, include_personal: bool) -> str:
         r, ns = self.who, self.t.namespace
         if r.alone:
-            return f"only you can read {ns}"
+            return f"you and the organisation's admins can read {ns}"
         if r.public:
             line = f"{ns} is public in {self.t.org}"
         elif r.count is None:

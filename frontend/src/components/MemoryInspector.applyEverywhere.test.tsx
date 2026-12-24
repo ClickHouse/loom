@@ -161,6 +161,14 @@ describe("MemoryInspector apply everywhere", () => {
     await waitFor(() => expect(stored.tags).toEqual(["branch:feat/x", "repo:0123456789", "ops"]));
   });
 
+  it("says who can read a person's memory on a button named for that", async () => {
+    const mine = { fact_scope: "person" as const, fact_scope_label: "(applies to you)" };
+    vi.mocked(getMemory).mockResolvedValue({ ...SCOPED, ...mine });
+    render(<MemoryInspector identity={identity} memoryKey="port_now" onClose={() => {}} onChanged={() => {}} />);
+    await userEvent.hover(await screen.findByRole("button", { name: "Who can read this memory" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Everyone in this namespace can read it.");
+  });
+
   it("offers no apply for a memory that applies everywhere", async () => {
     vi.mocked(getMemory).mockResolvedValue({ ...SCOPED, tags: [], fact_scope: undefined, fact_branch: undefined });
     await open();

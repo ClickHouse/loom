@@ -858,6 +858,24 @@ flowchart TD
   org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **The request ledger.** A user erasure and a person erasure keep the person's rows of
+  the request ledger for cost and write `<erased>` over the `user_id`, `subject` and
+  `audience` that name them, the `memory_key` column, and every entry of `args` that is
+  not empty and whose key is one of those that hold a key, an id, an address, a tag or
+  another name of what the call addressed, the cause its client declared for a recall,
+  the first line of a failed call's message (`error`), the digest of the call's
+  arguments, the digest and length of a text it sent, or the length alone where the
+  ledger withheld the text (`_withheld`), or the hash an answer held of a stored text
+  (`out_content_sha256`), on the request side and the result side (`out_…`). The entries
+  under `outcome`, `premise_conflict`, `kind`, `role`, `removed`, `proposed`, `as_of`
+  and `scope` are rewritten too, on every op: under one of them some op holds the digest
+  of a text sent as an outcome, the key of a memory, a word its writer chose, member
+  names, the keys of proposals, a commit or the agent of a scope. The entries under the
+  names of the other counts, flags, modes, measurements and fixed words and under
+  `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
+  rewritten row under no document, a history rule's `args_equal` on a rewritten entry
+  does not match the row, the mentor counts no large set and no tracker-tagged set for a
+  rewritten row, and the skill fetch counts leave it out.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
   Beside it the process keeps, under the claims of each token that asked and the host its
@@ -2106,7 +2124,7 @@ while a key read still returns it, uses `valid_to`. See
 [short-lived facts](./writing.md#short-lived-facts).
 
 `memory.outcome` (`outcome` `used`, `positive` or `negative`) and `run.complete`
-`memories_used` record that a run relied on a row. That updates `used_ever` once the
+`memories_used` record that a run used a row. That updates `used_ever` once the
 totals catch up. It does not take the row out of `silent`.
 
 ## Limits

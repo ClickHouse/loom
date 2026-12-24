@@ -1462,8 +1462,9 @@ def register_audit_subject(
     input: NamespaceRegisterOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
     """Before and after of the entry, never its free text, a code path or a writer's name:
-    loom.audit_log outlives erasures. The description and usage notes as their sha256 and
-    length, the attributes as their shape and a digest, and the code refs as their count
+    loom.audit_log outlives erasures. The description and usage notes as their length
+    alone, since a hash of a short text confirms a guess of it, the attributes as their
+    shape and a digest, and the code refs as their count
     and a digest of the id forms the writer reads beside the count of the others. A write
     never changes the refs its writer cannot read, so an equal digest means the refs were
     kept, and none of a repository the writer may not read can be guessed from it.
@@ -1508,9 +1509,7 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "aliases": list(entry.get("aliases") or []),
         "attributes": shape,
         "attributes_sha256": sha256(canonical.encode()).hexdigest(),
-        "description_sha256": sha256(description.encode()).hexdigest(),
         "description_chars": len(description),
-        "usage_notes_sha256": sha256(notes.encode()).hexdigest(),
         "usage_notes_chars": len(notes),
         "code_refs_count": len(declared) + hidden,
         "code_refs_sha256": sha256("\n".join([*declared, f"hidden={hidden}"]).encode()).hexdigest(),

@@ -1531,7 +1531,7 @@ def _hit_author(
     Rows under the hit's key are narrowed by the identity the hit carries (user, session,
     agent, where the leg read them); when the rows left were written by more than one
     actor the label says `unknown`, never a writer whose row this may not be."""
-    # Governed text is the approved shared copy, not a same-key private row.
+    # Governed text is the approved shared copy, not the namespace's own row of the key.
     if getattr(h, "governed", False):
         return author_label([])
     rows = actors.get(hit_row(h, input.namespace)) or []

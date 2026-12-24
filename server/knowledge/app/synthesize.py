@@ -36,7 +36,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.datasets import handle_knowledge_dataset_get
 from server.knowledge.app.document_reads import served_chunks
-from server.knowledge.app.query import dataset_slot, handle_knowledge_query, refuse_facets_datasets
+from server.knowledge.app.query import dataset_slot, handle_knowledge_query
 from server.knowledge.domain import answer_plan as ap
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import mark_notes
@@ -64,7 +64,12 @@ async def handle_knowledge_synthesize(
     dataset's schema needs an answer, the model would need to ask first or proposes no
     plan that holds, or the answer is empty as written or once citations of what it did
     not read are removed."""
-    refuse_facets_datasets(input.datasets)  # before any read
+    if any(d.kind == "facets" for d in input.datasets):  # before any read
+        raise ValidationError(
+            "knowledge.synthesize calculates over a source's datasets; "
+            "read a facets dataset with knowledge.query",
+            reason="facets_not_served",
+        )
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     from server.settings import settings

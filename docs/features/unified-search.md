@@ -337,7 +337,7 @@ ordered it in `ranked_by`. The MCP listing leaves the field out. A server a rele
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read
 them. A decision from the scoped repository names its namespace beside its type, `(decision, <namespace>)`, and is
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
-changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
+changed, or when it is undecided or applies elsewhere. A home hit ranked down (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
 similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
 by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
@@ -1131,7 +1131,7 @@ working memory, profile, pins or a guide change.
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
 - `private_notes` holds the caller's own
-  [private notes](../architecture/security.md#private-notes) about the pack's namespace. Only their owner's pack has
+  [private notes](namespaces-and-sharing.md#private-notes) about the pack's namespace. Only their owner's pack has
   the section: anybody else's is, byte for byte, the one without notes. It opens with the line
   `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
   `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads

@@ -912,7 +912,7 @@ describe("ProposalsPanel", () => {
   it("an answer without the field keeps the old sentence", async () => {
     await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
     const runs = fact(await open(), "Graded runs");
-    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).toHaveTextContent("Graded runs used this key, not this exact text.");
     expect(runs).not.toHaveTextContent("this text was written");
     expect(runs).not.toHaveTextContent("set aside");
   });

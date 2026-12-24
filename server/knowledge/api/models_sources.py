@@ -653,6 +653,11 @@ def _reason(default: str) -> Any:
     return Field(None, description=f"Why: privacy, legal, quality or other; default {default}.")
 
 
+# A requester the audit row holds as a keyed hash when it is an email address
+# (`removal_audit.requester_hmac`), so the ledger keeps nothing of it.
+_KeyedRequester = Annotated[str, LEDGER_HIDDEN]
+
+
 def _requester() -> Any:
     return Field(
         "",
@@ -806,7 +811,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
     name: str = Field(..., description="The source name.")
-    add: list[RuleInput] = Field(
+    # A document rule's requester address the audit row holds as a keyed hash
+    # (`removal_audit.requester_hmac`): the ledger keeps nothing of the rules.
+    add: Annotated[list[RuleInput], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_RULE_CHANGES,
         description="Rules to add, at most 20; default none.",
@@ -2137,6 +2144,16 @@ class SourceExtractor(BaseModel):
     # The items its scan stopped short in since then, at the item's scan budget or reads,
     # so the rest of each went unread.
     read_in_part: int = 0
+    # Its audit, to a namespace admin; null to any other caller and while it cannot be
+    # read. What its links are read as: strong, or lead wherever links are read.
+    serving: Literal["strong", "lead"] | None = None
+    # Its labelled samples.
+    labels: int | None = None
+    # The Wilson lower bound of its precision; null also with no label yet.
+    lower_bound: float | None = None
+    # More correct labels after which its links serve strong (as the audit op answers
+    # it); null when they serve strong already or no number does.
+    labels_to_pass: int | None = None
 
 
 class ExtractorDefault(BaseModel):
@@ -3707,7 +3724,7 @@ class KnowledgeSourceRemoveInput(BaseModel):
     )
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -3769,7 +3786,7 @@ class KnowledgeSourceExcludeInput(BaseModel):
         "document rule (knowledge.source.set_rules) with its dry run and confirm.",
     )
     reason: Reason | None = _reason("other")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceExcludeOutput(BaseModel):

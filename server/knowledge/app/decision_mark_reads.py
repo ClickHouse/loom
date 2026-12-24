@@ -33,7 +33,12 @@ from server.knowledge.domain.decision_links import (
     parse_ref,
     split_address,
 )
-from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning, decode_link_warnings
+from server.knowledge.domain.document_links import (
+    UNVERIFIED,
+    LinkWarning,
+    declared_refs,
+    decode_link_warnings,
+)
 from server.knowledge.domain.mark_notes import (
     UNREAD_DECISION,
     UNREADABLE_DECISION,
@@ -249,6 +254,34 @@ class RestsOnRead:
             if w.code in _NAMING and ref is not None:
                 named.setdefault(join_address(*ref), w)
         return {a: named.get(a) for a in [*self.addresses, *named]}
+
+    def served(self, entries: Sequence[str], doc_namespace: str) -> RestsOnRead:
+        """The list as far as `entries` declare it: the `decisions:` of the frontmatter an
+        answer serves, read with the text it leaves out blanked. The record's addresses,
+        edges and warnings naming an address are kept for the addresses `entries` name,
+        each warning quoting the entry as `entries` write it, not as the record does;
+        `not_a_key` and `limit_exceeded` come from `entries` alone (`declared_refs`), so
+        what the record took from text the answer leaves out is neither served nor
+        counted."""
+        refs = declared_refs(entries, doc_namespace)
+        written = {ref.address: entry for entry, ref in refs.refs}
+
+        def as_served(w: LinkWarning) -> LinkWarning | None:
+            ref = parse_ref(w.declared, doc_namespace)
+            if w.code not in _NAMING or ref is None or ref.address not in written:
+                return None
+            return replace(w, declared=written[ref.address])
+
+        kept = [s for w in self.warnings if (s := as_served(w)) is not None]
+        return RestsOnRead(
+            [
+                e
+                for e in self.edges
+                if join_address(e["target_namespace"], e["target_uri"]) in written
+            ],
+            [a for a in self.addresses if a in written],
+            [*kept, *(w for _, w in refs.warnings)],
+        )
 
     def departed(self, mark: Mark | None, doc_namespace: str) -> list[Ref]:
         """The decisions whose state the list words: those a `not_live` warning names,

@@ -123,6 +123,7 @@ from server.knowledge.store import (
     ingestions,
     item_links,
     legal_holds,
+    link_checks,
     revocation_queue,
     source_controls,
     source_governance,
@@ -134,6 +135,7 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -145,6 +147,11 @@ from server.knowledge.store.legal_holds import active_count as _active_count
 from server.knowledge.store.legal_holds import active_namespaces as _active_namespaces
 from server.knowledge.store.legal_holds import active_rows as _active_rows
 from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
+
+# Imported before the unit suite's stand-ins replace the module's functions for every
+# source removal and profile apply (`audit_retirements`).
+from server.knowledge.store.link_audits import retire_sources as retire_audit_sources
+from server.knowledge.store.link_audits import retire_versions as retire_audit_versions
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -950,7 +957,8 @@ async def _clustered_of(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_state, "org_build_states", building)
-        assert await saga_steps._clustered_of("acme", "ada") == ([], [])
+        state = await saga_steps.vector_copy_backfill.cluster_state("acme")
+        assert await saga_steps._clustered_of("acme", "ada", state) == ([], [])
     assert len(client.sent) == 3
 
 
@@ -1662,6 +1670,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # What a removed source's, and a stopped inline version's, audit retirement lists is
+    # what stops counting toward a verdict.
+    "removed source's audit retirement": lambda c: retire_audit_sources(
+        "acme",
+        "docs",
+        ["notes"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "stopped inline version's audit retirement": lambda c: retire_audit_versions(
+        "acme",
+        "docs",
+        "notes",
+        [("ticket_refs", 2)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),
@@ -1679,6 +1702,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "notes",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The link target check's erasure fence keeps a check row only while this read finds
+    # its link.
+    "link target check fence": lambda c: link_checks.linked_keys(
+        "acme",
+        "docs",
+        [("kb://acme/notes.md", "stated:text", "mentions", 1, 2)],
         ch=c,  # type: ignore[arg-type]
     ),
     # The owners of a kind's keys decide which records an origin may write.
@@ -1823,6 +1854,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         {"org": "acme", "nss": ["docs", "acl-mirror"]},
         fields=["component"],
         values=10,
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A facets dataset aggregates and measures the fields of the same count set.
+    "facets dataset presence over admitted mirrored copies": lambda c: document_facets.presence(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
+        {"org": "acme", "nss": ["docs", "acl-mirror"]},
+        columns=[("component", "keyword")],
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "facets dataset aggregate over admitted mirrored copies": lambda c: facet_query_store.run(
+        "SELECT count() FROM loom.chunks WHERE org = {org:String}",
+        {"org": "acme"},
         mirrors=True,
         ch=c,  # type: ignore[arg-type]
     ),

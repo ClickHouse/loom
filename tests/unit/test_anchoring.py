@@ -22,7 +22,7 @@ from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.core.yaml_shape import FRONTMATTER_BYTES_MAX
-from server.knowledge.app import anchor_views, anchoring
+from server.knowledge.app import anchor_views, anchoring, document_reads
 from server.knowledge.app.document_rules import NamespaceAnchorRules
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
@@ -1952,17 +1952,27 @@ async def test_a_closed_gate_writes_version_6_without_pairs_and_an_open_one_7_wi
 _HIDDEN_DECLARED = "owner: payments\nreplaces: knowledge:docs/kb/old.md\n" + _DECISIONS_YAML
 
 
-def _hidden_frontmatter(*, hidden: bool) -> DocumentRow:
-    """A document whose frontmatter holds `_HIDDEN_DECLARED`, in a hidden passage or not."""
+def _hidden_frontmatter(
+    *,
+    hidden: bool,
+    line: str = _HIDDEN_DECLARED,
+    reason: str = "vanish",
+    shown: bool = False,
+    tags: Sequence[str] = (),
+) -> DocumentRow:
+    """A document whose frontmatter holds `line` in a passage marked `reason` or in plain
+    text, the passage shown to agents with `shown`."""
     r = hidden_text.join_parts(
         [
             Part("---\nstatus: approved"),
-            Part(_HIDDEN_DECLARED.rstrip("\n"), "vanish" if hidden else ""),
+            Part(line.rstrip("\n"), reason if hidden else ""),
             Part("---\n# Guide"),
         ]
     )
     spans = hidden_text.spans_json(r.spans, checked=True)
-    return _doc(r.content, namespace="docs").model_copy(update={"hidden_json": spans})
+    visible = [s.passage_sha256 for s in r.spans] if shown else []
+    row = _doc(r.content, namespace="docs", tags=tags)
+    return row.model_copy(update={"hidden_json": spans, "hidden_visible": visible})
 
 
 @pytest.mark.parametrize("hidden", [True, False])
@@ -2002,6 +2012,50 @@ async def test_a_hidden_passage_in_the_frontmatter_rests_on_no_decision(
     named = [] if hidden else ["decision:" + "a" * 16]
     assert list(plan.fm_decisions or ()) == named
     assert anchoring._decision_pairs(plan.parse) == [f"docs/{d}" for d in named]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_loom_repo_line_sets_no_scope(world: _World, hidden: bool) -> None:
+    """Fails when a `loom-repo:` line in a hidden passage scopes the document to a
+    repository."""
+    plan = await _plan(_hidden_frontmatter(hidden=hidden, line="loom-repo: acme/billing"))
+    assert plan.parse is not None
+    scope = (plan.parse["scope_via"], plan.parse["repo_ids"])
+    assert scope == (("none", []) if hidden else ("frontmatter", [BILLING.repo_id]))
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_paths_line_makes_no_anchor(world: _World, hidden: bool) -> None:
+    """Fails when a `paths:` line in a hidden passage anchors the document to code."""
+    doc = _hidden_frontmatter(
+        hidden=hidden, line="paths: [src/billing.py]", tags=[f"repo:{BILLING.repo_id}"]
+    )
+    plan = await _plan(doc)
+    assert [r["declared"] for r in plan.anchors] == ([] if hidden else ["src/billing.py"])
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown", "recorded", "served"),
+    [
+        ("vanish", False, False, False),  # cut by every read but a person's
+        ("hidden_slide", False, True, True),  # served, labelled, by every read
+        ("vanish", True, False, True),  # shown to agents: the record keeps the most cut
+    ],
+)
+async def test_the_record_and_a_get_read_the_frontmatter_a_default_read_serves(
+    world: _World, reason: str, shown: bool, recorded: bool, served: bool
+) -> None:
+    """The record a list row and `property_equals` read holds a property a hidden line
+    declares exactly when a default `knowledge.get` serves it, but for a passage a person
+    shows to agents: the record, which has no reader, blanks every passage a read can
+    cut. Fails when the two disagree on a hidden or a labelled passage."""
+    doc = _hidden_frontmatter(hidden=True, reason=reason, shown=shown)
+    plan = await _plan(doc)
+    assert plan.parse is not None
+    owner = {"owner": "payments"}
+    assert plan.parse["properties"] == {"status": "approved"} | (owner if recorded else {})
+    got = document_reads._get_output(doc, doc.source_uri).properties
+    assert got == {"status": "approved"} | (owner if served else {})
 
 
 async def test_links_skip_decisions_pairs(world: _World) -> None:

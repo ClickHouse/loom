@@ -76,6 +76,9 @@ CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 # The kind of the public Slack channels a propose item offered that wait for an admin's
 # confirmation, listed by the knowledge plane: one entry a channel.
 CHANNEL_PROPOSED = "channel_proposed"
+# The kind of the source extractor versions whose links serve as leads until their audit
+# passes, listed by the knowledge plane: one entry a version.
+EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -370,6 +373,19 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=EXTRACTOR_AUDIT_DUE,
+        reason=(
+            "A source extractor version serves its links as leads because its audit has too "
+            "few labels or its precision's Wilson lower bound is below the floor. A namespace "
+            "admin labels samples on Review queue → Link audits until the bound passes, or "
+            "changes the rule and applies a new version."
+        ),
+        settle_op="knowledge.links.audit",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind=CHANNEL_PENDING_NOTICE,
         reason=(
             "The source's app joined a channel its follow item matches, and nothing of the "
@@ -593,8 +609,9 @@ class Entry:
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`).
+    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`) or `extractor` (a source extractor
+    # version; its key is `<source>/<id>@<version>`).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

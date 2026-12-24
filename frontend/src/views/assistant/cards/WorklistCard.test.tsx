@@ -1527,6 +1527,45 @@ describe("Assistant: the worklist card", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  // Fails when an extractor audit opens anything but the Link audits tab with its source
+  // and extractor picked, shows its state as the wire word, or a reference of another form
+  // links anywhere.
+  it("opens an extractor audit on the Link audits tab", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const due = (ref: string, state: string) =>
+      entry({
+        kind: "extractor_audit_due",
+        target_kind: "extractor",
+        target_key: ref,
+        agent: "-",
+        ref,
+        revision: 2,
+        state,
+        label: "tickets: error_codes v2: 73 more correct labels to promote",
+      });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("extractor_audit_due", 2, { settle_op: "knowledge.links.audit", listing_role: "admin" }),
+      ],
+      entries: [due("tickets/error_codes@2", "too_few_labels"), due("tickets", "below_floor")],
+    });
+    const [first, odd] = rowsOf(card, "Extractor audits");
+    expect(first).toHaveTextContent("tickets: error_codes v2: 73 more correct labels to promote");
+    expect(first).toHaveTextContent("Too few labels · waiting since");
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Audit error_codes of tickets in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "link_audits", audit_source: "tickets", audit_extractor: "error_codes" },
+    });
+    expect(odd).toHaveTextContent("Below the precision floor");
+    expect(within(odd).queryByRole("button")).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a waiting channel opens anything but Document sources, or its row leaves
   // out the source that waits.
   it("opens Document sources for a channel waiting for its notice", async () => {

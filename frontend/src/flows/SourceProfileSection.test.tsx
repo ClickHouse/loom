@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
 import { ApiError } from "../lib/errors";
 import { ROLLOUT_LINE } from "../lib/errorWords";
+import type { SourceCaller } from "../lib/knowledgeSources";
 import type { ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import { axeViolations } from "../test/axe";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
@@ -11,8 +12,10 @@ import {
   PROFILE_UNREAD,
   PROFILE_UNSERVED,
   type ProfileDetail,
+  SCHEMES_HELP,
   SourceProfileSection,
 } from "./SourceProfileSection";
+import { sectionShown } from "./sourceDetail/sections";
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post: vi.fn() }));
 
@@ -103,6 +106,9 @@ const open = async (profile: SourceProfile = STORED, defaults?: typeof DEFAULTS)
 const dryRun = () => screen.getByRole("button", { name: "Dry run" });
 const apply = () => screen.getByRole("button", { name: "Apply" });
 const personEdges = () => screen.getByRole("switch", { name: "Write person edges" });
+const schemesInput = () => screen.getByRole("textbox", { name: "Unresolvable schemes" });
+/** A profile as a server that runs unresolvable schemes answers it. */
+const DECLARING: SourceProfile = { ...STORED, unresolvable_schemes: ["legacy"] };
 
 const refusal = (status: number, code: string, message: string, detail: Record<string, unknown> = {}) =>
   new ApiError({ status, code, message, requestId: "req-7", detail: { code, message, ...detail } });
@@ -712,5 +718,58 @@ describe("SourceProfileSection", () => {
     } finally {
       window.innerWidth = width;
     }
+  });
+
+  it("lists the profile's unresolvable schemes and sends only them on Dry run and Apply", async () => {
+    const answer = { profile_version: 3, digest: "d", changed: true };
+    const calls = server(
+      { ...DECLARING, unresolvable_schemes: ["https://docs.example.com", "legacy"] },
+      { name: "tickets", preview: PREVIEW },
+      { name: "tickets", profile: answer },
+    );
+    await open(DECLARING);
+    const input = schemesInput();
+    expect(input).toHaveValue("legacy");
+    expect(input).toHaveAccessibleDescription(SCHEMES_HELP);
+    fireEvent.change(input, { target: { value: "legacy\n https://docs.example.com \n\n" } });
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    await userEvent.click(apply());
+    expect(await screen.findByText("Applied: profile version 3.")).toBeInTheDocument();
+    const scope = { org: "acme", namespace: "eng", name: "tickets" };
+    const sent = { unresolvable_schemes: ["legacy", "https://docs.example.com"] };
+    expect(updates(calls)).toEqual([
+      { ...scope, profile: sent, dry_run: true },
+      { ...scope, profile: sent },
+    ]);
+    // the profile read after the apply fills the input, sorted as the server stored it
+    await waitFor(() => expect(schemesInput()).toHaveValue("https://docs.example.com\nlegacy"));
+  });
+
+  it("shows a refused scheme under the input", async () => {
+    const text = "profile.unresolvable_schemes[1]: 'https' is not a scheme or https://<host>.";
+    server(
+      DECLARING,
+      refusal(422, "VALIDATION_FAILED", text, { reason: "bad_scheme", field: "profile.unresolvable_schemes[1]" }),
+    );
+    await open(DECLARING);
+    fireEvent.change(schemesInput(), { target: { value: "legacy\nhttps" } });
+    await userEvent.click(dryRun());
+    await screen.findByRole("alert");
+    expect(schemesInput()).toHaveAttribute("aria-invalid", "true");
+    expect(schemesInput()).toHaveAccessibleDescription(`${SCHEMES_HELP} ${text}`);
+  });
+
+  it("names the schemes as unserved by a server that does not run them", async () => {
+    await open(STORED);
+    expect(screen.queryByRole("textbox", { name: "Unresolvable schemes" })).not.toBeInTheDocument();
+    expect(screen.getByText("This server does not run profile.unresolvable_schemes yet")).toBeInTheDocument();
+  });
+
+  it("is drawn for the place's administrator alone", () => {
+    const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+    expect(sectionShown("content", reader)).toBe(false);
+    expect(sectionShown("content", { ...reader, writer: true })).toBe(false);
+    expect(sectionShown("content", { ...reader, admin: true, writer: true })).toBe(true);
   });
 });
