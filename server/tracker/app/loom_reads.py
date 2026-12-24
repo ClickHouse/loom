@@ -411,9 +411,10 @@ def similar_request(
     as a name it is sent; the item's title and body, the caller's text and frames as the
     query, cut at `SIMILAR_QUERY_CHARS`; the knowledge section alone (so the search never
     reads the tracker back); the families' source kinds; with an item, only documents
-    created no later than it; no literal pass, reranker or preference; no similarity
-    floor, as the tracker's own legs keep a candidate at any similarity; copies folded and
-    one hit per document; twice the items asked for and one, within `search_top_k_max`."""
+    created no later than it; no literal pass, query rewrite, reranker or preference, so the
+    search asks no model; no similarity floor, as the tracker's own legs keep a candidate at
+    any similarity; copies folded and one hit per document; twice the items asked for and
+    one, within `search_top_k_max`."""
     head = [str(item.get("title") or ""), str(item.get("body") or "")] if item else []
     query = "\n".join(p for p in (*head, text, *frames) if p.strip())[:SIMILAR_QUERY_CHARS]
     kinds = spec.kinds or {}
@@ -429,6 +430,7 @@ def similar_request(
         date="created" if until is not None else None,
         order="relevance",
         literal="off",
+        rewrite="off",
         rerank="none",
         prefer=[],
         min_similarity=0.0,

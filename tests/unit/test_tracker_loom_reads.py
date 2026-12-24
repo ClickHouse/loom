@@ -654,7 +654,13 @@ def test_a_similar_search_reads_the_knowledge_section_alone_with_the_fixed_optio
     assert len(request.query) == loom_reads.SIMILAR_QUERY_CHARS
     assert request.kinds == ["github"]
     assert request.until == datetime(2026, 1, 5, tzinfo=UTC) and request.date == "created"
-    assert (request.literal, request.rerank, request.prefer) == ("off", "none", [])
+    # no literal pass, query rewrite, reranker or preference: the search asks no model
+    assert (request.literal, request.rewrite, request.rerank, request.prefer) == (
+        "off",
+        "off",
+        "none",
+        [],
+    )
     # no similarity floor: under `literal: off` it would drop a hit the words matched
     assert request.min_similarity == 0
     assert (request.dedupe, request.collapse_documents, request.bodies) == (True, True, "none")
