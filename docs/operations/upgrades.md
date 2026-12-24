@@ -1165,7 +1165,7 @@ A replica of the previous build serves no shadow row to any read, so a labelled 
 hidden from it, but it computes no label: it stores the same write unlabelled in the
 target, where every reader of the target reads it, and names the label fields in
 `ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
-until every live replica runs migration 393, which the previous build does not carry,
+until every live replica runs migration 394, which the previous build does not carry,
 and `enforced` after. A bot whose labelled writes must wait builds its client with
 `require_write_labels`, which holds those three ops until it reads `enforced`; every other
 write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled

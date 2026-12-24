@@ -41,10 +41,10 @@ LABEL_READER_MIGRATION: Final = 350
 # every live build runs it. Every build at or above it reads every labelled table through
 # this module.
 LABEL_MIGRATION: Final = 373
-# The first build that stores a labelled write (schemas/migrations/393_write_labels_gate.sql,
+# The first build that stores a labelled write (schemas/migrations/394_write_labels_gate.sql,
 # no statement). The build before it runs `LABEL_MIGRATION` too, but stores such a write
 # unlabelled in its target, so the write-labels capability is enforced only from here.
-WRITE_LABELS_MIGRATION: Final = 393
+WRITE_LABELS_MIGRATION: Final = 394
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(

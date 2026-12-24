@@ -483,7 +483,7 @@ def test_the_journal_files() -> None:
         "391_entity_person_erasure.sql",
         "392_speaker_unnamed_label_gate.sql",
         "393_grant_field_classes.sql",
-        "393_write_labels_gate.sql",
+        "394_write_labels_gate.sql",
     ]
 
 
