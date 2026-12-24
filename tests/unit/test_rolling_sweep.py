@@ -1072,8 +1072,8 @@ async def test_a_hold_placed_in_a_mirror_after_the_sweep_read_its_holds_keeps_th
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A mirrored source's sweep reads the holds before a purge call for the mirror, the
-    namespace the purge names: an address a hold covers there at that read keeps its
-    versions and counts deferred."""
+    namespace the purge names: a copy a hold on its source covers there at that read, by
+    its head's `source:` tag, keeps its versions and counts deferred."""
     src = replace(_src(), access=MIRRORED_ACCESS, mirror="docs-mirror")
     world = World(monkeypatch, src)
     mirror, own_tag = home(src)  # where its copies live, and the tag that marks them its own
@@ -1082,12 +1082,17 @@ async def test_a_hold_placed_in_a_mirror_after_the_sweep_read_its_holds_keeps_th
     world.copy(uri, timedelta(days=2), revision=3, tag=own_tag)
     world.chunks[uri].append(NOW - PAST)  # the version it replaced
 
+    async def tags_of(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        # A copy's head names its source, and is stored in the mirror alone.
+        return {u: (frozenset({src.name}), "") for u in uris} if ns == mirror else {}
+
     async def stale_then_held(org: str, ns: str, tag: str, **kw: Any) -> list[str]:
         # The stale read follows the sweep's own read of the holds.
-        world.held_in[mirror] = HeldSet({}, {uri: (3,)})
+        world.held_in[mirror] = HeldSet({src.name: (3,)}, {})
         return await world._stale_addresses(org, ns, tag, **kw)
 
     monkeypatch.setattr(rolling_store, "stale_addresses", stale_then_held)
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", tags_of)
     tally = await world.sweep()
     assert tally.sources == 1 and world.calls["purge"] == []
     assert tally.versions_purged == 0 and tally.counts()["rolling_deferred"] == 1
