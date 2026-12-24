@@ -183,15 +183,11 @@ def loads_graph(state: IndexState) -> bool:
 
 def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey, int]:
     """The loaded bytes of the spec's graphs that take room in the cache (`loads_graph`),
-    as each build last recorded them: an admitted build's own figure, which replaces the
-    graph it keeps serving, else the figure of the graph a search reads
-    (`IndexState.graph_facts`)."""
+    as each build last recorded them (`IndexState.room_bytes`): the graph a search reads,
+    and beside the graph a build keeps serving that build's own graphs once the budget
+    admitted them, since both are loaded until the swap."""
     return {
-        (spec.index_table, s.org, s.namespace): vi.graph_bytes(
-            (s.detail if s.admitted() else s.graph_facts()).get(vi.GRAPH_BYTES)
-        )
-        for s in states
-        if loads_graph(s)
+        (spec.index_table, s.org, s.namespace): s.room_bytes() for s in states if loads_graph(s)
     }
 
 

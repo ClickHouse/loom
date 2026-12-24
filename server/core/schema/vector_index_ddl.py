@@ -9,9 +9,9 @@ stores when it applies the statement, as it renders the codec width
 new width (`redeclare_statements`). The migration file stays byte-identical:
 its checksum is recorded.
 
-The index tables (`INDEX_TABLES`), the graph tables and the staging tables a build fills
-before it moves the parts into its graph table, are the only tables a migration declares
-a vector index on; `tests/unit/test_schema_baseline.py` holds that.
+The index tables (`INDEX_TABLES`), each graph table and its staging table, are the only
+tables a migration declares a vector index on; `tests/unit/test_schema_baseline.py` holds
+that.
 """
 
 from __future__ import annotations

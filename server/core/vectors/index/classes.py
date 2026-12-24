@@ -9,8 +9,7 @@ not name, so a new table states its class before any search ranks it.
 
 `CLASS_TABLES` names, for each base table of a class, the state table its method
 rows live in (memory's in `loom.memory_vector_state`, every other class's in
-`loom.chunk_vector_state`), the graph index tables built from it and the staging table
-a build fills before it moves the parts into a graph table.
+`loom.chunk_vector_state`) and the graph index tables built from it.
 
 Pure: no I/O; `codes_first_multiplier` reads a live setting.
 """
@@ -51,9 +50,6 @@ class ClassTables:
     state: str
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
-    # The table a graph build fills and materializes before `REPLACE PARTITION` moves its
-    # parts into a graph table: the graph table's structure, read by no search.
-    staging: str = ""
 
 
 # (table, column) without the database. Every float-array column of schemas/schema.sql
@@ -104,21 +100,9 @@ _MEMORY_STATE: Final = "loom.memory_vector_state"
 # One entry per base table of a class, the table of its base column first.
 CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProxyType(
     {
-        "documents": (
-            ClassTables(
-                "loom.chunks",
-                _CHUNK_STATE,
-                ("loom.chunk_vectors",),
-                "loom.chunk_vectors_staging",
-            ),
-        ),
+        "documents": (ClassTables("loom.chunks", _CHUNK_STATE, ("loom.chunk_vectors",)),),
         "memory": (
-            ClassTables(
-                "loom.memory_embeddings",
-                _MEMORY_STATE,
-                ("loom.memory_vectors",),
-                "loom.memory_vectors_staging",
-            ),
+            ClassTables("loom.memory_embeddings", _MEMORY_STATE, ("loom.memory_vectors",)),
             ClassTables("loom.memory_chunks", _MEMORY_STATE),
         ),
         "code": tuple(

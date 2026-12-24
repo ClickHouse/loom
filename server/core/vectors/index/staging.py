@@ -1,0 +1,169 @@
+"""The statements the index build sends on a plane's staging table (`IndexSpec`) that are
+the same for every plane: the table's active parts by partition, the mutation that builds
+a partition's graphs and its state, the swap of a partition into the index table, and
+the namespaces that hold staging rows. The plane's store sends the ones that read its
+source table (`build.IndexStore`), and picks each one's table by `BuildReads`.
+
+A partition id is checked to be hexadecimal before a mutation or a swap names it, and
+every table name is the spec's, never a request's.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Final, NamedTuple
+
+from server.core.ch import statement_timeout
+from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index.domain import (
+    FILL_TIME_LIMIT_SECONDS,
+    MATERIALIZE_FAIL_SECONDS,
+    IndexSpec,
+)
+
+_HEX: Final = re.compile(r"[0-9a-f]+")
+# How much sooner than FILL_TIME_LIMIT_SECONDS the swap is stopped, as each store stops
+# a fill statement: the build stamps the swap as a fill, and an erasure's drop waits
+# that limit out from the stamp.
+# not a setting: the wait before a drop is derived from the same limit.
+REPLACE_MARGIN_SECONDS: Final = 20
+REPLACE_SECONDS: Final = FILL_TIME_LIMIT_SECONDS - REPLACE_MARGIN_SECONDS
+# What the reason of a mutation ClickHouse killed reads as when it names none.
+KILLED: Final = "the mutation was killed"
+
+# The active parts of each partition of a staging table, by partition, on the replica
+# that answers, and how many of them hold their graph: the merge phase waits on the
+# count, and the graphs are built once every part has its own.
+STAGING_PARTS = (
+    "SELECT partition_id, count() AS parts, sum(rows) AS n, "
+    "countIf(secondary_indices_uncompressed_bytes > 0) AS graphs, groupArray(rows) AS part_rows "
+    "FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active "
+    "AND partition_id IN {ids:Array(String)} GROUP BY partition_id ORDER BY partition_id"
+)
+# The mutations that build the graphs of one partition of a staging table since the build
+# began: how many, whether every one is done, whether one was killed, and the reason of
+# a failed attempt made `persist` seconds or more after its mutation was created. The
+# partition is named in the command, so two builds in flight never read each other's
+# mutation.
+MATERIALIZE_STATE = (
+    "SELECT count() AS n, min(is_done) AS done, max(is_killed) AS killed, "
+    "anyIf(latest_fail_reason, latest_fail_reason != '' "
+    "AND latest_fail_time >= create_time + toIntervalSecond({persist:UInt32})) AS failure "
+    "FROM system.mutations WHERE database = currentDatabase() AND table = {table:String} "
+    "AND position(command, 'MATERIALIZE INDEX embedding_hnsw') > 0 "
+    "AND position(command, concat('PARTITION ID \\'', {pid:String}, '\\'')) > 0 "
+    "AND create_time >= toDateTime(parseDateTime64BestEffortOrZero({since:String}, 3, 'UTC'))"
+)
+
+
+def materialize_sql(spec: IndexSpec) -> str:
+    """The graphs of one partition of the spec's staging table, built by a mutation
+    ClickHouse runs in the background (`mutations_sync = 0`)."""
+    return (
+        f"ALTER TABLE {spec.staging_table} MATERIALIZE INDEX embedding_hnsw "
+        "IN PARTITION ID {pid:String}"
+    )
+
+
+def replace_sql(spec: IndexSpec) -> str:
+    """The staging table's parts of one partition, graphs and all, in place of the index
+    table's partition of the same id: one atomic swap that searches never see half
+    done."""
+    return (
+        f"ALTER TABLE {spec.index_table} REPLACE PARTITION ID {{pid:String}} "
+        f"FROM {spec.staging_table}"
+    )
+
+
+def staged_sql(spec: IndexSpec) -> str:
+    """The namespaces that hold a row of the spec's staging table, read from its
+    partition metadata."""
+    return (
+        f"SELECT org, namespace FROM {spec.staging_table} GROUP BY org, namespace "
+        "ORDER BY org, namespace"
+    )
+
+
+class BuildReads(NamedTuple):
+    """A store's statements that read or fill one table, the index table or its staging
+    table: what a lacked row is, the fill, the partition ids and one stored key."""
+
+    missing: str
+    fill: str
+    partition_ids: str
+    sample_one: str
+
+
+def _hex(pid: str) -> str:
+    if not _HEX.fullmatch(pid):
+        raise ValueError("a staging partition id that is not hexadecimal")
+    return pid
+
+
+async def parts(spec: IndexSpec, ids: list[str], *, ch: _CHClient | None = None) -> dict[str, Any]:
+    """The spec's staging table's active parts of the partitions `ids` (a namespace's, as
+    its store read them) on the replica that answers: the ids (`ids`), how many parts
+    (`parts`), their rows (`n`), each part's rows (`part_rows`) and the partitions whose
+    parts do not all hold their graph yet (`lacking`)."""
+    out: dict[str, Any] = {"ids": ids, "parts": 0, "n": 0, "part_rows": [], "lacking": []}
+    if not ids:
+        return out
+    rows = await (ch or _default_client()).query_all(
+        STAGING_PARTS, params={"table": spec.staging_name, "ids": ids}
+    )
+    for row in rows:
+        count = int(row["parts"] or 0)
+        out["parts"] += count
+        out["n"] += int(row["n"] or 0)
+        out["part_rows"] += [int(n) for n in row["part_rows"] or ()]
+        if int(row["graphs"] or 0) < count:
+            out["lacking"].append(str(row["partition_id"]))
+    return out
+
+
+async def materialize(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None) -> None:
+    """Ask ClickHouse to build the graphs of the staging table's partition `pid`: the
+    mutation runs in the background."""
+    await (ch or _default_client()).execute(
+        materialize_sql(spec), params={"pid": _hex(pid)}, settings={"mutations_sync": 0}
+    )
+
+
+async def materialize_state(
+    spec: IndexSpec, pid: str, *, since: str, ch: _CHClient | None = None
+) -> dict[str, Any]:
+    """The mutations that build the graphs of the staging table's partition `pid`
+    created at or after `since` (a build row's stamp): how many (`n`), whether every one
+    is done (`done`), and why one failed for good (`failure`, '' with none): it was
+    killed, or an attempt still failed `MATERIALIZE_FAIL_SECONDS` after its mutation was
+    created. An earlier failed attempt is ClickHouse's to try again."""
+    row = await (ch or _default_client()).query_one(
+        MATERIALIZE_STATE,
+        {
+            "table": spec.staging_name,
+            "pid": pid,
+            "since": since,
+            "persist": MATERIALIZE_FAIL_SECONDS,
+        },
+    )
+    row = row or {}
+    n = int(row.get("n") or 0)
+    failure = str(row.get("failure") or "") or (KILLED if row.get("killed") else "")
+    return {"n": n, "done": n > 0 and bool(row.get("done")), "failure": failure}
+
+
+async def replace(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None) -> None:
+    """Move the staging table's partition `pid` into the index table, in place of the
+    index table's partition of that id, within `REPLACE_SECONDS`."""
+    with statement_timeout(REPLACE_SECONDS):
+        await (ch or _default_client()).execute(
+            replace_sql(spec),
+            params={"pid": _hex(pid)},
+            settings={"max_execution_time": REPLACE_SECONDS},
+        )
+
+
+async def staged(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """Every (org, namespace) that holds a row of the spec's staging table."""
+    rows = await (ch or _default_client()).query_all(staged_sql(spec))
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]

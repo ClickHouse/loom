@@ -53,7 +53,7 @@ import functools
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
@@ -113,13 +113,13 @@ _PENDING_DETAIL = (
 )
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
-# The close of a purge window opened now.
 # A `build` row, not `ready`, of a build that keeps the graph it replaces serving
 # (`domain.serves_graph`): its graph's figures are under `GRAPH`.
 _SERVES_GRAPH = (
     f"(value != '{READY}' AND JSONExtractString(detail, '{SERVING}') = '{HNSW}' "
     f"AND JSONType(detail, '{GRAPH}') = 'Object')"
 )
+# The close of a purge window opened now.
 _WINDOW_END = "now64(3, 'UTC') + toIntervalSecond({window:UInt32})"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
 # time, and the epoch for a namespace that holds no reset. A reset run on a replica
@@ -560,11 +560,21 @@ class SlotValues(dict[tuple[str, str], str]):
     (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
     graph it replaces serving (`serving_graphs`, `domain.serves_graph`)."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        values: Mapping[tuple[str, str], str] | None = None,
+        serving_graphs: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        super().__init__(values or {})
+        self.serving_graphs = frozenset(serving_graphs)
+
+    @classmethod
+    def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
+        """The values of an org's state rows, as `read_state` returns them."""
         keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
-        super().__init__(zip(keys, map(slot_value, rows), strict=True))
-        self.serving_graphs = frozenset(
-            key for key, row in zip(keys, rows, strict=True) if serves_graph(row)
+        return cls(
+            dict(zip(keys, map(slot_value, rows), strict=True)),
+            (key for key, row in zip(keys, rows, strict=True) if serves_graph(row)),
         )
 
 
@@ -581,7 +591,7 @@ class _State:
         """The value of each `(namespace, slot)` as this release reads it
         (`SlotValues`), built at the first lookup of this read: a caller on a request's
         path asks for its own namespaces and walks no row of the org."""
-        return SlotValues(self.rows)
+        return SlotValues.of_rows(self.rows)
 
 
 class Verified(NamedTuple):

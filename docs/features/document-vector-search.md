@@ -151,7 +151,8 @@ table that no search reads, has ClickHouse merge them and build their graphs the
 checks their recall against the exact ranking, and only then moves the parts into the
 index and verifies it. Searches are ranked by brute force until then, and the status
 answers `building`. A build that falls short of the floor never serves: the index that
-served before, or the scan, keeps serving. After a set
+served before keeps serving for an hour from the build's start, the time between two
+audits, and the scan after that or when no index served. After a set
 to `brute_force`, searches stop reading the index within about 30 seconds and the build
 drops the index's storage about 90 seconds later; the documents are untouched.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
@@ -173,8 +174,9 @@ A set to `hnsw` is refused while the graph would pass the budget, or
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names
 the setting and no other namespace. Graphs grow as a namespace does, so the build
 checks again once it has filled the index: past the budget or the share it writes
-`held` and drops nothing. Writes keep copying into the held index, searches scan, and
-each pass checks again, so the build goes on once there is room and a build slot is
+`held` and drops nothing. Writes keep copying into the held index, searches scan, or
+read the index a rebuild replaces for an hour from the build's start, and each pass
+checks again, so the build goes on once there is room and a build slot is
 free; while its graphs fit and no slot is free, its row names the bound in flight. An
 index that has been ready keeps its room and keeps serving when its graphs
 grow past the budget; `loom.vector_index.budget_used_bytes` then passes

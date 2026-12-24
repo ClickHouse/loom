@@ -649,7 +649,6 @@
 231dfe353774	SELECT memory_id, version, confidence, source_trace, pinned, created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason, actor, source_class, agent, user_id, session_id, status,
 232204b29bcb	ALTER TABLE loom.document_blobs DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 232855d9ff63	SELECT count() AS n FROM loom.document_anchors WHERE org = {org:String} AND namespace = {ns:String}
-233d68084a69	SELECT count() AS n, min(is_done) AS done, anyIf(latest_fail_reason, latest_fail_reason != ?) AS failure FROM system.mutations WHERE database = currentDatabase() AND table = {table:String} AND positio
 23434f8825ee	ALTER TABLE loom.knowledge_ingestions DELETE WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND ?) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutatio
 23460f9b37d5	ALTER TABLE loom.memory_vectors REPLACE PARTITION ID {pid:String} FROM loom.memory_vectors_staging
 2347071a201b	SELECT chunk_id, path, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} A
@@ -3353,6 +3352,7 @@ afafda111560	SELECT owner_uri AS source_uri, count() AS n FROM loom.item_link_en
 afb0ddf3c28d	SELECT count() AS n FROM loom.discussion_turns WHERE org = {org:String} AND namespace = {ns:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY J
 afda3516db9a	DELETE FROM loom.knowledge_held_items WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND revision < transform(source_uri, {uris:Array(String)}, {revs:Array
 afe2385ec939	SELECT count() AS waiting, countIf(updated_at < toDateTime({expiring_before:UInt32})) AS expiring FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS
+b00e610d3ba2	SELECT count() AS n, min(is_done) AS done, max(is_killed) AS killed, anyIf(latest_fail_reason, latest_fail_reason != ? AND latest_fail_time >= create_time + toIntervalSecond({persist:UInt32})) AS fail
 b00fd6fe61a0	SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND has(tags, {tag:String}) ORDER BY updated_at
 b010f523f10f	SELECT repo_id, path, symbol, source, kind, min(first_seen) AS seen_first, max(last_seen) AS seen_last FROM loom.run_intents PREWHERE org = {org:String} WHERE namespace = {ns:String} AND run_id = {rid
 b0198f2a1337	SELECT uniqExact(path) AS n FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND startsWith(path, {prefix

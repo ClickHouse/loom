@@ -34,5 +34,5 @@ def test_the_serialized_index_bytes_only_say_whether_a_part_holds_a_graph() -> N
         presence += len(PRESENCE.findall(text))
         left = PRESENCE.sub("", MENTION.sub("", text))
         assert COLUMN not in left, f"{path.relative_to(ROOT)} reads {COLUMN} as a size"
-    # The parts reads of each index table and of each staging table.
-    assert presence >= 4
+    # The parts reads of each index table, and the one of the staging tables.
+    assert presence >= 3

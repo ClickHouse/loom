@@ -17,7 +17,8 @@ from typing import Any, NamedTuple
 import pytest
 
 from server.core.schema import vector_index_ddl
-from server.core.vectors.index.domain import IndexSpec
+from server.core.vectors.index import staging
+from server.core.vectors.index.domain import MATERIALIZE_FAIL_SECONDS, IndexSpec
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as docs_repo
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -110,26 +111,28 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     table = DOCUMENT_INDEX.staging_name
 
     def parts() -> dict[str, tuple[int, int, int]]:
-        rows = ch.run(docs_repo.STAGING_PARTS, table=table, ids=sorted(pids.values()))
+        rows = ch.run(staging.STAGING_PARTS, table=table, ids=sorted(pids.values()))
         return {r["partition_id"]: (int(r["parts"]), int(r["n"]), int(r["graphs"])) for r in rows}
 
     assert parts() == {pids["docs"]: (2, 4, 0), pids["other"]: (2, 4, 0)}
     ch.run(f"OPTIMIZE TABLE {DOCUMENT_INDEX.staging_table} FINAL")
     assert parts() == {pids["docs"]: (1, 4, 0), pids["other"]: (1, 4, 0)}
 
-    ch.run(docs_repo.MATERIALIZE, "SET mutations_sync = 2", pid=pids["docs"])
+    ch.run(staging.materialize_sql(DOCUMENT_INDEX), "SET mutations_sync = 2", pid=pids["docs"])
 
     assert parts() == {pids["docs"]: (1, 4, 1), pids["other"]: (1, 4, 0)}
     began = {"table": table, "since": "2000-01-01 00:00:00.000"}
-    (state,) = ch.run(docs_repo.MATERIALIZE_STATE, **began, pid=pids["docs"])
-    assert (int(state["n"]), int(state["done"]), state["failure"]) == (1, 1, "")
-    (other,) = ch.run(docs_repo.MATERIALIZE_STATE, **began, pid=pids["other"])
+    began["persist"] = MATERIALIZE_FAIL_SECONDS
+    (state,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["docs"])
+    done = (int(state["n"]), int(state["done"]), int(state["killed"]), state["failure"])
+    assert done == (1, 1, 0, "")
+    (other,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["other"])
     assert int(other["n"]) == 0
     later = {**began, "since": "2100-01-01 00:00:00.000"}
-    (older,) = ch.run(docs_repo.MATERIALIZE_STATE, **later, pid=pids["docs"])
+    (older,) = ch.run(staging.MATERIALIZE_STATE, **later, pid=pids["docs"])
     assert int(older["n"]) == 0
 
-    ch.run(docs_repo.REPLACE, pid=pids["docs"])
+    ch.run(staging.replace_sql(DOCUMENT_INDEX), pid=pids["docs"])
 
     assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="docs")] == [4]
     assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="other")] == [0]

@@ -474,7 +474,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
     await ns.stage()
     own = ("doc://copy/030", 0, 1)
     asked: dict[str, Any] = {"model": MODEL, "of": own}
-    found = await repo.nearest_keys(
+    found = await repo.staging_nearest_keys(
         ns.org,
         ns.ns,
         **asked,
@@ -483,7 +483,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
-    exact = await repo.exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
+    exact = await repo.staging_exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
     assert list(exact) == [(f"doc://copy/{n:03d}", 0, 1) for n in range(10)]
     assert list(found) == [(f"doc://copy/{n:03d}", 0, 1) for n in range(20)]
 
@@ -506,11 +506,13 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
     assert state.detail["checked_recall"] == 1.0
     assert await ns.index_is_the_live_chunks() == 20 * CHUNKS_PER_DOC + copies
     await ns.stage()
-    sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
+    sampled = await repo.staging_sample(
+        ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS
+    )
     of_copies = [key for key in sampled if key[0].startswith("doc://copy/")]
     assert of_copies, "no sampled vector is a copy: the check did not see the tie"
     asked: dict[str, Any] = {"model": MODEL, "of": of_copies[0]}
-    found = await repo.nearest_keys(
+    found = await repo.staging_nearest_keys(
         ns.org,
         ns.ns,
         **asked,
@@ -519,7 +521,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
-    exact = await repo.exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
+    exact = await repo.staging_exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
     assert len(found) == 20 and all(key[0].startswith("doc://copy/") for key in found)
     assert max(found.values()) <= max(exact.values())
     assert vi.neighbours_found(found, exact) == (10, 10)
@@ -552,14 +554,14 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     monkeypatch.setattr(vi, "RECALL_SAMPLE_VECTORS", 3)
     searched: list[docs.Key] = []
     in_turn: list[docs.Key] = []
-    read = repo.nearest_keys
+    read = repo.staging_nearest_keys
 
     async def nearest_keys(*args: Any, **kw: Any) -> dict[docs.Key, float]:
         searched.append(kw["of"])
         in_turn.append(kw["of"])
         return await read(*args, **kw)
 
-    monkeypatch.setattr(repo, "nearest_keys", nearest_keys)
+    monkeypatch.setattr(repo, "staging_nearest_keys", nearest_keys)
     # A turn's budget is spent once it searched one sampled vector.
     monkeypatch.setattr(engine.Pass, "spent", lambda self: bool(in_turn))
     turn = ns.turn
@@ -571,13 +573,13 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     monkeypatch.setattr(ns, "turn", one_turn)
 
     state = await ns.until(lambda _: bool(searched))
-    sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
+    sampled = await repo.staging_sample(ns.org, ns.ns, model=MODEL, vectors=3)
     assert state.build == vi.BUILDING and searched == sampled[:1]
     assert state.detail["recall"]["left"] == [list(key) for key in sampled[1:]]
     # Two more documents, copied into the staging table: a new draw holds other keys.
     await ns.add_documents("b", 2)
     await ns.stage()
-    assert await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3) != sampled
+    assert await repo.staging_sample(ns.org, ns.ns, model=MODEL, vectors=3) != sampled
     state = await ns.until_ready()
 
     assert state.detail["checked_recall"] == 1.0
@@ -599,7 +601,7 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
         actor="test",
     )
     del searched[:]
-    drawn = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
+    drawn = await repo.staging_sample(ns.org, ns.ns, model=MODEL, vectors=3)
     state = await ns.until_ready()
     assert state.detail["checked_recall"] == 1.0
     assert searched == drawn

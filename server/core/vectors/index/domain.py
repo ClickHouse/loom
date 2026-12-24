@@ -191,8 +191,9 @@ FILL_STARTED_AT: Final = "fill_started_at"
 # The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
 # that set it was written: when the build began, when it dropped the partitions or
 # moved the staging parts in, when it was first ready, when its last audit ended, when
-# it was queued, when the staging table's part count last fell, and when the graph that
-# serves beside the build was last vouched for.
+# it was queued, when the staging table's part count last fell, when the graph that
+# serves beside the build was last vouched for, and when searches turned from that
+# graph to the scan.
 STARTED_AT: Final = "started_at"
 DROPPED_AT: Final = "dropped_at"
 READY_AT: Final = "ready_at"
@@ -200,6 +201,7 @@ AUDITED_AT: Final = "audited_at"
 QUEUED_AT: Final = "queued_at"
 PARTS_AT: Final = "parts_at"
 GRAPH_VERIFIED_AT: Final = "graph_verified_at"
+GRAPH_UNSERVED_AT: Final = "graph_unserved_at"
 BUILD_TIMES: Final = (
     STARTED_AT,
     DROPPED_AT,
@@ -208,6 +210,7 @@ BUILD_TIMES: Final = (
     QUEUED_AT,
     PARTS_AT,
     GRAPH_VERIFIED_AT,
+    GRAPH_UNSERVED_AT,
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.
@@ -220,6 +223,11 @@ RECALL_FLOOR: Final = 0.95
 # a graph for each of the parts it has: merges that no longer lower it are not coming.
 # not a setting: it bounds a build's wait, never what it serves.
 MERGE_SETTLE_SECONDS: Final = 600
+# How long after its creation a mutation that builds the staging table's graphs may
+# still fail an attempt before the build fails: ClickHouse tries a failed attempt again
+# and clears its reason once one succeeds, so an earlier failure may pass.
+# not a setting: it bounds a build's wait, never what it serves.
+MATERIALIZE_FAIL_SECONDS: Final = 3600
 
 # What a candidate read asks for at the default page.
 CANDIDATE_COUNT: Final = 160
@@ -304,6 +312,33 @@ _DUE_SKEW_MS: Final = 60_000
 COUNT_NAMES: Final = ("n", "keys", "dead")
 
 
+def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The figures of the graph that keeps serving while the namespace's build, `build`
+    with `detail`, is not ready (`SERVING`, `GRAPH`); None when the scan serves
+    meanwhile."""
+    graph = detail.get(GRAPH)
+    if build == READY or detail.get(SERVING) != HNSW or not isinstance(graph, dict):
+        return None
+    return graph
+
+
+def admitted(build: str, detail: Mapping[str, Any]) -> bool:
+    """Whether `build` with `detail` is a build in the staging table that the memory
+    budget admitted (`ADMITTED_PHASES`): its own graphs take their room."""
+    phase = detail.get("phase")
+    return build == BUILDING and bool(detail.get(STAGING)) and phase in ADMITTED_PHASES
+
+
+def room_bytes(build: str, detail: Mapping[str, Any]) -> int:
+    """The loaded bytes the namespace's graphs take in the cache, as `build` with `detail`
+    recorded them: the graph a search reads, the one a build keeps serving while it does,
+    and beside it an admitted build's own graphs, which the build loads while that graph
+    still serves."""
+    graph = serving_graph(build, detail)
+    own = graph_bytes(detail.get(GRAPH_BYTES)) if graph is None or admitted(build, detail) else 0
+    return own + (0 if graph is None else graph_bytes(graph.get(GRAPH_BYTES)))
+
+
 class IndexState(NamedTuple):
     """What the state table holds for one namespace, as the index build reads it: the
     newest row of each slot, with every age computed by ClickHouse from its own clock.
@@ -372,19 +407,18 @@ class IndexState(NamedTuple):
         state was read: it was written in the last ten minutes."""
         return self.build_age_ms + later_ms <= STAMP_FRESH_SECONDS * 1000
 
-    def serving_graph(self) -> dict[str, Any] | None:
+    def serving_graph(self) -> Mapping[str, Any] | None:
         """The figures of the graph that keeps serving while a build of the namespace
-        is not ready (`SERVING`, `GRAPH`); None when the scan serves meanwhile."""
-        graph = self.detail.get(GRAPH)
-        if self.build == READY or self.detail.get(SERVING) != HNSW or not isinstance(graph, dict):
-            return None
-        return graph
+        is not ready (`serving_graph`); None when the scan serves meanwhile."""
+        return serving_graph(self.build, self.detail)
 
     def admitted(self) -> bool:
-        """Whether the row is of a build in the staging table that the memory budget
-        admitted (`ADMITTED_PHASES`): its own graphs take their room."""
-        d = self.detail
-        return self.build == BUILDING and bool(d.get(STAGING)) and d.get("phase") in ADMITTED_PHASES
+        """Whether the row is of a build the memory budget admitted (`admitted`)."""
+        return admitted(self.build, self.detail)
+
+    def room_bytes(self) -> int:
+        """The loaded bytes the namespace's graphs take in the cache (`room_bytes`)."""
+        return room_bytes(self.build, self.detail)
 
     def graph_facts(self) -> Mapping[str, Any]:
         """What the build recorded of the graph a search reads: the serving graph's while
@@ -619,7 +653,8 @@ def serves_graph(row: Mapping[str, Any]) -> bool:
     """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
     it replaces serving (`IndexState.serving_graph`): by the `serves_graph` the read
     selects (Postgres's) or else its `detail`'s (ClickHouse's)."""
-    if str(row.get("value") or "") in ("", READY):
+    value = str(row.get("value") or "")
+    if value in ("", READY):
         return False
     if "serves_graph" in row:
         return bool(row["serves_graph"])
@@ -627,11 +662,7 @@ def serves_graph(row: Mapping[str, Any]) -> bool:
         detail = json.loads(row.get("detail") or "{}")
     except ValueError:
         return False
-    return (
-        isinstance(detail, dict)
-        and detail.get(SERVING) == HNSW
-        and isinstance(detail.get(GRAPH), dict)
-    )
+    return isinstance(detail, dict) and serving_graph(value, detail) is not None
 
 
 class HeldBytes(NamedTuple):

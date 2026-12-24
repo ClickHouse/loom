@@ -46,7 +46,7 @@ import pytest
 
 from server.core.ch import statement_timeout_var
 from server.core.schema import vector_index_ddl
-from server.core.vectors.index import budget
+from server.core.vectors.index import budget, staging
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -62,6 +62,10 @@ from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
+# The staging statements every plane shares, as the document index sends them.
+MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
+REPLACE = staging.replace_sql(DOCUMENT_INDEX)
+STAGED = staging.staged_sql(DOCUMENT_INDEX)
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
 ORG, NS = "o", "docs"
@@ -90,13 +94,19 @@ class _CH:
         self.times: dict[tuple[str, str], dict[str, int]] = {}
         self.chunks: dict[tuple[str, str], dict[Key, bool]] = {}  # key -> live
         self.index: dict[tuple[str, str], list[Key]] = {}
-        # The staging table's rows of each namespace, whether its parts hold their
-        # graphs, how many parts it holds (None: one), and the graphs' mutations.
+        # The staging table's rows of each namespace, the partitions whose parts hold
+        # their graphs, how many parts a partition holds (None: one), the namespaces
+        # whose rows lie in two partitions, as memory's scopes do, and the graphs'
+        # mutations by partition.
         self.staging: dict[tuple[str, str], list[Key]] = {}
-        self.staged_graphs: set[tuple[str, str]] = set()
+        self.staged_graphs: set[str] = set()
         self.staging_parts: int | None = None
+        self.split: set[tuple[str, str]] = set()
         self.mutations: dict[str, dict[str, Any]] = {}
-        self.mutation_failure = ""  # the reason the next graphs' mutation fails
+        # The reason the next graphs' mutation fails an attempt, and how long after its
+        # creation it last failed one: by default past the bound, a failure for good.
+        self.mutation_failure = ""
+        self.failing_s = vi.MATERIALIZE_FAIL_SECONDS
         self.mutation_runs = False  # the next graphs' mutation stays under way
         self.audits: list[tuple[str, tuple[str, str], dict[str, Any]]] = []
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
@@ -158,7 +168,7 @@ class _CH:
         phase recorded, which the checks model again."""
         keys = [k for k, live in self.chunks.get(scope, {}).items() if live]
         self.staging[scope] = keys
-        self.staged_graphs.add(scope)
+        self.staged_graphs.update(self.pids(scope))
         named = {"reset": 0, "model": MODEL, "width": WIDTH, vi.STAGING: True}
         named |= {vi.SERVING: vi.BRUTE_FORCE, "rows": len(keys)}
         named |= {"graph_bytes": self.graph_bytes.get(scope, len(keys)), "loaded_by": "block"}
@@ -211,14 +221,19 @@ class _CH:
 
     # -- the statements --
     @staticmethod
-    def pid(scope: tuple[str, str]) -> str:
+    def pid(scope: tuple[str, ...]) -> str:
         """A partition's id, as ClickHouse derives it from the partition key: the same
         in the index table and the staging table."""
         return hashlib.md5("/".join(scope).encode()).hexdigest()[:12]
 
+    def pids(self, scope: tuple[str, str]) -> list[str]:
+        """The partitions the namespace's rows lie in: one, or two for a split one."""
+        own = self.pid(scope)
+        return sorted([own, self.pid((*scope, "split"))]) if scope in self.split else [own]
+
     def _scope_of(self, pid: str) -> tuple[str, str]:
         known = {*self.index, *self.staging, *self.chunks, *self.rows}
-        return next(s for s in known if self.pid(s) == pid)
+        return next(s for s in known if pid in self.pids(s))
 
     def _row(self, scope: tuple[str, str]) -> dict[str, Any]:
         blank = {"method": "", "method_age_ms": 0, "reset": 0, "reset_pending": 0}
@@ -265,27 +280,37 @@ class _CH:
                 for (o, n), keys in sorted(self.index.items())
                 if keys and not self.rows.get((o, n), {}).get("method")
             ]
-        if sql == repo.STAGED:
+        if sql == STAGED:
             return [
                 {"org": o, "namespace": n} for (o, n), keys in sorted(self.staging.items()) if keys
             ]
-        if sql == repo.STAGING_PARTS:
+        if sql == staging.STAGING_PARTS:
+            assert p["table"] == DOCUMENT_INDEX.staging_name
             out = []
             for pid in p["ids"]:
-                held = self.staging.get(self._scope_of(pid), [])
+                scope = self._scope_of(pid)
+                # A split namespace holds one row in its second partition, and the
+                # graph of that row takes a byte.
+                held = len(self.staging.get(scope, []))
+                figure = self.graph_bytes.get(scope, held)
+                second = int(scope in self.split)
+                if pid == self.pids(scope)[0]:
+                    rows, figure = held - second, figure - second
+                else:
+                    rows = figure = 1
                 parts = self.staging_parts or 1
-                graphs = parts if self._scope_of(pid) in self.staged_graphs else 0
-                out.append({"partition_id": pid, "parts": parts, "n": len(held)})
-                rows = self.graph_bytes.get(self._scope_of(pid), len(held))
-                out[-1] |= {"graphs": graphs, "part_rows": [rows]}
+                graphs = parts if pid in self.staged_graphs else 0
+                out.append({"partition_id": pid, "parts": parts, "n": rows})
+                out[-1] |= {"graphs": graphs, "part_rows": [figure]}
             return out
         if "_partition_id" in sql:  # the erasure step's read, and the parts read's
             table = self.staging if "chunk_vectors_staging" in sql else self.index
             names = p["ns"] if isinstance(p.get("ns"), list) else [p.get("ns", "")]
             return [
-                {"partition_id": self.pid(s), "n": len(table[s])}
+                {"partition_id": pid, "n": len(table[s])}
                 for s in sorted(table)
                 if s[0] == p.get("org") and s[1] in names and table[s]
+                for pid in self.pids(s)
             ]
         if sql in (repo.COUNTS, repo.COUNTS_TAIL):
             assert ("upto" in p) == (sql == repo.COUNTS)
@@ -373,9 +398,14 @@ class _CH:
             return {"upto": uris[: p["n"]][-1] if uris else "", "n": len(uris[: p["n"]])}
         if sql in (repo.MISSING, repo.MISSING_STAGING):
             return {"n": len(self._lacking(scope, p, sql == repo.MISSING_STAGING))}
-        if sql == repo.MATERIALIZE_STATE:
+        if sql == staging.MATERIALIZE_STATE:
+            # The reason of a failed attempt counts once it was made `persist` seconds
+            # or more after its mutation was created.
             assert p["table"] == "chunk_vectors_staging" and p["since"]
-            return self.mutations.get(p["pid"], {"n": 0, "done": 0, "failure": ""})
+            assert p["persist"] == vi.MATERIALIZE_FAIL_SECONDS
+            held = self.mutations.get(p["pid"], {"n": 0, "done": 0, "failure": ""})
+            failure = held["failure"] if held.get("failing_s", 0) >= p["persist"] else ""
+            return {**held, "killed": held.get("killed", 0), "failure": failure}
         if sql == repo.PARTS:
             scopes = [self._scope_of(i) for i in p["ids"]]
             held = sum(len(self.index[s]) for s in scopes)
@@ -421,23 +451,24 @@ class _CH:
             self.twice = False
             if self.after_fill:
                 self.after_fill()
-        elif sql == repo.MATERIALIZE:
+        elif sql == MATERIALIZE:
             assert settings == {"mutations_sync": 0}
             failure, runs = self.mutation_failure, self.mutation_runs
             self.mutation_failure, self.mutation_runs = "", False
             done = not failure and not runs
             self.mutations[p["pid"]] = {"n": 1, "done": int(done), "failure": failure}
+            if failure:
+                self.mutations[p["pid"]]["failing_s"] = self.failing_s
             if done:
-                self.staged_graphs.add(self._scope_of(p["pid"]))
-        elif sql == repo.REPLACE:
+                self.staged_graphs.add(p["pid"])
+        elif sql == REPLACE:
             scope = self._scope_of(p["pid"])
             self.index[scope] = list(self.staging.get(scope, []))
         elif sql == steps_index_vectors.DROP_PARTITION:
             self.index[self._scope_of(p["partition_id"])] = []
         elif sql == steps_index_vectors.STAGING_DROP_PARTITION:
-            scope = self._scope_of(p["partition_id"])
-            self.staging[scope] = []
-            self.staged_graphs.discard(scope)
+            self.staging[self._scope_of(p["partition_id"])] = []
+            self.staged_graphs.discard(p["partition_id"])
         else:
             raise AssertionError(f"a statement the build should not issue: {sql}")
 
@@ -452,7 +483,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
         client.rows.pop((org, namespace), None)
 
-    async def audit(event: str, org: str, namespace: str, subject: Any) -> None:
+    async def audit(event: str, *, org: str, namespace: str, actor: str, subject: Any) -> None:
+        assert actor == DOCUMENT_INDEX.actor
         client.audits.append((event, (org, namespace), dict(subject)))
 
     hooks = replace(build.HOOKS, delete_build_row=delete_build_row, audit=audit)
@@ -664,8 +696,8 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
     assert ch.statements(repo.FILL) == [] and len(ch.statements(repo.FILL_STAGING)) == 1
     assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
     assert ch.staging[SCOPE] == []  # dropped once the row said the swap was done
-    assert [p["pid"] for p in ch.statements(repo.MATERIALIZE)] == [ch.pid(SCOPE)]
-    assert [p["pid"] for p in ch.statements(repo.REPLACE)] == [ch.pid(SCOPE)]
+    assert [p["pid"] for p in ch.statements(MATERIALIZE)] == [ch.pid(SCOPE)]
+    assert [p["pid"] for p in ch.statements(REPLACE)] == [ch.pid(SCOPE)]
     state = ch.state()
     assert (state.build, state.detail[vi.SERVING]) == (vi.BUILDING, vi.BRUTE_FORCE)
     ch.elapse(60)
@@ -685,6 +717,7 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
         vi.QUEUED_AT,
         vi.PARTS_AT,
         vi.GRAPH_VERIFIED_AT,
+        vi.GRAPH_UNSERVED_AT,
     }
     assert ch.audits == [
         (
@@ -906,21 +939,21 @@ async def test_the_build_waits_for_the_staging_merges_until_they_settle(ch: _CH)
     await build.run_once()
     state = ch.state()
     assert (state.detail["phase"], state.detail["staged_parts"]) == (vi.PHASE_MERGE, 3)
-    assert vi.PARTS_AT in state.ages_ms and ch.statements(repo.MATERIALIZE) == []
+    assert vi.PARTS_AT in state.ages_ms and ch.statements(MATERIALIZE) == []
     ch.elapse(60)
     written = len(ch.builds)
     await build.run_once()  # the count stays: nothing to write
-    assert len(ch.builds) == written and ch.statements(repo.MATERIALIZE) == []
+    assert len(ch.builds) == written and ch.statements(MATERIALIZE) == []
     ch.staging_parts = 2  # a merge lowered it: the wait starts again
     ch.elapse(vi.MERGE_SETTLE_SECONDS - 60)
     await build.run_once()
-    assert ch.builds[-1][2] == [vi.PARTS_AT] and ch.statements(repo.MATERIALIZE) == []
+    assert ch.builds[-1][2] == [vi.PARTS_AT] and ch.statements(MATERIALIZE) == []
     ch.elapse(vi.MERGE_SETTLE_SECONDS - 1)
     await build.run_once()
-    assert ch.statements(repo.MATERIALIZE) == []
+    assert ch.statements(MATERIALIZE) == []
     ch.elapse(1)
     await build.run_once()
-    assert len(ch.statements(repo.MATERIALIZE)) == 1
+    assert len(ch.statements(MATERIALIZE)) == 1
     assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
     await _until(ch, vi.READY, step_s=120)
 
@@ -942,30 +975,94 @@ async def test_a_graph_mutation_under_way_is_waited_for_and_one_that_ended_short
         ch.elapse(60)
         await build.run_once()
         assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
-    assert len(ch.statements(repo.MATERIALIZE)) == 1
+    assert len(ch.statements(MATERIALIZE)) == 1
     # Only the build's own mutations of the partition count: the ones since it began.
-    since = [p["since"] for p in ch.statements(repo.MATERIALIZE_STATE)]
+    since = [p["since"] for p in ch.statements(staging.MATERIALIZE_STATE)]
     assert since and set(since) == {json.loads(ch._shown(SCOPE)["build_detail"])[vi.STARTED_AT]}
     ch.mutations[pid]["done"] = 1  # it ended, and a merge since left a part without one
     ch.elapse(60)
     await build.run_once()
-    assert len(ch.statements(repo.MATERIALIZE)) == 2
+    assert len(ch.statements(MATERIALIZE)) == 2
     ch.elapse(60)
     await build.run_once()
     assert _swapped(ch)
 
 
-async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH) -> None:
-    """A mutation of the build's that failed fails it: the reason is
-    `materialize_failed`, counted, and in the audit log, and its staging rows are
-    dropped. No graph served before it, and none serves after."""
+async def test_a_partition_whose_graphs_are_built_is_not_asked_again_beside_another(
+    ch: _CH,
+) -> None:
+    """A namespace's rows can lie in two partitions, as memory's scopes do, each built by
+    a mutation of its own. While the first one's still runs, the partition whose graphs
+    its mutation built is not asked for them again: only a partition whose own parts
+    lack their graph, with no mutation under way, is."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.split.add(SCOPE)
+    ch.begun()
+    ch.mutation_runs = True  # the first partition's mutation, sent first, runs on
+    await build.run_once()  # fills and asks for both partitions' graphs
+    first, second = ch.pids(SCOPE)
+    assert [p["pid"] for p in ch.statements(MATERIALIZE)] == [first, second]
+    assert ch.staged_graphs == {second}
+    for _ in range(3):
+        ch.elapse(60)
+        await build.run_once()
+        assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
+    assert len(ch.statements(MATERIALIZE)) == 2
+    assert {p["pid"] for p in ch.statements(staging.MATERIALIZE_STATE)} == {first}
+    ch.mutations[first]["done"] = 1
+    ch.staged_graphs.add(first)
+    ch.elapse(60)
+    await build.run_once()
+    assert _swapped(ch) and len(ch.statements(MATERIALIZE)) == 2
+    assert [p["pid"] for p in ch.statements(REPLACE)] == [first, second]
+
+
+async def test_a_failed_attempt_of_the_graphs_mutation_fails_no_build(ch: _CH) -> None:
+    """ClickHouse tries a failed attempt of a mutation again, and clears its reason once
+    one succeeds: an attempt that failed sooner than `MATERIALIZE_FAIL_SECONDS` after
+    the mutation was created is waited out, and the build goes on once the graphs are
+    built."""
     before = engine.failed_builds().get((DOCUMENT_INDEX.index_name, vi.MATERIALIZE_FAILED), 0)
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.begun()
-    ch.mutation_failure = "Memory limit exceeded"
+    ch.mutation_failure, ch.failing_s = "Memory limit exceeded", vi.MATERIALIZE_FAIL_SECONDS - 1
+    await build.run_once()  # fills and asks for the graphs
+    for _ in range(2):
+        ch.elapse(60)
+        await build.run_once()
+        state = ch.state()
+        assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_MATERIALIZE)
+    assert len(ch.statements(MATERIALIZE)) == 1 and ch.audits == []
+    pid = ch.pid(SCOPE)
+    ch.mutations[pid] = {"n": 1, "done": 1, "failure": ""}  # a later attempt succeeded
+    ch.staged_graphs.add(pid)
+    ch.elapse(60)
+    await build.run_once()
+    assert _swapped(ch)
+    failed = engine.failed_builds().get((DOCUMENT_INDEX.index_name, vi.MATERIALIZE_FAILED), 0)
+    assert failed == before
+
+
+@pytest.mark.parametrize("how", ["failing", "killed"])
+async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH, how: str) -> None:
+    """A mutation of the build's that failed for good fails it, one that still fails its
+    attempts `MATERIALIZE_FAIL_SECONDS` after it was created as one that was killed: the
+    reason is `materialize_failed`, counted, and in the audit log, and its staging rows
+    are dropped. No graph served before it, and none serves after."""
+    before = engine.failed_builds().get((DOCUMENT_INDEX.index_name, vi.MATERIALIZE_FAILED), 0)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.begun()
+    if how == "failing":
+        ch.mutation_failure = "Memory limit exceeded"
+    else:
+        ch.mutation_runs = True
     await build.run_once()  # fills and asks for the graphs
     assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
+    if how == "killed":
+        ch.mutations[ch.pid(SCOPE)]["killed"] = 1
     ch.elapse(60)
     await build.run_once()
 
@@ -991,7 +1088,7 @@ async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH) -> None:
     # A reset builds it again; until then the pass leaves it as it is.
     ch.elapse(600)
     await build.run_once()
-    assert ch.state().build == vi.FAILED and len(ch.statements(repo.MATERIALIZE)) == 1
+    assert ch.state().build == vi.FAILED and len(ch.statements(MATERIALIZE)) == 1
 
 
 def _readable(state: vi.IndexState) -> bool:
@@ -1006,8 +1103,10 @@ async def test_the_recall_floor_decides_whether_the_new_graphs_replace_the_servi
     """A worn index is built again while its graph keeps serving, vouched for each
     pass: the drop leaves its rows, and the build fills the staging table. Under
     `RECALL_FLOOR` the build fails, its staging rows go and the old graph serves on. At
-    the floor the staging parts replace the index's, the scan serves until the catch-up
-    ends, and then the new graph."""
+    the floor the row turns searches to the scan, and no part moves until no search can
+    still read the old graph under the row before: the staging table lacks what writers
+    copied into the index table since the fill. Then the staging parts replace the
+    index's, the scan serves until the catch-up ends, and then the new graph."""
     reasons = _counted(monkeypatch)
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
@@ -1039,7 +1138,7 @@ async def test_the_recall_floor_decides_whether_the_new_graphs_replace_the_servi
             recall,
         )
         assert sorted(ch.index[SCOPE]) == old and ch.staging[SCOPE] == []
-        assert ch.statements(repo.REPLACE) == [] and _readable(state)
+        assert ch.statements(REPLACE) == [] and _readable(state)
         assert ch.audits == [
             (
                 engine.BUILD_FAILED_EVENT,
@@ -1060,6 +1159,22 @@ async def test_the_recall_floor_decides_whether_the_new_graphs_replace_the_servi
         assert state.build == vi.FAILED and state.ages_ms[vi.GRAPH_VERIFIED_AT] == 0
         assert _readable(state) and reasons == [vi.BEGAN_WORN]
         return
+    d = state.detail
+    assert (state.build, d["phase"], d[vi.SERVING]) == (
+        vi.BUILDING,
+        vi.PHASE_REPLACE,
+        vi.BRUTE_FORCE,
+    )
+    assert vi.GRAPH not in d and not _readable(state)
+    assert ch.builds[-1][2] == [vi.GRAPH_UNSERVED_AT]
+    assert ch.statements(REPLACE) == [] and sorted(ch.index[SCOPE]) == old
+    ch.elapse(vi.SEARCH_HOLD_SECONDS - 1)
+    written = len(ch.builds)
+    await build.run_once()  # a search may still read the old graph
+    assert ch.statements(REPLACE) == [] and len(ch.builds) == written
+    ch.elapse(1)
+    await build.run_once()
+    state = ch.state()
     assert _swapped(ch) and state.detail[vi.SERVING] == vi.BRUTE_FORCE
     assert vi.GRAPH not in state.detail and not _readable(state)
     assert sorted(ch.index[SCOPE]) == sorted(_doc(3) + _doc(4) + _doc(5))
@@ -1068,6 +1183,71 @@ async def test_the_recall_floor_decides_whether_the_new_graphs_replace_the_servi
     state = ch.state()
     assert state.detail[vi.SERVING] == vi.HNSW and _readable(state)
     assert [event for event, _, _ in ch.audits] == [engine.METHOD_SERVING_EVENT]
+
+
+@pytest.mark.parametrize("value", [vi.FAILED, vi.HELD])
+async def test_a_held_or_failed_rebuild_turns_from_its_old_graph_an_audit_period_on(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """The graph a worn index's rebuild keeps serving was last audited when the build
+    began, and no pass audits it while the build is held or failed. A held one is held
+    because its own graphs do not fit beside that graph, which searches keep loaded.
+    Once the build is an audit period old its searches turn to the scan, and a held one
+    whose graphs then fit goes on, but moves no part into the index table until no
+    search can still read the old graph under the row before."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    if value == vi.HELD:
+        # The new graphs (6 bytes) fit alone, not beside the old one (10 bytes).
+        monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 12)
+    else:
+        monkeypatch.setattr(vi, "recall", lambda hits, wanted: 0.5)
+    await build.run_once()  # begins, the old graph serving
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()  # drops the staging rows, fills, and holds or asks for graphs
+    if value == vi.FAILED:
+        ch.elapse(60)
+        await build.run_once()  # the checks
+    state = ch.state()
+    assert state.build == value and _readable(state)
+    assert state.serving_graph() is not None and ch.statements(REPLACE) == []
+    ch.elapse(vi.AUDIT_SECONDS - vi.SEARCH_HOLD_SECONDS - 120)
+    await build.run_once()  # still under an audit period: the graph is vouched for
+    state = ch.state()
+    assert state.build == value and state.ages_ms[vi.GRAPH_VERIFIED_AT] == 0
+    assert _readable(state)
+    assert len(ch.statements(MATERIALIZE)) == (1 if value == vi.FAILED else 0)
+    ch.elapse(120)
+    unserved = len(ch.builds)
+    await build.run_once()
+
+    _, detail, stamps = ch.builds[unserved]
+    assert (ch.builds[unserved][0], detail[vi.SERVING], stamps) == (
+        value,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert vi.GRAPH not in detail and ch.statements(REPLACE) == []
+    if value == vi.FAILED:
+        state = ch.state()
+        assert state.build == vi.FAILED and not _readable(state)
+        written = len(ch.builds)
+        ch.elapse(60)
+        await build.run_once()  # nothing serves to vouch for
+        assert len(ch.builds) == written
+        return
+    # Its graphs fit once the old one leaves the room: it asks for them.
+    assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
+    ch.elapse(10)
+    await build.run_once()  # the checks pass, and the swap waits
+    state = ch.state()
+    assert (state.detail["phase"], state.detail["checked_recall"]) == (vi.PHASE_REPLACE, 1.0)
+    assert ch.statements(REPLACE) == []
+    ch.elapse(vi.SEARCH_HOLD_SECONDS - 10)
+    await build.run_once()
+    assert _swapped(ch) and len(ch.statements(REPLACE)) == 1
 
 
 async def test_no_build_moves_while_a_process_below_the_staging_tables_is_live(
@@ -1175,7 +1355,7 @@ async def test_a_graph_past_the_budget_is_held_with_its_setting(ch: _CH) -> None
     d = ch.state().detail
     assert (d["reason"], d["limit"], d["graph_bytes"]) == (vi.REASON_BUDGET, BUDGET, 301)
     assert (d["loaded_by"], d["phase"]) == (budget.BLOCK_CAPACITY, vi.PHASE_MERGE)
-    assert sorted(ch.staging[SCOPE]) == sorted(_doc(1)) and ch.statements(repo.MATERIALIZE) == []
+    assert sorted(ch.staging[SCOPE]) == sorted(_doc(1)) and ch.statements(MATERIALIZE) == []
     drops = _drops(ch)
     # Each pass takes the check again and writes nothing while the row says so, and
     # the recall check is not run.
@@ -1187,12 +1367,12 @@ async def test_a_graph_past_the_budget_is_held_with_its_setting(ch: _CH) -> None
     assert (state.build, state.build_age_ms) == (vi.HELD, 300_000)
     assert _written_of(ch, NS) == written
     assert [c for c in ch.calls if c[1] == repo.NEAREST_KEYS_STAGING] == []
-    assert ch.statements(repo.MATERIALIZE) == []
+    assert ch.statements(MATERIALIZE) == []
     # A larger cache is room no reset announces: the build goes on.
     ch.cache_bytes = 1002
     await build.run_once()
     assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
-    assert len(ch.statements(repo.MATERIALIZE)) == 1
+    assert len(ch.statements(MATERIALIZE)) == 1
     await _until(ch, vi.READY)
     state = ch.state()
     assert state.build == vi.READY and state.detail["graph_bytes"] == 301
@@ -1997,13 +2177,13 @@ async def test_each_long_statement_runs_under_its_own_time_limit(ch: _CH) -> Non
     await build.run_once()  # the pass that vouches: one candidate read
 
     assert ch.scoped[repo.FILL_STAGING] == repo.FILL_SETTINGS["max_execution_time"] == 100
-    assert ch.scoped[repo.REPLACE] == repo.FILL_SECONDS
+    assert ch.scoped[REPLACE] == staging.REPLACE_SECONDS == repo.FILL_SECONDS
     assert ch.scoped[repo.COUNTS_TAIL] == repo.COUNTS_SETTINGS["max_execution_time"] == 120
     assert ch.scoped[repo.CANDIDATES_OF_STORED] == vi.VERIFY_READ_SECONDS
     assert ch.scoped[repo.NEAREST_KEYS_STAGING] == vi.VERIFY_READ_SECONDS
     # A statement with no limit of its own runs under the class deadline.
     assert ch.scoped[S.write_build] == ch.scoped[repo.MISSING_STAGING] == 0.0
-    assert ch.scoped[repo.MATERIALIZE] == 0.0
+    assert ch.scoped[MATERIALIZE] == 0.0
     assert statement_timeout_var.get() == 0.0
 
 
@@ -2478,7 +2658,7 @@ async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     # Off is where it stays: the next pass reads the state and nothing else.
     held = len(ch.calls)
     await build.run_once()
-    assert [sql for _, sql, _, _ in ch.calls[held:]] == [S.build_states, repo.ORPHANS, repo.STAGED]
+    assert [sql for _, sql, _, _ in ch.calls[held:]] == [S.build_states, repo.ORPHANS, STAGED]
 
 
 async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
@@ -2553,8 +2733,8 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
 
     for last_sweep, expected in (
         (now - 60, [S.build_states]),
-        (now - 3600, [S.build_states, repo.ORPHANS, repo.STAGED]),
-        ("", [S.build_states, repo.ORPHANS, repo.STAGED]),
+        (now - 3600, [S.build_states, repo.ORPHANS, STAGED]),
+        ("", [S.build_states, repo.ORPHANS, STAGED]),
     ):
         ch.calls.clear()
         ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
@@ -2606,16 +2786,16 @@ async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_t
     assert issued == {
         repo.FILL,
         repo.FILL_STAGING,
-        repo.MATERIALIZE,
-        repo.REPLACE,
+        MATERIALIZE,
+        REPLACE,
         steps_index_vectors.DROP_PARTITION,
         steps_index_vectors.STAGING_DROP_PARTITION,
     }
     assert repo.FILL.startswith("INSERT INTO loom.chunk_vectors ")
     assert repo.FILL_STAGING.startswith("INSERT INTO loom.chunk_vectors_staging ")
-    assert " MATERIALIZE INDEX embedding_hnsw IN PARTITION ID " in repo.MATERIALIZE
-    assert repo.MATERIALIZE.startswith("ALTER TABLE loom.chunk_vectors_staging ")
-    assert " REPLACE PARTITION ID {pid:String} FROM " in repo.REPLACE
+    assert " MATERIALIZE INDEX embedding_hnsw IN PARTITION ID " in MATERIALIZE
+    assert MATERIALIZE.startswith("ALTER TABLE loom.chunk_vectors_staging ")
+    assert " REPLACE PARTITION ID {pid:String} FROM " in REPLACE
     for drop in (steps_index_vectors.DROP_PARTITION, steps_index_vectors.STAGING_DROP_PARTITION):
         assert "DROP PARTITION ID" in drop
     assert ch.index == {SCOPE: [], (ORG, "orphan"): []} and not any(ch.staging.values())

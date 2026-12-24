@@ -204,7 +204,7 @@ async def method_for(
 
 
 def method_from(
-    values: Mapping[tuple[str, str], str] | None, ns: str, cls: VectorClass, scope: str = ""
+    values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
 ) -> MethodState:
     """`method_for` over an org's slot values as `state.slot_values` read them, for a
     caller that resolves many namespaces from one read; None, an unread state, serves
@@ -245,7 +245,7 @@ def method_from(
         build = values.get(build_slot, "")
         if build != vi.READY:
             phase, reason = _NOT_READY.get(build, _QUEUED)
-            if isinstance(values, state.SlotValues) and build_slot in values.serving_graphs:
+            if build_slot in values.serving_graphs:
                 reason = None  # the graph the build replaces serves until its swap
             else:
                 serving = scan

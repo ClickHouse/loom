@@ -3,7 +3,9 @@
 on `loom.memory_embeddings`, the index table and its staging table,
 `loom.memory_vectors_staging`, as `server/knowledge/store/vector_index.py` sends them
 for the document index. The module is the build's `IndexStore`. The statements on
-`loom.memory_vector_state` are core's (`server/core/vectors/index/state.py`).
+`loom.memory_vector_state` are core's (`server/core/vectors/index/state.py`), and so are
+the ones on the staging table that every plane shares
+(`server/core/vectors/index/staging.py`).
 
 Every insert into `loom.memory_vectors` carries `materialize_skip_indexes_on_insert =
 0`: the part is written without its graph, so the statement costs what the embeddings
@@ -24,13 +26,14 @@ import asyncio
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any, Final, NamedTuple
+from typing import Any, Final
 
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.budget import switched_off
 from server.core.vectors.index.domain import (
@@ -172,28 +175,6 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)} GROUP BY partition_id"
 )
-# The staging table's statements of the build, as the document index's: its parts by
-# partition, the mutation that builds a partition's graphs and its state, the swap of
-# a partition into the index table, and the namespaces that hold staging rows.
-STAGING_PARTS = (
-    "SELECT partition_id, count() AS parts, sum(rows) AS n, "
-    "countIf(secondary_indices_uncompressed_bytes > 0) AS graphs, groupArray(rows) AS part_rows "
-    "FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active "
-    "AND partition_id IN {ids:Array(String)} GROUP BY partition_id ORDER BY partition_id"
-)
-MATERIALIZE = (
-    f"ALTER TABLE {_STAGING} MATERIALIZE INDEX embedding_hnsw IN PARTITION ID {{pid:String}}"
-)
-MATERIALIZE_STATE = (
-    "SELECT count() AS n, min(is_done) AS done, "
-    "anyIf(latest_fail_reason, latest_fail_reason != '') AS failure FROM system.mutations "
-    "WHERE database = currentDatabase() AND table = {table:String} "
-    "AND position(command, 'MATERIALIZE INDEX embedding_hnsw') > 0 "
-    "AND position(command, concat('PARTITION ID \\'', {pid:String}, '\\'')) > 0 "
-    "AND create_time >= toDateTime(parseDateTime64BestEffortOrZero({since:String}, 3, 'UTC'))"
-)
-REPLACE = f"ALTER TABLE {_INDEX} REPLACE PARTITION ID {{pid:String}} FROM {_STAGING}"
-STAGED = f"SELECT org, namespace FROM {_STAGING} GROUP BY org, namespace ORDER BY org, namespace"
 
 
 def _sample(table: str) -> str:
@@ -271,21 +252,13 @@ LOAD_PROBE_STAGING = (
     f"WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}})"
 )
 
-
-class _BuildReads(NamedTuple):
-    """The build's statements that read or fill one table: the index table, or its
-    staging table."""
-
-    missing: str
-    fill: str
-    partition_ids: str
-    sample_one: str
-
-
-# By whether the statement is the staging table's.
+# The build's statements that read or fill one table, by whether it is the staging
+# table.
 _BUILD_READS: Final = {
-    False: _BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
-    True: _BuildReads(MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING),
+    False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    True: staging.BuildReads(
+        MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+    ),
 }
 # The namespaces that hold a row of the index table and no `method` row.
 ORPHANS = (
@@ -467,71 +440,6 @@ async def partition_ids(
     return sorted(await _scopes(org, namespace, model, staging, ch or _default_client()))
 
 
-async def staging_parts(
-    org: str, namespace: str, *, model: str, ch: _CHClient | None = None
-) -> dict[str, Any]:
-    """The staging table's active parts of the namespace's partitions of `model` on the
-    replica that answers: the partition ids (`ids`), how many parts (`parts`), how many
-    of them hold their graph (`graphs`), their rows (`n`) and each part's rows
-    (`part_rows`)."""
-    ch = ch or _default_client()
-    ids = await partition_ids(org, namespace, model=model, staging=True, ch=ch)
-    out: dict[str, Any] = {"ids": ids, "parts": 0, "graphs": 0, "n": 0, "part_rows": []}
-    if not ids:
-        return out
-    found = await ch.query_all(
-        STAGING_PARTS, params={"table": MEMORY_INDEX.staging_name, "ids": ids}
-    )
-    for row in found:
-        for name in ("parts", "graphs", "n"):
-            out[name] += int(row[name] or 0)
-        out["part_rows"] += [int(n) for n in row["part_rows"] or ()]
-    return out
-
-
-async def materialize(pid: str, *, ch: _CHClient | None = None) -> None:
-    """Ask ClickHouse to build the graphs of the staging table's partition `pid`, a
-    hexadecimal id the build read: the mutation runs in the background."""
-    if not _HEX.fullmatch(pid):
-        raise ValueError("a staging partition id that is not hexadecimal")
-    await (ch or _default_client()).execute(
-        MATERIALIZE, params={"pid": pid}, settings={"mutations_sync": 0}
-    )
-
-
-async def materialize_state(pid: str, *, since: str, ch: _CHClient | None = None) -> dict[str, Any]:
-    """The mutations that build the graphs of the staging table's partition `pid`
-    created at or after `since`: how many (`n`), whether every one is done (`done`), and
-    the reason one last failed (`failure`, '' with none)."""
-    row = await (ch or _default_client()).query_one(
-        MATERIALIZE_STATE, {"table": MEMORY_INDEX.staging_name, "pid": pid, "since": since}
-    )
-    row = row or {}
-    n = int(row.get("n") or 0)
-    return {
-        "n": n,
-        "done": n > 0 and bool(row.get("done")),
-        "failure": str(row.get("failure") or ""),
-    }
-
-
-async def replace(pid: str, *, ch: _CHClient | None = None) -> None:
-    """Move the staging table's partition `pid` into the index table, in place of the
-    index table's partition of that id, within a fill statement's limit."""
-    if not _HEX.fullmatch(pid):
-        raise ValueError("a staging partition id that is not hexadecimal")
-    with statement_timeout(FILL_SECONDS):
-        await (ch or _default_client()).execute(
-            REPLACE, params={"pid": pid}, settings={"max_execution_time": FILL_SECONDS}
-        )
-
-
-async def staged(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the staging table."""
-    rows = await (ch or _default_client()).query_all(STAGED)
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
-
-
 async def parts(
     org: str, namespace: str, *, model: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
@@ -587,7 +495,7 @@ async def stored_key(
     return _key(row) if row else None
 
 
-async def sample(
+async def staging_sample(
     org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
 ) -> list[Key]:
     """The keys of up to `vectors` stored vectors of the staging table, spread by the
@@ -598,7 +506,7 @@ async def sample(
     return [_key(r) for r in rows]
 
 
-async def held_keys(
+async def staging_held_keys(
     org: str, namespace: str, *, model: str, keys: Sequence[Key], ch: _CHClient | None = None
 ) -> int:
     """How many of `keys` the staging table holds."""
@@ -657,7 +565,7 @@ async def candidates_of_stored(
         )
 
 
-async def load_probe(
+async def staging_load_probe(
     org: str,
     namespace: str,
     *,
@@ -680,7 +588,7 @@ async def load_probe(
     return str(rows[0]["replica"]) if rows else ""
 
 
-async def nearest_keys(
+async def staging_nearest_keys(
     org: str,
     namespace: str,
     *,
@@ -703,7 +611,7 @@ async def nearest_keys(
     return _distances(rows)
 
 
-async def exact_neighbours(
+async def staging_exact_neighbours(
     org: str,
     namespace: str,
     *,
