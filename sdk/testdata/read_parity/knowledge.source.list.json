@@ -51,6 +51,9 @@
             "id": "66666666-6666-4666-8666-666666666666"
           }
         ],
+        "kind_options": {
+          "unshare_bound_s": 21600
+        },
         "sync": {
           "traversal": {
             "generation": 2,
@@ -64,6 +67,17 @@
             "partitioned_queries": 3,
             "excluded": 4,
             "ancestry_unknown": 0
+          },
+          "unshare": {
+            "bound_s": 21600,
+            "last_pass_at": "2026-01-02T09:40:00+00:00",
+            "pass_age_s": 1500,
+            "listed": 600000,
+            "pages": 1200,
+            "smallest_bound_s": 16080,
+            "binds": "rate",
+            "deferred": 2,
+            "missed": 1
           }
         }
       }

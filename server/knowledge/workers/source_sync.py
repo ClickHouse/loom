@@ -44,7 +44,7 @@ async def _read_slack_follow() -> None:
     from server.observability import otel_probes
 
     try:
-        found = await sources.active_details("slack", limit=otel_probes.SLACK_FOLLOW_LIMIT)
+        found = await sources.slack_follow_details(limit=otel_probes.SLACK_FOLLOW_LIMIT)
         details = [json_object(d) for d in found]
     except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
         logger.warning("slack follow times unread: %s", e)
@@ -59,18 +59,11 @@ async def _read_unshare() -> None:
     from server.observability import otel_probes
 
     try:
-        found = await sources.active_details("notion", limit=otel_probes.UNSHARE_LIMIT)
+        dues = await sources.unshare_due_bys(limit=otel_probes.UNSHARE_LIMIT)
     except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
         logger.warning("unshare times unread: %s", e)
         return
-    otel_probes.hold_unshare([_due_by(json_object(d)) for d in found])
-
-
-def _due_by(detail: dict[str, Any]) -> str:
-    """When a page store sync state's id pass says the source passes its bound; ''
-    without one."""
-    held = detail.get("unshare")
-    return str((held if isinstance(held, dict) else {}).get("due_by") or "")
+    otel_probes.hold_unshare(dues)
 
 
 def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:

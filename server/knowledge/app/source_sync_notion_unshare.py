@@ -135,11 +135,8 @@ async def _advance_pass(t: _PassTurn, stored: set[str], now: datetime) -> bool:
 
 
 def _done(p: UnsharePass) -> None:
-    """The pass is done, and every page unshared before it started is retired but those it
-    left undecided (`UnsharePass.failing`): with pages left to a later pass, the one that
-    starts a round counts the bound from the round it ends (`UnsharePass.round_since`), or
-    when it starts the first, from the pass before; one that leaves none counts it from its
-    own start."""
+    """The pass is done: one that starts a round moves `UnsharePass.deferred_since` to the
+    start of the round it ends, and one that leaves no page waiting clears the rounds."""
     if not p.deferred:
         p.deferred_since = p.round_from = p.round_since = ""
     elif p.starts_round:
@@ -234,11 +231,8 @@ async def _waiting(t: _PassTurn) -> set[str]:
 
 def _to_look_up(t: _PassTurn, stored: set[str], waiting: set[str]) -> None:
     """The listing is done: the stored pages it did not list, but those `waiting` on a hold,
-    become the pass's lookups, those after the page the last pass reached first,
-    `lookup_cap` of them at most; the rest are left to a later pass. A page a pass left
-    undecided that is listed again, no longer stored or waiting is decided. A pass that
-    leaves pages other than those starts a round of lookups when none is under way, or
-    when its lookups reach the page the one under way started after."""
+    become the pass's lookups, from after the page the last pass reached, `lookup_cap` at
+    most; the rest wait for a later pass, in rounds (the module docstring)."""
     p = t.p
     left = stored - t.seen - waiting
     p.failing = {i: at for i, at in p.failing.items() if i in left}
@@ -265,15 +259,8 @@ def _reaches(mark: str, after: str, left: str) -> bool:
 
 async def _look_up(t: _PassTurn, now: datetime) -> bool:
     """Look up the pass's missing pages in order and retire the gone ones
-    (`sync.retire_absent`, each recorded as decided by `lookup`), as many copies as the
-    turn's document budget takes; True once each page is decided or left to a later pass.
-    A page is decided once each of its copies is: one with a copy the turn did not reach,
-    and every one when unread holds retired nothing, stays. A page whose lookup failed
-    joins `UnsharePass.failing` and is asked again by the pass's next turns, after the
-    pages not yet asked, until the next pass is due, half a bound after this one started;
-    once only such pages are left then, the pass leaves them to a later one and ends. The
-    end of the pass's time stops the lookups and leaves the turn uncut, as it leaves the
-    listing: the pass keeps its place, and the turn what its own reading completed."""
+    (`sync.retire_absent`, mechanism `lookup`), as many copies as the turn's documents
+    take; True once each page is decided or left to a later pass (the module docstring)."""
     p, result = t.p, t.result
     if not p.missing:
         return True
@@ -290,7 +277,7 @@ async def _look_up(t: _PassTurn, now: datetime) -> bool:
     # A judged address the turn has not touched joins its addresses once retired.
     untouched = {d["source_uri"] for d in judged} - result.addresses_touched
     if judged:
-        retired = await sync.retire_absent(
+        undecided |= await sync.retire_absent(
             t.src,
             {},
             lambda file_id: _gone(t, file_id),
@@ -300,7 +287,6 @@ async def _look_up(t: _PassTurn, now: datetime) -> bool:
             mechanism_of=lambda _file_id: "lookup",
             mark_cut=False,
         )
-        undecided |= retired.undecided
     decided = {
         i
         for i in p.missing
@@ -323,9 +309,7 @@ async def _look_up(t: _PassTurn, now: datetime) -> bool:
     for i in decided:
         p.failing.pop(i, None)
     p.missing = [i for i in p.missing if i not in decided]
-    # The bound counts for a page whose lookup failed from what it counts from now, which
-    # no turn of this pass moves, until a lookup or a listing decides it; an earlier
-    # failure keeps its time.
+    # A page whose lookup failed keeps the time of its first failure.
     left_at = _iso(p.decided_since() or now)
     p.failing = {i: left_at for i in p.missing if t.answers.get(i) == "failed"} | p.failing
     # The pages not yet asked first, then those a lookup failed on, this turn's last.
@@ -375,9 +359,7 @@ async def _gone(t: _PassTurn, file_id: str) -> bool | None:
 
 def _stop(t: _PassTurn, e: notion.VendorError) -> None:
     """A request of the pass failed on `e`: the pass stops, and the next turn resumes it. A
-    refused token ends the turn. Any other failure, a rate limit among them, is the pass's
-    alone, named in the turn's note: the turn keeps what its own reading completed (its
-    stamp, its retirement), and a leg after the pass waits out the budget's pause itself."""
+    refused token ends the turn; any other failure is the pass's alone, named in its note."""
     if e.status == 401:
         t.result.fail("credential_invalid", sync.client_error(e))
     else:
@@ -385,12 +367,8 @@ def _stop(t: _PassTurn, e: notion.VendorError) -> None:
 
 
 def _count_missed(t: _PassTurn, retired: set[str]) -> None:
-    """The pages this turn retired, each once, more than the bound after what it counts
-    from for them, which may have been served past it: counted, and logged naming the
-    source. A page whose lookup failed counts from its own time (`UnsharePass.failing`),
-    any other from `UnsharePass.decided_since` (the start of the last pass to end, or
-    while pages wait, the start of the first pass of the last round to end). A source's
-    first pass counts none."""
+    """Count, and log naming the source, the pages this turn retired more than the bound
+    after their `UnsharePass.failing` time, else `decided_since`; a first pass counts none."""
     p = t.p
     since = p.decided_since()
     if not retired or since is None or not p.covered_from:

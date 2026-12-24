@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -880,7 +881,8 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     fake.rows[key] = dataclasses.replace(
         fake.rows[key], rate_budget={"declared_rps": 3.0, "burst": 1}
     )
-    fake.documents["wiki"] = 100_000
+    # 100,000 pages in 100,500 copies: a moved page's held old copy counts with its page.
+    fake.documents["wiki"], fake.items["wiki"] = 100_500, 100_000
     detail = _refusal(_update(kind_options={"unshare_bound_s": 4800}))
     assert (detail["code"], detail["reason"], detail["smallest_s"], detail["binds"]) == (
         "VALIDATION_FAILED",
@@ -896,7 +898,7 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     asyncio.run(_update(kind_options={"unshare_bound_s": 5340}))
     assert _stored(fake).kind_options["unshare_bound_s"] == 5340
     # A small source holds no bound below what its sync turns hold, and is told so.
-    fake.documents["wiki"] = 40
+    fake.documents["wiki"] = fake.items["wiki"] = 40
     small = _refusal(_update(kind_options={"unshare_bound_s": 4140}))
     assert (small["smallest_s"], small["binds"], small["message"]) == (4200, "turns", TURNS_REFUSAL)
     # Unless its last id pass listed many more pages than it stores: each pass lists them.
@@ -1007,11 +1009,11 @@ def test_under_postgres_a_sync_pass_feeds_the_gauge(monkeypatch: pytest.MonkeyPa
     def _frozen() -> Any:
         raise AssertionError("a read of ClickHouse's frozen copy")
 
-    async def _details(consumer: str, kind: str, *, limit: int) -> list[str]:
-        if kind != "notion":
-            return []
-        held = {"unshare": {"step": "done", "due_by": "2026-12-15T11:30:00+00:00"}}
-        return [json.dumps(held), json.dumps({"unshare": "x"}), "not an object"]
+    async def _dues(consumer: str, *, limit: int) -> list[str]:
+        return ["2026-12-15T11:30:00+00:00", "", "not a time"]
+
+    async def _no_details(consumer: str, *, limit: int) -> list[str]:
+        return []
 
     async def _copied(record: str) -> None:
         return None
@@ -1022,7 +1024,8 @@ def test_under_postgres_a_sync_pass_feeds_the_gauge(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_cursors, "require_done", _copied)
-    monkeypatch.setattr(pg_sources, "active_details", _details)
+    monkeypatch.setattr(pg_sources, "unshare_due_bys", _dues)
+    monkeypatch.setattr(pg_sources, "slack_follow_details", _no_details)
     monkeypatch.setattr(sync_worker, "run_sync", _sync)
     monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
     monkeypatch.setattr(otel_probes, "_unshare", None)
@@ -1032,3 +1035,15 @@ def test_under_postgres_a_sync_pass_feeds_the_gauge(monkeypatch: pytest.MonkeyPa
     assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
     assert probe.reads_here()
     assert probe(now) == {"unshare_overdue_s": [(1800.0, {})]}
+
+
+def test_under_postgres_the_gauge_reads_the_time_as_the_sync_writer_spells_it() -> None:
+    """Fails when the Postgres read, which takes `due_by` out of the stored text without
+    parsing it, misses the time the writer stored beside an escape jsonb refuses."""
+    from server.knowledge.store import pg_sources
+    from server.knowledge.store import sources as store
+
+    due = "2026-12-15T11:30:00+00:00"
+    held = UnsharePass(covered_from=due, failing={oid(2): due}, due_by=due).state()
+    written = store.state_row(oid(1), "", {"queue": ["a\x00b"], kind.UNSHARE: held}).detail
+    assert [m.group(1) for m in re.finditer(pg_sources._DUE_BY, written)] == [due]

@@ -1055,39 +1055,24 @@ class KnowledgeSourceTraversal(BaseModel):
 
 class KnowledgeSourceUnshare(BaseModel):
     """A `notion` source's id pass against its unshare bound, as its sync turns left it: times
-    and counts, no page id."""
+    and counts, no page id (docs/features/knowledge.md#a-page-stores-unshare-bound)."""
 
     # The source's unshare bound, in seconds (`kind_options.unshare_bound_s`).
     bound_s: int = 0
-    # When the last id pass ended, ISO UTC; '' before one did.
+    # When the last id pass ended, ISO UTC, and how many seconds ago; '' and null before one.
     last_pass_at: str = ""
-    # Seconds since the last id pass ended; null before one did. The bound counts from that
-    # pass's start: a page unshared after the pass listed it is left to the next one.
     pass_age_s: int | None = None
-    # The page ids the last id pass's search returned: every page the integration shares,
-    # which each pass lists again, and which can be far more than the source stores.
+    # The page ids the last id pass's search returned: every page the integration shares.
     listed: int = 0
-    # The pages the source stores, and the smallest bound it holds for them and its
-    # listing, in seconds, as its last turn counted them: twice the sync interval plus four
-    # times the longest sync pass at the least, more when two id passes a bound need it of
-    # the rate budget. Above `bound_s`, the passes run as often as the turns and the budget
-    # let them, and the source falls behind its bound.
+    # The pages the source stores, and the smallest bound it holds, in seconds, as its last
+    # turn counted them.
     pages: int = 0
     smallest_bound_s: int = 0
-    # What sets `smallest_bound_s`: the sync turns (`turns`), whatever the source stores, or
-    # its rate budget (`rate`), for the pages its id passes list.
+    # What sets `smallest_bound_s`: the sync turns (`turns`) or the rate budget (`rate`).
     binds: Literal["turns", "rate"] = "turns"
-    # Stored pages left to a later pass: those the search missed past the lookups of the
-    # pass that listed last, and those whose lookup failed, which a pass asks again until
-    # the next pass is due. The passes look the first up in rounds, and while any wait the
-    # bound counts from the start of the first pass of the last round to end; for one whose
-    # lookup failed, it counts from what it counted from when the lookup first failed. So
-    # the source may be past it however recent the last pass.
+    # Stored pages left to a later pass, those whose lookup failed among them.
     deferred: int = 0
-    # Pages retired more than the bound after the start of the pass before, or while pages
-    # wait, after the start of the first pass of the last round to end, or for a page whose
-    # lookup failed, after what the bound counted from when it first failed, every pass
-    # counted.
+    # Pages retired past the bound, every pass counted.
     missed: int = 0
 
 

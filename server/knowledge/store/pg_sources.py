@@ -294,20 +294,36 @@ async def configs(org: str, namespace: str) -> list[str]:
     return [str(r["config_json"]) for r in found]
 
 
-async def active_details(consumer: str, kind: str, *, limit: int) -> list[str]:
-    """The sync state `detail` of every active source of `kind`, `limit` at most: each
-    source's head of `loom.cursors` by its name and source id, so a head written for an
-    earlier registration of the name is left out, as the sync worker leaves it."""
+# Every active source of the kind bound as $2, `LIMIT $3`: each source's head of
+# `loom.cursors` (consumer $1) by its name and source id, so a head written for an earlier
+# registration of the name is left out, as the sync worker leaves it.
+_ACTIVE_HEADS = (
+    f" FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+    " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+    " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = $2 LIMIT $3"
+)
+# A page store id pass's `due_by` as the writer's `json.dumps` spells it in `detail`; no
+# other key of the sync state has the name.
+_DUE_BY = '"due_by": "([^"]*)"'
+
+
+async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most."""
+    found = await pg.fetch(f"SELECT c.detail{_ACTIVE_HEADS}", consumer, "slack", limit)
+    return [str(r["detail"]) for r in found]
+
+
+async def unshare_due_bys(consumer: str, *, limit: int) -> list[str]:
+    """When each active `notion` source passes its unshare bound, `limit` at most; '' for
+    one whose sync state holds no id pass. Only the time is read: a workspace source's
+    `detail` runs to megabytes, and jsonb may refuse it whole (`_notice_waiting`)."""
     found = await pg.fetch(
-        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
-        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
-        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = $2"
-        " LIMIT $3",
+        f"SELECT substring(c.detail FROM '{_DUE_BY}') AS due_by{_ACTIVE_HEADS}",
         consumer,
-        kind,
+        "notion",
         limit,
     )
-    return [str(r["detail"]) for r in found]
+    return [str(r["due_by"] or "") for r in found]
 
 
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:

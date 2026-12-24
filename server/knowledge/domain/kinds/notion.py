@@ -409,51 +409,38 @@ class UnsharePass:
     """A source's id pass, as its sync state keeps it under UNSHARE. In `pages` it lists the
     integration's page ids through the search, from `cursor`; in `lookup` it looks up
     `missing`, the stored pages the search did not list; `done` waits until the next pass
-    is due (`unshare_due`)."""
+    is due (`unshare_due`). The rules it keeps: `app.source_sync_notion_unshare`."""
 
     step: str = "done"
     started_at: str = ""
-    # When the last pass to end started and ended; '' before the first did. Every page
-    # unshared before its start was retired by its end: one unshared after the pass listed
-    # it is left to the next pass.
+    # When the last pass to end started and ended; '' before the first did.
     covered_from: str = ""
     done_at: str = ""
     cursor: str = ""
     # The stored pages the search did not list that are still to be looked up.
     missing: list[str] = field(default_factory=list)
-    # The last page a pass looks up: the next one starts after it, so pages the search
-    # keeps missing do not hold back the ones after them.
+    # The last page a pass looks up: the next one starts after it.
     looked_up_to: str = ""
-    # The page ids the search returned to the last complete listing: every page the
-    # integration shares, which can be far more than the source stores, and each listing
-    # pages through them all. `listing` counts those of the listing under way.
+    # The page ids the search returned to the last complete listing, and to the one under
+    # way: every page the integration shares, which can be far more than the source stores.
     listed: int = 0
     listing: int = 0
     # The source's stored pages, and the smallest bound it holds for them and its listing,
     # as its last turn counted them.
     pages: int = 0
     smallest_bound_s: int = 0
-    # Stored pages the search missed past the lookups of the pass that listed last, left to
-    # a later pass, those in `failing` apart.
+    # Stored pages past the lookup cap of the pass that listed last, `failing` apart.
     deferred: int = 0
-    # Stored pages whose lookup failed, until a lookup or a listing decides them: a pass
-    # asks them again after its other pages until the next pass is due, then leaves them to
-    # a later one. Each maps to what the bound counted from when its lookup first failed
-    # (`decided_since`), from which the bound counts for it.
+    # Stored pages whose lookup failed, each to what the bound counts from for it.
     failing: dict[str, str] = field(default_factory=dict)
-    # While pages wait, the passes look them up in rounds: a round starts after the page
-    # `round_from` and ends in the pass whose lookups reach it again, which starts the next
-    # round (`starts_round`, set when its listing ends). Each page was then looked up or
-    # listed since `round_since`, the start of the round's first pass. '' with none waiting.
+    # The round of lookups under way: it started after `round_from`, in the pass that
+    # started at `round_since`; `starts_round` marks the pass that ends it. '' with none.
     round_from: str = ""
     round_since: str = ""
     starts_round: bool = False
-    # While pages wait, what the bound is counted from: the `round_since` of the last round
-    # to end, or before one has, the start of the pass before the first that left pages;
-    # '' with none waiting.
+    # While pages wait, what the bound counts from; '' with none waiting.
     deferred_since: str = ""
-    # Pages retired more than the bound after what it counts from for them, all passes
-    # counted.
+    # Pages retired past the bound, all passes counted.
     missed: int = 0
     # When the source is past its bound (`since` plus the bound as the last turn read it);
     # '' before any pass.
@@ -514,11 +501,8 @@ def unshare_overdue_s(p: UnsharePass, bound_s: int, now: datetime) -> int:
 
 
 def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict[str, Any] | None:
-    """What a reader sees of a source's id pass: the bound, when the last pass ended and how
-    long ago (None before one did), the page ids its listing returned, the stored pages, the
-    smallest bound the source holds for them and what sets it, the pages left to a later
-    pass (past a pass's lookups, or after a failed lookup) and the retirements counted past
-    the bound; None for a source with none."""
+    """What a reader sees of a source's id pass (`KnowledgeSourceUnshare`); None for a
+    source with none."""
     raw = state.get(UNSHARE)
     if not isinstance(raw, Mapping):
         return None

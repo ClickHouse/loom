@@ -80,6 +80,9 @@ class _Store:
         self.states: dict[str, dict[str, str]] = {}
         # Live documents the sync worker wrote with each name's tag.
         self.documents: dict[str, int] = {}
+        # The store items those documents came from, fewer where an item has two copies;
+        # as many as the documents when not set.
+        self.items: dict[str, int] = {}
         self.inactive: set[tuple[str, str]] = set()
         self.claimed: set[str] = set()
         # Whether each namespace read was sequential.
@@ -190,6 +193,10 @@ class _Store:
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return self.documents.get(tag.removeprefix("source:"), 0)
+
+    async def count_items(self, org: str, ns: str, tag: str) -> int:
+        name = tag.removeprefix("source:")
+        return self.items.get(name, self.documents.get(name, 0))
 
 
 @pytest.fixture
@@ -1773,6 +1780,7 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
     assert ch.statements("FROM loom.code_index_state")[0].params["keys"] == ["knowledge_source:d"]
     # A source's documents are those the sync worker wrote, never a caller's tagged ones.
     asyncio.run(store.count_documents(ORG, NS, domain.source_tag("d")))
+    asyncio.run(store.count_items(ORG, NS, domain.source_tag("d")))
     for st in ch.statements("FROM loom.documents"):
         assert st.params["tag"] == "source:d"
         assert st.params["actor"] == domain.SYNC_WORKER_ACTOR == "worker:knowledge-source-sync"

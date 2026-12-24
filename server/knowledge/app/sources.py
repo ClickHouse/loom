@@ -3344,11 +3344,12 @@ async def _require_kind_options_settable(
     src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
 ) -> None:
     """Refuse the kind options an update `sent` that cannot be set: a page store source's
-    unshare bound that it cannot hold at its rate for the pages it stores (counted here)
-    and those its last id pass listed (from its sync state), then any option until every
-    process runs the build that reads them. The value goes first, as on an add."""
+    unshare bound that it cannot hold at its rate for the pages it stores (counted here, as
+    a turn counts them) and those its last id pass listed (from its sync state), then any
+    option until every process runs the build that reads them. The value goes first, as on
+    an add."""
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
-        pages = await store.count_documents(src.org, *domain.home(src))
+        pages = await store.count_items(src.org, *domain.home(src))
         last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
         rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
         _require_unshare_held(

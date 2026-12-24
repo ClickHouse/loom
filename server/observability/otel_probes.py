@@ -506,12 +506,9 @@ def _probe_slack_follow(now: Any = None) -> _Series:
     return {"slack_follow_lag_s": _slack_follow_series(rows, now, notice_bound_s=_notice_bound_s())}
 
 
-# How far past its unshare bound a page store source is: the time its sync state's id pass
-# says it passes the bound (`unshare.due_by`, written by every turn of a source that holds
-# its own token). Only active rows count, a paused one among them, since a paused source
-# still serves its copies; a page store row's `source_kind` names it.
-# ClickHouse-only: under the Postgres authority the source sync worker reads the states
-# after each pass (`hold_unshare`).
+# When each active page store source passes its unshare bound (`unshare.due_by`), a paused
+# one among them, since it still serves its copies. ClickHouse only: under the Postgres
+# authority the source sync worker reads the times after each pass (`hold_unshare`).
 # not a setting: a bound on one gauge's read, far above any deployment's page store sources.
 UNSHARE_LIMIT = 100_000
 _UNSHARE_SQL = f"""

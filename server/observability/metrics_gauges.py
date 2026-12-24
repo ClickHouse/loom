@@ -385,15 +385,8 @@ def _register_unshare_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) 
     meter.create_observable_gauge(
         name="loom.knowledge.unshare_pass_overdue_seconds",
         callbacks=[_cached_series(_TTLCache(300.0, probe), "unshare_overdue_s")],
-        description="The most seconds an active page store source holding its own token, "
-        "paused or not, is past its unshare bound: since its last id pass started (before one "
-        "ended, since the first started; while pages a pass left to a later one wait, since "
-        "the start of the first pass of the last round of lookups to end, or for a page whose "
-        "lookup failed, since what the bound then counted from), less "
-        "kind_options.unshare_bound_s; 0 when every such source is inside it, no point when "
-        "none has started a pass; nothing while source sync is off, nor under the Postgres "
-        "authority outside the process that runs the source sync worker or without its fresh "
-        "reading. The sync worker's WARNING line names the source",
+        description="Seconds the page store source furthest past its unshare bound is past "
+        "it; 0 when every one is inside its bound",
         unit="s",
     )
 
