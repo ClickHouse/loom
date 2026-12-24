@@ -1186,8 +1186,16 @@ async def _derive(
     ids = {d.source: d.source_id for d in items if d.source_id}
     # a profile is read only for a registered contributor to apply
     stored = await source_profile.for_sources(org, named - workers, ids=ids) if classes else {}
+    # with its kind's default facet rules: one row a source names the kind its sync wrote
+    rows = {d.source: d.row for d in items}
     profiles = {
-        s: _WORKER_COPY_PROFILE if s in workers else stored.get(s, _DEFAULT_PROFILE) for s in named
+        s: _WORKER_COPY_PROFILE
+        if s in workers
+        else source_profile.with_kind_defaults(
+            stored.get(s, _DEFAULT_PROFILE),
+            source_fields.origin_kind(json_object(rows[s].metadata)),
+        )
+        for s in named
     }
     # each source's class digests once, however many of its items the wave derives
     digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
@@ -1563,8 +1571,9 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
             src.org, namespace, [c["source_uri"] for c in copies]
         )
         classes = derive_classes()
-        # the profile a derive applies (`source_profile.for_sources`), as `_derive` reads it
-        wanted = class_digests((await source_profile.read(src)).profile, classes) if classes else {}
+        # the profile a derive applies, as `_derive` reads it, with the kind's defaults
+        applied = source_profile.with_kind_defaults(await source_profile.read(src), src.kind)
+        wanted = class_digests(applied.profile, classes) if classes else {}
     except Exception as e:  # noqa: BLE001 — unread records mark nothing; the next pass reads them again
         log.warning(
             "derivation records or profile of a source in %s unread: %s", src.org, type(e).__name__

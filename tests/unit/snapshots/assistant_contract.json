@@ -285,7 +285,7 @@
               "type": "string"
             },
             "doc_sets": {
-              "description": "For sql: the document sets the statement read, in name order.",
+              "description": "For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read.",
               "items": {
                 "$ref": "#/$defs/CitationDocSet"
               },
@@ -366,7 +366,7 @@
             },
             "sql_digest": {
               "default": "",
-              "description": "For sql: the digest of the statement the read ran.",
+              "description": "For sql: the digest of the statement an insights.query read ran; '' for a knowledge.query read.",
               "title": "Sql Digest",
               "type": "string"
             },

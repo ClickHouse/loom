@@ -751,6 +751,25 @@ returned, and printed by `loom code stats`, without the user info of its URL, wh
 build stored it
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 731).
 
+## The entry a `loom code` command runs
+
+A `loom code` command that reads an entry, as `init`, `backfill`, `scip-full` and
+`backfill-prs` do, runs the entry of the org and namespace it addresses, passed or the
+defaults `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and exits with an error when no
+configured entry holds them. The exit gives the reason the configuration holds no such
+entry, or the flags of the entries the command can mean. An older build ran the first
+configured entry, where it was the org's, for a default namespace the org had no entry
+for, and its `init`, `backfill` and `scip-full` wrote that repository's index under the
+default namespace.
+
+Where `LOOM_CODE_NAMESPACE` names a namespace the org has no entry for, a script that
+runs such a command with no `--namespace` exits with that error after the upgrade: pass
+`--namespace` with the entry's namespace. `loom code stats` with no `--namespace`
+prints the state keys and the live row count of each table under the default namespace;
+rows there are the first entry's repository where an older command wrote them. An
+erasure of that namespace removes them with everything else stored under it
+([erase an index](code-index-operations.md#rollout-and-shutdown)).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -2910,6 +2929,13 @@ truncate, delete the check worker's cursors
 (`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
 so that the newer build checks every namespace's links again once it serves
 ([links](../architecture/links.md#target-checks), rule 751).
+Before rolling back to a build without derived rules (one before
+`385_namespace_ontology_derived.sql`), tombstone every derived rule: in each namespace,
+`namespace.list_ontology` with `kind: relation_verb` lists them with `derived` set, and
+`namespace.register_ontology` with `status: tombstoned` retires one. That build reads a
+rule as a relation verb with no relation fields, accepts links stated under its name, and
+a register it serves clears the rule
+([links](../architecture/links.md#derived-rules), rule 761).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it

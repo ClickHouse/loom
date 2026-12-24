@@ -806,7 +806,7 @@ and the pass logs a warning naming `LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PA
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is
 kept apart, in `loom.memory_served_daily` (`server/memory/app/served_reads.py`): every agent
-read that recalls memory, credited or not, adds one row per key its answer returned. That is
+read that serves memory, credited or not, adds one row per key its answer returned. That is
 `memory.search`, `search.query`, `context.pack` (the stored rows whose item lines its
 `rendered` answer still holds after every section and pack budget, memory stack rows
 included, and none from a memories search that abstained), `memory.stack`, `memory.ask`,
@@ -828,8 +828,8 @@ index of the live heads, so a namespace-wide read costs one head per asked key, 
 namespace ([storage authority](../../architecture/storage-authority.md#search)).
 `memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
 scope and answers `served_count` and `last_served_at` (never below `recall_count`, which a
-bulk import can seed with no reads behind it); the inspector's **Last recalled** shows
-them. `memory.health` counts a row as recalled, not silent, on its own recall credit or a
+bulk import can seed with no reads behind it); the inspector's **Last served** shows
+them. `memory.health` counts a row as served, not silent, on its own recall credit or a
 served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
 orders the memories that wait for a decision by their key's served reads ([the
 worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item

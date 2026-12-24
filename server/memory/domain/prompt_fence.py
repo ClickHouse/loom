@@ -227,22 +227,25 @@ _DECISION_TEXT: Final = frozenset(
 # (`KnowledgeFacetExplain.excerpt`, `.author`); the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
-# writers chose, kept to a name's characters but up to 60 of them; what a source
-# profile's preview quotes of a copied item (`PreviewItem`): the text around an
-# extractor's match, the passage a strip rule removes and the author of a machine block;
-# and the text of a copied decision a run's decisions, a precedent search (as
-# `decision.precedents` and `question.ask` serve it), a chain's seed, the review queue's
-# rows or an erasure preview's decisions serve (`_DECISION_TEXT`), and the turns around
-# the quote a review queue's row shows of the document it was mined from
-# (`QueueQuote.turn_before`, `.turn_after`).
-# Not every `name` or `revision`: a source's, a coverage note's or a code place's name is
-# Loom's, and so is a document's revision number.
+# writers chose, kept to a name's characters but up to 60 of them; the memory's text a
+# lesson on a code answer quotes, and a model's correction of it for the code now
+# (`CodeLesson.excerpt`, `.suggestion`); what a source profile's preview quotes of a
+# copied item (`PreviewItem`): the text around an extractor's match, the passage a strip
+# rule removes and the author of a machine block; and the text of a copied decision a
+# run's decisions, a precedent search (as `decision.precedents` and `question.ask` serve
+# it), a chain's seed, the review queue's rows or an erasure preview's decisions serve
+# (`_DECISION_TEXT`), and the turns around the quote a review queue's row shows of the
+# document it was mined from (`QueueQuote.turn_before`, `.turn_after`).
+# Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
+# place's name is Loom's, and so is a document's revision number and a code chunk's
+# excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
+    "lessons": frozenset({"excerpt", "suggestion"}),
     "matches": frozenset({"before", "after"}),
     "stripped": frozenset({"excerpt"}),
     "blocks": frozenset({"author"}),

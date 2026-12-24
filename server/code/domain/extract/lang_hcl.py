@@ -20,15 +20,22 @@ reference binds by exact name and `code.symbol var.region` finds it:
   * terragrunt `include "root"`      → `include.root`      kind `include`
   * terragrunt `generate "x"`        → `generate.x`        kind `generate`
 
-The qualified name is `<dotted directory scope>::<name>`: Terraform's unit is
-the directory (a module), so two modules' `var.region` stay apart and one
-module's files share a scope. Reference sites (`var.x`, `local.x`,
-`module.x.attr`, `data.t.n`, `aws_type.name`, `dependency.x.outputs.y`)
-bind through `lane_units.bind_sites`: the same module's definition first,
-else the repository-unique one, as `reads` edges. Module `source` paths and
-terragrunt `config_path` / `source` that name a repository directory become
-`includes` edges to that directory's conventional files, settled against the
-namespace's live paths; a registry or git source names nothing in the tree.
+The qualified name is `<scope>::<name>`, and the scope is the file's directory
+(`hcl_scope`): Terraform's unit is the directory (a module), so two modules'
+`var.region` stay apart and one module's files share a scope. The directory is
+dotted (`infra/modules/vpc` → `infra.modules.vpc`), and the top level is `/`,
+which no dotted directory holds, so `main.tf`'s `var.region` is `/::var.region`
+and a `root/` directory's is `root::var.region`. Reference sites (`var.x`,
+`local.x`, `module.x.attr`, `data.t.n`, `aws_type.name`,
+`dependency.x.outputs.y`) bind through `lane_units.bind_sites`: the same file's
+definition first, else the repository-unique one, as `reads` edges. The name
+gate reads a scope without a `.` as native, so a reference in another file binds
+to no definition at the top level or in a one-segment directory whose name holds
+no `.` (`infra::var.region`).
+Module `source` paths and terragrunt `config_path` / `source` that name a
+repository directory become `includes` edges to that directory's conventional
+files, settled against the namespace's live paths; a registry or git source
+names nothing in the tree.
 `find_in_parent_folders()` names the nearest ancestor `terragrunt.hcl`
 (or `root.hcl`). `.tfvars` files are chunk-only (values, not declarations).
 Outside the extractor stamp with the other lanes.
@@ -150,10 +157,11 @@ class HclUnits:
 
 
 def hcl_scope(path: str) -> str:
-    """The module's scope: its directory dotted, `root` for the top level —
-    every file of one directory shares it (Terraform's unit is the module)."""
+    """The module's scope: its directory dotted, `/` for the top level — every
+    file of one directory shares it (Terraform's unit is the module). A dotted
+    directory holds no `/`, so no directory has the top level's scope."""
     d = posixpath.dirname(path).strip("/")
-    return d.replace("/", ".") if d else "root"
+    return d.replace("/", ".") if d else "/"
 
 
 def _tokens(text: str) -> list[_Tok]:

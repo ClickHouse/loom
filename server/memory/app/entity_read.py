@@ -30,7 +30,7 @@ from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
 from server.core.ch import sequential_reads
 from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
-from server.knowledge.app.entity_link_reads import context_facets, entity_alias_rows
+from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key
 from server.knowledge.domain.item_links import AliasReason
 from server.memory.app import entity_key
@@ -88,6 +88,41 @@ class MentionRef:
     address: str
     owner_namespace: str = ""
     owner_uri: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AssumedDecision:
+    """A decision on two entity addresses a dry run resolves as if it were written, or with
+    `revoked` as if it were revoked: its alias and its row are added to, or taken out of,
+    what the reads answer, and its pair's suggestion row (`suggestion`, when there is one)
+    reads as the commit leaves it, settled or open again. Nothing is written."""
+
+    row: PairRow
+    revoked: bool = False
+    suggestion: PairRow | None = None
+
+    @property
+    def opens(self) -> bool:
+        """Whether the pair's suggestion row is open once the commit is done: a decision
+        settles it, and its revoke opens a settled one again."""
+        s = self.suggestion
+        return self.revoked and s is not None and s.state in ("open", "decided")
+
+    @property
+    def owner(self) -> str:
+        """The owner of the alias the decision writes."""
+        return f"{DECISION_OWNER}{self.row.decision_id}"
+
+    def alias(self, org: str) -> AliasRow | None:
+        """The alias a `same` on a name-only mention and a record writes: the mention's
+        address names the record."""
+        d = self.row
+        if self.revoked or d.state != "same" or d.pair_kind != "mention_record":
+            return None
+        mention = d.right if d.keep == d.left else d.left
+        return AliasRow(
+            key(org, mention), d.namespace, mention, d.keep, self.owner, AliasReason.LOOKUP_FORM
+        )
 
 
 def node_state(resolution: Resolution) -> Literal["live", "unresolved"]:
@@ -202,12 +237,33 @@ def _via(owner_uri: str, reason: str) -> tuple[_Via, str | None]:
     return ("lookup" if reason == AliasReason.LOOKUP_FORM else "exact"), None
 
 
+def _assumed_aliases(
+    org: str,
+    rows: list[AliasRow],
+    assume: Sequence[AssumedDecision],
+    namespaces: Collection[str],
+) -> list[AliasRow]:
+    """`rows` with each assumed decision's alias added in a readable namespace, or taken
+    out when it is assumed revoked."""
+    if not assume:
+        return rows
+    gone = {d.owner for d in assume}
+    out = [r for r in rows if r.owner_uri not in gone]
+    out += [
+        alias
+        for d in assume
+        if (alias := d.alias(org)) is not None and alias.namespace in namespaces
+    ]
+    return out
+
+
 async def _found(
     org: str,
     refs: Mapping[str, EntityRef],
     readable: Mapping[str, Sequence[str]],
     *,
     sequential: bool,
+    assume: Sequence[AssumedDecision] = (),
 ) -> dict[str, _Found]:
     """Each canonical address of `refs` -> the records its alias rows and its own key
     reach in the readable namespaces, those a decision alias chose alone in theirs: one
@@ -218,6 +274,7 @@ async def _found(
         by_key[key(org, a)].append(a)
     with sequential_reads() if sequential else nullcontext():
         rows = await entity_alias_rows(org, list(by_key), namespaces)
+    rows = _assumed_aliases(org, rows, assume, namespaces)
     found = {a: _Found(ref) for a, ref in refs.items()}
     # address -> {(namespace, target ref): (via, rule)}
     aliased: dict[str, dict[tuple[str, EntityRef], tuple[_Via, str | None]]] = defaultdict(dict)
@@ -260,13 +317,17 @@ async def _found(
 
 
 async def _decide(
-    org: str, found: Mapping[str, _Found], *, sequential: bool
+    org: str,
+    found: Mapping[str, _Found],
+    *,
+    sequential: bool,
+    assume: Sequence[AssumedDecision] = (),
 ) -> dict[tuple[str, str], set[tuple[str, str]]]:
     """Apply the decisions in force between the records an address reached in one
-    namespace: a `same` keeps its `keep` record alone of the two, naming the decision as
-    the rule. Answers the `different` pairs by (namespace, kind). Per kind, one read per
-    form field's worth of the records each address reached in a namespace, none before
-    every replica can hold a decision."""
+    namespace, with the assumed ones added or taken out: a `same` keeps its `keep` record
+    alone of the two, naming the decision as the rule. Answers the `different` pairs by
+    (namespace, kind). Per kind, one read per form field's worth of the records each
+    address reached in a namespace, none before every replica can hold a decision."""
     wanted: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
     for f in found.values():
         for ns, targets in f.by_ns.items():
@@ -278,14 +339,16 @@ async def _decide(
         read = await asyncio.gather(
             *(entity_pairs.decisions_among(org, k, groups) for k, groups in wanted.items())
         )
+    gone = {d.row.decision_id for d in assume}
+    rows = [d for part in read for d in part if d.decision_id not in gone]
+    rows += [d.row for d in assume if not d.revoked and d.row.kind in wanted]
     same: dict[tuple[str, str], list[PairRow]] = defaultdict(list)
     differents: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
-    for rows in read:
-        for d in rows:
-            if d.state == "same" and d.keep in d.ends:
-                same[(d.namespace, d.kind)].append(d)
-            elif d.state == "different":
-                differents[(d.namespace, d.kind)].add(d.ends)
+    for d in rows:
+        if d.state == "same" and d.keep in d.ends:
+            same[(d.namespace, d.kind)].append(d)
+        elif d.state == "different":
+            differents[(d.namespace, d.kind)].add(d.ends)
     for decisions in same.values():
         decisions.sort(key=lambda d: (d.decided_at or datetime.min, d.decision_id))
     for f in found.values():
@@ -431,14 +494,25 @@ async def _suggested(
     found: Mapping[str, _Found],
     names: Sequence[str],
     readable: Mapping[str, Sequence[str]],
+    assume: Sequence[AssumedDecision] = (),
 ) -> set[str]:
     """Those of the name-only addresses `names` an open suggestion names in a readable
-    namespace: one read, none before every replica can hold a suggestion."""
+    namespace, the assumed decisions' suggestion rows read as their commits leave them:
+    one read, none before every replica can hold a suggestion."""
     if not names or not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
         return set()
     kinds = sorted({found[a].ref.kind for a in names})
     nss = sorted({ns for k in kinds for ns in readable.get(k, ())})
-    return set(await entity_pairs.open_suggestion_forms(org, nss, kinds, names))
+    settled = [d.suggestion for d in assume if d.suggestion is not None]
+    out = set(
+        await entity_pairs.open_suggestion_forms(
+            org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
+        )
+    )
+    for d in assume:
+        if d.opens and d.row.namespace in readable.get(d.row.kind, ()):
+            out.update(a for a in d.row.ends if a in names)
+    return out
 
 
 async def holders(org: str, addresses: Iterable[str]) -> dict[str, tuple[str, ...]]:
@@ -486,11 +560,33 @@ async def resolve_links(org: str, links: Sequence[MentionRef]) -> list[Resolutio
     Each link counts once in `loom.entity.resolution`. One alias read, one key read and
     one decision read per kind, one context read and one suggestion read per
     MAX_ADDRESSES distinct addresses."""
-    return await _resolve_links(org, links, None)
+    return _counted(await _resolve_links(org, links, None))
+
+
+async def preview_links(
+    org: str, links: Sequence[MentionRef], change: AssumedDecision
+) -> list[tuple[Resolution, Resolution]]:
+    """Each of `links` resolved now and as if `change` were written or revoked, the dry
+    run of `entity.decide`: the code that answers the read after the commit answers the
+    preview. The two resolutions read at once, and neither counts in
+    `loom.entity.resolution`, which counts served links."""
+    now, then = await asyncio.gather(
+        _resolve_links(org, links, None), _resolve_links(org, links, None, (change,))
+    )
+    return list(zip(now, then, strict=True))
+
+
+def _counted(answers: list[Resolution]) -> list[Resolution]:
+    for got in answers:
+        metrics.record_entity_resolution(got.outcome)
+    return answers
 
 
 async def _resolve_links(
-    org: str, links: Sequence[MentionRef], given: Mapping[str, str] | None
+    org: str,
+    links: Sequence[MentionRef],
+    given: Mapping[str, str] | None,
+    assume: Sequence[AssumedDecision] = (),
 ) -> list[Resolution]:
     canon: dict[str, str] = {}  # link address -> its canonical form
     refs: dict[str, EntityRef] = {}
@@ -518,13 +614,12 @@ async def _resolve_links(
                 readable,
                 sequential=sequential,
                 given=given,
+                assume=assume,
             )
     answers = []
     for link in links:
         a = canon.get(link.address)
-        got = UNRESOLVED if a is None else out[(a, link.owner_namespace, link.owner_uri)]
-        metrics.record_entity_resolution(got.outcome)
-        answers.append(got)
+        answers.append(UNRESOLVED if a is None else out[(a, link.owner_namespace, link.owner_uri)])
     return answers
 
 
@@ -536,11 +631,12 @@ async def _resolve_part(
     *,
     sequential: bool,
     given: Mapping[str, str] | None,
+    assume: Sequence[AssumedDecision] = (),
 ) -> dict[tuple[str, str, str], Resolution]:
     """`resolve_links` of at most MAX_ADDRESSES canonical addresses: (address, owner
     namespace, owner uri) of each of `links` -> its resolution."""
-    found = await _found(org, refs, readable, sequential=sequential)
-    differents = await _decide(org, found, sequential=sequential)
+    found = await _found(org, refs, readable, sequential=sequential, assume=assume)
+    differents = await _decide(org, found, sequential=sequential, assume=assume)
     joins = await _joins(org, found, differents)
     settled: dict[str, Resolution] = {}
     ties: set[str] = set()
@@ -560,7 +656,7 @@ async def _resolve_part(
             settled[a] = _strong(t, t.rule)
         else:
             ties.add(a)
-    for a in await _suggested(org, found, names, readable):
+    for a in await _suggested(org, found, names, readable, assume):
         settled[a] = SUGGESTED
     out = {
         (link.address, link.owner_namespace, link.owner_uri): settled[link.address]
@@ -581,7 +677,7 @@ async def resolve(
     if len(addresses) > MAX_ADDRESSES:
         raise ValueError(f"resolve takes at most {MAX_ADDRESSES} addresses")
     wanted = [a for a in dict.fromkeys(addresses) if parse_address(a) is not None]
-    got = await _resolve_links(org, [MentionRef(a) for a in wanted], context or {})
+    got = _counted(await _resolve_links(org, [MentionRef(a) for a in wanted], context or {}))
     return dict(zip(wanted, got, strict=True))
 
 
@@ -614,45 +710,93 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
     )
 
 
+async def _decided_joins(
+    org: str, kind: str, group: Sequence[EntityRecord]
+) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]]]:
+    """(namespace, address) of each of `group` -> the records a `same` decision in force
+    joins it to that the record read still serves (one retired past the window or removed
+    is none), and those a `different` keeps apart from it: one decision read per
+    namespace of `group`, and one key read of the partners outside `group`, none before
+    every replica can hold a decision. A decision names its two ends only, so one `same`
+    on (A, B) and another on (B, C) never join A to C."""
+    same: dict[tuple[str, str], set[str]] = defaultdict(set)
+    different: dict[tuple[str, str], set[str]] = defaultdict(set)
+    if not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
+        return same, different
+    ends: dict[str, list[str]] = defaultdict(list)
+    for r in group:
+        ends[r.namespace].append(r.address)
+    with sequential_reads() if await _recent_writes(org, sorted(ends)) else nullcontext():
+        rows = await entity_pairs.record_decisions_naming(org, kind, ends)
+    for d in rows:
+        held = same if d.state == "same" else different
+        held[(d.namespace, d.left)].add(d.right)
+        held[(d.namespace, d.right)].add(d.left)
+    served = {(r.namespace, r.address) for r in group}
+    partners = {(ns, a) for (ns, _), held in same.items() for a in held} - served
+    keys = sorted({ref.key for _, a in partners if (ref := parse_address(a)) is not None})
+    if keys:
+        found = await store.by_keys(
+            org,
+            sorted({ns for ns, _ in partners}),
+            kind,
+            keys,
+            history_days=settings.knowledge_entity_catalog_history_days,
+        )
+        served |= {(r.namespace, r.address) for r in found}
+    kept = {spot: {a for a in held if (spot[0], a) in served} for spot, held in same.items()}
+    return kept, different
+
+
 async def _joined(
     org: str, records: Sequence[EntityRecord]
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """(namespace, key) of each of `records` -> the addresses of the other records of its
-    namespace and kind that hold one of its match keys, the first JOINED_MAX by key: one
-    read per kind, binding the namespaces of its records. The read serves the first
+    namespace and kind that hold one of its match keys or that a `same` decision in force
+    joins it to, less those a `different` keeps apart, the first JOINED_MAX by address:
+    one holder read per kind, binding the namespaces of its records, and one decision read
+    per namespace of them (`_decided_joins`). The holder read serves the first
     JOINED_MAX + 1 holders of each match key in each namespace, the record itself among
     them at most once, so it holds every record's first JOINED_MAX others whatever the
     other keys' holders number. The caller read the records, so their namespaces are
     readable."""
     groups: dict[str, list[EntityRecord]] = defaultdict(list)
     for r in records:
-        if r.match_keys:
-            groups[r.kind].append(r)
+        groups[r.kind].append(r)
     out: dict[tuple[str, str], tuple[str, ...]] = {}
     for kind, group in groups.items():
-        holders = await store.by_match_keys(
-            org,
-            sorted({r.namespace for r in group}),
-            kind,
-            sorted({m for r in group for m in r.match_keys}),
-            history_days=settings.knowledge_entity_catalog_history_days,
-            limit=JOINED_MAX + 1,
+        keyed = [r for r in group if r.match_keys]
+        holders = (
+            await store.by_match_keys(
+                org,
+                sorted({r.namespace for r in keyed}),
+                kind,
+                sorted({m for r in keyed for m in r.match_keys}),
+                history_days=settings.knowledge_entity_catalog_history_days,
+                limit=JOINED_MAX + 1,
+            )
+            if keyed
+            else {}
         )
+        same, different = await _decided_joins(org, kind, group)
         for r in group:
+            spot = (r.namespace, r.address)
             others = {
                 h.address
                 for m in r.match_keys
                 for h in holders.get((r.namespace, m), ())
                 if h.key != r.key
             }
+            others = (others | same.get(spot, set())) - different.get(spot, set())
             out[(r.namespace, r.key)] = tuple(sorted(others)[:JOINED_MAX])
     return out
 
 
 async def joined(org: str, addresses: Sequence[str]) -> dict[str, list[str]]:
-    """Per entity address, the records joined to the records it names by a verified
-    key: the other records of the same namespace and kind holding one of its match keys.
-    One hop only; an address with no readable record maps to []."""
+    """Per entity address, the records joined to the records it names: the other records
+    of the same namespace and kind holding one of its match keys or joined to it by a
+    `same` decision in force, less those a `different` keeps apart. One hop only; an
+    address with no readable record maps to []."""
     if len(addresses) > MAX_ADDRESSES:
         raise ValueError(f"joined takes at most {MAX_ADDRESSES} addresses")
     parsed = _parsed(addresses)

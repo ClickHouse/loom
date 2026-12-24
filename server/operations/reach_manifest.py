@@ -515,9 +515,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "entity.decide": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "entity.history": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "entity.suggestions": (
         "sdk_method",
         "dashboard",
     ),
@@ -711,6 +716,22 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.citations.check": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.approve": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.remove": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.composite.set": (
         "sdk_method",
         "dashboard",
     ),

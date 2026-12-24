@@ -2064,7 +2064,8 @@ In the dashboard it is **Clean up automatically** in the namespace's settings, o
 
 The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
 default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500
-namespaces; when more are left, or its time is over, the next pass goes on from there
+namespaces and stops early when too little time is left before its deadline to take
+another; when any are left, the next pass goes on from there
 `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` seconds later (300 by default). Of the memories the
 report lists it takes only those a machine captured: source class `extracted`, `observed` or
 `derived`, with no expiry of their own. A memory a person wrote or changed is left alone.
@@ -2107,7 +2108,7 @@ does not list the silent keys.
 From a terminal, `loom memory health --namespace <ns>` prints the report, with
 `--window-days <n>` for `silent_after_days`, and `--json` prints the whole answer.
 
-A namespace whose rows had never been recalled or served answered `live` 9,
+A namespace whose rows had never been served answered `live` 9,
 `recalled_ever` 0, `used_ever` 0, `silent` 9, `silent_older` 0, `silent_share` 1.0
 and `top_recalled` `[]`.
 

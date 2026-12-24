@@ -16,7 +16,7 @@ from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
-from server.memory.domain.worklist import STALE_SECTION
+from server.memory.domain.worklist import ENTITY_SUGGESTION, STALE_SECTION
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -78,6 +78,9 @@ class WorklistKind(BaseModel):
     # name each other are one, and a conflicted row that none names back is one on its own.
     # None under every other kind.
     open_conflicts: int | None = None
+    # Under `entity_suggestion`, the open suggestions across its entity kinds, whose number
+    # is `total`; None under every other kind.
+    open_total: int | None = None
     # Under `link_suggestion`, why no new suggestions are being made: `off` (switched off,
     # or no model call can be made) or `cost_cap` (the suggestions' cost limit is reached:
     # their share of the namespace's daily cost cap, the cap's last share spent by other
@@ -153,13 +156,13 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 
 
 class WorklistEntry(BaseModel):
-    """One waiting thing that is not a memory row. It carries no count and no value or
-    text of the thing it names."""
+    """One waiting thing that is not a memory row. It carries no value or text of the
+    thing it names, and no count but an entity kind's open suggestions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`).
+    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`) or `entity_kind` (its key is the kind).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.
@@ -221,6 +224,9 @@ class WorklistEntry(BaseModel):
     # Null to another reader and when the drafts could not be read; absent under every
     # other kind.
     open_drafts: list[OpenDraftOut] | None = None
+    # Under `entity_suggestion`, the entity kind's open suggestions; absent under every
+    # other kind.
+    open_count: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_other_kinds_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -237,6 +243,8 @@ class WorklistEntry(BaseModel):
                 data.pop(name, None)
         if self.kind != STALE_SECTION:
             data.pop("open_drafts", None)
+        if self.kind != ENTITY_SUGGESTION:
+            data.pop("open_count", None)
         return data
 
 

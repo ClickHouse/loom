@@ -77,7 +77,7 @@ from server.memory.domain.curator_prompts import (
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.prompt_fence import new_nonce
 from server.memory.domain.sensitivity import detect_sensitivity
-from server.memory.store import learnings, pg_learnings
+from server.memory.store import learnings, pg_learnings, refusals
 from server.memory.store.rows import next_version
 from server.observability import capture_consent, cost_accumulator, genai
 from server.settings.budgets import llm_max_tokens
@@ -286,6 +286,10 @@ async def _refused(org: str, namespace: str, row: dict[str, Any]) -> str:
             answer = await handle_memory_set(write.model_copy(update={"dry_run": True}))
     except customer.HOLDS:
         raise
+    except refusals.ErasureUnfinished as e:
+        # The write waits for an erasure that may reach the row: the pass drafts no more
+        # in the namespace, as when the evidence read finds the erasure (step 10).
+        raise definition_queue.EvidenceErased(str(e)) from e
     except HTTPException as e:
         if e.status_code >= 500:
             raise

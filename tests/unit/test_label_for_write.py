@@ -406,8 +406,8 @@ def _evaluation_token(*more: str) -> AuthInfo:
 
 
 def _read_back() -> MemorySetInput:
-    """The memory.set `loom import` sends for the walkthrough's decision, from the bundle
-    `loom export` wrote of `EXPORTED`, into `READ_BACK`."""
+    """The memory.set `loom import` sends into `READ_BACK` from a bundle of the
+    walkthrough's decision in `EXPORTED`, as the export writes it."""
     entry = {
         "org": ORG,
         "namespace": EXPORTED,
@@ -442,8 +442,8 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
 ) -> None:
     """Fails when the write `loom import` sends to read the walkthrough's export back is
     refused under the token CI runs `loom evaluate memory` with. That token has read the
-    exported namespace by then; a person's write is labelled from what it declares, and the
-    import declares nothing."""
+    exported namespace by then; a person's write reads no run record and is labelled from
+    what it declares, and the import declares nothing."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     world.records["tok:jti-evaluate::"] = _reads(EXPORTED, READ_BACK)
     body = _read_back()
@@ -455,6 +455,7 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
     )
     label = await _set_label(_evaluation_token(), body)
     assert (label.writer_rule, label.checked, label.entries) == ("person", True, ())
+    assert world.read_keys == []
 
 
 async def test_a_standard_tokens_copy_of_a_namespace_it_read_is_refused_unstored(

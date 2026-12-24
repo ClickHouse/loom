@@ -211,6 +211,26 @@ def test_a_sql_query_with_no_set_shows_the_sql_it_sent() -> None:
     assert step.statement == sql
 
 
+def test_a_facet_query_step_carries_the_statement_its_plan_ran() -> None:
+    plan = {
+        "datasets": [{"alias": "d", "kind": "facets", "fields": ["priority"]}],
+        "aggregates": [{"fn": "count", "name": "n"}],
+    }
+    ran = "SELECT count() AS n FROM facets_d"
+    result = {"rows": [[6]], "receipt": {"sql": ran, "plan": plan, "params": {}}}
+    step = step_of("knowledge.query", plan, result, ok=True, origin="model_tool", duration_ms=4)
+    assert step == Step(
+        "knowledge.query", True, "model_tool", 4, "counting", "Counting documents", ran
+    )
+    # A result without a readable statement steps without one, and a failed plan with
+    # its phase's words.
+    assert step_of("knowledge.query", plan, {"rows": []}, ok=True, origin="o", duration_ms=0) == (
+        Step("knowledge.query", True, "o", 0, "counting", "Counting documents")
+    )
+    failed = step_of("knowledge.query", plan, None, ok=False, origin="o", duration_ms=0)
+    assert (failed.label, failed.statement) == ("A count failed", None)
+
+
 def test_no_other_step_and_no_failed_or_refused_query_carries_a_statement() -> None:
     assert (
         step_of(

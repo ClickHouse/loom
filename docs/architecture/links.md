@@ -10,8 +10,9 @@ namespace; the [tables](#tables-and-keys) a link, an alias, a facet value and a
 derivation record are stored in; the [addresses](#addresses) and address keys they name;
 how `knowledge.get` [reads an item's links](#reading-links); the typed
 [facets](#facets) a source profile reads of its items; the
-[target checks](#target-checks) that record whether each link's target resolves; and how
-[erasure](#erasure) and a privacy purge remove them.
+[target checks](#target-checks) that record whether each link's target resolves, and the
+[report of unresolved references](#coverage-unresolved-references) a namespace admin reads
+of them; and how [erasure](#erasure) and a privacy purge remove them.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -407,7 +408,9 @@ runs every stated link through them before it stores one
 ([writing links](#writing-links)).
 
 `normalise` turns a stated link into its stored form. A spelling the index does not hold,
-or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`.
+or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`;
+a derived rule's name, `derived_relation`, since a rule's links are computed at read
+([derived rules](#derived-rules)).
 An inverse spelling swaps the ends and stores the link under the relation's name, as
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
@@ -1180,8 +1183,8 @@ source's links are drawn from its namespace's live mirror, and none while it has
 They are read only where the caller's read plan binds the source's copies in the mirror
 ([the reader's scope](#the-readers-scope)); a plan that binds another source of the same
 mirror admits none of them. A call whose plan does not bind them, as under an
-`include_per_item` of `false` or `"own"`, reads no sample and draws none, so it moves no
-arm. A label of one of the source's samples then answers as a missing sample, as
+`include_per_item` of `false` or `"own"` or an audience, reads no sample and draws none,
+so it moves no arm. A label of one of the source's samples then answers as a missing sample, as
 `knowledge.get` answers a copy its read plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
@@ -1257,8 +1260,11 @@ names, each authorized already. To these it adds the mirrors of the sources the 
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
 link row is read only when its owner namespace is one of them. `prepare` binds no mirror
 when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
-[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)),
-so such a read reads no mirrored copy's links.
+[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
+or the request names an audience that narrows it
+([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
+mirrored copy's links. Under that audience the gate admits a namespace only when the
+audience reads it too, so a link and its ends are served only to what both may read.
 
 ### One authority rule
 
@@ -1372,7 +1378,7 @@ relations name them. A cursor names a node by its address key, the last link ser
 there (`LinkPosition`: rank 0 or 1 in the sorted block with its recency, rank 2 in the
 tail), the hop and the first page's time, bound to the caller and to a digest of the
 items read and every field that selects or bounds links (`walk_digest`; `as_of` only
-when sent, and `derived`, which this build does not serve, never). A rank 0 or 1
+when sent, and `derived` never: only a first page walks the derived rules). A rank 0 or 1
 position re-reads the block, sorts it and serves what follows; a rank 2 position reads
 by key range past its link. A position always names a whole link, so a page never
 splits one link's asserters.
@@ -1534,6 +1540,85 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   `truncated` and `cut` of the same reply without it, and a hit left with neither field
   is still counted.
 
+### Derived rules
+
+A derived rule is a relation computed at read from a path of stored relations, with a
+facet of the linked items to return. It is a `relation_verb` entry whose `derived_json`
+holds its path and facet, registered with `namespace.register_ontology` and `derived`
+([reading an item's links](../features/knowledge.md#reading-an-items-links)).
+`server/knowledge/domain/derived_rules.py` parses and stores it, and
+`server/knowledge/app/links_derived.py` walks it.
+
+- **Registering.** A path has 1 to `knowledge_derived_rule_max_path` steps (default 3,
+  at most 4). Each step names an accepted stored relation of the namespace by any
+  spelling and the way it is followed: `out` along it, `in` against it. An inverse
+  spelling is stored as its relation with the direction flipped, and the last steps of a
+  path, never the first, may be `optional`. The refusals, first match:
+  `derived_path_too_long`, `first_step_optional`, `optional_before_required` (an
+  optional step a required one follows, which would change nothing), then per step
+  `unknown_relation` and `derived_of_derived`, and `unknown_facet` for a `project` that
+  no source of the namespace declares, naming those that are. A rule takes none of the
+  seven relation fields (`derived_relation_fields`). A live name keeps its kind: a
+  stored relation, a seed one included, becomes a rule only once it is tombstoned, and a
+  rule becomes a stored relation the same way (`relation_kind_change`). A rule's name is
+  a spelling no other relation may take, and a link stated under it is refused
+  `derived_relation`, so no link is stored under a rule's name. Nor is it a memory verb:
+  the memory extraction prompt, the triple writer and the typed facts reads leave rules
+  out of the namespace's vocabulary, so a memory fact under a rule's name is
+  unregistered. A rule is written only once every live replica runs migration 385
+  ([rolling upgrades](rolling-upgrades.md), rule 761).
+- **Where a path ends.** At its last step, or before any of its optional last steps:
+  `[a, b?]` ends after `a` and after `b`, `[a, b?, c?]` after each, `[a, b]` after `b`
+  alone.
+- **Walking.** `knowledge.get` with `links.derived` walks, after the links read, the
+  accepted rules of the item's namespace that `links.relations` names, or, with
+  `links.relations` unset, the first 16 by name, from the item read. A paged links read
+  walks them on its first page: a page read with `links.cursor` carries no derived link
+  and `derived_warnings: []`, and a read of several documents walks none and names
+  `links.derived` in `ignored_args`. Each step reads the links of the items the step
+  before reached, under its one relation and direction, through `node_links` at the
+  links read's time (`as_of`, else its first page's): the end read with the reach, label
+  and authority checks above, so an item the reader may not read is never reached, and
+  no path continues through it or names it. An entity and a deleted item end no path and
+  are not walked through, and a path never returns to the item read. The first step
+  reads up to the node budget the links read left, `knowledge_links_traverse_max_nodes`
+  less the nodes it served; each later step reads `knowledge_links_hub_degree` links per
+  item, and an item with more is a hub no path continues through, so raising the setting
+  also lets rules pass busier items. A step from more items than a links read starts
+  from, `knowledge_links_traverse_max_seeds`, stops the walk. Each item a rule reaches
+  costs one node of the budget, however many paths reach it. Rules run four at a time;
+  each wave splits what is left evenly and takes back what its rules did not use.
+- **The answer.** Each item where a path ends is an edge from the item read under the
+  rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,
+  `via` the addresses it passed and `authority` `lead` when a link on the path is a
+  lead. For a rule with a `project` it carries `projected`, up to 32 of the linked
+  item's values of that facet, read by where the item is stored, in one keyed read of
+  the facet table for the rule's ends. An item that several paths reach keeps the
+  shortest, the one of strong links at the same length. The items the edges pass are
+  nodes at the first hop they are reached, their kinds read in one read per rule. The
+  derived links join the graph whole (`LinkWalk.derived`): a graph the reply budget cuts
+  leaves out stored links, and the answer retains the proof of each mirrored copy a path
+  rests on, as it does for the links it serves.
+- **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
+  `relation_retired` (a relation of its path is no longer an accepted stored relation,
+  and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
+  stored form this build cannot read) and `rule_too_long` (a path longer than
+  `knowledge_derived_rule_max_path` allows now, stored before the limit was lowered;
+  `namespace.list_ontology` still lists it whole, with the limit in `derived_max_path`).
+  `nodes` and `seeds` also set `truncated`, and count the walk as `cut` in
+  `loom.links.derived_evaluations`; a `hub` alone does neither.
+- **Under a rule's name.** No links read reads a row stored under a rule's name: not
+  `knowledge.get`, a search's `expand`, `linked_to` and `not_linked`, nor the bisect's
+  read of an issue's causes. A relation tombstoned before its name became a rule keeps
+  the links stored under it; they are not served beside the rule's, and a filter that
+  names the rule matches none. `node_links` takes the names to skip from every caller
+  (`RelationIndex.derived_names`), so a new reader cannot leave them out.
+- **Nothing stored.** Each read computes the links again from the links as they stand,
+  so a changed, moved or erased input link or item changes the next answer, and nothing
+  a rule derives needs erasure: `derived_json` holds relation and facet names only.
+  `loom.links.read` times each rule's walk under the label `rule`, and
+  `loom.links.derived_evaluations` counts the walks by outcome.
+
 ### Filters
 
 `linked_to` and `not_linked` on a knowledge search
@@ -1585,6 +1670,65 @@ of documents is bound across several parameters (`ch_params.one_of`, `none_of`),
 the pure document-set filter cannot import that module. Every statement of a request
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
+
+### Authority in cause ranking
+
+`code.bisect_candidates` with an `issue_number` takes the issue's causes from its
+`caused_by` links (`server/code/app/bisect_causes.py`), read at the keys of the issue's
+address: the address, its lookup forms and the aliases of the item stored at it in the
+tracker namespace. The scope is that of a links read addressed to the tracker namespace,
+whose row names the issue. A `node_links` read with `authority_terms(scope, "all")`, in
+which a downgraded row counts as a lead, as a fetch with `authority: all` shows it, pages
+through the rows until it holds more than 64 links or the rows end. A read cut short
+keeps its first 65 links in key order, so leads at the issue could cut a strong link
+out of it: only then does a second read take the strong links alone, with
+`authority_terms(scope, "strong")`. The issue seeds the reads as an address, not as a
+served item, so the owner of every link is checked: a link whose owner the caller cannot
+read is dropped and counted nowhere. The reads share the bisect's budget
+(`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the call's deadline is nearer, and
+none when too little of it is left); past it, or on an error, the causes are the
+tracker's edges alone, and a cut by the deadline is named `cause_links` in
+`partial_reason`. A record that already names the introducing commit is answered
+without them, unless the call re-scans.
+
+The reads keep each other end as stored (`ends="stored"`): a pull request usually lives
+in the tracker and need not be a stored document, which a resolved read would drop. An
+end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
+repositories, at the strongest authority of its links, and only once the tracker
+answers its `repo#number` as a pull request row under the authorized tracker namespace,
+so another repository's row of the same number neither stands in for it nor drops it.
+The tracker's edges are those of the issue's own `repo#number`, not of another
+repository's item of the same number. One row read asks at most 64 refs, strong links'
+first, then the tracker's edges', then the leads of links; any other end is used
+nowhere. The causes are keyed by number: of two repositories' pull requests of one
+number, the first asked is kept. A scanned candidate is a cause's pull request when it
+has the web address of the cause's tracker row, compared ignoring case, so another
+repository's pull request of the same number in the scanned pool is neither marked nor
+taken for it.
+
+- **A strong link** names the culprit: its pull requests, at most 8, are the candidates,
+  scored 3.0, the scan is not run and the verdict is `graph_named`. On a re-scan the scan
+  runs, and a pull request a strong link names is marked `named_by: caused_by_edge`
+  where it ranks or, when the scan did not reach it, appended at 0.0 whatever its merge
+  time: it is the record's claim the re-scan checks. As no scan hit, it never turns
+  `no_candidates` into `candidates`.
+- **A lead**, a link no trusted asserter wrote or a tracker `caused_by` edge, which
+  carries no provenance, names no culprit and does not stop the fix candidate's read.
+  The scan runs, and once its ranking stages have ordered the pool, each pull request a
+  lead names, at most 8, is marked `named_by: caused_by_lead`. It keeps its scan score
+  and is placed below the candidates the pool's order ties it with: its neighbours of
+  the same demotion tier and the same fused score or, unfused, the same score with the
+  symbol bonus. A place a later stage gave on other evidence (a later pull request's
+  cause statement, the fix's blame, the rerank) is kept. A lead the scan did not reach
+  is appended at 0.0 only when the tracker holds it as merged at a known time no later
+  than the report and inside the bounds the scan holds its own candidates to: a release
+  of the scanned range or, with none, a merge inside the scan's time window. With
+  neither, as when no failing version is known and no scan runs, the report alone
+  bounds it. As no scan hit, it never turns `no_candidates` into `candidates`.
+
+A machine block's `caused_by` link is strong only when its author is listed and a trust
+entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any
+other account is a lead, and it never skips the scan.
 
 ### Re-deriving after a profile change
 
@@ -2150,6 +2294,60 @@ erasure or an unreadable profile held back, the rows the fence withdrew and the 
 used in its outcome, and the metrics `loom.link_target_checks` and
 `loom.links.unresolved_ratio` ([telemetry](../features/observability/telemetry.md)).
 
+## Coverage: unresolved references
+
+`knowledge.source.list` with `unresolved: true` gives a namespace admin each source's
+report of the links its items assert whose target the admin cannot read
+(`link_checks.fill_unresolved`, statements in `server/knowledge/store/link_checks.py`):
+
+| Field          | Meaning                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `links`        | the source's links the worker has checked                                                                                       |
+| `unresolved`   | those whose target no namespace the admin reads holds                                                                           |
+| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up                                           |
+| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts                                  |
+| `truncated`    | the source has more groups than `groups` lists; the totals count them all                                                       |
+| `checked_at`   | when the worker last ended a recheck lap of the namespace; null before its first lap ends and for a source with no checked link |
+| `complete`     | false while the worker's first walk of the namespace's links runs                                                               |
+
+**Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
+holder namespaces any check row of the namespace names, 1,000 at most, and the admin's
+own namespace are each judged once with the admin's viewer grant; a grant that cannot be
+verified counts as unread and is noted `identity: unresolved_reach_unverified`. A target
+held only outside the admin's reach counts as unresolved, and so does one only a mirror
+or another reserved namespace holds, since a check row never names those. The report
+names nothing of the holding item: no title, no namespace, no address but the link's own.
+
+**Samples.** A group lists up to `knowledge_unresolved_samples_max` distinct target
+addresses of its unresolved links (20 by default, 0 to 200, 0 for none), sorted. Five
+links to one missing item count 5 and give one sample. Each sample is an address a link
+in the admin's own namespace names. A group with more than 200 distinct unresolved
+addresses lists some of them, sorted, and can list others on the next read.
+
+**Freshness.** The report reads the check rows as the worker last wrote them: an
+unresolved target found later leaves the report when the recheck rotation next reaches
+it, and a link written after the first walk appears within a pass or so. A target removed
+after its link resolved counts again only when that link is next written. `complete` and
+`checked_at` read the worker's cursor of the namespace on every list, so `complete` turns
+true on the first list after the first walk ends; while it is false, links not checked
+yet are in no count and an empty report does not mean every link resolves. `checked_at`
+is the end of the rotation's last lap, the same for every source and every caller: the
+check time of a row moves only when the row is looked up again, which happens to a target
+no namespace holds and never to one held only outside the admin's reach, so the report
+reads no row's own. The holder namespaces are cached a minute per namespace for every
+caller. The report is cached a minute per namespace, set of sources, set of readable
+namespaces, sample count, `complete` and `checked_at`, each read before the report: two
+admins with different reach never share an answer, and counts read before the first walk
+or a lap ended are never served as complete or with that lap's time. Lists that miss the
+cache with the same key at once share one read.
+
+**Who sees it.** A caller who is not a namespace admin gets the plain list, with no
+`unresolved` key on any entry, and the answer's `applied` names the field
+(`{field: "unresolved", requested: true, served: false, reason: "admin_only"}`); that
+costs one admin check. A mirrored source has no check rows and no report. A server a
+release behind answers the plain list and names `unresolved` in `ignored_args`, which the
+SDKs raise as their not-applied error.
+
 ## Erasure
 
 The census lists all nine tables, so the residue check reads each one
@@ -2409,6 +2607,8 @@ build writes is erased by this one.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.
+- An unresolved-reference report counts a target resolved only where the admin reads a
+  namespace that holds it, and names nothing of the holding item.
 
 ## Related
 

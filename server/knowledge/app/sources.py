@@ -59,6 +59,7 @@ from server.auth.reader_identity import check_persons, refused_persons
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
+from server.clients import notion as notion_client
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
@@ -82,6 +83,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.hashing import sha256_text
+from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app import namespace_classification
 from server.identity.app.request_scope import request_narrowed
@@ -126,6 +128,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
@@ -149,6 +152,7 @@ from server.knowledge.app import (
     facet_reads,
     item_links_write,
     legal_holds,
+    link_checks,
     mode_advice,
     screening,
     source_access,
@@ -201,6 +205,7 @@ from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds import notion as notion_kind
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.domain.mcp_identity import ResourceIdentity
@@ -1222,6 +1227,11 @@ def _shown_sync(
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
         sync.next_due_at = ""
+    # A source this build does not serve shows no count of the copies it holds.
+    if details and src.kind == "notion" and domain.served(src):
+        bound = kinds.option(src, notion_kind.UNSHARE_BOUND.key)
+        if (unshare := notion_kind.unshare_shown(detail, bound, now)) is not None:
+            sync.unshare = KnowledgeSourceUnshare(**unshare)
     return sync
 
 
@@ -1751,19 +1761,7 @@ async def handle_knowledge_source_list(
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
-    # Judged as the org-wide list judges them, from the states read above, for the sources
-    # whose sync block the namespace's readers are shown: one whose rate the caller is shown
-    # also reads paused while that budget's pause runs.
-    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
-    served = [s for s in found if domain.served(s)]
-    health = sync_health.health_of_details(
-        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
-    )
-    for s, entry in zip(found, entries, strict=True):
-        entry.rate = rates.get(s.source_id)
-        if (h := health.get(s.source_id)) is not None:
-            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
-            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+    _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
@@ -1781,6 +1779,7 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
         input.org,
         input.namespace,
@@ -1796,6 +1795,7 @@ async def handle_knowledge_source_list(
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
+        applied=applied,
         revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -1808,6 +1808,42 @@ async def handle_knowledge_source_list(
         facet_fields=await _facet_fields(input.org, input.namespace),
         facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
+
+
+def _fill_rates(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    rates: Mapping[str, KnowledgeSourceRate],
+    sync_details: Mapping[str, dict[str, Any]],
+    now: datetime,
+) -> None:
+    """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
+    org-wide list judges it, from the sync details read for the list, for the sources whose
+    sync block the namespace's readers are shown: one whose rate the caller is shown also
+    reads paused while that budget's pause runs."""
+    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
+    served = [s for s in found if domain.served(s)]
+    health = sync_health.health_of_details(
+        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
+    )
+    for s, entry in zip(found, entries, strict=True):
+        entry.rate = rates.get(s.source_id)
+        if (h := health.get(s.source_id)) is not None:
+            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
+            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+
+
+async def _fill_unresolved(
+    input: KnowledgeSourceListInput,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+) -> list[Applied]:
+    """With `unresolved`, each source's unresolved-reference report
+    (`link_checks.fill_unresolved`); the answer's `applied` entries."""
+    if not input.unresolved:
+        return []
+    note = await link_checks.fill_unresolved(input.org, input.namespace, found, entries)
+    return [] if note is None else [note]
 
 
 async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool) -> bool:
@@ -2460,6 +2496,11 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
+    if notion_kind.UNSHARE_BOUND.key in options:
+        # A new source stores and lists no page yet: its sync turns' floor alone.
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key], notion_kind.unshare_turn_floor_s(), 0
+        )
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
@@ -3402,6 +3443,50 @@ async def _set_profile(
     )
 
 
+async def _require_kind_options_settable(
+    src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """Refuse the kind options an update `sent` that cannot be set: a page store source's
+    unshare bound that it cannot hold at its rate for the pages it stores (counted here, as
+    a turn counts them) and those its last id pass listed (from its sync state), then any
+    option until every process runs the build that reads them. The value goes first, as on
+    an add."""
+    if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
+        pages = await store.count_items(src.org, *domain.home(src))
+        last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
+        rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key],
+            notion_kind.unshare_min_bound(pages, last.listed, rps),
+            max(pages, last.listed),
+        )
+    # The items a change writes are gated in `_update_plan`, after it builds them.
+    await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
+
+
+def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
+    """Refuse a page store source's unshare bound below `smallest`, the smallest it holds
+    (`kinds.notion.unshare_min_bound`), saying which binds: its sync turns, which an id
+    pass due every half bound waits for, or its rate budget, a quarter of which two passes
+    a bound over `listing` page ids fit in."""
+    if bound_s >= smallest:
+        return
+    binds = notion_kind.unshare_binds(smallest)
+    if binds == "rate":
+        why = (
+            f"two id passes a bound must list the {listing:,} pages its integration shares "
+            "within a quarter of its rate budget"
+        )
+    else:
+        why = (
+            "an id pass is due every half bound and runs in a sync turn, and a source's next "
+            f"turn can end {notion_kind.unshare_turn_gap_s():,} s after the last one starts "
+            "(knowledge_source_sync_interval_seconds plus twice "
+            "knowledge_source_sync_max_pass_seconds)"
+        )
+    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds=binds)
+
+
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
@@ -3462,10 +3547,7 @@ async def _update(
     sent = sent_options(input.kind_options)
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
     if sent:
-        # The items a change writes are gated in `_update_plan`, after it builds them.
-        await source_gates.require_fleet(
-            source_gates.gate_of(src.kind, src.items, sent, src.config)
-        )
+        await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The catalogue leg (a mirrored source's sync turn) retags the source's documents:

@@ -24,7 +24,7 @@ from server.core.errors import (
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import catalog_admin
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.catalog_card import CardFields
+from server.knowledge.domain.catalog_card import CardFields, card_uri
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import CARD_DEFAULTS
 from server.memory.app.provenance import writer_actor
@@ -871,7 +871,7 @@ async def test_more_documents_than_a_call_reads_are_refused_at_the_card_write(
         ),
     ],
 )
-@pytest.mark.parametrize("address", ["docs/a.md", f"catalog://{NS}/team-chat"])
+@pytest.mark.parametrize("address", ["docs/a.md", card_uri(NS, "team-chat")])
 async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card_write(
     world: CardWorld, probes: list[str], arguments: dict[str, Any], problem: str, address: str
 ) -> None:

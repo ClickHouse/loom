@@ -79,6 +79,7 @@ from server.knowledge.app import (
     legal_holds,
     lifecycle,
     link_targets,
+    links_derived,
     links_read,
     list_living,
     marks_read,
@@ -1183,7 +1184,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             output.facets, output.facet_explain = facet_reads.item_facets(
                 facets, row, output._hidden_cuts
             )
-            _living(output, row, page, rules, reads)
+            _living(output, row, await _cut_hints(input.org, output, row, page), rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
@@ -1248,11 +1249,14 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     (`item_links_read.read_links`), cut to what the reply budget leaves (`_graph_room`).
     How the read served the request is noted first, so the graph is measured beside it:
     a depth served otherwise in `applied`, the options this build does not serve in
-    `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. The
-    request is priced as the budget shape of the depth it walked
-    (`item_links_read.budget_shape`)."""
+    `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. With
+    `links.derived`, the links the namespace's derived rules compute from the item join
+    the graph (`links_derived.add`). The request is priced as the budget shape of the
+    depth it walked (`item_links_read.budget_shape`), or as that of the derived rules'
+    walk when they walk."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
     note_budget_shape(item_links_read.budget_shape(walk))
+    walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
 
@@ -1270,7 +1274,7 @@ async def _graph_alone(
     the walk finds no such item (`found: false`, `replaced_by` for a renamed address, the
     drafts of an item held as a draft). Before every live replica reads the link tables
     the walk finds none, and the whole read answers a live document with an empty graph.
-    The request is priced as the budget shape of the depth it walked."""
+    The request is priced as `_links` prices it, and carries the derived links it does."""
     if input.links is None or not item_links_read.graph_only(input.fields):
         return None
     if input.draft is not None or input.draft_id is not None or input.fresh:
@@ -1279,6 +1283,7 @@ async def _graph_alone(
     note_budget_shape(item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
+    walk = await links_derived.add(input, walk)
     output = KnowledgeGetOutput(
         found=True,
         source_uri=input.source_uri,
@@ -1731,6 +1736,26 @@ async def _page_marks(
         return None
 
 
+async def _cut_hints(
+    org: str, output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
+) -> PageMarks | None:
+    """`page` with the namespace hints of the Rests on list the answer serves when it cuts
+    the frontmatter (`_cut_frontmatter`, either cut): the marks read looked them up by the
+    record, before the cut was known (`decision_mark_reads.served_hints`). Only for a
+    list `_living` serves, from a record of this text."""
+    fm = output._cut_frontmatter
+    if page is None or page.rests_on is None or fm is None:
+        return page
+    # `page` is `marks_for` of this key alone (`_page_marks`), which holds it, as in `_living`.
+    index = page.docs[(row.namespace, row.source_uri)].index
+    if marks_read.trusted_index(index, row.content_sha256, row.version) is None:
+        return page
+    hints = await decision_mark_reads.served_hints(
+        org, page.rests_on, fm.decisions, page.hints, doc_namespace=row.namespace
+    )
+    return replace(page, hints=hints)
+
+
 def _living(
     output: KnowledgeGetOutput,
     row: DocumentRow,
@@ -1776,7 +1801,7 @@ def _living(
     key = (row.namespace, row.source_uri)
     doc = marks_read.served(page)[key]
     index = doc.trusted(row.content_sha256, row.version)
-    raw = page.docs[key].marks if key in page.docs else ()
+    raw = page.docs[key].marks
     cleared = (
         reads.cleared(drafts.live_of(row), [r.mark for r in raw]) if reads else frozenset[str]()
     )

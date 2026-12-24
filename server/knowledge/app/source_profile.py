@@ -60,6 +60,7 @@ from server.knowledge.domain import (
     extraction,
     facets,
     hidden_text,
+    kinds,
     link_checks,
     machine_blocks,
     reference_rules,
@@ -272,6 +273,14 @@ async def for_sources(
     return found
 
 
+def with_kind_defaults(stored: StoredProfile, kind: str) -> StoredProfile:
+    """`stored` with the default facet rules of the source kind `kind`
+    (`KindSpec.default_profile`, `source_profile.with_defaults`): the profile a derive
+    applies and its records' digests are compared with."""
+    spec = kinds.spec(kind)
+    return profiles.with_defaults(stored, spec.default_profile if spec is not None else None)
+
+
 async def read(src: KnowledgeSource) -> StoredProfile:
     """The source's profile (`for_sources`), the defaults at version 0 while none is
     stored."""
@@ -358,6 +367,10 @@ def _refused(i: int, name: str, reason: str, text: str) -> ValidationError:
     return ValidationError(f"{where}: {text}", reason=reason, field=where)
 
 
+def _derived_text(name: str) -> str:
+    return f"relation {name} is a derived rule, computed at read and never stored"
+
+
 def _ends(to: str, entity_kind: str | None, reverse: bool) -> tuple[str, str]:
     """The endpoint tokens of a field rule's links: the item, and what its values name."""
     target = {"entity": f"entity:{entity_kind}", "person": "entity:person"}.get(to, "item")
@@ -412,6 +425,8 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
                 )
             if n.reason == "relation_retired":
                 raise _refused(i, "relation", n.reason, f"relation {n.detail} is retired")
+            if n.reason == "derived_relation":
+                raise _refused(i, "relation", n.reason, _derived_text(n.detail))
             raise _refused(
                 i,
                 "to",
@@ -734,14 +749,15 @@ async def validate_extractors(
     at most 32 characters (`profile_key_kind`) and naming no kind a source row carries,
     a name a key kind may not take (`profile_key_kind_reserved`), no output naming
     people while `person_edges` is off (`person_edges_off`), and each other output's
-    relation registered and active in `index`, the registry read when an output is no
-    key, with ends that fit (`relation_unknown`, `relation_retired`,
-    `profile_endpoint_type`). Each a ValidationError with its reason, the extractor and
-    the field at fault. Without `own`, for a change that leaves the stored extractors
-    and container as they are, only the checks its other keys can fail run: the ids the
-    field rules take and the people the outputs name. A stored extractor passed when it
-    was stored; checked again, a rule a later build admits or a count past a lowered
-    limit would refuse a change that does not touch it."""
+    relation registered, active and stored in `index`, the registry read when an output
+    is no key, with ends that fit (`relation_unknown`, `relation_retired`,
+    `derived_relation` for a derived rule's name, `profile_endpoint_type`). Each a
+    ValidationError with its reason, the extractor and the field at fault. Without
+    `own`, for a change that leaves the stored extractors and container as they are,
+    only the checks its other keys can fail run: the ids the field rules take and the
+    people the outputs name. A stored extractor passed when it was stored; checked
+    again, a rule a later build admits or a count past a lowered limit would refuse a
+    change that does not touch it."""
     shipped = reference_rules.default_rules()
     at = _positions(p.extractors, {r.id for r in shipped}, own=own)
     fields = {r.id for r in p.links}
@@ -843,7 +859,8 @@ def _check_rule(
     """Refuse the extractor at `profile.extractors[i]` for a rule that does not compile
     with the container fields `context`, its `field` the refused part's path, a key
     output whose kind is not a key kind (`_check_key_kind`), and any other output whose
-    relation the registry does not hold, has retired, or whose ends do not fit."""
+    relation the registry does not hold, has retired or computes at read as a derived
+    rule, or whose ends do not fit."""
     rule, where = s.rule, f"profile.extractors[{i}]"
     try:
         reference_rules.compiled_json(s.rule_json, context)
@@ -874,6 +891,8 @@ def _check_rule(
             text, reason = relations.unknown_text(name, index), n.reason
         elif n.reason == "relation_retired":
             text, reason = f"relation {n.detail} is retired in this namespace", n.reason
+        elif n.reason == "derived_relation":
+            text, reason = _derived_text(n.detail), n.reason
         else:
             text, reason = f"relation {name} takes no {n.detail} end", "profile_endpoint_type"
         raise _extractor_refused(f"{out}.{part}", rule.id, text, reason, relation=name)
@@ -1413,7 +1432,12 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         )
         await check_versions(src, before.profile, candidate)
         rules = profiles.rule_changes(before.profile, candidate)
-        stored = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
+        # As a derive would apply it, the kind's default facet rules with its own.
+        stored = with_kind_defaults(
+            StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets),
+            src.kind,
+        )
+        applied = with_kind_defaults(before, src.kind).profile
         # Compiled in a worker thread, as the derive compiles them, while `link_edges` is
         # on or an extractor has a key output, which keys a write either way. A stored
         # extractor this build does not run, left as it is by the change, holds its links
@@ -1427,7 +1451,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         extractors = loaded.compiled
         linking = candidate.link_edges and any(e.asserts for e in extractors)
         keying = any(e.emits_keys for e in extractors)
-        faceting = bool(candidate.facets or before.profile.facets)
+        faceting = bool(stored.profile.facets or applied.facets)
         sample = _Sample(
             extracting=linking,
             keying=keying,
@@ -1486,7 +1510,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                         )
         answer = sample.answer(rules)
         if namespace and domain.governed(src):
-            answer.backfill = await _backfill(src, namespace, before.profile, candidate)
+            answer.backfill = await _backfill(src, namespace, applied, stored.profile)
     return answer
 
 

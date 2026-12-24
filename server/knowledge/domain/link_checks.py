@@ -1,6 +1,8 @@
 """Target checks of source-asserted links (docs/architecture/links.md#target-checks): an
 address's scheme and container, a source's declared unresolvable schemes, how a target's
-holders settle a check, and the rows of `loom.link_target_checks`.
+holders settle a check, the rows of `loom.link_target_checks`, and what the check
+worker's cursor of a namespace says to a report of them: whether its first walk of the
+namespace is done (`walked`) and when its recheck rotation last ended a lap (`lapped_at`).
 
 A link a source's item asserts gets one check row, keyed as the link is: whether its
 target resolves to a stored document or entity, which ordinary namespaces hold it, and
@@ -17,7 +19,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
@@ -36,6 +38,12 @@ TABLE: Final = "loom.link_target_checks"
 CURSOR_NS: Final = "link_target_check"
 HOLDERS_MAX: Final = 16  # not a setting: the ordinary namespaces one row lists
 UNRESOLVABLE_SCHEMES_MAX: Final = 64  # not a setting: the wire bound of the declared schemes
+# not a setting: the groups (relation, scheme, container) one source's unresolved-reference
+# report lists, those with the most unresolved links first
+REPORT_GROUPS: Final = 50
+# not a setting: seconds a namespace's report is reused for one readable set, and its
+# candidate holder namespaces for every caller
+REPORT_CACHE_S: Final = 60
 CheckState = Literal["resolved", "unresolved", "unresolvable"]
 # The rows a pass writes, by outcome: a link's first check `resolved` or `unresolved`, a
 # declared scheme's row stored with no lookup, a recheck, and a retracted link's tombstone.
@@ -268,6 +276,21 @@ def tombstone_row(end: LinkEnd, *, source_name: str, at: datetime) -> dict[str, 
         end, source_name=source_name, state="unresolved", holders=(), mirrored=False, at=at
     )
     return row | {"removed": 1}
+
+
+def walked(state: Mapping[str, Any]) -> bool:
+    """Whether the check worker's cursor state of a namespace says its first walk of the
+    namespace's links is done: the version tail runs (`after`) and no backfill is under
+    way. Empty before the worker's first visit."""
+    return bool(state.get("after")) and not state.get("backfill")
+
+
+def lapped_at(state: Mapping[str, Any]) -> datetime | None:
+    """When the check worker's recheck rotation of a namespace last ended a lap, from its
+    cursor state; None before the first lap ended. The same for every caller: the time of
+    a row's own check moves only for a target no namespace holds."""
+    at = state.get("lap_at")
+    return datetime.fromtimestamp(int(at), UTC) if at else None
 
 
 def check_key(row: Mapping[str, Any]) -> CheckKey:

@@ -17,6 +17,7 @@ from server.code.domain.anchor import Definition, bare_name, local_name
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
+from server.code.domain.lesson import copied_class
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
@@ -183,6 +184,7 @@ async def lessons_for_symbol(
             "namespace": str(row["namespace"]),
             # A pinned idea's lesson prints the option alone.
             "excerpt": memory_stage.decided_value(str(row["excerpt"])),
+            **copied_class(row),
             "code_state": state,  # as recorded; `unchecked` below holds back the guidance
             "rev": str(a.get("anchored_commit") or "")[:12],
             "first_written": str(row.get("created_at") or "")[:10],

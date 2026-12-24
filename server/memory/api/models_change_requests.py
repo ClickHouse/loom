@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.memory.api.models_common import version_number
+from server.memory.api.models_common import IdentityName, version_number
 from server.memory.domain.change_requests import MAX_REASON, encodes
 from server.memory.domain.protection import Action
 from server.operations.arguments import PerItemInput
@@ -49,8 +49,8 @@ class SuggestChangeInput(BaseModel):
     if_version: int | str | None = None
     # The agent that asks. The card names it.
     agent: str = Field(default="", json_schema_extra=MCP_HIDDEN)
-    # The session that asks: one that asks again adds no ask.
-    session_id: str = Field(default=SENTINEL, json_schema_extra=MCP_HIDDEN)
+    # The session that asks: one that asks again adds no ask. An empty one is none, as `-`.
+    session_id: IdentityName = Field(default=SENTINEL, json_schema_extra=MCP_HIDDEN)
     # The run that asks, where no session is named.
     run_id: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 
