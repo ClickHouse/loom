@@ -45,7 +45,20 @@ describe("switching the store a tracker reads", () => {
     const refused = setTrackerStore("dev", "kj", change);
     await expect(refused).rejects.toBeInstanceOf(NotAppliedError);
     await expect(refused).rejects.toThrow(
-      "Not applied by this server: the store switch. It served the call as a mapping change. Send it again once every Loom server runs this release.",
+      "Not applied by this server: the store switch. It served the call as a mapping change, which returns a mapped tracker to Loom's views. Set its mapping again, then send the switch once every Loom server runs this release.",
+    );
+  });
+
+  it("says a dry run an older server checked wrote nothing", async () => {
+    post.mockResolvedValueOnce({
+      name: "kj",
+      contract: { ok: true },
+      dry_run: true,
+      written: false,
+      ignored_args: ["store", "store_spec"],
+    });
+    await expect(setTrackerStore("dev", "kj", change, true)).rejects.toThrow(
+      "Not applied by this server: the store switch. It checked the call as a mapping change and wrote nothing. Send it again once every Loom server runs this release.",
     );
   });
 });

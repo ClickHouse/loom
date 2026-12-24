@@ -933,17 +933,26 @@ cannot remove it. The columns the migration adds stay, and an older build ignore
 `store_spec` and `allow_address_ids`, and each replica of this release serves a switch from
 its next request ([switching stores](../features/tracker/loom-store.md#switching-stores)).
 A switch writes the store columns that bindings on Loom's store use, so a switch to Loom's
-store waits until every replica reads them, as an add on Loom's store does. While replicas
-of the previous release still run, send no switch:
+store waits until every replica reads them, as an add on Loom's store does. What a switch
+sent during the rollout does depends on the release it upgrades from:
 
-- a replica of this release answers a switch to Loom's store, a dry run included, with 503
-  `rollout_incomplete` and changes nothing;
-- a replica of the previous release does not know `store`, `store_spec` or
-  `allow_address_ids`: it names them in `ignored_args` and serves the call as a mapping
-  change with no `mapping`. It returns the binding to Loom's views when its database holds
-  them, refuses with the contract's failure when it does not, and switches nothing. The
-  dashboard's Store… shows such an answer as not applied, so its Check never offers
-  Switch.
+- **From a release that serves bindings on Loom's store.** Its replicas declare `store` and
+  `store_spec` without serving them: they answer a switch with 422 `VALIDATION_FAILED`,
+  reason `store_switch_unsupported`, and change nothing, so send it again until a replica
+  of this release serves it. They serve a switch made on a replica of this release from
+  their next registry refresh, within `tracker_sources_refresh_seconds`.
+- **From a release before bindings on Loom's store.** Send no switch until every replica
+  runs this release: a switch that reaches a replica of the previous release can reset a
+  mapped binding to Loom's views. A replica of this release answers a switch to Loom's
+  store, a dry run included, with 503 `rollout_incomplete` and changes nothing. A replica
+  of the previous release does not know `store`, `store_spec` or `allow_address_ids`. It
+  names them in `ignored_args` and serves the call as a mapping change with no `mapping`,
+  which it stores unless the call is a dry run. A mapped binding whose database also
+  holds Loom's views is reset to those views, and the call answers 200; a mapped binding
+  whose database lacks them is refused with the contract's failure, and a binding on the
+  views stays as it is. The SDKs raise their not-applied error for such an answer and the
+  dashboard's Store… shows it as not applied, but the reset is stored: send the binding's
+  `mapping` again with `tracker.source.set_mapping`.
 
 Once every replica runs this release, a switch is served from the next request.
 

@@ -74,7 +74,7 @@ LINKS = (("fixes", 3, 1), ("fixes", 5, 4), ("duplicate_of", 2, 1))
 MOVED = {4: 7}  # issue 4 was acme/gears#7 when change 5 was linked to it
 # issue -> (its status in a release, the releases it is in)
 RELEASES = {1: ("Blockers", ("26.3",)), 2: ("Fixed", ("26.4",)), 4: ("Blockers", ("26.3", "26.4"))}
-COMPONENTS = {1: "DataPlane", 2: "Analyzer", 3: "DataPlane", 4: "DataPlane", 5: "DataPlane"}
+COMPONENTS = {1: "ComponentA", 2: "ComponentB", 3: "ComponentA", 4: "ComponentA", 5: "ComponentA"}
 REVIEWERS = {3: ("bo",), 5: ("ann", "bo")}
 ONLY_EXTERNAL = Item(999, "issue", "Only in the team's database", "cy", "open")
 _BY_NUMBER = {i.number: i for i in ITEMS}

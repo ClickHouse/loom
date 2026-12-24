@@ -317,15 +317,16 @@ async def active_store(org: str, name: str) -> ActiveStore | None:
     old in this process, so a switch made on any replica is served here within that
     second. None when no row holds the name. A failed read raises and is not kept: the
     caller refuses rather than read the store the snapshot names."""
-    from server.core.ch import get_client, sequential_reads, shared_work
+    from server.core.ch import decision_reads, get_client, sequential_reads, shared_work
 
     hit = _ACTIVE.get((org, name), MISS)
     if hit is not MISS:
         return cast(ActiveStore | None, hit)
     generation = _ACTIVE.generation
     # A fill every request of the binding reads: outside any one request's best-effort
-    # lane, so a refusal there is never kept as everyone's answer
-    with shared_work(), sequential_reads():
+    # lane, so a refusal there is never kept as everyone's answer. Its answer decides
+    # whether a retired binding still serves and which store answers.
+    with shared_work(), sequential_reads(), decision_reads():
         row = await get_client().query_one(
             f"SELECT store, store_spec, active FROM {TABLE} FINAL"
             " WHERE org = {org:String} AND name = {name:String} LIMIT 1",

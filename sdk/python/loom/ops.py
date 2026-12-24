@@ -9081,6 +9081,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
+    "tracker.source.set_mapping": {
+        "allow_address_ids": "store",
+        "store": "store",
+        "store_spec": "store",
+    },
     "working_memory.append": {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",

@@ -3633,6 +3633,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "tracker.source.set_mapping",
+        &[
+            ("allow_address_ids", "store"),
+            ("store", "store"),
+            ("store_spec", "store"),
+        ],
+    ),
+    (
         "working_memory.append",
         &[
             ("derived_from_complete", "label_checked"),

@@ -111,7 +111,9 @@ def _calls(b: Binding) -> Iterator[tuple[str, Callable[[], Awaitable[Any]]]]:
         )
     yield (
         "tracker.component",
-        lambda: h.handle_tracker_component(m.TrackerComponentInput(**ident, component="DataPlane")),
+        lambda: h.handle_tracker_component(
+            m.TrackerComponentInput(**ident, component="ComponentA")
+        ),
     )
     yield (
         "tracker.flaky",

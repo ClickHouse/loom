@@ -253,8 +253,8 @@ export async function setTrackerMapping(
  *  Loom's store, and on a switch to its external database a `mapping` (omitted keeps the
  *  stored one). `allow_address_ids` accepts items whose ids follow their address. A dry run
  *  checks and writes nothing. A server of a release before store switching names `store`
- *  in `ignored_args` and serves the call as a mapping change: that answer is a refusal
- *  (`NotAppliedError`), never a switch. */
+ *  in `ignored_args` and serves the call as a mapping change with no mapping, which a real
+ *  switch stores: that answer is a refusal (`NotAppliedError`), never a switch. */
 export async function setTrackerStore(
   org: string,
   name: string,
@@ -273,7 +273,9 @@ export async function setTrackerStore(
   });
   return requireApplied("tracker.source.set_mapping", answer, ["store"], {
     labels: { store: "the store switch" },
-    then: "It served the call as a mapping change. Send it again once every Loom server runs this release.",
+    then: dryRun
+      ? "It checked the call as a mapping change and wrote nothing. Send it again once every Loom server runs this release."
+      : "It served the call as a mapping change, which returns a mapped tracker to Loom's views. Set its mapping again, then send the switch once every Loom server runs this release.",
   });
 }
 
