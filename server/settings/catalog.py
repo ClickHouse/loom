@@ -6252,7 +6252,8 @@ class ModelSettings(BaseModel):
     # Model to answer with when a client's provider is still unavailable after
     # its retries (429 / 5xx / transport / timeout) or rejected the request
     # (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are
-    # configuration and never fall back. "" = fail the op.
+    # configuration and never fall back. A model that has its key gets no fallback whose
+    # provider has no key, or a fake one. "" = fail the op.
     llm_fallback_model: str = ""
     # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no
     # network or key and ranks by character overlap; the stack's env files name local
