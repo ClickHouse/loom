@@ -1,11 +1,13 @@
 package loom
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +69,7 @@ type Error struct {
 	RequestID      string
 	cause          error
 	notApplied     *notAppliedDetail
+	detail         *json.RawMessage // behind a pointer, so an Error stays comparable
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
@@ -193,6 +196,17 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: HTTP %d %s: %s", e.Op, e.Status, e.Code, e.Message)
 }
 
+// Detail returns a copy of the refusal's detail object as the server sent it, for the
+// fields a code adds, such as the next of a refused change to a protected memory. It is
+// nil for a redirect and for an answer whose detail is missing or is not an object. The
+// object can repeat text of the request, so it is not for logs; Error does not print it.
+func (e *Error) Detail() json.RawMessage {
+	if e.detail == nil {
+		return nil
+	}
+	return slices.Clone(*e.detail)
+}
+
 type errorDetail struct {
 	Code        string   `json:"code"`
 	Message     string   `json:"message"`
@@ -227,6 +241,9 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 	}
 
 	e := &Error{Op: op, Status: status, Code: detail.Code, Message: detail.Message, RequestID: requestID}
+	if bytes.HasPrefix(envelope.Detail, []byte("{")) {
+		e.detail = &envelope.Detail
+	}
 	if e.Message == "" {
 		e.Message = fmt.Sprintf("HTTP %d", status)
 	}

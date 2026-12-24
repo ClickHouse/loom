@@ -6,6 +6,7 @@ alias when the provider vouches for its address and signs nobody in."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -21,6 +22,7 @@ from server.core.errors import GrantBusyError, PreconditionFailedError
 from server.core.secrets_at_rest import seal
 from server.settings import settings
 from tests.unit.principals import principal
+from tests.unit.test_ledger_withheld_text import _unkeyed_hashes
 from tests.unit.test_platform_signin import (  # noqa: F401 — the fixture
     _IDP,
     ACME,
@@ -138,7 +140,34 @@ def test_the_proof_asks_for_credentials_and_verifies_without_signing_in(
     assert isinstance(emit, AsyncMock)
     event = emit.await_args
     assert event is not None and event.args == ("auth.alias_verified",)
-    assert event.kwargs["subject"] == {"alias_id": PENDING.alias_id, "origin": "admin"}
+    # Nothing of the address: not the alias's id, an unkeyed hash of it, nor the keyed
+    # value of the alias's add and removal rows, which would tie this row's actor to the
+    # keyed person of those rows.
+    assert event.kwargs["subject"] == {"origin": "admin"}
+
+
+def test_a_proved_alias_is_audited_with_nothing_of_its_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row a proof writes holds a value a reader computes from the address
+    without the root secret, such as the alias's id, an unkeyed hash of the org, the
+    person (the row's actor) and the address."""
+    subjects: list[Any] = []
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        subjects.append(kw["subject"])
+        return ""
+
+    def proved(address: str) -> Any:
+        row = replace(PENDING, address=address.lower(), state="verified", version=2)
+        pending = {"org": row.org, "person": row.person, "alias_id": row.alias_id}
+        monkeypatch.setattr(alias_rows, "prove", AsyncMock(return_value=row))
+        asyncio.run(alias_proof.finish_oidc(pending, address, "upstream"))
+        return subjects[-1]
+
+    monkeypatch.setattr(alias_proof.audit, "emit", emit)
+    monkeypatch.setattr(alias_proof.oauth, "revoke_at", AsyncMock())
+    assert _unkeyed_hashes(proved, monkeypatch) == []
 
 
 def test_a_proof_with_jit_on_provisions_links_and_attests_nothing(

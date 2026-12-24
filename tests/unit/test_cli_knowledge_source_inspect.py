@@ -20,6 +20,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
+    KnowledgeSourceUnshare,
     KnowledgeSourceWorker,
 )
 from server.knowledge.domain.source_profile import SourceProfile
@@ -579,6 +580,30 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     assert inspect_cli._revocation({**times, "state": "superseded"}) == "superseded"
     assert inspect_cli._revocation(times) == ""
     assert inspect_cli._revocation({**times, "deferred": 2}) == "2 deferred"
+
+
+def test_an_unshare_bound_prints_in_hours_and_minutes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a page store source's unshare bound prints as JSON or in seconds, or when
+    the last id pass's age, the smallest bound it holds and what sets it, the pages left to
+    a later pass or those retired past the bound go unsaid."""
+
+    def line(**fields: Any) -> str:
+        unshare = KnowledgeSourceUnshare(**({"bound_s": 7200, "pages": 50_000} | fields))
+        return _shown(monkeypatch, capsys, _plain(sync=KnowledgeSourceSync(unshare=unshare)))[-1]
+
+    assert line(pass_age_s=720, smallest_bound_s=4200) == (
+        "  unshare: bound 2 h · last id pass 12 min ago · smallest it holds: 1 h 10 min"
+        " (sync turns)"
+    )
+    assert line(smallest_bound_s=9600, binds="rate") == (
+        "  unshare: bound 2 h · no id pass yet · smallest it holds: 2 h 40 min (rate budget)"
+    )
+    assert line(bound_s=9000, pass_age_s=30, deferred=2, missed=3) == (
+        "  unshare: bound 2 h 30 min · last id pass 30 s ago · 2 left to a later pass"
+        " · 3 retired past the bound"
+    )
 
 
 def test_text_a_source_sent_stays_on_its_line(

@@ -2955,6 +2955,13 @@ truncate, delete the check worker's cursors
 (`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
 so that the newer build checks every namespace's links again once it serves
 ([links](../architecture/links.md#target-checks), rule 751).
+Before rolling back to a build without derived rules (one before
+`385_namespace_ontology_derived.sql`), tombstone every derived rule: in each namespace,
+`namespace.list_ontology` with `kind: relation_verb` lists them with `derived` set, and
+`namespace.register_ontology` with `status: tombstoned` retires one. That build reads a
+rule as a relation verb with no relation fields, accepts links stated under its name, and
+a register it serves clears the rule
+([links](../architecture/links.md#derived-rules), rule 761).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
@@ -3236,7 +3243,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 758). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 762). Under
 the ClickHouse memory authority:
 
 ```sql

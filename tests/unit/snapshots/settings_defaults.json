@@ -736,6 +736,7 @@
  "knowledge_crawl_registry_page_size": 256,
  "knowledge_crawl_registry_scan_limit": 4096,
  "knowledge_derived_from_max": 50,
+ "knowledge_derived_rule_max_path": 3,
  "knowledge_document_purge_behind_interval_seconds": 30,
  "knowledge_entity_catalog_history_days": 180,
  "knowledge_entity_name_candidates_max": 4,

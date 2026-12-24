@@ -16477,20 +16477,22 @@ in ClickHouse as before.
      them, so its digest of a call that sends such a field, or an argument such an op does
      not declare, is another value; for every other call both builds store the same digest.
      A `grants.resolve` call that sends no other argument, and a `person.alias_add` or
-     `person.alias_remove` call, has no `_sha256` on N. Each build writes its own rows and
-     no build rewrites one, so a row N-1 wrote keeps its digest, which a reader can test a
-     guessed value against, for as long as the ledger keeps the row: the days of its
-     namespace's `retention_days`, else of its org's default (`org.set_retention`), else of
-     `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
-     compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
-     the gate and in `policy.check`. On N two calls that differ only in such a field are
-     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
-     (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
-     For a call that sends such a field, such a leaf matches only the rows of the build
-     that judges the call, until every replica runs N and the leaf's window has passed.
-     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
-     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     `person.alias_remove` call, has no `_sha256` on N unless it sends a key the transports
+     read, such as the dashboard's `consumer`, or is addressed at a restricted namespace.
+     Each build writes its own rows and no build rewrites one, so a row N-1 wrote keeps its
+     digest, which a reader can test a guessed value against, for as long as the ledger
+     keeps the row: the days of its namespace's `retention_days`, else of its org's default
+     (`org.set_retention`), else of `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with
+     none of the three. One reader compares these digests: a history rule whose leaf names
+     `_sha256` in `args_equal`, on the gate and in `policy.check`. On N two calls that
+     differ only in such a field are one call to such a leaf, and for a call left with no
+     `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as for any
+     call whose map keeps no argument. For a call that sends such a field, such a leaf
+     matches only the rows of the build that judges the call, until every replica runs N
+     and the leaf's window has passed. Rolled back, N-1 reads the rows N wrote for such a
+     call as rows of another call, and digests the field again in the rows it writes.
+     `tests/unit/test_ledger_keyed_args.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
@@ -17411,9 +17413,10 @@ in ClickHouse as before.
      `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
      leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
      wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
-     call that reaches N-1 all the same raises the not-applied error of every SDK, which
-     in Python is `PrivateNotKept` and names where the text is. Rolled back to N-1 with
-     notes stored: they stay in their owners' own namespaces under the reserved tag
+     call that reaches N-1 all the same raises in every SDK: `PrivateNotKept` in Python and
+     a `LoomException` with code `PRIVATE_NOT_KEPT` in Java and .NET, which name where the
+     text is, and the not-applied error in the others. Rolled back to N-1 with notes
+     stored: they stay in their owners' own namespaces under the reserved tag
      `private-to:<team>`, and N-1 serves them to whoever reads those, but it saves a new
      private note in the team's namespace and files what a session repeats of an old one
      there. `tests/integration/test_private_notes.py` and
@@ -17796,21 +17799,116 @@ in ClickHouse as before.
      `tests/unit/test_record_constraints.py` and `tests/unit/test_profile_schema.py`
      check N's side; the mixed-version gate does not check this rule.
 
-758. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+758. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
+     statement; `sources.NOTION_UNSHARE_MIGRATION`). N runs an id pass in each turn of a
+     `notion` source that holds its own token and keeps it in the sync state's `unshare`
+     key and `unshare_seen` map; N-1 runs none, so a source N-1 turns holds no bound. An
+     add or update that sends `kind_options.unshare_bound_s` answers 503 `OVERLOADED`
+     (`retry_after_s` 30) until `machines.fleet_at` says every live process runs the gate
+     migration, so no N-1 process is live when a set bound is stored. A source that keeps
+     the default needs no row: every N process runs the pass at 21,600 seconds. N-1 keeps
+     the `unshare` key and the `unshare_seen` map as it keeps any sync state key it does
+     not read (under the Postgres authority it writes the map's entries into the head's
+     `detail`, and N's next write moves them back to `loom.cursor_entries`), and keeps a
+     stored `unshare_bound_s` as a key it does not know. The `sync.unshare` field of
+     `knowledge.source.list` and `.inspect` and the `unshare_bound_s` of `kind_options` are
+     additive: N-1 serves none, and an older SDK ignores them. A retirement the pass
+     decides is recorded as `lookup`, which N-1 reads. Rolled back to N-1, no page is
+     retired for being unshared until a full listing finds it gone.
+     `tests/unit/test_notion_unshare.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
+759. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+     migration, no statement; the stored forms are the `subject` of an
+     `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
+     `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
+     `auth.alias_verified` row holds the alias's `origin` alone; N-1's also holds
+     `alias_id`, the alias's id, an unkeyed SHA-256 of the org, the person and the address.
+     N builds the map of a `person.alias_confirm` call and its digest without `alias_id`,
+     which the input marks `LEDGER_HIDDEN` as it does rule 712's fields, so the row keeps
+     its identity and a key the transports read, such as the dashboard's `consumer`; N-1
+     digests the id. No server, dashboard, CLI or SDK reader reads either value. To a
+     history rule whose leaf names `_sha256` in `args_equal`, N's confirms of two aliases
+     with the same transport keys are one call, and one with none has no `_sha256`, for
+     which the leaf does not hold (`skipped: args reference unresolved`), as rule 712 says.
+     Each build writes its own rows and no build rewrites one, so a row N-1 wrote keeps the
+     id or its digest, from which a reader who knows the org and the person (the row's
+     actor, or the ledger row's subject) tests a guessed address: an audit row for as long
+     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a ledger
+     row for the window of rule 712. Rolled back, N-1 writes both again.
+     `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+760. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
+     outside the extractor stamp). N names the definitions of a `.tf` or `.hcl` file at
+     the top of a repository `/::<name>`, and N-1 names them `root::<name>`, the scope a
+     `root/` directory's files have on both builds, so such a definition has another
+     symbol id, and its chunks other ids, on each build. Neither build re-reads a file
+     because the other indexed it: a top-level file keeps the symbol and chunk rows of
+     the build that indexed it last, and its edges are those of the build that derived
+     them last, which a dependents pass does without indexing the file again. While the
+     two differ, the file's edges name ids its symbol rows do not hold, and `code.callers`
+     and `code.callees` of its definitions can answer empty. Neither scope holds a `.`,
+     so the name gate of both builds keeps these definitions from a reference in another
+     file, as before, and a Markdown code reference holds no `.`: a top-level
+     definition's edges all come from its own file. No memory link names an HCL
+     definition: the linker looks a mention up by its last segment (`region` of
+     `var.region`), which no HCL name is. A vocabulary code ref names one by its
+     qualified name, so a ref written as `<file>#root::<name>` names a definition N does
+     not have; it is written again as `<file>#/::<name>`. On N-1, a top-level file and a
+     file directly in `root/` that hold one definition share its symbol row, since the
+     key of `loom.code_symbols` holds no path, and the row names the file indexed last.
+     When N reads the top-level file while the row names it, by a commit or the re-read,
+     the file no longer holds the key and N tombstones the row: the definition in `root/`
+     then has no live symbol row until its file is read again, and
+     `loom code reconcile --heal` does not re-read that file, whose chunks are current. A
+     later read of the top-level file tombstones nothing once the row names the `root/`
+     file. As soon as N serves alone, re-read the top-level `.tf` and `.hcl` files of each
+     namespace with `loom code backfill --paths-file` and `--embed`, then, once that run
+     has finished, the `.tf` and `.hcl` files directly in `root/` the same way
+     ([after upgrading](../features/code-index/overview.md#language-support)). Rollback:
+     the top-level re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py`
+     checks N's names, that they bind as before, and that the `root/` re-read restores
+     the row a top-level read tombstones, and `tests/unit/test_code_link_deps.py` the
+     callee a top-level read names; the mixed-version gate does not check this rule.
+
+761. **Derived relation rules** (`385_namespace_ontology_derived.sql`: the column
+     `loom.namespace_ontology.derived_json`; `derived_rules.DERIVED_RULES_MIGRATION`; wire
+     change): N stores a derived rule, a relation computed at read from a path of stored
+     relations, in `derived_json`, and answers `links.derived` on `knowledge.get` with the
+     links its rules compute ([links](links.md#derived-rules)). N-1 knows neither the
+     column nor the fields. It serves `derived` on `namespace.register_ontology` as an
+     unknown field, naming it in `ignored_args` and storing a plain relation verb, and
+     answers `links.derived` with 200, naming it in `ignored_args` and adding no derived
+     link. Its ontology writer inserts a whole row by its own column list, so a register
+     it served would land the column's DEFAULT (`''`) over a stored rule. So N's
+     `namespace.register_ontology` that sends `derived` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live replica runs migration 385: no rule exists while N-1 serves. A name N-1
+     registered as a plain verb during the rollout is a stored relation to N, which a
+     rule may take only after it is tombstoned. Nothing a rule derives is stored, and
+     `derived_json` holds relation and facet names only, so erasure is unchanged. A
+     rollback below 385 after rules were stored leaves each one a verb without relation
+     fields to N-1, under which its link writers accept links, and a register N-1 serves
+     clears the rule; so the rules are tombstoned before the rollback.
+     `tests/unit/test_namespace_ontology_derived.py` checks the gate; the mixed-version
+     gate checks the wire fields (`derived_relations_across`).
+
+762. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `384_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `386_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `157_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 384, or
+     replica, in every deployment sharing the database, has a schema version below 386, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 384 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 386 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
@@ -18136,6 +18234,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a base build whose `github` repository item has no `pulls` refuses an update that sets
   it with a 422 `BAD_CONFIG` naming the field (`github_pulls_across`, rule 755; skipped
   where the base build has no `github` kind, or one whose item takes `pulls`);
+- a derived rule registered through the base build is named in its `ignored_args` and
+  stored as a plain relation verb, and the base build answers `links.derived` with no
+  derived link, naming it there too; this build refuses a rule with a 503
+  `rollout_incomplete` and a 30-second retry while the base build serves, and stores it
+  once the base build stops (`derived_relations_across`, rule 761; skipped where the base
+  build declares the rule);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

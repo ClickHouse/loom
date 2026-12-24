@@ -1298,6 +1298,15 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import redaction as R
 
     f = c["filters"]
+    await A.list_page(
+        ORG,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": NS},
+        event_type="memory.conflict_resolver",
+        resolver_memory_ids=[_UUID],
+        limit=501,
+        ch=ch,
+    )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
     await A.list_by_request_id("r1", ch=ch)

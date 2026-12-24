@@ -211,6 +211,7 @@
       "methods": {
         "list": [
           "event_type",
+          "resolver_memory_ids",
           "actor",
           "since",
           "until",

@@ -21,7 +21,8 @@ retracts an item whose rows landed after the tombstones read; a retry that leave
 rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
 finished. A source's pending items are those whose newest record reads pending, and it
 holds items while one reads pending or current. The facet reads answer the newest
-version of each key for the owners asked, and an item's live values by field and value.
+version of each key for the owners asked, an item's live values by field and value, and
+items' values of one field, a list of items longer than one form field read in parts.
 Skips without the clickhouse binary."""
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain import item_links as item_links_domain
 from server.knowledge.domain.addresses import key
@@ -41,6 +43,7 @@ from server.knowledge.store.document_facets import (
     FacetsRecord,
     facets_record,
     item_facets,
+    items_facets,
     live_facets,
 )
 from server.knowledge.store.item_links import (
@@ -52,7 +55,7 @@ from server.knowledge.store.item_links import (
     retract_source_rows,
 )
 from tests.unit import item_link_rows
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, ddl, view
 from tests.unit.item_link_rows import ORG, alias, derivation, facet, link
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -208,6 +211,56 @@ async def test_a_facets_record_answers_the_newest_record_and_its_count(tmp_path:
         FacetsRecord(1, "current", "d", 0)
     )
     assert await facets_record(ORG, "pub", "kb://docs/none.md", count="x", ch=ch) is None
+
+
+async def test_items_facets_of_one_field_answer_each_items_live_values_up_to_limit(
+    tmp_path: Path,
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    await _seed(
+        ch,
+        "document_facets",
+        [
+            facet(D, "team", "Search", version=1),
+            facet(D, "team", "Billing", version=1),
+            facet(D, "team", "Ads", version=2),
+            facet(D, "team", "Ads", version=3, removed=True),
+            facet(D, "owner", "ada", version=1),
+            facet(E, "team", "Search", version=1),
+            facet(E, "team", "Other", ns="team"),
+            {**facet(E, "team", "Other"), "org": "globex"},
+        ],
+    )
+    items = [("pub", D), ("pub", E), ("pub", "kb://docs/none.md")]
+    assert await items_facets(ORG, items, limit=5, field="team", ch=ch) == {
+        ("pub", D): {"team": ["Billing", "Search"]},
+        ("pub", E): {"team": ["Search"]},
+    }
+    assert await items_facets(ORG, items, limit=1, field="team", ch=ch) == {
+        ("pub", D): {"team": ["Billing"]},
+        ("pub", E): {"team": ["Search"]},
+    }
+    assert await items_facets(ORG, [], limit=5, field="team", ch=ch) == {}
+
+
+async def test_items_facets_read_more_items_than_one_form_field_carries_in_parts(
+    tmp_path: Path,
+) -> None:
+    tables = ("document_facets", "document_facet_items")
+    ch = FieldBoundCH(tmp_path, *(ddl(t) for t in tables), view("document_facet_items_mv"))
+    items = [("pub", f"kb://docs/{i:05d}-{'x' * 40}.md") for i in range(2_000)]
+    assert not ch_params.fits(items)
+    first, last = items[0][1], items[-1][1]
+    await _seed(
+        ch,
+        "document_facets",
+        [facet(first, "team", "Ads"), facet(last, "team", "Search"), facet(last, "owner", "ada")],
+    )
+
+    got = await items_facets(ORG, items, limit=5, field="team", ch=ch)
+
+    assert got == {("pub", first): {"team": ["Ads"]}, ("pub", last): {"team": ["Search"]}}
+    assert ch.statements > 1
 
 
 async def _source_world(ch: KeptCH) -> None:

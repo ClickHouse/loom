@@ -606,6 +606,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_documents",
+            "server.knowledge.store.sources:count_items",
             "server.knowledge.store.sources:document_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",

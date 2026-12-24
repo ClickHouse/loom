@@ -323,7 +323,9 @@ DERIVE_ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM, AliasReason.EX
 ALL_ALIAS_REASONS: Final = frozenset(AliasReason)
 # Why an assertion was refused by the relation registry, and why it was invalid: each is
 # counted on the owner's derivation record and the source's sync state, never stored.
-REFUSALS: Final = frozenset({"relation_unknown", "relation_retired", "endpoint_type", "self_link"})
+REFUSALS: Final = frozenset(
+    {"relation_unknown", "relation_retired", "derived_relation", "endpoint_type", "self_link"}
+)
 INVALIDS: Final = frozenset(
     {
         "address_invalid",
@@ -1235,11 +1237,13 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 class WalkLimits:
     """The bounds of one links read, read from the settings once a request so one read
     never mixes values: the hops it walks, the nodes one answer lists (the items read
-    included) and the visible links past which a node it reaches is a hub."""
+    included), the visible links past which a node it reaches is a hub, and the most
+    items one step of a derived rule reads from: as many as a links read starts from."""
 
     max_hops: int
     max_nodes: int
     hub_degree: int
+    max_seeds: int
 
 
 class WalkPoint(NamedTuple):

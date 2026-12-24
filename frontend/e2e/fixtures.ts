@@ -904,23 +904,25 @@ export function agentSessionsFixture(now = Date.now()): Record<string, unknown> 
   };
 }
 
+/** One memory a `session.receipt` read served, with no signal on it. */
+export const servedMemory = (memory_key: string, fields: Record<string, unknown> = {}) => ({
+  namespace: "team",
+  memory_key,
+  version: "2",
+  since: "current",
+  pinned: false,
+  verified: false,
+  used: false,
+  likely_used: false,
+  misled: false,
+  ...fields,
+});
+
 /** `session.receipt` for `agentSessionsFixture`'s own session: two answers that served it
  *  memories, one before its first code step and one between two, and what it cost. */
 export function sessionReceiptFixture(now = Date.now()): Record<string, unknown> {
   const start = now - 3 * 3_600_000;
   const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
-  const memory = (memory_key: string, fields: Record<string, unknown> = {}) => ({
-    namespace: "team",
-    memory_key,
-    version: "2",
-    since: "current",
-    pinned: false,
-    verified: false,
-    used: false,
-    likely_used: false,
-    misled: false,
-    ...fields,
-  });
   const cost = (usd: number, fields: Record<string, unknown> = {}) => ({
     usd,
     input_tokens: 0,
@@ -959,8 +961,8 @@ export function sessionReceiptFixture(now = Date.now()): Record<string, unknown>
         cause: "",
         operation: "context.pack",
         items: [
-          memory("mergetree/parts-limit", { pinned: true, used: true }),
-          memory("mergetree/settings-owner", { since: "changed" }),
+          servedMemory("mergetree/parts-limit", { pinned: true, used: true }),
+          servedMemory("mergetree/settings-owner", { since: "changed" }),
         ],
       },
       {
@@ -969,7 +971,7 @@ export function sessionReceiptFixture(now = Date.now()): Record<string, unknown>
         trigger: "file",
         cause: "src/Core/Settings.cpp",
         operation: "context.pack",
-        items: [memory("core/settings-review", { misled: true })],
+        items: [servedMemory("core/settings-review", { misled: true })],
       },
     ],
     totals: { reads: 2, memories: 3, used: 1, likely_used: 0, misled: 1, no_signal: 1 },

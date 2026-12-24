@@ -33,6 +33,14 @@ class AuditListInput(ReplyResume):
     # None: every namespace the caller may read; naming one it cannot read gives an empty page.
     namespace: str | None = None
     event_type: str | None = None  # exact match
+    resolver_memory_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=500,
+        fail_fast=True,
+        description="Only conflict resolver rows whose judged memory is one of these IDs,"
+        " up to 500. Omit for every event.",
+    )
     actor: list[Annotated[str, Field(min_length=1, max_length=512)]] | None = Field(
         default=None,
         min_length=1,
