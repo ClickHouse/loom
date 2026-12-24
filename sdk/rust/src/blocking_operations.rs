@@ -10169,4 +10169,21 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::EntityHistoryOutput>, crate::CallFailure> {
         self.call("entity.history", &request, options)
     }
+    /// Call `entity.suggestions`.
+    pub fn entity_suggestions(
+        &self,
+        request: crate::EntitySuggestionsInput,
+    ) -> Result<crate::EntitySuggestionsOutput, crate::Error> {
+        self.entity_suggestions_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.suggestions` with per-request options and metadata.
+    pub fn entity_suggestions_with_options(
+        &self,
+        request: crate::EntitySuggestionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntitySuggestionsOutput>, crate::CallFailure> {
+        self.call("entity.suggestions", &request, options)
+    }
 }

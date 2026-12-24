@@ -5,7 +5,7 @@ same key, so an op whose answer must not be stored declares `replays=False`: a r
 runs it again. These are the writes whose answer carries an invite link, a consent's
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-or a status that asks the caller to retry, and three admin reads that are idempotent but
+or a status that asks the caller to retry, and the admin reads that are idempotent but
 keep no replay for the same reasons. An op whose answer is such a read only when it is
 sent with `dry_run` declares `dry_run_replays=False`: its dry run runs again and its
 other calls keep their replay.
@@ -38,8 +38,9 @@ def _literals(annotation: Any) -> Iterator[str]:
             yield from _literals(arg)
 
 
-# Each write that runs again on a resend, and what its answer holds.
+# Each write that runs again on a resend, idempotent or not, and what its answer holds.
 NO_REPLAY_WRITES = {
+    "entity.decide": "a read under the caller's access now",
     "knowledge.source.push_configure": "a pending challenge",
     "knowledge.source.push_confirm": "a pending challenge",
     "knowledge.source.worker.claim": "work a source worker holds, kept out of every store",
@@ -63,15 +64,16 @@ NO_REPLAY_WRITES = {
 @pytest.mark.parametrize("name", sorted(NO_REPLAY_WRITES))
 def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     op = OPERATIONS_BY_NAME[name]
-    assert not op.idempotent and not op.read_only
+    assert not op.read_only
     assert not op.replays, f"{name} answers {NO_REPLAY_WRITES[name]}"
 
 
-# Three admin reads that are idempotent and keep no replay, and what each answer holds.
-# Other idempotent ops keep none either (`knowledge.source.worker_resources`,
-# `usage.month`, ...); this set does not list them.
+# Admin reads that are idempotent and keep no replay, and what each answer holds. Other
+# idempotent ops keep none either (`knowledge.source.worker_resources`, `usage.month`,
+# ...); this set does not list them.
 NO_REPLAY_READS = {
     "compliance.export": "a read under the caller's access now",
+    "entity.suggestions": "a read under the caller's access now",
     "knowledge.source.push_status": "a pending challenge",
     "knowledge.source.worker_assign_preview": "a read under the caller's access now",
 }
@@ -110,7 +112,7 @@ def test_every_other_dry_run_replays() -> None:
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:
     writes = {op.name for op in ALL_OPERATIONS if not op.idempotent and not op.replays}
-    assert writes == set(NO_REPLAY_WRITES)
+    assert writes == {n for n in NO_REPLAY_WRITES if not OPERATIONS_BY_NAME[n].idempotent}
 
 
 def test_a_write_that_answers_a_retry_status_keeps_no_replay() -> None:

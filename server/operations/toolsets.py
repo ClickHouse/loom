@@ -310,6 +310,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # A namespace admin reviews entity suggestions; an agent reads a mention's
+        # resolution through loom_fetch.
+        "entity.suggestions",
         # A person's receipt of one coding session, and the list they pick it from.
         "session.list",
         "session.receipt",

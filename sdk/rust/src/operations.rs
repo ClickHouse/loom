@@ -10906,4 +10906,22 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::EntityHistoryOutput>, crate::CallFailure> {
         self.call("entity.history", &request, options).await
     }
+    /// Call `entity.suggestions`.
+    pub async fn entity_suggestions(
+        &self,
+        request: crate::EntitySuggestionsInput,
+    ) -> Result<crate::EntitySuggestionsOutput, crate::Error> {
+        self.entity_suggestions_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.suggestions` with per-request options and metadata.
+    pub async fn entity_suggestions_with_options(
+        &self,
+        request: crate::EntitySuggestionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntitySuggestionsOutput>, crate::CallFailure> {
+        self.call("entity.suggestions", &request, options).await
+    }
 }

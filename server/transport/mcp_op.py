@@ -674,6 +674,10 @@ _INSTEAD: dict[str, str] = {
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
+    "entity.suggestions": operator_read(
+        "in the dashboard's Review queue (Entity suggestions tab)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (
         f"this needs the user. {OPERATIONS_BY_NAME['entity.decide'].refused_instead} Tell "

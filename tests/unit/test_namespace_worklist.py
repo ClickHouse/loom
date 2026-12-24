@@ -38,6 +38,7 @@ from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
     NamespaceWorklistOutput,
+    WorklistEntry,
     WorklistItem,
 )
 from server.identity.app import (
@@ -76,6 +77,7 @@ from server.memory.app import (
     user_corrections_worklist,
 )
 from server.memory.app import definition_disputes as disputes_app
+from server.memory.app import entity_suggestions as entity_suggestions_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
@@ -210,6 +212,7 @@ FIXED_ORDER = [
     "misleading_memory",
     "evidence_changed",
     "upstream_changed",
+    "entity_suggestion",
     "stale_section",
     "stale_term",
     "report",
@@ -984,6 +987,24 @@ class _StaleTerms:
 
 
 @pytest.fixture(autouse=True)
+def entity_suggestions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, datetime]]:
+    """Each entity kind with open suggestions, its count and its oldest's time: none until
+    a test adds one."""
+    kinds: list[tuple[str, int, datetime]] = []
+
+    async def open_by_kind(org: str, namespace: str) -> list[tuple[str, int, datetime]]:
+        assert (org, namespace) == ("o", "n")
+        return kinds
+
+    async def plain(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(entity_suggestions_app.entity_pairs, "open_by_kind", open_by_kind)
+    monkeypatch.setattr(entity_suggestions_app.identity_app, "decisions_in_window", plain)
+    return kinds
+
+
+@pytest.fixture(autouse=True)
 def stale_terms(monkeypatch: pytest.MonkeyPatch) -> _StaleTerms:
     """The namespace's possibly stale vocabulary terms: none until a test flags one."""
     found = _StaleTerms()
@@ -1148,6 +1169,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "misleading_memory",
         "evidence_changed",
         "upstream_changed",
+        "entity_suggestion",
         "stale_section",
         "stale_term",
         "report",
@@ -1257,6 +1279,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
+        ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
@@ -1438,6 +1461,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
+        ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
@@ -1907,6 +1931,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         out = _run(kinds=asked)
         assert all(k.kind != "skill_draft" for k in out.kinds)
         assert [n.model_dump() for n in out.not_listed] == [
+            {"kind": "entity_suggestion", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
@@ -1926,10 +1951,11 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         ]
         assert out.entries == []
     assert reads == []
-    # A writer is listed the skill drafts and not the possibly stale terms, the reports,
-    # the duplicates, the curator's drafted answers or the suites whose draft cases wait,
-    # which an admin lists.
+    # A writer is listed the skill drafts and not the entity suggestions, the possibly
+    # stale terms, the reports, the duplicates, the curator's drafted answers or the suites
+    # whose draft cases wait, which an admin lists.
     withheld_below_admin = [
+        "entity_suggestion",
         "stale_term",
         "report",
         "duplicate",
@@ -2049,6 +2075,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A memory that names something of a replaced decision is every reader's to see and
         # a writer's to confirm once a person says it holds.
         "names_replaced": ("viewer", "memory.verify", "writer", 1),
+        # An entity kind's suggestions are its admins' to list and to decide.
+        "entity_suggestion": ("admin", "entity.decide", "admin", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
         LINK_SUGGESTION: ("viewer", "memory.suggestion_decide", "writer", 1),
         # What an agent asked to change is every reader's to see and a writer's to decide.
@@ -2071,6 +2099,12 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert "channel_pending_notice" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["channel_proposed"] is knowledge_worklist.channels_proposed
     assert "channel_proposed" in worklist_app.ANY_CALLER
+    # Nor the entity suggestions' read.
+    assert (
+        worklist_app.LISTERS["entity_suggestion"]
+        is entity_suggestions_app.entity_suggestions_waiting
+    )
+    assert "entity_suggestion" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
@@ -2485,12 +2519,14 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     decision_queue: _DecisionQueue,
     slack_sources: _SlackSources,
     stale_terms: _StaleTerms,
+    entity_suggestions: list[tuple[str, int, datetime]],
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
     slack_sources.waiting("eng-slack", "C0API")
     slack_sources.proposed("ops-slack", "C0OPS")
+    entity_suggestions.append(("person", 4, AT))
     stale_terms.flag("customer", "changed")
     drafts.rows.append(_draft(1))
     decision_queue.keys.append(_decision_key(1))
@@ -2525,6 +2561,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
+        "entity_suggestion": 1,
         "extractor_audit_due": 0,
         "report": 1,
         "review": 1,
@@ -2833,6 +2870,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
+        ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
@@ -2997,6 +3035,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "misleading_memory",
         "evidence_changed",
         "upstream_changed",
+        "entity_suggestion",
         "stale_section",
         "stale_term",
         "report",
@@ -4401,6 +4440,7 @@ def test_user_contradicted_kind_lists_two_author_keys(
             "steward_problem": "",
             **NOT_UPSTREAM,
             "open_drafts": None,
+            "open_count": None,
         }
     ]
     contradicted.clear()
@@ -4866,3 +4906,43 @@ def test_a_slow_kind_before_it_leaves_the_replaced_decisions_a_capped_count(
     assert time.monotonic() - started < 1.0
     read = {k.kind: (k.total, k.capped) for k in out.kinds}
     assert (read["upstream_changed"], read["names_replaced"]) == ((0, False), (0, True))
+
+
+def test_entity_suggestions_count_their_kinds_and_each_kinds_open_suggestions(
+    monkeypatch: pytest.MonkeyPatch, entity_suggestions: list[tuple[str, int, datetime]]
+) -> None:
+    """Fails when the kind's total counts suggestions rather than entity kinds, when the
+    open suggestions of them all are not `open_total`, or when an entry of another kind
+    pays for an `open_count` it never fills."""
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "admin")
+    entity_suggestions += [("person", 3, AT), ("service", 1, AT + timedelta(hours=1))]
+    out = _run(kinds=["entity_suggestion"])
+    kind = _kind_named(out, "entity_suggestion")
+    assert (kind.total, kind.open_total, kind.settle_op, kind.listing_role) == (
+        2,
+        4,
+        "entity.decide",
+        "admin",
+    )
+    served = out.model_dump(mode="json")
+    assert [(e["target_key"], e["open_count"]) for e in served["entries"]] == [
+        ("person", 3),
+        ("service", 1),
+    ]
+    assert {k["kind"] for k in served["kinds"] if k.get("open_total") is not None} == {
+        "entity_suggestion"
+    }
+    other = WorklistEntry(
+        kind="report",
+        target_kind="document",
+        target_key="a.md",
+        agent="-",
+        ref="r1",
+        revision=None,
+        state="open",
+        label="a",
+        waiting_since=AT,
+        open_count=2,
+    )
+    assert "open_count" not in other.model_dump(mode="json")

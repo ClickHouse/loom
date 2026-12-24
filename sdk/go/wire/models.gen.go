@@ -57,6 +57,22 @@ type ActiveRun struct {
 	OldestQuestion Optional[QuestionRef]   `json:"oldest_question,omitempty"`
 }
 
+// AddressDecisionView is a model used by Loom operations.
+type AddressDecisionView struct {
+	DecisionID   string           `json:"decision_id"`
+	Decision     string           `json:"decision"`
+	Left         string           `json:"left"`
+	Right        string           `json:"right"`
+	PairKind     string           `json:"pair_kind"`
+	Keep         Optional[string] `json:"keep,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
+	Actor        string           `json:"actor"`
+	DecidedAt    string           `json:"decided_at"`
+	RevokedBy    Optional[string] `json:"revoked_by,omitempty"`
+	RevokedAt    Optional[string] `json:"revoked_at,omitempty"`
+	RevokeReason Optional[string] `json:"revoke_reason,omitempty"`
+}
+
 // AddressSpec is a model used by Loom operations.
 type AddressSpec struct {
 	Template string    `json:"template"`
@@ -8748,6 +8764,10 @@ type EntityDecideOutput struct {
 	TypeConflict              Optional[map[string][]string]   `json:"type_conflict,omitempty"`
 	PreviewIncomplete         *[]string                       `json:"preview_incomplete,omitempty"`
 	Warnings                  *[]string                       `json:"warnings,omitempty"`
+	AddressDecision           Optional[AddressDecisionView]   `json:"address_decision,omitempty"`
+	ReResolved                Optional[[]ReResolved]          `json:"re_resolved,omitempty"`
+	ReResolvedTotal           Optional[int64]                 `json:"re_resolved_total,omitempty"`
+	ReResolvedCapped          *bool                           `json:"re_resolved_capped,omitempty"`
 }
 
 // EntityHistoryInput is the request to entity.history.
@@ -8774,19 +8794,21 @@ type EntityHistoryInput struct {
 
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput struct {
-	IgnoredArgs            *[]string                    `json:"ignored_args,omitempty"`
-	DidYouMean             *map[string]string           `json:"did_you_mean,omitempty"`
-	Mirrored               *bool                        `json:"mirrored,omitempty"`
-	Degraded               *[]string                    `json:"degraded,omitempty"`
-	Audience               Optional[string]             `json:"audience,omitempty"`
-	Entity                 Optional[EntityView]         `json:"entity,omitempty"`
-	Matches                Optional[[]NameMatch]        `json:"matches,omitempty"`
-	Decisions              *[]DecisionView              `json:"decisions,omitempty"`
-	AutomaticJoins         Optional[[]AutomaticJoin]    `json:"automatic_joins,omitempty"`
-	AutomaticJoinsCapped   *bool                        `json:"automatic_joins_capped,omitempty"`
-	UpgradeSeparated       Optional[[]UpgradeSeparated] `json:"upgrade_separated,omitempty"`
-	UpgradeSeparatedCounts Optional[map[string]int64]   `json:"upgrade_separated_counts,omitempty"`
-	NextCursor             Optional[string]             `json:"next_cursor,omitempty"`
+	IgnoredArgs            *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                           `json:"mirrored,omitempty"`
+	Degraded               *[]string                       `json:"degraded,omitempty"`
+	Audience               Optional[string]                `json:"audience,omitempty"`
+	Entity                 Optional[EntityView]            `json:"entity,omitempty"`
+	Matches                Optional[[]NameMatch]           `json:"matches,omitempty"`
+	Decisions              *[]DecisionView                 `json:"decisions,omitempty"`
+	AutomaticJoins         Optional[[]AutomaticJoin]       `json:"automatic_joins,omitempty"`
+	AutomaticJoinsCapped   *bool                           `json:"automatic_joins_capped,omitempty"`
+	UpgradeSeparated       Optional[[]UpgradeSeparated]    `json:"upgrade_separated,omitempty"`
+	UpgradeSeparatedCounts Optional[map[string]int64]      `json:"upgrade_separated_counts,omitempty"`
+	AddressDecisions       Optional[[]AddressDecisionView] `json:"address_decisions,omitempty"`
+	AddressSuggestions     Optional[[]SuggestedPair]       `json:"address_suggestions,omitempty"`
+	NextCursor             Optional[string]                `json:"next_cursor,omitempty"`
 }
 
 // EntityResolution is a model used by Loom operations.
@@ -8807,6 +8829,37 @@ type EntitySpec struct {
 	TieRule            *TieRule        `json:"tie_rule,omitempty"`
 	SuggestMinScore    *float64        `json:"suggest_min_score,omitempty"`
 	Person             *bool           `json:"person,omitempty"`
+}
+
+// EntitySuggestionsInput is the request to entity.suggestions.
+type EntitySuggestionsInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Kind           Optional[string] `json:"kind,omitempty"`
+	State          *string          `json:"state,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// EntitySuggestionsOutput is the response from entity.suggestions.
+type EntitySuggestionsOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Audience              Optional[string]   `json:"audience,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Pairs                 *[]SuggestedPair   `json:"pairs,omitempty"`
+	OpenTotal             *int64             `json:"open_total,omitempty"`
+	DroppedTotal          *int64             `json:"dropped_total,omitempty"`
+	NextCursor            Optional[string]   `json:"next_cursor,omitempty"`
 }
 
 // EntityView is a model used by Loom operations.
@@ -22431,6 +22484,25 @@ type OwnerUsageRow struct {
 	LastRecalled Optional[string] `json:"last_recalled,omitempty"`
 }
 
+// PairEndView is a model used by Loom operations.
+type PairEndView struct {
+	End              string           `json:"end"`
+	Names            *[]string        `json:"names,omitempty"`
+	Origin           *string          `json:"origin,omitempty"`
+	Partition        *string          `json:"partition,omitempty"`
+	State            Optional[string] `json:"state,omitempty"`
+	Text             *string          `json:"text,omitempty"`
+	ExampleItem      Optional[string] `json:"example_item,omitempty"`
+	ExampleNamespace Optional[string] `json:"example_namespace,omitempty"`
+}
+
+// PairEvidenceView is a model used by Loom operations.
+type PairEvidenceView struct {
+	SharedKeys *[]string `json:"shared_keys,omitempty"`
+	NameScore  *float64  `json:"name_score,omitempty"`
+	CoMentions *int64    `json:"co_mentions,omitempty"`
+}
+
 // PartOut is a model used by Loom operations.
 type PartOut struct {
 	Key            string                    `json:"key"`
@@ -24096,6 +24168,15 @@ type Range struct {
 type Ratio struct {
 	Num int64 `json:"num"`
 	Den int64 `json:"den"`
+}
+
+// ReResolved is a model used by Loom operations.
+type ReResolved struct {
+	Item      string           `json:"item"`
+	Namespace string           `json:"namespace"`
+	Address   string           `json:"address"`
+	Before    EntityResolution `json:"before"`
+	After     EntityResolution `json:"after"`
 }
 
 // ReadTotals is a model used by Loom operations.
@@ -27475,6 +27556,21 @@ type SuggestChangeOutput struct {
 	RejectedOn  Optional[string]   `json:"rejected_on,omitempty"`
 }
 
+// SuggestedPair is a model used by Loom operations.
+type SuggestedPair struct {
+	Kind          string                        `json:"kind"`
+	Left          string                        `json:"left"`
+	Right         string                        `json:"right"`
+	LeftView      PairEndView                   `json:"left_view"`
+	RightView     PairEndView                   `json:"right_view"`
+	PairKind      string                        `json:"pair_kind"`
+	Evidence      PairEvidenceView              `json:"evidence"`
+	State         string                        `json:"state"`
+	OpenedAt      string                        `json:"opened_at"`
+	DroppedReason Optional[string]              `json:"dropped_reason,omitempty"`
+	Decision      Optional[AddressDecisionView] `json:"decision,omitempty"`
+}
+
 // Suggestion is a model used by Loom operations.
 type Suggestion struct {
 	ID              string           `json:"id"`
@@ -30246,6 +30342,7 @@ type WorklistEntry struct {
 	Replaced                  Optional[NamesReplaced]  `json:"replaced,omitempty"`
 	SourceClass               Optional[string]         `json:"source_class,omitempty"`
 	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
+	OpenCount                 Optional[int64]          `json:"open_count,omitempty"`
 }
 
 // WorklistItem is a model used by Loom operations.
@@ -30295,6 +30392,7 @@ type WorklistKind struct {
 	Capped        *bool            `json:"capped,omitempty"`
 	GroupsTotal   Optional[int64]  `json:"groups_total,omitempty"`
 	OpenConflicts Optional[int64]  `json:"open_conflicts,omitempty"`
+	OpenTotal     Optional[int64]  `json:"open_total,omitempty"`
 	PausedReason  Optional[string] `json:"paused_reason,omitempty"`
 }
 

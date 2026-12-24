@@ -79,6 +79,7 @@ from server.memory.app import (
 from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
+from server.memory.app.entity_suggestions import EntitySuggestionRead, entity_suggestions_waiting
 from server.memory.app.names_replaced_worklist import list_names_replaced
 from server.memory.app.provenance import acting_actor
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
@@ -95,6 +96,7 @@ from server.memory.domain.worklist import (
     CHANNEL_PROPOSED,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
+    ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
     EXTRACTOR_AUDIT_DUE,
     KINDS,
@@ -376,6 +378,7 @@ LISTERS: dict[str, Lister] = {
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
+    ENTITY_SUGGESTION: entity_suggestions_waiting,
     EXTRACTOR_AUDIT_DUE: extractors_due,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
@@ -408,6 +411,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,
+        ENTITY_SUGGESTION,
         EXTRACTOR_AUDIT_DUE,
         "report",
         "review",
@@ -729,7 +733,8 @@ async def waiting(
             )
         elif answer is not None:
             groups = answer.groups if isinstance(answer, UpstreamRead) else None
-            counted.append(Counted(k, answer[0], answer[1], groups))
+            suggested = answer.open_total if isinstance(answer, EntitySuggestionRead) else None
+            counted.append(Counted(k, answer[0], answer[1], groups, open_total=suggested))
             entries.extend(answer[2])
             if isinstance(answer, _Reviews):
                 stewards = answer.stewards

@@ -135,6 +135,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "cost.budget_status",
             "cost.summary",
             "entity.decide",
+            "entity.history",
             "erasure.export",
             "erasure.list",
             "erasure.request",

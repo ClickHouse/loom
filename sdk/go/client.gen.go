@@ -17,6 +17,9 @@ type AccessListIn = wire.AccessListIn
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
+// AddressDecisionView is a model used by Loom operations.
+type AddressDecisionView = wire.AddressDecisionView
+
 // AddressSpec is a model used by Loom operations.
 type AddressSpec = wire.AddressSpec
 
@@ -1942,6 +1945,12 @@ type EntityResolution = wire.EntityResolution
 
 // EntitySpec is a model used by Loom operations.
 type EntitySpec = wire.EntitySpec
+
+// EntitySuggestionsInput is the request to entity.suggestions.
+type EntitySuggestionsInput = wire.EntitySuggestionsInput
+
+// EntitySuggestionsOutput is the response from entity.suggestions.
+type EntitySuggestionsOutput = wire.EntitySuggestionsOutput
 
 // EntityView is a model used by Loom operations.
 type EntityView = wire.EntityView
@@ -5057,6 +5066,12 @@ type OwnerRowsRow = wire.OwnerRowsRow
 // OwnerUsageRow is a model used by Loom operations.
 type OwnerUsageRow = wire.OwnerUsageRow
 
+// PairEndView is a model used by Loom operations.
+type PairEndView = wire.PairEndView
+
+// PairEvidenceView is a model used by Loom operations.
+type PairEvidenceView = wire.PairEvidenceView
+
 // PartOut is a model used by Loom operations.
 type PartOut = wire.PartOut
 
@@ -5503,6 +5518,9 @@ type Range = wire.Range
 
 // Ratio is a model used by Loom operations.
 type Ratio = wire.Ratio
+
+// ReResolved is a model used by Loom operations.
+type ReResolved = wire.ReResolved
 
 // ReadTotals is a model used by Loom operations.
 type ReadTotals = wire.ReadTotals
@@ -6313,6 +6331,9 @@ type SuggestChangeInput = wire.SuggestChangeInput
 
 // SuggestChangeOutput is a model used by Loom operations.
 type SuggestChangeOutput = wire.SuggestChangeOutput
+
+// SuggestedPair is a model used by Loom operations.
+type SuggestedPair = wire.SuggestedPair
 
 // Suggestion is a model used by Loom operations.
 type Suggestion = wire.Suggestion
@@ -9416,6 +9437,19 @@ func (s EntityService) History(ctx context.Context, opts ...Option[EntityHistory
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[EntityHistoryOutput](s.client, ctx, "entity.history", in)
+}
+
+// Suggestions calls entity.suggestions.
+// Use WithInput to supply additional request fields.
+func (s EntityService) Suggestions(ctx context.Context, opts ...Option[EntitySuggestionsInput]) (*EntitySuggestionsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[EntitySuggestionsOutput](s.client, ctx, "entity.suggestions", in)
 }
 
 // Export calls erasure.export.
@@ -15492,8 +15526,9 @@ var operationPolicies = map[string]operationPolicy{
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
 	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
 	"deployment.status":                      {idempotent: true, readOnly: false, replays: true},
-	"entity.decide":                          {idempotent: true, readOnly: false, replays: true},
+	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
+	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
 	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},
 	"erasure.list":                           {idempotent: true, readOnly: true, replays: true},
 	"erasure.request":                        {idempotent: true, readOnly: false, replays: true},
@@ -16172,6 +16207,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"delegation.list":                        {{"reply_offset", ""}},
 	"entity.decide":                          {{"audience", "audience"}},
 	"entity.history":                         {{"reply_offset", ""}, {"audience", "audience"}},
+	"entity.suggestions":                     {{"audience", "audience"}},
 	"erasure.export":                         {{"audience", "audience"}},
 	"erasure.speaker_preview":                {{"audience", "audience"}},
 	"erasure.status":                         {{"reply_offset", ""}},
