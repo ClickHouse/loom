@@ -3193,24 +3193,25 @@ An org admin may designate one source assigned to a worker, with its
 [identity stream](access-lists.md#identity-stream) on, as the org's identity source
 (`org.set_identity_source`; Settings → Identity). Its memberships are evidence for every
 source that declares `group_evidence: org`: such a source's group entries read the org
-identity source's memberships instead of its own. A source admin declares it, on an
-assigned source only the subject that assigned it, after a dry run that lists the
-100 most named of the matches between the group entries the source's copies name and
-the directory's groups, the copies naming each entry and the members the directory
-adds beyond the source's own evidence, and counts every match (`groups_matched`, an
-entry that matches two groups counted twice), since the confirm admits them all. One
-statement matches the entries the copies name with the directory's live
-groups before it orders and cuts them, so a match named less often than entries the
-directory does not hold is still listed or counted; only the listed matches have their
-members counted. The confirm sends the dry run's `preview_sha256`, which holds while the
-source's version and the designated source are unchanged. The declaration and the
-designation are two people's acts: the declaration trusts whichever source the org admin
-designates, and both are journalled as widenings. A group entry matches a directory group
-by its stable id; by one of the group's addresses only where the source declares the
-directory authoritative; and never by a display name, so a group the directory knows only
-by its name admits nobody. Only a source whose copies are mirrored may declare it
-(`group_evidence_unmirrored` otherwise), so no dry run of a source with no group entry
-confirms what a later switch to mirrored access admits.
+identity source's memberships instead of its own. A source admin declares it, after a dry
+run that lists the 100 most named of the matches between the group entries the source's
+copies name and the directory's groups, the copies naming each entry and the members the
+directory adds beyond the source's own evidence, and counts every match
+(`groups_matched`, an entry that matches two groups counted twice), since the confirm
+admits them all. On a source assigned to a worker only the subject that assigned it
+declares it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration
+refuses it (`SOURCE_WORKER_OWNED`). One statement matches the entries the copies name with
+the directory's live groups before it orders and cuts them, so a match named less often
+than entries the directory does not hold is still listed or counted; only the listed
+matches have their members counted. The confirm sends the dry run's `preview_sha256`,
+which holds while the source's version and the designated source are unchanged. The
+declaration and the designation are two people's acts: the declaration trusts whichever
+source the org admin designates, and both are journalled as widenings. A group entry
+matches a directory group by its stable id; by one of the group's addresses only where the
+source declares the directory authoritative; and never by a display name, so a group the
+directory knows only by its name admits nobody. Only a source whose copies are mirrored
+may declare it (`group_evidence_unmirrored` otherwise), so no dry run of a source with no
+group entry confirms what a later switch to mirrored access admits.
 
 A designated source's turn writes under the org's key (namespace `''` of
 `loom.knowledge_group_members`) whatever its `access`: each group's own members
