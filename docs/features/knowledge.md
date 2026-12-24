@@ -2910,7 +2910,13 @@ and the answer says so in `degraded` (`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
-the audit log, whose rows hold the name and digest only.
+the audit log, whose rows hold the name and digest only. A namespace erasure leaves these
+rows, and any version not removed makes the name in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)), so
+a sign-up or another identity's first write does not take it over: an approved version
+serves its card to the name's readers, a pending one is listed to the next admin through
+`include_pending`, and a superseded one can be approved again by its digest, which the
+audit log keeps.
 
 ### A source's contract
 
