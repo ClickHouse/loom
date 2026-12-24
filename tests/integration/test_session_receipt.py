@@ -262,10 +262,17 @@ async def test_session_receipt_out_of_reach_answers_as_missing(desk: Desk) -> No
     await desk.team("run.begin", run_id="R", session_id=S, goal="g")
     await desk.team("memory.get", memory_key="retry-limit")
     assert (await desk.receipt())["own"] is True
-    outsiders = desk.outsiders()
-    # A look at Ana's run is a call of the looker's own that names it.
-    for look in ("run.get", "run.reliance"):
-        await desk.post(look, {"namespace": TEAM, "run_id": "R"}, token=outsiders[-1])
+    outsiders = [*desk.outsiders(), desk.person("ci@loom.test", "writer")]
+    _, carl, grader = outsiders
+    # A look at Ana's run or session, and a verdict on it, is a call of the caller's own that
+    # names it.
+    for look in ("run.get", "run.reliance", "memory.search_trace_log"):
+        await desk.post(look, {"namespace": TEAM, "run_id": "R"}, token=carl)
+    for session in (S, "none"):
+        await desk.post("run.list", {"namespace": TEAM, "session_id": session}, token=carl)
+    grade = {"namespace": TEAM, "session_id": S, "grade": "pass"}
+    await desk.post("run.grade", grade, token=grader)
+    await desk.post("run.retract_credit", {"namespace": TEAM, "run_id": "R"}, token=grader)
     for token in outsiders:
         missing = await desk.receipt(token=token, session_id="none")
         assert missing["empty_reason"] == "no_such_session"

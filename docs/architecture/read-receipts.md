@@ -1615,8 +1615,8 @@ The handler is `server/insights/app/session_receipt.py`.
   caller administers or has a request row or a receipt of its own in. A caller that sends
   another's session on a call of its own so reads, in that namespace, what the session's
   turns and background work add up to and how its client's recalls went: sums that
-  `cost.summary` and `run.get` give a viewer of the namespace. When no namespace is left,
-  the answer is that of a session that does not exist.
+  `cost.agent_summary`, `cost.summary` and `run.get` give a viewer of the namespace. When
+  no namespace is left, the answer is that of a session that does not exist.
 - **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
   that name one of the session's runs and not this session, whether they name none or
   another one. They are joined with `UNION ALL`, since an `OR` over two columns uses neither
@@ -1639,10 +1639,15 @@ The handler is `server/insights/app/session_receipt.py`.
 - **The private store is not read**, so an answer that carried a mirror's text is in no
   receipt.
 - **Reading a session leaves no receipt and no usage event.** `session.receipt` is in
-  `NO_RECEIPT` as an inspection. Its own ledger rows and those of `code.session_timeline`
-  name the session looked at, and those of `run.get`, `run.reliance` and `decision.pr_block`
-  the run, so the statements leave these ops out: a look at an unknown id never makes the
-  session exist, and a look at another person's run never makes its session the looker's.
+  `NO_RECEIPT` as an inspection.
+- **A call about a session is no part of it.** The ledger rows of `session.receipt`,
+  `code.session_timeline` and `run.list` name the session looked at, those of `run.get`,
+  `run.reliance`, `decision.pr_block` and `memory.search_trace_log` the run, and those of
+  `run.grade` and `run.retract_credit` what a later verdict is on. The statements leave
+  these ops out (`_LOOKS` in `server/insights/store/session_cost.py`): a look at an unknown
+  id never makes the session exist, and a call about another person's run never makes its
+  session the caller's. `run.progress` stays in, since the session's own client sends it, so
+  a CI job that posts its checks on a run has a row of its own in the session.
 - **The two halves are read side by side** inside what is left of the op's latency budget, 800 ms
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
