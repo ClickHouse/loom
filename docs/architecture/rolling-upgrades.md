@@ -18254,7 +18254,7 @@ in ClickHouse as before.
      writes entity records yet, so it has no person-kind write to send.
 
 772. **Field classes are written once every replica masks them**
-     (`392_grant_field_classes.sql` and `pg_migrations/159_grant_field_classes.sql`;
+     (`392_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;
      `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
      source profile declares with a class, and reads the classes a grant lists from the
      grant's `field_classes` column, which N-1 neither writes nor reads. N-1 would serve
