@@ -25,6 +25,7 @@ from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
@@ -46,7 +47,7 @@ class MemoryPromoteInput(BaseModel):
     memory_key: str  # source key in loom.memory
     target_key: str | None = None  # default = memory_key
     # Why it was promoted; stored on the shared row and returned by memory.lineage.
-    rationale: str = ""
+    rationale: Annotated[str, LEDGER_WITHHELD] = ""
     # Stored as the shared row's `promoted_by` (None records `explicit`); ignored for a
     # definition, whose promoter is the token's actor, and named in `ignored_args`.
     approver: str | None = None
@@ -79,7 +80,7 @@ class MemoryDemoteInput(BaseModel):
     # The shared memory to tombstone.
     memory_key: str
     # Why it was demoted; stored on the tombstone row (empty keeps the promotion's rationale).
-    rationale: str = ""
+    rationale: Annotated[str, LEDGER_WITHHELD] = ""
 
 
 class MemoryDemoteOutput(BaseModel):
@@ -309,7 +310,7 @@ class MemoryRejectInput(_Identity):
     # The memory to mark `rejected`, matched on org, namespace, agent, user and key.
     memory_key: str
     # Stored as the row's `rejection_reason`, at most 512 characters; empty stores none.
-    rejection_reason: str = Field(default="", max_length=512)
+    rejection_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
 
 class MemoryRejectOutput(BaseModel):
@@ -354,9 +355,9 @@ class MemoryCrossPromoteInput(BaseModel):
         "to '-' so the row reads as namespace-owned, not bound to "
         "any single agent in the target.",
     )
-    rationale: str = Field(
+    rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 
@@ -411,9 +412,9 @@ class MemoryCopyToInput(BaseModel):
         default="-",
         description="Attribution in the target; '-' reads as namespace-owned.",
     )
-    rationale: str = Field(
+    rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 

@@ -102,12 +102,12 @@ type Reader = tuple[str, str, tuple[str, ...]]
 # gives the namespace a new incarnation, and a user or session erasure moves the org's
 # watermark (`ERASED_KIND`), whose mark each key holds too.
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
-_seen: TtlCache[_SeenKey, bool] = TtlCache(300, name="run_reads_seen", maxsize=200_000)
+_seen: TtlCache[_SeenKey, bool] = TtlCache(300, name="memory.run_reads_seen", maxsize=200_000)
 # Each run's earliest begin row, once read: a run's family never changes. A run with none
 # is kept as None for `_NO_BEGIN_TTL_S`, so a run used without one costs a read that often
 # rather than one a reply; a begin row this process writes drops the entry.
 _families: TtlCache[tuple[str, str], BeginRow | None] = TtlCache(
-    300, name="run_reads_families", maxsize=50_000
+    300, name="memory.run_reads_families", maxsize=50_000
 )
 # not a setting: how long this process misses a begin row another replica wrote
 _NO_BEGIN_TTL_S: Final = 5.0

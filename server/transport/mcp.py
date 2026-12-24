@@ -59,6 +59,7 @@ from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
+    bind_current_consumer,
     mark_startup_recall,
 )
 from server.observability.run_context import clean_run_id, set_claimed_run
@@ -346,8 +347,14 @@ async def _dispatch_request(
             f"{shown_name(method) or 'The request'} 'params' must be an object",
         )
 
+    # A batch runs its entries in one task: each starts with none of an earlier entry's
+    # call state, and runs as the token the POST verified, whose quota its reads draw and
+    # whose consumer its rows name until a call binds its own.
+    begin_call()
+    set_current_auth(auth)
+    bind_current_consumer(None, auth)
+
     if method == "server/discover":
-        set_current_auth(auth)  # the render reads as the caller, and draws its quota
         return _ok(
             req_id,
             await _discover_result(
@@ -356,10 +363,6 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
-        # A batch's earlier entry leaves nothing on the handshake's row, which names the
-        # caller's token, sent alone or in a batch; the handshake's reads draw its quota.
-        begin_call()
-        set_current_auth(auth)
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.

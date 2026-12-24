@@ -23,6 +23,7 @@ import server.memory.store as memory_repo
 from server.auth.jwt import mint_token
 from server.core import pg
 from server.core.ch import get_client
+from server.core.diagnostics import private_work
 from server.identity.app import policy_gate
 from server.memory.app import move_to_team, pg_admission, private_notes
 from server.memory.store import MemoryRow, build_memory_version_row, pg_memory
@@ -151,12 +152,16 @@ class _Team:
             default_conflict_policy="newest_wins",
         )
 
-    async def held(self, namespace: str = TEAM) -> dict[str, int]:
-        """How many rows each table holds for `namespace`, once every write has landed."""
-        ch = get_client()
+    async def landed(self, namespace: str) -> None:
+        """Wait until ClickHouse has every memory `namespace` committed in Postgres."""
         if pg.enabled():
             committed = await pg_memory.generation(self.org, namespace)
             await pg_admission.wait_searchable(self.org, namespace, committed)
+
+    async def held(self, namespace: str = TEAM) -> dict[str, int]:
+        """How many rows each table holds for `namespace`, once every write has landed."""
+        ch = get_client()
+        await self.landed(namespace)
         await _in_process.drain()
         await get_emitter().flush_now()
         await audit.drain()
@@ -173,7 +178,9 @@ class _Team:
             " WHERE org = {org:String} AND namespace = {ns:String}"
             for t in tables
         )
-        rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
+        # No server's statement (`_moved_tables`): it names the tables moved to Postgres too.
+        with private_work():
+            rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
         held = {str(r["t"]): int(r["n"]) for r in rows}
         if pg.enabled():
             sql = "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2"

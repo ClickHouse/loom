@@ -559,7 +559,14 @@ and its held documents are the copies its namespace's source targets cover.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
-that name the user as publisher, protector or hidden-passage reviewer. A held document
+that name the user as publisher, protector or hidden-passage reviewer.
+A held document with a stored version that names an original of the user's upload
+records (`loom.blob_uploads`, or under the Postgres authority `loom.document_uploaders`)
+is a held document of the user's scope too, whoever wrote it: it stands for the record
+the hold keeps. So is, in an erasure's own run, a held head committed in Postgres and
+not yet published that names such an original, or at whose address a version stored or
+not yet settled names one.
+A held document
 of another writer that both stores name the user on keeps the name in both while its
 hold is in force. Where a run of the erasure recorded a wait for it, the release blanks
 the name. Where the erasure holds no wait for it,
@@ -655,15 +662,37 @@ held document whose head is committed in Postgres and not yet published: for a
 namespace's scope every such head, for a user's scope one the user wrote or that names
 the user, and any other writer's at whose address ClickHouse stores a row of the user's,
 or Postgres a delivery not yet settled that the user wrote or that names the user.
-A kept original has no wait row of its own: the held document's row stands for
-it, and the release leg erases it with the document where the held document holds a row
-of the user's and a version stored at the release names the original. The release leg
+A kept original has no wait row of its own: the rows of the held documents that name it
+stand for it. Each held document with a stored version that names an original of the
+user's upload records is a held document of the user's scope, whoever wrote it, and has
+its wait row.
+Once no hold keeps such a document, the release leg deletes the user's upload record of
+each original a stored version of it names, unless a stored version of another document
+under an active hold names the original, a held head not yet published names it, a
+version stored or not yet settled at such a head's address names it, or a stored version
+of another document the user wrote names it. Another document the user wrote is read
+from the document versions ClickHouse stores. The bytes and the catalog row go with the
+record only where a user's erasure with no hold deletes them: where no other writer's
+live document, unexpired upload or open job names them.
+The release leg
 reads the held heads of the namespace not yet published before the stored versions: an
 original one of them names stays, and a released document with such a head at its
-address waits as one held again. A record of bytes another document still names, of
-bytes only another writer's held document names, or of an older version whose row merged
-away while the hold was active, stays until the original is swept or the user's erasure
-runs again. The census counts a user's upload records in a held namespace but those of
+address waits as one held again.
+A released document with a delivery not yet settled at its address that names an
+original or an artifact waits as one held again too: the pass after the delivery lands
+reads the original from the version ClickHouse then stores.
+A parked delivery is not settled, and no pass claims it again: it keeps the document's
+wait row `waiting` until it is retried and lands or is deleted. The row shows as an
+entry of the erasure's `waiting_on_holds`, with a null `hold_id` where no active hold
+keeps the document, and `postgres.parked_knowledge_deliveries` of
+`GET /v1/health?include=postgres` counts the delivery.
+A record the release keeps, since a document that came under a hold after the erasure
+names its original or no stored version of the released documents names it (the version
+merged away while the hold was active, or the released document was removed before the
+leg ran), stays until the originals sweep deletes the original with its upload records
+or the user's erasure is requested again, which waits at a document still held and
+deletes the record with none. The census counts a user's upload records in
+a held namespace but those of
 the kept originals, so a record the step left fails the erasure. Its counts of the
 document tables leave out the documents ClickHouse lists as held: while a document is
 held only through a head not yet published, the census counts the rows of the scope that
@@ -782,7 +811,10 @@ the index state kept; an unheld namespace's index is dropped with its state as b
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
-that cover it and the source its head names. `erasure.request`, `erasure.status` and
+that cover it and the source its head names.
+For a user's scope the held documents are those with a row of the user's and those that
+name an original of the user's upload records, and both are counted below.
+`erasure.request`, `erasure.status` and
 `erasure.list` answer an admin of the namespaces `held_skipped`, the documents the erasure
 skipped, and
 `waiting_on_holds`, per hold the documents not erased yet. A document counts under the
@@ -790,7 +822,10 @@ lowest active hold that keeps it now: through the source it recorded, its addres
 another `source:` tag of its head. Rows are counted in groups, and only a row that a hold
 keeps by address or by another tag is read on its own. An entry's `hold_id` is null when
 no active hold keeps its documents any more: their hold was released or the target
-removed, and the release leg erases them on its next pass. `holds_partial` says the scope
+removed, and the release leg erases them on its next pass, except a document with a
+delivery not yet settled at its address that names an original or an artifact: its row
+waits until that delivery lands or is deleted, and a parked delivery lands only after a
+retry. `holds_partial` says the scope
 reaches namespaces whose holds the caller may not read, so both count only the others.
 `knowledge.legal_hold.get` answers `waiting_erasures` on the hold and `waiting_erasure` on
 each document, and a release's `would_run.erasures` names the erasures it lets finish.
@@ -801,9 +836,21 @@ runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one
 type): the document steps again under the `include` filter of exactly those documents, their
 namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
 ([authority migration](authority-migration.md)), then their residue per address
-(`census.document_residue`). A user's runner erases the user's own originals of every stored
-version of its documents that no stored version of another document of the namespace names;
-a namespace's runner, those their heads name and no other head does. The index is rebuilt
+(`census.document_residue`). A user's runner carries in its filter each original a stored
+version of its documents names, but one a stored version of another document under an
+active hold names, one a held head not yet published names or a version stored or not yet
+settled at such a head's address names, and one a stored version of another document the
+user wrote names. Under the filter it deletes the user's upload records of those
+originals, and their bytes and catalog rows where no other writer's live document,
+unexpired upload or open job names them.
+A namespace's runner erases the originals the heads of its documents name and no other
+head does.
+Either runner leaves out a document with a delivery not yet settled at its address that
+names an original or an artifact, as one held again: its row waits for the pass after the
+delivery lands. A parked delivery keeps the row `waiting` until it is retried and lands or
+is deleted: the entry shows under `waiting_on_holds` with a null `hold_id`, and
+`postgres.parked_knowledge_deliveries` of `GET /v1/health?include=postgres` counts the
+delivery. The index is rebuilt
 once per call when any released document had vectors. The runners and the rebuild run inside
 `journalled_by("erasure.request")`: the erasure's governance record covers what they delete,
 as it covers its saga's steps. A page whose documents overflow one filter runs as two
