@@ -782,14 +782,14 @@ statement given for the earlier pick, which the person gives again for the new o
 tracker's for every reader of the namespace, a GitHub source's for its private
 repositories, and a Slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
-or when that read fails or is refused, nothing is added and the dialog says which. Other
-people also clear the tracker's and the GitHub source's statements, which name the
-readers, and the person gives them again before Add; the Slack statement stays, as its
-notice names the destination's title. A source added to another place than the one in
-view is reported with the place's title and an **Open** action. A repository's card
-keeps its fixed destination. The dialog decides no access: the server authorizes every
-call on the place it names, and a collection revoked between Check and Add answers as a
-missing one does.
+or when that read fails or is refused, nothing is added and the dialog says which. Each
+of those outcomes also clears the tracker's and the GitHub source's statements, which
+name the readers the check listed, and the person gives them again before Add; the Slack
+statement stays, as its notice names the destination's title. A source added to another
+place than the one in view is reported with the place's title and an **Open** action. A
+repository's card keeps its fixed destination. The dialog decides no access: the server
+authorizes every call on the place it names, and a collection revoked between Check and
+Add answers as a missing one does.
 
 A person's **My files** hold no source, so their header's **Add a source** opens the
 dialog with no destination picked. The page reads no source list there; the dialog reads
@@ -5133,7 +5133,7 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   repository card's Sources. The choice is not offered until the list of the place picked
   has answered, nor when that read fails. **Every reader of the namespace** comes with the
   attestation to tick, given again after another **Destination** is picked or after Add
-  found other people who can see it. With the CLI:
+  could not confirm who can see it. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).

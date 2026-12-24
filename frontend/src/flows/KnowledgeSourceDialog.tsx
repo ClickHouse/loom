@@ -42,6 +42,7 @@ import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./Sour
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -465,9 +466,12 @@ function SourceRegistration({
         : f,
     );
   }, [picked]);
-  // Once the failed Add has let go of the buttons, Check is where the person goes next.
+  // Once the failed Add has let go of the buttons, the person goes next to the tracker's
+  // statement it cleared, which keeps Check off while the form shows it, else to Check.
   useEffect(() => {
-    if (audienceChanged && busy === null) checkButton.current?.querySelector("button")?.focus();
+    if (!audienceChanged || busy !== null) return;
+    const statement = document.getElementById(PRIVATE_TEAMS_ATTESTED_ID);
+    (statement ?? checkButton.current?.querySelector("button"))?.focus();
   }, [audienceChanged, busy]);
   // A worker subject's connection has no kind and no credential: only the name is the
   // add form's to check, once it holds text.
@@ -570,16 +574,16 @@ function SourceRegistration({
         if (!current()) return;
         if (audience.kind !== "same") {
           setChecked(null);
-          if (audience.kind === "changed") {
-            setAudienceChanged(true);
-            // The tracker's and the github source's statements name the earlier readers. The
-            // slack notice names the title, which did not change.
-            setForm((f) =>
-              f.privateTeamsAttested || f.privateAttested
-                ? { ...f, privateTeamsAttested: false, privateAttested: false }
-                : f,
-            );
-          } else setError(audience.words);
+          // The tracker's and the github source's statements were given for the readers the
+          // check listed, which this read did not confirm: they are given again. The slack
+          // notice names the title, which did not change.
+          setForm((f) =>
+            f.privateTeamsAttested || f.privateAttested
+              ? { ...f, privateTeamsAttested: false, privateAttested: false }
+              : f,
+          );
+          if (audience.kind === "changed") setAudienceChanged(true);
+          else setError(audience.words);
           return;
         }
       }

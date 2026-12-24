@@ -1,4 +1,5 @@
-"""The top-level names a call of an operation may carry.
+"""The names a call of an operation may carry, at the top level and inside the objects its
+fields read.
 
 These readers need the same answer: the transports name a key the op's model has no field
 for (`server.transport.arg_check`), `skill.check` reports an example call that passes one
@@ -15,9 +16,13 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterator, Mapping
+from datetime import date, time, timedelta
+from decimal import Decimal
+from enum import Enum
 from functools import lru_cache
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Final, Literal, Union, get_args, get_origin
+from uuid import UUID
 
 from pydantic import BaseModel, Field, GetJsonSchemaHandler, RootModel
 from pydantic.json_schema import JsonSchemaValue
@@ -75,12 +80,35 @@ def unread_keys(
     yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
 
 
-def _held_model(annotation: Any) -> tuple[type[BaseModel], bool] | None:
-    """The model a field's value holds, and whether as a list of them: `Model` or
-    `list[Model]`, optional or annotated. None for another type, a root model, or a union
-    of several such shapes, whose value only validation picks."""
+# Types whose value never validates from a mapping: beside a model in a union, a mapping
+# can only be the model's.
+_SCALARS: Final = (str, bytes, int, float, Decimal, date, time, timedelta, UUID, Enum)
+_SEQUENCES: Final = (list, tuple, set, frozenset)
+
+
+def _unwrapped(annotation: Any) -> Any:
     while get_origin(annotation) is Annotated:
         annotation = get_args(annotation)[0]
+    return annotation
+
+
+def _takes_no_mapping(annotation: Any) -> bool:
+    """Whether a union member never validates from a mapping: a scalar, a literal or a
+    sequence. Any other (a mapping, `Any`, a typed dict, a dataclass) may."""
+    annotation = _unwrapped(annotation)
+    origin = get_origin(annotation)
+    if origin is Literal or origin in _SEQUENCES:
+        return True
+    return origin is None and inspect.isclass(annotation) and issubclass(annotation, _SCALARS)
+
+
+def _held_model(annotation: Any) -> tuple[type[BaseModel], bool] | None:
+    """The model a field's value holds, and whether as a list of them: `Model` or
+    `list[Model]`, optional or annotated. None for another type or a root model, and for a
+    union of several such shapes, or of one beside a member that may take a mapping
+    (`_takes_no_mapping`): which member holds the value is validation's choice, and a
+    `dict[str, Any]` it picks keeps every key."""
+    annotation = _unwrapped(annotation)
     origin = get_origin(annotation)
     if origin is None:
         held = inspect.isclass(annotation) and issubclass(annotation, BaseModel)
@@ -89,9 +117,12 @@ def _held_model(annotation: Any) -> tuple[type[BaseModel], bool] | None:
         inner = _held_model(get_args(annotation)[0]) if get_args(annotation) else None
         return (inner[0], True) if inner is not None and not inner[1] else None
     if origin in (Union, UnionType):
-        shapes = {_held_model(a) for a in get_args(annotation) if a is not type(None)}
-        shapes.discard(None)
-        return shapes.pop() if len(shapes) == 1 else None
+        members = [a for a in get_args(annotation) if a is not type(None)]
+        shapes = {s for a in members if (s := _held_model(a)) is not None}
+        others = [a for a in members if _held_model(a) is None]
+        if len(shapes) != 1 or not all(_takes_no_mapping(a) for a in others):
+            return None
+        return shapes.pop()
     return None
 
 

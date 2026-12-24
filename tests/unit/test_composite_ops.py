@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel, Field, RootModel, TypeAdapter
 
 from server.core.errors import (
     AuthInsufficientError,
@@ -22,6 +23,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_composite import (
     CompositeApproveInput,
     CompositeListInput,
@@ -34,6 +36,7 @@ from server.knowledge.app import composites as h
 from server.knowledge.domain import composites as dom
 from server.knowledge.domain import mark_notes
 from server.knowledge.store import composites as store
+from server.operations.arguments import unread_paths
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
@@ -313,6 +316,9 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
     raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
     raw["parts"][1]["request"]["aggregates"][0]["colum"] = {"column": "target_branch"}
     raw["parts"][2]["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
+    # A fetch item refuses an unknown key itself; its line range does not.
+    item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stopp": 9}}
+    raw["parts"].append({"id": "pinned", "kind": "fetch", "request": {"items": [item]}})
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
     assert [(p.id, [(e.loc, e.msg) for e in p.errors]) for p in out.parts if not p.valid] == [
         (
@@ -323,6 +329,7 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
             ],
         ),
         ("fixes", [("request.lines.stop", "knowledge.get has no such field")]),
+        ("pinned", [("request.items.0.lines.stopp", "knowledge.get has no such field")]),
     ]
 
     with pytest.raises(ValidationError) as refused:
@@ -344,6 +351,68 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
             "The request holds keys knowledge.query has no field for; their names are not shown",
         )
     ]
+
+
+class _Open(BaseModel):
+    a: int = 0
+
+
+class _Other(BaseModel):
+    b: int = 0
+
+
+class _Root(RootModel[dict[str, int]]):
+    pass
+
+
+class _Shapes(ClosedModel):
+    """A field of each shape the part check walks into, or leaves to validation."""
+
+    one: _Open | None = None
+    many: list[_Open] = Field(default_factory=list)
+    beside_a_scalar: _Open | str | None = None
+    either: _Open | _Other | None = None
+    root: _Root | None = None
+    mapping: dict[str, Any] | _Open | None = None
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "unread"),
+    [
+        ("one", {"a": 1, "x": 1}, [("one", "x")]),
+        ("many", [{"a": 1}, {"x": 1}], [("many", 1, "x")]),
+        ("beside_a_scalar", {"x": 1}, [("beside_a_scalar", "x")]),
+        ("either", {"x": 1}, []),
+        ("root", {"x": 1}, []),
+        ("mapping", {"a": 1, "x": 1}, []),
+    ],
+    ids=["model", "list", "model_or_scalar", "two_models", "root_model", "model_or_mapping"],
+)
+def test_the_part_check_walks_a_field_only_one_model_can_hold(
+    field: str, value: Any, unread: list[tuple[str | int, ...]]
+) -> None:
+    """Fails when `unread_paths` names a key under a field whose value another member of
+    its union may hold (a second model, or a mapping that keeps every key), or under a root
+    model, whose keys are its value; or when it stops walking a model a field alone holds.
+    The closed model at the top drops no key itself, and its fields are walked."""
+    assert list(unread_paths(_Shapes, {field: value})) == unread
+
+
+def test_a_mapping_beside_a_model_keeps_the_keys_the_model_would_drop() -> None:
+    """Fails when validation stops keeping a key under the `mapping` field, which is why
+    the part check does not walk it."""
+    adapter = TypeAdapter(_Shapes.model_fields["mapping"].annotation)
+    assert adapter.validate_python({"a": 1, "x": 1}) == {"a": 1, "x": 1}
+
+
+def test_the_part_check_walks_a_closed_model_through_to_an_open_one() -> None:
+    """Fails when the walk stops at a fetch item, which refuses an unknown key itself,
+    before its line range, which drops one."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+
+    item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stop": 9}}
+    args = {"org": ORG, "namespace": NS, "items": [item]}
+    assert list(unread_paths(KnowledgeGetInput, args)) == [("items", 0, "lines", "stop")]
 
 
 async def test_a_stored_request_with_a_key_its_op_drops_still_reads(
