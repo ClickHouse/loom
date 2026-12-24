@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 
+from server.core import request_work
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import document_reads, source_access
 from server.knowledge.store import documents
@@ -69,12 +70,12 @@ async def test_a_found_own_document_still_waits_for_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The plan may mark the call mirrored after the own read found the document."""
-    own_read, planned = asyncio.Event(), []
+    own_read, bag = asyncio.Event(), request_work.RequestWork()
 
     async def prepare(*_: Any, **__: Any) -> Any:
         await asyncio.wait_for(own_read.wait(), 10)
-        await asyncio.sleep(0)
-        planned.append("marked")
+        await asyncio.sleep(0)  # the plan ends after the own read found the row
+        request_work.mark_mirrored()
         return SimpleNamespace(marked=True)
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
@@ -83,9 +84,10 @@ async def test_a_found_own_document_still_waits_for_the_plan(
 
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(documents, "get_one", get_one)
-    out = await document_reads.handle_knowledge_get(_get())
+    with request_work.bind(bag):
+        out = await document_reads.handle_knowledge_get(_get())
     assert out.found
-    assert planned == ["marked"]
+    assert bag.mirror_marked
 
 
 async def test_under_the_postgres_authority_the_own_document_is_read_after_the_plan(
