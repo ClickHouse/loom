@@ -1120,7 +1120,8 @@ def ingest_leg(lad: Ladder, point: Point) -> dict[str, Any]:
         **figures,
         documents=docs,
         failed=dict(failed),
-        docs_per_s=round(docs / acked_s, 1) if not failed else None,
+        # An acked call is not a rate until its documents land.
+        docs_per_s=round(docs / acked_s, 1) if landed and not failed else None,
         commit_p99_ms=round(_pct(lat, 0.99), 1),
         commit_p50_ms=round(_pct(lat, 0.50), 1),
         documents_landed=landed,

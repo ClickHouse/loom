@@ -438,12 +438,16 @@ def _ingest(
     name = f"{authority} ingest at the largest base"
     if points < 2:
         out.append(Check(name, "recorded", "the rung has one base"))
-    elif not ingest or not ingest[-1].get("docs_per_s"):
-        out.append(Check(name, "fail", "the largest base's ingest did not answer"))
+    elif not ingest:
+        out.append(Check(name, "fail", "no ingest row"))
+    elif not ingest[-1].get("docs_per_s"):
+        largest = ingest[-1]
+        why = _why(largest) or f"failed calls {largest.get('failed')}"
+        out.append(Check(name, "fail", f"{largest['point']['namespace']} has no rate: {why}"))
     else:
         # The bar spans one decade: the largest base against the smallest within a decade
         # below it (H2's 10^8 against its 10^7, not its 10^6).
-        largest = got[-1]
+        largest = ingest[-1]
         below = [r for r in got[:-1] if 10 * r["point"]["docs"] >= largest["point"]["docs"]]
         if not below:
             out.append(Check(name, "fail", "no ingest row within a decade below the largest base"))

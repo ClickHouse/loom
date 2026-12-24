@@ -6,6 +6,7 @@ the SQL cases run on clickhouse-local and skip without it."""
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -299,7 +300,7 @@ def test_the_ingest_bar_spans_the_decade_below_the_largest_base() -> None:
     assert bar().detail == "no ingest row within a decade below the largest base"
 
 
-def test_the_ingest_bar_fails_when_the_largest_base_did_not_answer() -> None:
+def test_the_ingest_bar_fails_when_the_largest_base_has_no_rate() -> None:
     rows = [
         _row("ingest", 10**6, docs_per_s=100.0),
         _row("ingest", 10**7, docs_per_s=95.0),
@@ -312,11 +313,45 @@ def test_the_ingest_bar_fails_when_the_largest_base_did_not_answer() -> None:
 
     # 10^7 against 10^6 would pass: the bar judges the rung's largest base or fails
     assert bar() == fits.Check(
-        "postgres ingest at the largest base", "fail", "the largest base's ingest did not answer"
+        "postgres ingest at the largest base",
+        "fail",
+        "docs-100000000 has no rate: no document landed",
     )
-    for r in rows:
-        r["docs_per_s"] = None
-    assert bar().detail == "the largest base's ingest did not answer"
+    # every document landed but a call failed: the row answers, with no rate
+    rows[2] = _row("ingest", 10**8, failed={"503:SERVER_BUSY": 2}, docs_per_s=None)
+    assert bar().detail == "docs-100000000 has no rate: failed calls {'503:SERVER_BUSY': 2}"
+    rows[:] = [_row("org-deletion", 10**8, not_run="no directory")]
+    assert bar().detail == "no ingest row"
+
+
+def test_an_ingest_row_has_a_rate_only_when_every_call_answered_and_a_document_landed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    lad = _lad(tmp_path)
+    count = SimpleNamespace(result_rows=[[0]])
+    lad.stores.ch = SimpleNamespace(query=lambda sql, **kw: count)
+    run = {"landed": 0, "refuse_first_batch": False}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if run["refuse_first_batch"] and b'"ladder/new0"' in request.content:
+            return _answer(503, code="SERVER_BUSY")
+        return _answer(200)
+
+    client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(answer))
+    fake = SimpleNamespace(AsyncClient=client, HTTPError=httpx.HTTPError)
+    monkeypatch.setattr(ladder, "httpx", fake)
+    monkeypatch.setattr(ladder, "_landed", lambda *a: (run["landed"], 1.0))
+
+    def leg() -> dict[str, Any]:
+        row = ladder.ingest_leg(lad, ladder.Point(1000, 1000))
+        return {k: row.get(k) for k in ("error", "failed", "docs_per_s")}
+
+    # every call acked, none of it published
+    assert leg() == {"error": "no document landed", "failed": {}, "docs_per_s": None}
+    run["landed"] = 100
+    assert leg()["docs_per_s"] > 0
+    run["refuse_first_batch"] = True
+    assert leg() == {"error": None, "failed": {"503:SERVER_BUSY": 1}, "docs_per_s": None}
 
 
 EARLIER = {"H2": ("L", "H1"), "H3": ("L", "H1", "H2")}
