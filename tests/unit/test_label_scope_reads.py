@@ -105,9 +105,8 @@ _PG_REPORT = (
 )
 _ADMITTED = (
     "reads what belongs to rows a read under the condition admitted or names: a served key's "
-    "vector models, a served record's field rows or a served memory's evidence, or the keys "
-    "and sessions a later read fetches again under the condition; it brings in no row that "
-    "read left out"
+    "vector models or a served record's field rows, or the keys and sessions a later read "
+    "fetches again under the condition; it brings in no row that read left out"
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
@@ -781,7 +780,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.session_lexical:session_source",
-            "server.memory.app.deep_evidence:fetch_raw_evidence",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
             "server.memory.store.record_query:record_field_states",

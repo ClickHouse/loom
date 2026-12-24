@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_search import (
     MemorySearchInput,
@@ -339,6 +341,7 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
         "ns": "ns",
         "rows": [("a", "alice", "-", "m1")],
         "lk_n": ["ns"],
+        "ls_t0": "ns",
     }
     # Two keyed reads, neither FINAL: links by key, then evidence by id.
     assert len(ch.calls) == 2
@@ -483,7 +486,10 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     assert params["rows"] == [("a", "alice", "-", "home")]
     assert "cited" not in params and "agentless" not in params
     # Of a row deleted and written again under a new id, the newest id alone.
-    assert "SELECT memory_key, argMax(memory_id, version) FROM loom.memory" in sql
+    assert "SELECT memory_key, argMax(memory_id, version) AS mid\n" in sql
+    assert "GROUP BY namespace, agent, user_id, session_id, memory_key\n" in sql
+    # A reader with nothing to leave out reads no label column.
+    assert "reach_removed" not in sql
 
 
 def _record_hit(key: str, *parent: str) -> _MemorySearchHit:
@@ -518,6 +524,26 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
     assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
     assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
     assert "rows" not in params
+    # A cited memory is its own id, also where another memory was written over it.
+    assert sql.count("GROUP BY namespace, memory_id, memory_key\n") == 1
+
+
+async def test_the_links_of_each_memory_are_read_under_the_label_condition(monkeypatch) -> None:
+    """A record can cite a memory whose removal lapsed for the reader, which no search serves."""
+    entry = "finance#0:default_label"
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = _FakeCH([])
+    cited = "00000000-0000-0000-0000-00000000000c"
+    hits = _record_hit("lease", cited, "a", "bob", "-"), _record_hit("k", "", "", "bob", "-")
+    await _fetch(ch, _search(), _row_hit("home", "alice"), *hits)
+    sql, params = ch.calls[0]
+    assert sql.count("argMax(reach_removed, version) AS reach_removed") == 3
+    assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 3
+    assert params["ls_u0"] == [entry]
 
 
 async def test_a_cited_memorys_turns_carry_the_key_of_the_record_that_cites_it() -> None:

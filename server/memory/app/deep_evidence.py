@@ -176,15 +176,22 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
+# The versions of one memory, as a `GROUP BY`. A row written again after its delete has a new
+# `memory_id`: named by its identity, it is the memory of its newest version, and the deleted
+# one's links stay closed. A cited memory is the one whose id its record names.
+_BY_IDENTITY = "namespace, agent, user_id, session_id, memory_key"
+_BY_ID = "namespace, memory_id, memory_key"
+
+
 def _row_terms(
     hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]
-) -> tuple[list[str], dict[str, str]]:
-    """The rows of loom.memory that `hits` are, as one condition for each way a hit names
-    its row, so that each is read by its own index. A hit names its row by identity and key. A
-    typed record stands for the memory it cites, else for its writer's row of its key. A
-    cited id, and a writer that named no agent, do not say whose row the search could
-    serve, so there its own agent, user and session filters bind the read too. Beside them,
-    each cited memory's id with the key of the record that cites it."""
+) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """The rows of loom.memory that `hits` are, as one condition and its `GROUP BY` for each
+    way a hit names its row, so that each is read by its own index. A hit names its row by
+    identity and key. A typed record stands for the memory it cites, else for its writer's
+    row of its key. A cited id, and a writer that named no agent, do not say whose row the
+    search could serve, so there its own agent, user and session filters bind the read too.
+    Beside them, each cited memory's id with the key of the record that cites it."""
     rows: set[tuple[str, ...]] = set()
     cited: dict[str, str] = {}
     agentless: set[tuple[str, ...]] = set()
@@ -205,22 +212,23 @@ def _row_terms(
         if agent := agent_filter(search_input.agent):
             params["agent"] = agent
             asked.append("agent = {agent:String}")
-    terms: list[str] = []
+    terms: list[tuple[str, str]] = []
     if rows:
         params["rows"] = sorted(rows)
-        terms.append(
+        named = (
             "(agent, user_id, session_id, memory_key)"
             " IN {rows:Array(Tuple(String, String, String, String))}"
         )
+        terms.append((named, _BY_IDENTITY))
     if cited:
         params["cited"] = sorted(cited)
-        terms.append(" AND ".join(["memory_id IN {cited:Array(UUID)}", *asked]))
+        terms.append((" AND ".join(["memory_id IN {cited:Array(UUID)}", *asked]), _BY_ID))
     if agentless:
         params["agentless"] = sorted(agentless)
         of_writer = (
             "(user_id, session_id, memory_key) IN {agentless:Array(Tuple(String, String, String))}"
         )
-        terms.append(" AND ".join([of_writer, *asked]))
+        terms.append((" AND ".join([of_writer, *asked]), _BY_IDENTITY))
     return terms, cited
 
 
@@ -230,19 +238,20 @@ def _row_terms(
 # `LIMIT 1 BY` over the key after `ORDER BY created_at DESC` is the merge, on
 # the granules the primary key already selected. The tombstone filter sits
 # outside so a tombstoned latest version cannot let an older live one through.
-# A key repeats across users, agents and sessions and the link table has no identity
-# columns, so the read keeps the links of the memory rows of `terms` (`_row_terms`), under
-# `key`, the namespace names of the request's label condition, and inside a narrowed read's
-# predicates (`in_scope`). Each memory is read under its own key, which a record that cites
-# it need not share. A row written again after its delete has a new `memory_id`: its newest
-# version names the memory it is, and the deleted one's links stay closed.
-def _links_sql(terms: Sequence[str], in_scope: str, key: str) -> str:
+# A key repeats across users, agents and sessions and the link table has no identity or
+# label columns, so the read keeps the links of the memory rows of `terms` (`_row_terms`)
+# whose newest version the request's label condition admits, since a record can cite a memory
+# its reader may not read, and inside a narrowed read's predicates (`in_scope`). Each memory
+# is read under its own key, which a record that cites it need not share.
+def _links_sql(terms: Sequence[tuple[str, str]], in_scope: str) -> str:
     memories = " UNION ALL ".join(
         f"""
-                  SELECT memory_key, argMax(memory_id, version) FROM loom.memory
-                  WHERE org = {{org:String}} AND {key} AND {term}{in_scope}
-                  GROUP BY namespace, agent, user_id, session_id, memory_key"""
-        for term in terms
+                    SELECT memory_key, argMax(memory_id, version) AS mid/*newest_label*/
+                    FROM loom.memory
+                    WHERE org = {{org:String}} AND /*key*/ AND {term}{in_scope}
+                    GROUP BY {one_memory}
+                    HAVING /*label*/"""
+        for term, one_memory in terms
     )
     return f"""
         SELECT memory_key, toString(memory_id) AS memory_id, support_type, char_start, char_end,
@@ -253,7 +262,9 @@ def _links_sql(terms: Sequence[str], in_scope: str, key: str) -> str:
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
-              AND (memory_key, memory_id) IN ({memories}
+              AND (memory_key, memory_id) IN (
+                SELECT memory_key, mid FROM ({memories}
+                )
               )
             ORDER BY memory_key, evidence_id, created_at DESC
             LIMIT 1 BY memory_key, evidence_id
@@ -367,8 +378,9 @@ async def fetch_raw_evidence(
     linked = dict(base)
     terms, cited = _row_terms(hits, search_input, linked)
     try:
-        key = label_scope.key_sql(await label_scope.scope(org, [namespace]), linked)
-        links = await client.query_all(_links_sql(terms, in_scope, key), params=linked)
+        held = await label_scope.scope(org, [namespace])
+        links_sql = label_scope.fill(_links_sql(terms, in_scope), held, linked)
+        links = await client.query_all(links_sql, params=linked)
         ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
         evidence = (
             await client.query_all(_evidence_sql(in_scope), params={**base, "ids": ids})

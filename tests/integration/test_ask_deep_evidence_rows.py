@@ -74,15 +74,15 @@ async def _remember(
     return str(written.memory_id)
 
 
-async def _opened(org: str, ns: str, hit: Any) -> list[tuple[str, str]]:
-    """The turns the pass opens for one hit of a search that named nobody, each with the
+async def _opened(org: str, ns: str, *hits: Any) -> list[tuple[str, str]]:
+    """The turns the pass opens for the hits of a search that named nobody, each with the
     memory key the model is shown for it."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     turns = await fetch_raw_evidence(
         search_input=MemorySearchInput(org=org, namespace=ns, query=QUESTION),
-        hits=[hit],
+        hits=hits,
         max_chars_per_memory=1000,
         max_chars_total=5000,
     )
@@ -172,6 +172,42 @@ async def test_a_memory_written_again_after_its_delete_opens_its_own_turns_alone
     assert second != first
     hit = SimpleNamespace(memory_key=KEY, _row_identity=("a", "alice", "-"))
     assert await _opened(org, ns, hit) == [(KEY, moved)]
+    # A record opens the memory it cites, the deleted one too, beside a record of the other.
+    cites = [
+        SimpleNamespace(memory_key=key, _record_parent=(memory_id, "a", "alice", "-"))
+        for key, memory_id in (("before", first), ("after", second))
+    ]
+    opened = await _opened(org, ns, *cites)
+    assert sorted(opened) == [("after", moved), ("before", TURNS["alice"])]
+
+
+async def test_a_record_opens_no_turn_of_a_memory_its_reader_may_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The newest version of the cited memory carries a removal that lapsed for the reader,
+    so no search serves it; `memory.record.write` takes its id under any key."""
+    from server.core import label_scope
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    org, ns = unique_org("deep-label"), f"deep-label-{os.urandom(3).hex()}"
+    entry = "finance#0:default_label"
+    cited = await _remember(org, ns, "bob", *CITED)
+    await ch.execute(
+        "INSERT INTO loom.memory SELECT * REPLACE (version + 1 AS version,"
+        " [{entry:String}] AS reach_removed)"
+        " FROM loom.memory FINAL WHERE org = {org:String} AND memory_id = {id:UUID}",
+        {"org": org, "id": cited, "entry": entry},
+    )
+    record = SimpleNamespace(memory_key="lease", _record_parent=(cited, "a", "bob", "-"))
+    assert await _opened(org, ns, record) == [("lease", TURNS["bob"])]
+
+    async def not_held(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={ns: (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", not_held)
+    assert await _opened(org, ns, record) == []
 
 
 @pytest.mark.parametrize("cites", ["", "alice", "flat"])
