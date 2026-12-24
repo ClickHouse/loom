@@ -1157,15 +1157,12 @@ async def _record_rule_changes(
             subject={"from": clean_up_was, "to": row["clean_up_auto"]},
         )
     if grouped:
-        await audit.emit(
-            "namespace.facet_person_grouping",
-            org=input.org,
-            namespace=input.namespace,
+        await facet_grouping.record_change(
+            input.org,
+            input.namespace,
+            facet_grouping.policy_of(existing),
+            facet_grouping.policy_of(row),
             actor=actor,
-            subject={
-                "from": facet_grouping.policy_of(existing),
-                "to": facet_grouping.policy_of(row),
-            },
         )
 
 

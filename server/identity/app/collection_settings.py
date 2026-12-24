@@ -23,7 +23,6 @@ from server.identity.app import attribution_settings, facet_grouping, namespace_
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
-from server.observability import audit
 
 
 @pg_registry.landing()
@@ -79,12 +78,8 @@ async def handle_collection_settings_set(
             )
             row = written[0] if written else row
             if regrouped:
-                await audit.emit(
-                    "namespace.facet_person_grouping",
-                    org=org,
-                    namespace=namespace,
-                    actor=writer_actor(),
-                    subject={"from": grouped_was, "to": grouping},
+                await facet_grouping.record_change(
+                    org, namespace, grouped_was, facet_grouping.policy_of(new), actor=writer_actor()
                 )
     if opt_out is not None:
         await attribution_settings.after_write(org, namespace, opt_out, actor=writer_actor())

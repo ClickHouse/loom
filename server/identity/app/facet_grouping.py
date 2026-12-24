@@ -1,7 +1,8 @@
 """A namespace's person-grouping policy: when `namespace.register` and
-`collection.settings_set` may change it, and which namespaces of a read deny it
-(`server.identity.domain.facet_grouping`). The policy is read per request and never
-cached: an `allow` kept after an administrator set `deny` would serve the grouping."""
+`collection.settings_set` may change it, the audit row of a change, and which namespaces
+of a read deny it (`server.identity.domain.facet_grouping`). The policy is read per
+request and never cached: an `allow` kept after an administrator set `deny` would serve
+the grouping."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from server.identity.domain.facet_grouping import (
     served,
 )
 from server.identity.store import namespaces as namespaces_repo
+from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
@@ -47,6 +49,19 @@ async def admit(sent: str | None, existing: Mapping[str, Any] | None, ch: CHClie
     await machines.require_fleet(ch, FACET_GROUPING_MIGRATION)
     note_budget_shape("person_grouping")
     return True
+
+
+async def record_change(
+    org: str, namespace: str, was: GroupingPolicy, now: GroupingPolicy, *, actor: str
+) -> None:
+    """The audit row of a change `admit` let through, with the policy before and after."""
+    await audit.emit(
+        "namespace.facet_person_grouping",
+        org=org,
+        namespace=namespace,
+        actor=actor,
+        subject={"from": was, "to": now},
+    )
 
 
 async def denied_in(org: str, namespaces: Sequence[str]) -> tuple[str, ...]:

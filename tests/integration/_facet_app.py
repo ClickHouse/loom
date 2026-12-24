@@ -2,9 +2,9 @@
 source whose items a sync writes with facets, for the integration tests of facet counts
 and groupings that call the ops as a person or an agent would.
 
-`facet_app` opens every fleet gate the reads and writes ask (the link writers, the link
-reads and the person-grouping migration), so a test reads what it wrote. `synced` writes
-each item through the sync's own write, under the source's profile, as a sync stores it.
+`facet_app` is `_in_process.served`, where every replica runs this build's migrations,
+with the link gates open as well, so a test reads what it wrote. `synced` writes each
+item through the sync's own write, under the source's profile, as a sync stores it.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._in_process import served
 from tests.integration._resources import past_rate_limit
 
 ITEM_BASE = "https://tracker.example.com/acme/"
@@ -29,9 +30,10 @@ ITEM_KIND = "gdrive"
 
 @contextlib.asynccontextmanager
 async def facet_app(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
-    """A client of the application in this process, which requires sign-in, with every
-    fleet gate open."""
-    from server.auth import machines
+    """A client of the application in this process (`served`), which requires sign-in,
+    with the link writers and the link reads open: they read the fleet through a cache an
+    earlier test of the process may have filled closed, or through a name `served` does
+    not patch."""
     from server.core.ch import set_query_tag
     from server.knowledge.app import (
         coverage_sources,
@@ -39,8 +41,6 @@ async def facet_app(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.Asyn
         item_links_write,
         links_expand,
     )
-    from server.main import app
-    from server.settings import settings
 
     async def opened(*_: Any) -> bool:
         return True
@@ -50,18 +50,13 @@ async def facet_app(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.Asyn
         (item_links_write, "may_hold_rows"),
         (item_links_read, "fleet_at_cached"),
         (links_expand, "fleet_at_cached"),
-        (machines, "fleet_at"),
     ):
         monkeypatch.setattr(module, name, opened)
-    monkeypatch.setattr(settings, "auth_required", True)
     set_query_tag("test.facet_app")
     coverage_sources.reset()
     try:
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=60
-            ) as client:
-                yield client
+        async with served(monkeypatch) as client:
+            yield client
     finally:
         coverage_sources.reset()
 

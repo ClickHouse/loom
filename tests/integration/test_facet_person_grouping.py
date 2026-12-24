@@ -250,6 +250,7 @@ async def test_the_policy_holds_under_the_postgres_authority(
     from server.core.errors import ValidationError
     from server.identity.store import namespaces as namespaces_repo
     from server.knowledge.app import facet_reads
+    from server.knowledge.domain.facet_counts import DeclaredField
 
     if not pg.enabled():
         pytest.skip("runs under the Postgres authority")
@@ -267,7 +268,7 @@ async def test_the_policy_holds_under_the_postgres_authority(
                 org,
                 [ns, col, unregistered],
                 ["assignee"],
-                {"assignee": frozenset({"person"})},
+                {"assignee": DeclaredField(frozenset({"person"}))},
             )
 
     [entry] = [c for c in listed["collections"] if c["namespace"] == col]
