@@ -193,15 +193,21 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
 
 
 @pytest.mark.parametrize(
-    ("session_id", "live_accounts", "expected"),
-    [("fam-ui", True, True), ("fam-ui", False, False), ("", True, False)],
+    ("reads_as_creator", "live_accounts"),
+    [(True, True), (True, False), (False, False)],
 )
-def test_only_a_creator_read_can_pass_on_live_accounts(
-    world: _World, session_id: str, live_accounts: bool, expected: bool
+def test_the_answer_inherits_the_callers_live_account_access(
+    world: _World, reads_as_creator: bool, live_accounts: bool
 ) -> None:
-    caller = _caller(session_id=session_id, live_accounts=live_accounts)
+    caller = _caller(
+        subject="sa:personal" if reads_as_creator else "sa:ci",
+        creator="alice",
+        is_service_account=True,
+        reads_as_creator=reads_as_creator,
+        live_accounts=live_accounts,
+    )
     asyncio.run(runtime.open_answer(caller, ORG, NS))
-    assert world.delegated["live_accounts"] is expected
+    assert world.delegated["live_accounts"] is live_accounts
 
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
