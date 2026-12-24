@@ -27,7 +27,12 @@ class _CH:
 
 
 def _mem(k: str):
-    return SimpleNamespace(memory_key=k, content_excerpt=f"about {k}", memory_type="semantic")
+    return SimpleNamespace(
+        memory_key=k,
+        content_excerpt=f"about {k}",
+        memory_type="semantic",
+        _row_identity=("a", "u", "-"),
+    )
 
 
 def test_top_selector_takes_the_ranked_head_without_an_llm_call():

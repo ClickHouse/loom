@@ -788,7 +788,7 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     ch = _CH([{"memory_key": "k", "evidence_id": "00000000-0000-0000-0000-000000000001"}])
     await deep_evidence.fetch_raw_evidence(
         search_input=MemorySearchInput(org="o", namespace="n", query="q"),
-        hits=[SimpleNamespace(memory_key="k")],
+        hits=[SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
         max_chars_per_memory=99,
         max_chars_total=99,
         ch=ch,

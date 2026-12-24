@@ -19,7 +19,8 @@ TURNS = {
     "alice": "I moved to Lisbon in March, near the river",
     "bob": "I moved to Oslo in May, above the bakery",
 }
-# Two statements of one shape would read as one fact stated twice, and the later one stand.
+# Worded differently on purpose: two facts of one sentence shape are read as one fact
+# restated, and only the later one is kept.
 FACTS = {
     "alice": "The user's home city is Lisbon",
     "bob": "Oslo has been home city for the user since the bakery flat",

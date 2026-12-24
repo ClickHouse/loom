@@ -14,12 +14,10 @@ Shape:
    candidate list returns the indices worth opening (at most
    `max_memories`). An empty or unparseable reply falls back to the top
    ranked candidates, so the pass always has something to open.
-2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, never to
-   another user's row of the same key,
-   scoped rows first (`extracted_from`, `lexical_support`),
-   window rows only if nothing scoped exists, bounded per memory and in
-   total by characters so a whole-window memory cannot expand into
-   its whole conversation.
+2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, not to every
+   row of their keys: scoped rows first (`extracted_from`, `lexical_support`), window
+   rows only if nothing scoped exists, bounded per memory and in total by characters so
+   a whole-window memory cannot expand into its whole conversation.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    role-tagged and labelled with the memory key it supports so citations
    keep working.
@@ -44,7 +42,7 @@ from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.sql import _read_scope_where
-from server.memory.domain.search_sql import agent_filter, agent_or_shared_predicate
+from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -179,11 +177,11 @@ async def select_candidates(
 
 
 def _rows_sql(hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]) -> str:
-    """The rows of loom.memory that `hits` are. A hit names its row by identity and key. One
-    whose leg read no identity (a typed record) stands for the rows of its key that the
+    """The rows of loom.memory that `hits` are. A hit names its row by identity and key. A
+    typed record's leg read no identity, so it stands for the rows of its key that the
     search's own agent, user and session filters admit."""
     named = sorted({hit_row_key(h)[1:] for h in hits if names_row(h)})
-    unnamed = sorted({str(h.memory_key) for h in hits if not names_row(h)})
+    records = sorted({str(h.memory_key) for h in hits if not names_row(h)})
     terms: list[str] = []
     if named:
         params["rows"] = named
@@ -191,13 +189,13 @@ def _rows_sql(hits: Sequence[Any], search_input: MemorySearchInput, params: dict
             "(agent, user_id, session_id, memory_key)"
             " IN {rows:Array(Tuple(String, String, String, String))}"
         )
-    if unnamed:
-        params["unnamed"] = unnamed
-        where = ["memory_key IN {unnamed:Array(String)}"]
+    if records:
+        params["records"] = records
+        where = ["memory_key IN {records:Array(String)}"]
         where += _read_scope_where(search_input, params, alias="")
         if agent := agent_filter(search_input.agent):
             params["agent"] = agent
-            where.append(agent_or_shared_predicate(""))
+            where.append("agent = {agent:String}")
         terms.append(" AND ".join(where))
     return " OR ".join(f"({t})" for t in terms)
 
@@ -308,7 +306,8 @@ async def fetch_raw_evidence(
 ) -> list[EvidenceTurn]:
     """The source turns of the memory rows that `hits` name, scoped rows first, bounded.
     `search_input` is the search that served them. A hit of another namespace opens none:
-    both reads are of the request's namespace.
+    both reads are of the request's namespace. Nor does a computed row, an entity summary or
+    an injected chunk: its key names no memory.
 
     Two keyed reads, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
@@ -322,7 +321,12 @@ async def fetch_raw_evidence(
     """
 
     org, namespace = search_input.org, search_input.namespace
-    hits = [h for h in hits if (getattr(h, "namespace", "") or namespace) == namespace]
+    hits = [
+        h
+        for h in hits
+        if (getattr(h, "namespace", "") or namespace) == namespace
+        and (names_row(h) or h.source == "record")
+    ]
     if not hits:
         return []
     from server.core.ch import get_client

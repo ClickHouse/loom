@@ -72,7 +72,7 @@ def test_evidence_readers_decide_the_row_by_version_not_by_merge() -> None:
     asyncio.run(
         fetch_raw_evidence(
             search_input=MemorySearchInput(org="o", namespace="n", query="q"),
-            hits=[SimpleNamespace(memory_key="k1")],
+            hits=[SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,

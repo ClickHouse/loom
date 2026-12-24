@@ -847,10 +847,12 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     )
     ch.query_all_returns.append([])
     await fetch_raw_evidence(
-        search_input=MemorySearchInput(org="o", namespace="n", query="q", user_id="u"),
+        search_input=MemorySearchInput(
+            org="o", namespace="n", query="q", agent="a", user_id="u", session_id="s"
+        ),
         hits=[
             SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-")),
-            SimpleNamespace(memory_key="k2"),
+            SimpleNamespace(memory_key="k2", source="record"),
         ],
         max_chars_per_memory=500,
         max_chars_total=2000,

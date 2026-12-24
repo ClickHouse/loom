@@ -327,7 +327,7 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
     )
     turns = await fetch_raw_evidence(
         search_input=_search(),
-        hits=[_hit("m1", "x")],
+        hits=[_row_hit("m1", "alice")],
         max_chars_per_memory=1000,
         max_chars_total=5000,
         ch=ch,
@@ -337,7 +337,7 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
         "org": "o",
         "ns": "ns",
         "keys": ["m1"],
-        "unnamed": ["m1"],
+        "rows": [("a", "alice", "-", "m1")],
         "lk_n": ["ns"],
     }
     # Two keyed reads, neither FINAL: links by key, then evidence by id.
@@ -358,7 +358,7 @@ async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
     assert (
         await fetch_raw_evidence(
             search_input=_search(),
-            hits=[_hit("m1", "x")],
+            hits=[_row_hit("m1", "alice")],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,
@@ -451,7 +451,7 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
     )
     turns = await fetch_raw_evidence(
         search_input=_search(),
-        hits=[_hit("m1", "x"), _hit("m2", "x")],
+        hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
         max_chars_per_memory=500,
         max_chars_total=560,
         ch=ch,
@@ -481,21 +481,31 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     assert "AND memory_id IN (" in sql
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in sql
     assert params["rows"] == [("a", "alice", "-", "home")]
-    assert "unnamed" not in params
+    assert "records" not in params
 
 
-async def test_a_hit_with_no_identity_opens_the_rows_the_search_could_serve() -> None:
+async def test_a_typed_record_opens_the_rows_of_its_key_the_search_could_serve() -> None:
     ch = _FakeCH([])
     asked = _search(user_id="alice", session_id="s1", agent="a")
-    await _fetch(ch, asked, _hit("record-key", "x"), _row_hit("home", "alice"))
+    record = _hit("record-key", "x").model_copy(update={"source": "record"})
+    await _fetch(ch, asked, record, _row_hit("home", "alice"))
     sql, params = ch.calls[0]
     assert (
-        "(memory_key IN {unnamed:Array(String)} AND user_id = {rs_user_id:String}"
-        " AND session_id = {rs_session_id:String}"
-        " AND (agent = {agent:String} OR scope = 'shared'))"
+        "(memory_key IN {records:Array(String)} AND user_id = {rs_user_id:String}"
+        " AND session_id = {rs_session_id:String} AND agent = {agent:String})"
     ) in sql
-    assert params["unnamed"] == ["record-key"] and params["rows"] == [("a", "alice", "-", "home")]
+    assert params["records"] == ["record-key"] and params["rows"] == [("a", "alice", "-", "home")]
     assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
+
+
+async def test_a_hit_that_is_no_memory_row_adds_nothing_to_the_read() -> None:
+    computed = _hit("temporal_diff", "x").model_copy(update={"source": "computed"})
+    ch = _FakeCH([_row("temporal_diff", "window", False, "a turn")])
+    assert await _fetch(ch, _search(), computed) == [] and ch.calls == []
+    ch = _FakeCH([])
+    await _fetch(ch, _search(), computed, _row_hit("home", "alice"))
+    assert ch.params is not None
+    assert ch.params["keys"] == ["home"] and "records" not in ch.params
 
 
 async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
@@ -536,7 +546,7 @@ async def test_fetch_is_fail_open() -> None:
     assert (
         await fetch_raw_evidence(
             search_input=_search(),
-            hits=[_hit("m1", "x")],
+            hits=[_row_hit("m1", "alice")],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=_Boom(),
