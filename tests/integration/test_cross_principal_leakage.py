@@ -20184,10 +20184,11 @@ async def test_a_session_receipt_shows_no_other_persons_rows(
 async def test_memory_sessions_follow_the_memory_namespace(
     team: _Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ann works on a repository in two sessions, one of them on the team's memory alone. The
-    maintainer of its code, who reads the team, is not told of that one, nor of what the
-    other was served. The admin of the team's memory, who only reads the code, is told of
-    both by their runs, and of no code call. Ann pages through both."""
+    """Ann works on a repository in three sessions of the team: one with code, one on the
+    team's memory alone and one on the library's alone. The maintainer of the code, who reads
+    both, is told of the first alone, and not of what it was served. The admin of the team's
+    memory, who only reads the code, is told of the first two by their runs, and of no code
+    call. The admin of the library too is told of the third. Ann pages through all three."""
     from server.auth.jwt import mint_token
     from server.code.app.index import repo_registry
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
@@ -20200,8 +20201,8 @@ async def test_memory_sessions_follow_the_memory_namespace(
 
     # A read of the registry's table, which holds no entry of this test, would drop the one below.
     monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
-    code, tag = "code-widgets", uuid.uuid4().hex[:8]
-    coded, recalled = f"s-coded-{tag}", f"s-recalled-{tag}"
+    code, library, tag = "code-widgets", "library", uuid.uuid4().hex[:8]
+    coded, recalled, consulted = (f"s-{name}-{tag}" for name in ("coded", "recalled", "consulted"))
     monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     entry = RepoConfig(
@@ -20215,10 +20216,16 @@ async def test_memory_sessions_follow_the_memory_namespace(
         github_token="",
         source="registry",
     )
-    for who, admin_of in (("maintainer", code), ("team-admin", TEAM), ("reader", "")):
-        grants = {code: "viewer", TEAM: "viewer"} | ({admin_of: "admin"} if admin_of else {})
+    spaces = [code, TEAM, library]
+    for who, admin_of in {
+        "maintainer": [code],
+        "team-admin": [TEAM],
+        "memory-admin": [TEAM, library],
+        "reader": [],
+    }.items():
+        grants = dict.fromkeys(spaces, "viewer") | dict.fromkeys(admin_of, "admin")
         team.tokens[who] = mint_token(
-            who, team.org, [code, TEAM], ["viewer"], ns_roles=grants, ttl_seconds=600
+            who, team.org, spaces, ["viewer"], ns_roles=grants, ttl_seconds=600
         )
 
     async def works(session: str, op: str, **body: Any) -> None:
@@ -20243,13 +20250,18 @@ async def test_memory_sessions_follow_the_memory_namespace(
         listed = (await page(who))["sessions"]
         return {s["session_id"]: (s["namespaces"], s["memories_served"]) for s in listed}
 
+    async def listed_in_team(who: str) -> dict[str, int]:
+        listed = (await team.ok(who, "session.list"))["sessions"]
+        return {s["session_id"]: s["memories_served"] for s in listed}
+
     set_registry_repos([entry], frozenset())
     try:
-        await works(coded, "memory.set", memory_key="shared", value="The retry limit is five")
-        for session in (coded, recalled):
+        fact = {"memory_key": "shared", "value": "The retry limit is five"}
+        for session, source in ((coded, TEAM), (recalled, TEAM), (consulted, library)):
+            await works(session, "memory.set", namespace=source, **fact)
             run = {"run_id": f"r-{session}", "session_id": session, "goal": "g"}
             await works(session, "run.begin", **run, repo="github.com/acme/widgets", branch="main")
-            await works(session, "memory.get", memory_key="shared")
+            await works(session, "memory.get", namespace=source, memory_key="shared")
         # The code half's window ends at the last full minute.
         ts_ms = int(time.time() * 1000) - 60_000
         event = {
@@ -20262,18 +20274,23 @@ async def test_memory_sessions_follow_the_memory_namespace(
         events = {"session_id": coded, "client": "claude-code", "events": [event]}
         await works(coded, "code.hook_events", namespace=code, **events)
         await team.landed(TEAM)
+        await team.landed(library)
         await _in_process.drain()
         await read_batch._send_queued()
         await get_emitter().flush_now()
         await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
 
         assert await seen_by("maintainer") == {coded: ([code], 0)}
-        assert await seen_by("team-admin") == {coded: ([], 1), recalled: ([], 1)}
+        of_the_team = {coded: ([], 1), recalled: ([], 1)}
+        assert await seen_by("team-admin") == of_the_team
+        assert await seen_by("memory-admin") == of_the_team | {consulted: ([], 1)}
+        assert await listed_in_team("team-admin") == {coded: 1, recalled: 1, consulted: 0}
+        assert await listed_in_team("memory-admin") == {coded: 1, recalled: 1, consulted: 1}
         assert await seen_by("reader") == {}
-        assert await seen_by("ann") == {coded: ([code], 1), recalled: ([], 1)}
-        first = await page("ann", limit=1)
-        second = await page("ann", limit=1, cursor=first["next_cursor"])
+        assert await seen_by("ann") == {coded: ([code], 1), recalled: ([], 1), consulted: ([], 1)}
+        first = await page("ann", limit=2)
+        second = await page("ann", limit=2, cursor=first["next_cursor"])
         paged = [s["session_id"] for out in (first, second) for s in out["sessions"]]
-        assert sorted(paged) == [coded, recalled] and not second["next_cursor"]
+        assert sorted(paged) == sorted((coded, recalled, consulted)) and not second["next_cursor"]
     finally:
         set_registry_repos([], frozenset())

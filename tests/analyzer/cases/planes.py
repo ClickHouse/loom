@@ -1280,9 +1280,7 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_state.recent_sessions(
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
-    await receipt_reads.served_counts(
-        ORG, ["s1"], admin=[NS], own_subjects=["ana@x"], since=_DT, ch=ch
-    )
+    await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:

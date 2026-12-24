@@ -52,17 +52,19 @@ async def memories_served(
     since: datetime,
 ) -> Counter[str]:
     """How many memories each of `session_ids` was served since `since`, where the caller
-    sees it: everyone's reads in `reach.admin`, those of `own_subjects` elsewhere."""
+    sees it: everyone's reads in a namespace it administers, those of `own_subjects`
+    elsewhere."""
     counts: Counter[str] = Counter()
     if not session_ids:
         return counts
     rows = await session_memory.served_counts(
-        org, session_ids, admin=reach.admin, own_subjects=own_subjects, since=since
+        org, session_ids, own_subjects=own_subjects, since=since
     )
     # A session also reads in namespaces it ran nothing in, which are not checked yet.
-    others = {ns for _, ns, _ in rows}.difference(reach.readable)
-    readable = {*reach.readable, *(await session_reach(org, others)).readable}
-    for session_id, namespace, served in rows:
+    others = await session_reach(org, {ns for _, ns, _, _ in rows}.difference(reach.readable))
+    readable = {*reach.readable, *others.readable}
+    admin = {*reach.admin, *others.admin}
+    for session_id, namespace, everyones, own in rows:
         if namespace in readable:
-            counts[session_id] += served
+            counts[session_id] += everyones if namespace in admin else own
     return counts

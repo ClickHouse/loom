@@ -238,12 +238,13 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   namespace of the scope, not only those the first half lists: a session's code rows can be
   another client's than the one asked for, or in a repository a bound left out. One that
   was served no memory the caller may see is not listed either.
-- `memories_served` of every row is counted under the rule of the second half, so a code
-  maintainer reads 0 on a colleague's session. It counts from the window's start, as the
-  row's other counts do. For the sessions that used only memory it goes back to an hour
-  before the first of their runs began, when that is earlier: a run active in the window
-  can have begun before it, and a session's first recall comes before its client begins a
-  run.
+- `memories_served` of every row is counted under the rule of the second half, applied to
+  each namespace the session was served from, one it ran nothing in too: everyone's reads
+  where the caller is admin, its own elsewhere. So a code maintainer reads 0 on a
+  colleague's session. It counts from the window's start, as the row's other counts do. For
+  the sessions that used only memory it goes back to an hour before the first of their runs
+  began, when that is earlier: a run active in the window can have begun before it, and a
+  session's first recall comes before its client begins a run.
 - The two halves are merged in one order, the latest activity and then the session id, under
   one cursor. The code half is read first; a memory session past its last row waits for a
   later page, so where every session has code rows one read of the runs is enough. A page
