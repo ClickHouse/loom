@@ -34,11 +34,14 @@ from server.knowledge.domain.item_links import (
     ALIAS_OWNERS_TABLE,
     ALIAS_TABLE,
     DERIVATION_TABLE,
+    END_AS_LINK,
+    END_KEY_IN,
     ENDS_TABLE,
     EPOCH,
     FACET_ITEMS_TABLE,
     FACET_TABLE,
     FAILED_ALONE,
+    LINK_KEY,
     LINK_TABLE,
     AliasKey,
     AliasReason,
@@ -54,6 +57,7 @@ from server.knowledge.domain.item_links import (
     RowPosition,
     Writer,
     first_page,
+    link_ends,
     next_page,
 )
 from server.knowledge.store import documents
@@ -483,6 +487,42 @@ async def insert_links(rows: list[dict[str, Any]], *, ch: _CHClient | None = Non
     """One statement of link rows (`item_links.statements` packed it): one part of
     `item_links`, one block of its end rows."""
     await (ch or _default_client()).insert(LINK_TABLE, rows, required_columns=_LINK_REQUIRED)
+
+
+# One owner's whole link keys (LINK_KEY), on the link rows and read off the end rows; the
+# owner and the keys' ends prune each statement's read.
+_OWNER: Final = "org = {org:String} AND namespace = {ns:String} AND owner_uri = {owner:String}"
+_OWNED_LINKS: Final = f"{_OWNER} AND {LINK_KEY.sql} IN {{keys:{LINK_KEY.array_type}}}"
+_OWNED_ENDS: Final = (
+    f"{_OWNER} AND {END_KEY_IN} AND {END_AS_LINK} IN {{keys:{LINK_KEY.array_type}}}"
+)
+_DELETE_SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
+
+
+async def delete_owned_keys(
+    org: str,
+    namespace: str,
+    owner_uri: str,
+    keys: Sequence[OwnedKey],
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete every version of each of the owner's `keys`, live or a tombstone, a form
+    field's worth of keys at a time: their end rows, both orientations, then their link
+    rows, so a run stopped between the two finds the keys again by the owner's link rows.
+    Each statement waits for its delete on every replica."""
+    client = ch or _default_client()
+    whole = sorted({(namespace, owner_uri, *k) for k in keys})
+    for part in ch_params.chunks(whole):
+        params = {
+            "org": org,
+            "ns": namespace,
+            "owner": owner_uri,
+            "keys": part,
+            "ends": link_ends(part),
+        }
+        await client.execute(f"DELETE FROM {ENDS_TABLE} WHERE {_OWNED_ENDS}{_DELETE_SYNC}", params)
+        await client.execute(f"DELETE FROM {LINK_TABLE} WHERE {_OWNED_LINKS}{_DELETE_SYNC}", params)
 
 
 async def insert_aliases(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -996,8 +1036,7 @@ async def end_rows(
     if skip:
         params["skip"] = list(skip)
         filters += " AND relation NOT IN {skip:Array(String)}"
-    if terms.where:
-        filters += f" AND {terms.where}"
+    filters += f" AND {terms.where}"
     columns = _END_COLUMNS.format(served=terms.served)
     rows = await _arm_rows(ch or _default_client(), keys, after, columns, filters, params)
     return [_end_row(r) for r in rows]

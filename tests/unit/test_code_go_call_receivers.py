@@ -117,10 +117,10 @@ def _derive(parsed, table, index, path):
 def test_a_call_receiver_is_typed_by_the_callees_return() -> None:
     parsed, table, index = _module()
     _ctx, targets, callee_returns, edges, misses = _derive(parsed, table, index, "query_test.go")
-    assert targets["Conn"] == "root.ch::Conn" and callee_returns["Conn"] == "Client"
+    assert targets["Conn"] == "/.ch::Conn" and callee_returns["Conn"] == "Client"
     assert targets["proto.ColStr{}.Array"] == "proto.proto::ColStr::Array"  # the shared spelling
     assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} >= {
-        (4, "root.ch::Client::Do", 0.9),  # Conn(t).Do(): ch's, not chpool's
+        (4, "/.ch::Client::Do", 0.9),  # Conn(t).Do(): ch's, not chpool's
         (6, "proto.proto::ColArr::Append", 0.9),  # col := (&proto.ColStr{}).Array()
     }
     assert [m.callee_name for m in misses] == []
@@ -129,15 +129,15 @@ def test_a_call_receiver_is_typed_by_the_callees_return() -> None:
 def test_a_package_is_known_by_its_clause() -> None:
     parsed, table, index = _module()
     ctx, targets, callee_returns, edges, misses = _derive(parsed, table, index, "cmd/tool/main.go")
-    assert ctx["go_clauses"] == {"ch": "root"}  # the path element says ch_go; the clause says ch
+    assert ctx["go_clauses"] == {"ch": "/"}  # the path element says ch_go; the clause says ch
     assert callee_returns["ch.Dial"] == "Client"
     typer = GoReceiverTyper(parsed["cmd/tool/main.go"], callee_returns)
     typer._import_aliases.update(ctx["go_clauses"])
     assert typer.type_of(5, "c") == "ch.Client"  # qualified by the clause alias
     assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} >= {
-        (4, "root.ch::Dial", 1.0),
-        (5, "root.ch::Client::Do", 0.9),
-        (6, "root.ch::Client::Ping", 0.9),  # ch.Dial().Ping(): a qualified call receiver
+        (4, "/.ch::Dial", 1.0),
+        (5, "/.ch::Client::Do", 0.9),
+        (6, "/.ch::Client::Ping", 0.9),  # ch.Dial().Ping(): a qualified call receiver
     }
     assert [m.callee_name for m in misses] == []
 
@@ -172,7 +172,7 @@ def test_an_alias_target_in_an_unimported_package_is_placed_by_clause() -> None:
         for s in f.symbols
         if s.kind == "type" and type_alias_target(s.signature)
     }
-    assert aliases == {"root.root::Dynamic": "chcol.Dynamic", "lib.chcol.chcol::Dynamic": "Variant"}
+    assert aliases == {"/.root::Dynamic": "chcol.Dynamic", "lib.chcol.chcol::Dynamic": "Variant"}
     ctx = {
         "go_packages": packages,
         "go_clauses": go_clauses_of(packages, table),

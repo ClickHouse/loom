@@ -76,7 +76,7 @@ from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import (
     PERSON_KIND,
-    end_kind,
+    endpoint_token,
     is_person_address,
     strip_mirror,
 )
@@ -446,8 +446,9 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
     rule while `person_edges` is off, an entity kind without `to` entity (or the
     reverse), a rule that names people without `to` person, a template without
     `{value}` exactly once (a person rule takes none), a relation the registry does not
-    hold, has retired, or whose ends do not fit, and a constant attribute the relation
-    does not type. Each a ValidationError with its reason and the field at fault."""
+    hold, has retired, computes at read, keeps for decision lineage, or whose ends do not
+    fit, and a constant attribute the relation does not type. Each a ValidationError with
+    its reason and the field at fault."""
     for i, rule in enumerate(p.links):
         if rule.id in profiles.RESERVED_RULE_IDS:
             raise _refused(i, "id", "rule_id_reserved", f"{rule.id} names links stated in text")
@@ -474,13 +475,14 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
         n = relations.normalise(index, rule.relation, from_end, to_end, _FROM, _TO)
         if isinstance(n, relations.Refusal):
             if n.reason == "relation_unknown":
-                raise _refused(
-                    i, "relation", n.reason, relations.unknown_text(rule.relation, index)
-                )
+                text = relations.unknown_text(rule.relation, index, writable=True)
+                raise _refused(i, "relation", n.reason, text)
             if n.reason == "relation_retired":
                 raise _refused(i, "relation", n.reason, f"relation {n.detail} is retired")
             if n.reason == "derived_relation":
                 raise _refused(i, "relation", n.reason, _derived_text(n.detail))
+            if n.reason == "relation_reserved":
+                raise _refused(i, "relation", n.reason, relations.reserved_text(n.detail))
             raise _refused(
                 i,
                 "to",
@@ -588,7 +590,8 @@ def validate_blocks(p: SourceProfile, index: RelationIndex | None) -> None:
     `required` key that is no field (`block_enum_key`, `block_required_key`), and a field
     link whose extractor the profile does not run (`block_extractor_unknown`) or whose
     relation the registry (`index`, read when a field links) does not hold, has retired,
-    or takes no item ends (`relation_unknown`, `relation_retired`,
+    computes at read, keeps for decision lineage or takes no item ends
+    (`relation_unknown`, `relation_retired`, `derived_relation`, `relation_reserved`,
     `profile_endpoint_type`). Each a ValidationError with its reason and the field at
     fault."""
     if len(p.blocks) > profiles.BLOCK_RULES_MAX:
@@ -632,9 +635,13 @@ def validate_blocks(p: SourceProfile, index: RelationIndex | None) -> None:
             if not isinstance(n, relations.Refusal):
                 continue
             if n.reason == "relation_unknown":
-                text, reason = relations.unknown_text(link.relation, index), n.reason
+                text, reason = relations.unknown_text(link.relation, index, writable=True), n.reason
             elif n.reason == "relation_retired":
                 text, reason = f"relation {n.detail} is retired in this namespace", n.reason
+            elif n.reason == "derived_relation":
+                text, reason = _derived_text(n.detail), n.reason
+            elif n.reason == "relation_reserved":
+                text, reason = relations.reserved_text(n.detail), n.reason
             else:
                 text = f"relation {link.relation} takes no {n.detail} end"
                 reason = "profile_endpoint_type"
@@ -836,13 +843,13 @@ async def validate_extractors(
     people while `person_edges` is off (`person_edges_off`), and each other output's
     relation registered, active and stored in `index`, the registry read when an output
     is no key, with ends that fit (`relation_unknown`, `relation_retired`,
-    `derived_relation` for a derived rule's name, `profile_endpoint_type`). Each a
-    ValidationError with its reason, the extractor and the field at fault. Without
-    `own`, for a change that leaves the stored extractors and container as they are,
-    only the checks its other keys can fail run: the ids the field rules take and the
-    people the outputs name. A stored extractor passed when it was stored; checked
-    again, a rule a later build admits or a count past a lowered limit would refuse a
-    change that does not touch it."""
+    `derived_relation` for a derived rule's name, `relation_reserved` for a decision
+    relation, `profile_endpoint_type`). Each a ValidationError with its reason, the
+    extractor and the field at fault. Without `own`, for a change that leaves the stored
+    extractors and container as they are, only the checks its other keys can fail run:
+    the ids the field rules take and the people the outputs name. A stored extractor
+    passed when it was stored; checked again, a rule a later build admits or a count past
+    a lowered limit would refuse a change that does not touch it."""
     shipped = reference_rules.default_rules()
     at = _positions(p.extractors, {r.id for r in shipped}, own=own)
     fields = {r.id for r in p.links}
@@ -944,8 +951,8 @@ def _check_rule(
     """Refuse the extractor at `profile.extractors[i]` for a rule that does not compile
     with the container fields `context`, its `field` the refused part's path, a key
     output whose kind is not a key kind (`_check_key_kind`), and any other output whose
-    relation the registry does not hold, has retired or computes at read as a derived
-    rule, or whose ends do not fit."""
+    relation the registry does not hold, has retired, computes at read as a derived rule
+    or keeps for decision lineage, or whose ends do not fit."""
     rule, where = s.rule, f"profile.extractors[{i}]"
     try:
         reference_rules.compiled_json(s.rule_json, context)
@@ -964,7 +971,7 @@ def _check_rule(
         # each end typed as the derive types the address it writes; a mention's
         # relation is `mentions`, decided by its entity kind
         name, to, part = (
-            (o.relation, end_kind(rule.address.template), "relation")
+            (o.relation, endpoint_token(rule.address.template), "relation")
             if o.type == "link"
             else (extraction.MENTION_RELATION, f"entity:{o.entity_kind}", "entity_kind")
         )
@@ -973,11 +980,13 @@ def _check_rule(
         if not isinstance(n, relations.Refusal):
             continue
         if n.reason == "relation_unknown":
-            text, reason = relations.unknown_text(name, index), n.reason
+            text, reason = relations.unknown_text(name, index, writable=True), n.reason
         elif n.reason == "relation_retired":
             text, reason = f"relation {n.detail} is retired in this namespace", n.reason
         elif n.reason == "derived_relation":
             text, reason = _derived_text(n.detail), n.reason
+        elif n.reason == "relation_reserved":
+            text, reason = relations.reserved_text(n.detail), n.reason
         else:
             text, reason = f"relation {name} takes no {n.detail} end", "profile_endpoint_type"
         raise _extractor_refused(f"{out}.{part}", rule.id, text, reason, relation=name)

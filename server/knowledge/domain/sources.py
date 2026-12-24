@@ -78,7 +78,8 @@ GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
-# A tracker project's or team's id is a UUID, lower-cased; it travels as a GraphQL variable.
+# A tracker's id, a project's, a team's or a user's, is a UUID, lower-cased as its API
+# answers it; a project's or a team's travels as a GraphQL variable.
 TRACKER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects)
 MAX_TEAMS = 100  # not a setting: the add and update ops' wire contract
@@ -717,7 +718,8 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
 
 
 def page_store_id(value: str) -> str:
-    """The dashed lower-case form of an id given with or without dashes, or ""."""
+    """The dashed lower-case form, as the API answers it, of a page store's page, database
+    or user id given with or without dashes, in any case; "" for a value that is none."""
     hexes = value.strip().lower().replace("-", "")
     if not re.fullmatch(r"[0-9a-f]{32}", hexes):
         return ""

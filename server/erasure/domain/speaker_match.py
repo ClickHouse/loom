@@ -30,13 +30,16 @@ from server.erasure.domain.person_hash import (
     text_names_person,
 )
 from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
+from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
+    UID_KINDS,
     Participant,
     Turn,
     TurnMap,
     speaker_key,
 )
+from server.knowledge.domain.kinds.base import KindSpec
 from server.memory.domain import refusals
 
 QUOTE_RUN = refusals.ANCHOR  # consecutive words that make a decision a quote
@@ -51,11 +54,17 @@ STRONG_BASES = ("email", "uid", "slack_id")
 # The chat source kind: a preview takes its member ids as chat member ids, not upstream ids.
 CHAT_KIND = "slack"
 # The kind of the logins a repository's change history names its authors by: a keep-out
-# entry holds each as the upstream id `uid:github:<login>`.
+# entry holds each as the upstream id `uid:github:<login>`. Its issues and comments key
+# theirs by user id, `github:id:<n>`, which no login spells (a login holds no `:`).
 CODE_HOST_KIND = "github"
-# The kinds an upstream id given to a preview may be of: the code host's logins. A chat
-# member id is given as a chat member id.
-UPSTREAM_KINDS = (CODE_HOST_KIND,)
+# The kinds an upstream id given to a preview may be of: those whose items key their
+# authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
+# member ids.
+UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
+# The name a document lists the person's turns that carry no label under (a wiki block's
+# turn names no speaker), and a participant entry of theirs with no name and no turn: a
+# selection keeps or leaves them as it does a name, so a listed document always has one.
+UNNAMED = "(unnamed)"
 # How one of the person's upstream ids was found: beside the person's email on a stored
 # item, by a chat workspace's member lookup of the email, or given in the request.
 Step = Literal["email", "slack_id", "supplied"]
@@ -71,6 +80,38 @@ class MatchedId:
     kind: str
     id: str  # as the stored items write it: a login, a member id, an account id
     step: Step
+
+
+def _id_spec(kind: str) -> KindSpec | None:
+    """The spec of an upstream kind whose items key their authors by an id, which says how
+    that id is written; None for any other kind."""
+    spec = source_kinds.spec(kind) if kind in UPSTREAM_KINDS else None
+    return spec if spec is not None and spec.author_id_form else None
+
+
+# How a request gives a user id of each upstream kind whose items key their authors by one
+# (`KindSpec.author_id_form`), in the kinds' order.
+ITEM_ID_FORMS = tuple(s.author_id_form for k in UPSTREAM_KINDS if (s := _id_spec(k)))
+
+
+def keys_items(kind: str, ident: str) -> bool:
+    """Whether an upstream id given as `<kind>:<ident>` keys the authors of the kind's
+    items (`uid:<kind>:<ident>`): one of an upstream kind that starts as its author ids do
+    (`KindSpec.author_id_prefix`), so never a code-host login, which keys change-history
+    rows alone."""
+    spec = _id_spec(kind)
+    return spec is not None and ident.startswith(spec.author_id_prefix)
+
+
+def item_id(kind: str, ident: str) -> str:
+    """An id that keys items (`keys_items`) as its kind's maps store an author's id
+    (`KindSpec.author_id_of`), the one form that can match any; '' for a value that is no
+    such id."""
+    spec = _id_spec(kind)
+    if spec is None or spec.author_id_of is None or not ident.startswith(spec.author_id_prefix):
+        return ""
+    rest = spec.author_id_of(ident.removeprefix(spec.author_id_prefix))
+    return f"{spec.author_id_prefix}{rest}" if rest else ""
 
 
 def resolve(
@@ -115,8 +156,13 @@ class PersonKeys(Protocol):
         ...
 
     def selection_key(self, label: str) -> str:
-        """The key a selection names `label` by; '' for a blank label."""
+        """The key a selection names `label` by, a blank label as UNNAMED."""
         ...
+
+
+def _selectable(label: str) -> str:
+    """The label a selection names a turn or participant by: UNNAMED for a blank one."""
+    return label if label.strip() else UNNAMED
 
 
 def _normalized(kind: str, values: Iterable[str]) -> frozenset[str]:
@@ -151,8 +197,9 @@ class ClearPerson:
         )
 
     def with_uids(self, uids: Iterable[str]) -> ClearPerson:
-        """The person with more upstream ids, each `<kind>:<id>` (a code-host login the
-        request gives, as the change histories searched write it)."""
+        """The person with more upstream ids, each `<kind>:<id>` the request gives: a
+        code-host login as the change histories searched write it, or a code-host, tracker
+        or wiki user id as given."""
         return ClearPerson(
             self.emails, self.slack_ids, self.names, self.uids | _normalized("uid", uids)
         )
@@ -170,7 +217,7 @@ class ClearPerson:
         return normalize_identifier("uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
-        return normalize_name(label)
+        return normalize_name(_selectable(label))
 
     def speaker_keys(self) -> list[str]:
         """The speaker keys a turn map holds for this person, sorted: what S1 binds."""
@@ -250,7 +297,7 @@ class HashedPerson:
         return _hashed(self.org, "uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
-        return label_hash(self.org, label)
+        return label_hash(self.org, _selectable(label))
 
 
 def _hash_set(value: object) -> frozenset[str]:
@@ -380,17 +427,22 @@ def match_turn_map(
 ) -> DocMatch:
     """The person's turns and participants in one document. `selected`: the selection
     keys of the labels to erase, None when the selection does not name the document (every
-    matched turn and participant); an empty set removes nothing."""
+    matched turn and participant); an empty set removes nothing. A turn with no label is
+    listed and selected as UNNAMED, and so is a participant with no name and no turn: a
+    participant's turns select it."""
     ties = _ties(turn_map)
     found: set[str] = set()
     labels: dict[str, str] = {}
     kept: list[Turn] = []
+    spoke: set[int] = set()
     for turn in turn_map.turns:
         basis = _turn_basis(person, turn_map, turn, ties)
         if not basis:
             continue
         found.add(basis)
-        labels.setdefault(normalize_name(turn.speaker), turn.speaker)
+        spoke.add(turn.speaker_ref)
+        label = _selectable(turn.speaker)
+        labels.setdefault(normalize_name(label), label)
         if selected is None or person.selection_key(turn.speaker) in selected:
             kept.append(turn)
     kept_refs = {t.speaker_ref for t in kept}
@@ -400,14 +452,15 @@ def match_turn_map(
             continue
         q = turn_map.participants[i]
         found.add(basis)
-        if (key := normalize_name(q.name)) and key not in labels:
-            labels[key] = q.name
+        if q.name.strip() or i not in spoke:
+            label = _selectable(q.name)
+            labels.setdefault(normalize_name(label), label)
         if selected is None or person.selection_key(q.name) in selected or i in kept_refs:
             removed.append(i)
     hashes = {turn_sha256(t.speaker, turn_body(text, t)) for t in kept}
     return DocMatch(
         turn_ids=tuple(t.turn_id for t in kept),
-        labels=tuple(v for v in labels.values() if v.strip()),
+        labels=tuple(labels.values()),
         basis=_basis(found),
         participants=tuple(removed),
         turn_hashes=tuple(sorted(hashes)),
@@ -937,12 +990,14 @@ __all__ = [
     "CHAT_KIND",
     "CODE_HOST_KIND",
     "IDENTITY_CHARS",
+    "ITEM_ID_FORMS",
     "MAX_SUGGESTIONS",
     "QUOTE_RUN",
     "SAMPLE_CHARS",
     "SIMILAR_RATIO",
     "STALE",
     "STRONG_BASES",
+    "UNNAMED",
     "UPSTREAM_KINDS",
     "ChangeDoc",
     "ClearPerson",
@@ -962,8 +1017,10 @@ __all__ = [
     "edits_unattributed",
     "given_tokens",
     "gone",
+    "item_id",
     "item_now",
     "key_basis",
+    "keys_items",
     "label_hash",
     "labels_by_id",
     "leaked_windows",

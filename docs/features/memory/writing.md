@@ -458,7 +458,10 @@ memory drawer's History section send the same call.
 ## Provenance fields
 
 The server stamps `actor` (`human:<subject>` or `process:<subject>`, from the token) and
-`source_class` on every row. A request may only downgrade `source_class` to `external`,
+`source_class` on every row. `actor` is who wrote the row's value: a version that changes
+only the row's state, a delete included, keeps it
+([who wrote it](./history-and-provenance.md#who-wrote-it-actor-and-source-class)).
+A request may only downgrade `source_class` to `external`,
 `imported` or `derived`; any other value is a 422. `external` matters: `memory.ask` keeps
 unattested external rows out of synthesis. `source_resource_id` records the primary
 source (a path, document id or URL). The values are in
@@ -1931,7 +1934,9 @@ loom call memory.record.query --namespace eng schema_name=finding filters.item=i
 The finding is the row whose `memory_key` is the address's last segment percent-decoded:
 `record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
 to a reader of its own namespace whose token is not bounded to one user and whose label
-scope leaves out no row of the namespace, and only while it is active.
+scope leaves out no row of the namespace, and only while it is active. When the records
+cannot be read, the links read answers without the findings' links and names
+`knowledge: finding_records_unread` in `degraded`.
 
 A person who administers the namespace confirms the link they read. In the dashboard, the
 document view's **Links** section lists the finding with **Show leads** on, as

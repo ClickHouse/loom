@@ -548,6 +548,13 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
     return out
 
 
+def _has_llm_key(provider: str, state: HealthState) -> bool:
+    """Whether calls to `provider` can be made: it needs no key, one is saved or in the
+    environment, or a workload token stands in. A key saved empty is no key."""
+    env = _llm_key_env(provider)
+    return not env or state.saved_keys.get(provider, bool(state.env.get(env))) or _keyless()
+
+
 def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     provider = str(settings.llm_provider)
     if provider == "none":
@@ -563,8 +570,8 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "with OPENAI_API_KEY (or anthropic with ANTHROPIC_API_KEY) and LOOM_LLM_MODEL.",
             )
         ]
-    key_env = _llm_key_env(provider)
-    if key_env and not (state.saved_keys.get(provider, bool(state.env.get(key_env))) or _keyless()):
+    if not _has_llm_key(provider, state):
+        key_env = _llm_key_env(provider)
         # Say how the provider was chosen — an inferred openai
         # with no key is the case worth naming.
         how = (
@@ -583,6 +590,18 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
             )
         ]
     return []
+
+
+def _job_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """The jobs that do not run for want of a model key, and a conflict resolver left off.
+    None while the graded settings may not be the ones served: a saved configuration sets
+    some of these models itself."""
+    if state.models_served is not True:
+        return []
+    from server.llm.job_models import job_problems
+
+    found = job_problems(settings, lambda provider: _has_llm_key(provider, state))
+    return [Problem(j.code, j.severity, j.message, j.fix) for j in found]
 
 
 # The `sealing_root` problem's fixes, while the key manager has not unwrapped the root and
@@ -2103,6 +2122,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
     problems = (
         _embedder_problems(settings, st)
         + _llm_problems(settings, st)
+        + _job_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
         + _sealing_problems(st)

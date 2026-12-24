@@ -1779,6 +1779,7 @@ class KnowledgeSourceSync(BaseModel):
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
+        "relation_reserved (a decision relation, which only decision lineage writes), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(

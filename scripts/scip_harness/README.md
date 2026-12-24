@@ -135,9 +135,13 @@ once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-sep
 so a module directory ending in a newline survives) and converts each through the same
 `scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
-generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
-functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
-parser tier (lang_go) folds with them by path, bare name and line.
+generic descriptor grammar, with the package path of a repository module
+named as the fast tier's lane names it (`lang_go.go_scope`): the package's
+directory dotted, then its clause (`lib.proto.proto::Block::Rows`), and the
+top level `/` for a package at the top (`/.clickhouse::Open`). A dependency's
+symbol keeps `<module>/<pkg>::<Name>`. They give functions, `class` structs,
+and `calls` / `inherits` / `overrides` edges. The parser tier (lang_go) folds
+with them by path, bare name and line.
 
 A single-module repository is the case of one `go.mod` at the root: that
 module's directory is `.`, its path prefix is empty, and in `DELTA_OUT_DIR`

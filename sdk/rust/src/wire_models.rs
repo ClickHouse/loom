@@ -118469,6 +118469,10 @@ pub struct OntologyEntry {
     pub derived: Option<OntologyDerivedRule>,
     #[serde(default = "default_ontology_entry_sha256")]
     pub sha256: String,
+    #[serde(default = "default_ontology_entry_reserved")]
+    pub reserved: bool,
+    #[serde(default = "default_ontology_entry_shadowed")]
+    pub shadowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168884,6 +168888,12 @@ fn default_ontology_entry_derived() -> Option<OntologyDerivedRule> {
 }
 fn default_ontology_entry_sha256() -> String {
     serde_json::from_str("\"absent\"").expect("schema default")
+}
+fn default_ontology_entry_reserved() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_shadowed() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_list_ontology_output_derived_max_path() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
