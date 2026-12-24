@@ -302,12 +302,15 @@ async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     a window's, every principal's (an admin on a run) or the caller's own; and
     run.complete's reads of the memories it names, in the whole namespace and in one
     user's scope, and of what the run reported before, and the labels `run.list` answers of
-    a page's runs."""
+    a page's runs; and an import's read of the rows its agent already reinforced."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import usage, usage_credit
 
     for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
         await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
+    await usage.evidence_recorded_by(
+        ORG, NS, ["00000000-0000-0000-0000-000000000001"], "okf-import", ch=ch
+    )
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
     await usage_credit.reported_kinds(

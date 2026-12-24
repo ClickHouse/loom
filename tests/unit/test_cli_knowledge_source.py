@@ -1187,6 +1187,25 @@ def test_the_private_channel_flags_send_the_kind_options(tmp_path: Path, calls: 
         _slack_args(tmp_path, extra=["--private-channels", "all"])
 
 
+def test_the_private_team_attestation_flag_sends_the_kind_option(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """Fails when `--private-teams-attested` is not sent as the attestation the server
+    reads beside the access a `--kind-option` names."""
+    key = tmp_path / "key.txt"
+    key.write_text("lin_api_unit-test-key\n", encoding="utf-8")
+    argv = ["knowledge", "source", "add", "--namespace", "eng", "--org", "acme"]
+    argv += ["--name", "tracker", "--kind", "linear", "--item", "team:ENG"]
+    argv += ["--credential-file", str(key), "--private-teams-attested"]
+    argv += ["--kind-option", 'private_teams:={"access": "namespace"}']
+    assert cli._cmd_add(_command(argv)) == 0
+    [(_, body)] = calls
+    assert body["kind_options"] == {
+        "private_teams": {"access": "namespace"},
+        "private_teams_attested": True,
+    }
+
+
 def test_the_slack_add_command_printed_again_keeps_the_private_channel_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2605,12 +2624,16 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("include_comments=on", "include_comments: expected true or false, got 'on'"),
         (
             "later_option=1",
-            "later_option: not a kind option; known: audience_attested, author_tags, "
-            "include_comments, private_channels, private_repositories_attested, rolling_days, "
-            "rolling_rederive, unshare_bound_s",
+            "later_option: not a kind option; known: archived, audience_attested, author_tags, "
+            "include_comments, private_channels, private_repositories_attested, private_teams, "
+            "private_teams_attested, rolling_days, rolling_rederive, unshare_bound_s",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),
+        (
+            "private_teams=members",
+            "private_teams takes JSON, not text: write private_teams:=<json>",
+        ),
     ],
 )
 def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(
@@ -2647,6 +2670,29 @@ def test_add_and_update_send_their_kind_options(tmp_path: Path, calls: list[Any]
     assert calls[-1][1]["kind_options"] == {"author_tags": False}
     # Without the flag the body carries no options.
     assert _run([*update, "--link", LINK]) == 0 and "kind_options" not in calls[-1][1]
+
+
+def test_an_archived_choice_is_sent_as_its_word_and_the_server_judges_the_word(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--kind-option archived=...` is not sent as its text, or when the
+    transport's refusal of a word the option does not take is not printed as it answered."""
+    update = ["update", "--namespace", "eng", "--org", "acme", "--name", "tracker"]
+    sent = _answers(monkeypatch, 200, {"name": "tracker", "kind": "linear"})
+    assert _run([*update, "--kind-option", "archived=retire"]) == 0
+    assert sent[-1]["kind_options"] == {"archived": "retire"}
+    error = {"loc": ["kind_options", "archived"], "msg": "Input should be 'keep' or 'retire'"}
+    refusal = {"code": "VALIDATION_FAILED", "message": "Input validation failed"}
+    sent = _answers(monkeypatch, 422, {"detail": refusal | {"errors": [error]}})
+    assert _run([*update, "--kind-option", "archived=later"]) == 1  # a server refusal
+    assert sent[-1]["kind_options"] == {"archived": "later"}
+    assert (
+        capsys.readouterr()
+        .err.strip()
+        .endswith(
+            "HTTP 422 VALIDATION_FAILED: kind_options.archived: Input should be 'keep' or 'retire'"
+        )
+    )
 
 
 def test_update_sends_a_rolling_window(calls: list[Any]) -> None:

@@ -654,7 +654,8 @@ async def _keyed(
     marks: hidden_text.HiddenMarks | None,
 ) -> key_outputs.Keyed:
     """The chunks of a write of `body` with its source profile's key outputs, read from its
-    text without the passages `marks` holds (`key_outputs.keyed`): before the claim,
+    text without the passages of `marks` a read leaves out, a hidden slide or sheet among
+    them kept in the text and giving no key (`key_outputs.keyed`): before the claim,
     since they come from the text, its passages and the profile alone. Keyed as the
     author the stored row keeps (`plan.author`), whom the item's derive reads, so
     another writer's rewrite of a synced item's unchanged text, such as a rechunk, keys

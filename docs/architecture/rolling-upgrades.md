@@ -17831,7 +17831,7 @@ in ClickHouse as before.
      `tests/unit/test_notion_unshare.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-759. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+759. **An alias's proof and the call that starts it leave no hash of its address** (no
      migration, no statement; the stored forms are the `subject` of an
      `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
      `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
@@ -17959,6 +17959,52 @@ in ClickHouse as before.
      `tests/unit/test_item_derive_domain.py` and
      `tests/unit/test_item_links_store_sql.py` check N's derive, keys and re-derive; the
      mixed-version gate does not check this rule.
+
+763. **A credential listing and a consent's revocation keep no stored answer** (no
+     migration; wire change: `replays` of `credentials.list` and `delegation.revoke` in
+     `GET /v1/operations` and `ops.capabilities`). N declares both `replays=False`: it
+     neither stores the answer of a keyed call nor reads one, so a repeat of the key runs
+     the handler, which lists what the caller answers for now, or decides the revocation
+     again and answers `revoked: false` for a consent already revoked. N-1 stores the
+     answer for 24 hours and serves it to the same caller with
+     `X-Idempotent-Replay: true`. A call is answered by the build of the replica it
+     reaches: while both serve, a repeat that reaches an N-1 replica is served the answer
+     N-1 stored for the key, and one that reaches N runs. An answer N-1 stored expires
+     unread once every replica runs N, and a rollback needs no step.
+     `tests/unit/test_replay_by_id_row_namespace.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
+     gate does not check this rule.
+764. **A tracker source's private teams, archived issues and deleted comments**
+     (`387_linear_lifecycle_gate.sql`, no statement;
+     `sources.LINEAR_LIFECYCLE_MIGRATION`). N reads the `archived`, `private_teams` and
+     `private_teams_attested` kind options and syncs a shared tracker source whose
+     private teams' copies live in the namespace's mirror for each team's members; N-1
+     knows none of the three options and serves no such source. So
+     `knowledge.source.add` and `knowledge.source.update` store any of the three only
+     once `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then), and no N-1 process meets a stored one
+     or a mirrored tracker row while N-1 serves. A card write that gives a tracker
+     team's item tags (`team:<id>`) waits for the same gate
+     (`catalog_admin.require_cards_fleet`): N-1 keys no tracker copy by its team, so its
+     writes and its retag would stamp the team's copies without those tags under the
+     card digest N then takes as applied, and N would never retag them. Until every
+     process runs N, N-1's catalogue refresh counts tracker issues toward their source
+     alone and shows no team item as private, while N's counts them per team
+     (`team:<id>`) and marks the item of a private team the source withholds or no
+     longer sees private; list and inspect show what the last refresh wrote, and the
+     first refresh after the rollout settles them. Either build's turn keeps the team
+     entry keys it does not know, so N's `acl_state`, `reconciled_at`, `reconcile_cut`
+     and `reconcile_after` outlive an N-1 turn. N-1's `knowledge.source.list` and
+     `inspect` answer no team `acl_state` or `listing_state`, which an older SDK and the
+     dashboard read as ''. Rolled back to N-1: a mirrored tracker source is not served,
+     so its turns stop and its copies stay in the mirror until N serves again or the
+     source is removed; a source that reads its private teams for every reader of the
+     namespace has them withheld again, and N-1's privacy removal retires their copies;
+     a source set to retire archived issues keeps those it reads from then on, and the
+     stored keys stay as they are.
+     `tests/unit/test_linear_lifecycle_options.py` checks the gate and
+     `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

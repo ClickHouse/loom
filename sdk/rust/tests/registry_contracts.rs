@@ -17775,6 +17775,21 @@ fn code_impact() {
         "code.impact:paths_seen"
     );
     assert_eq!(
+        encoded["registrations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.impact:registrations"
+    );
+    assert_eq!(
+        encoded["registrations_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.impact:registrations_more"
+    );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.impact:note"
+    );
+    assert_eq!(
         encoded["overlay"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.impact:overlay"
@@ -19876,6 +19891,16 @@ fn code_verify() {
         encoded["index_verdict"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.verify:index_verdict"
+    );
+    assert_eq!(
+        encoded["registrations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.verify:registrations"
+    );
+    assert_eq!(
+        encoded["registrations_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.verify:registrations_more"
     );
     assert_eq!(
         encoded["trace_run_id"],

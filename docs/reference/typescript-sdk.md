@@ -393,7 +393,9 @@ namespace has conversation logging off, the session warns once, sets
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves
 out its lowest-ranked memories whole to fit, counted in `omitted`). The schemas
-match the Python SDK's.
+match the Python SDK's. A memory `loom_recall` returns carries the marks that say how far
+it holds, and the caller's private notes are among the memories
+([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
 
 `bot.tools(scope, { codeNamespace: "code-repo" })` offers the read-only
 `loom_code_lookup` first. `only: ["loom_code_lookup"]` selects just that tool; memory

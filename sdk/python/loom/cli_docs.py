@@ -42,7 +42,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import hashlib
 import json
 import posixpath
 import re
@@ -1000,7 +999,7 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
         wanted = ref.removeprefix("repo:")
         return [r for r in rows if wanted in (r["namespace"], _repo_id(r))]
     if hosted := _checkout.canonical_remote(ref):
-        rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
+        rid = _checkout.repo_id(ref)
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
     key = _checkout.owner_name(ref)
     if ":" in key:
