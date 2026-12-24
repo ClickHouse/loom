@@ -279,7 +279,7 @@ says what taking a namespace up is).
 `namespace_scope` answer 422 to it.
 
 `private_results` holds up to three of the caller's own
-[private notes](../../architecture/security.md#private-notes) about the addressed namespace,
+[private notes](../namespaces-and-sharing.md#private-notes) about the addressed namespace,
 whatever the `namespace_scope`. Each carries `private: true`, `private_to`, the caller's own
 `namespace` and its `author`.
 
@@ -476,11 +476,11 @@ from the tags the search legs already read with each hit:
   others, each group in rank order. A pull-request review that passes
   `["false_positive", "maintainer_preference"]` reads its lessons before the summaries
   that outrank them. It orders the rows and picks none: the window, the similarity floor,
-  the abstain and confidence gates and the stale-code move are those of the same search
+  the abstain and confidence gates and the changed-code move are those of the same search
   without it, so a lesson ranked past `top_k` stays on a later page, which serves its
   rows in rank order. Rows placed by something other than their rank (computed evidence
   and observations, governed definitions, tier and identifier-match rows), rows under the
-  similarity floor or the abstain threshold, and rows the stale-code move applies to
+  similarity floor or the abstain threshold, and rows the changed-code move applies to
   (served lower, or left in place for a question about which came first) stay where the
   search put them. Under `bodies` `unit` and `source`, `memory.search` spends the body
   budget on the rows in the order they are served; `search.query` spends it in rank order.
@@ -646,7 +646,7 @@ An answer that found nothing says where it looked, in one sentence in `searched`
   on a close match before it reached a namespace does not name it: search that one by name.
   It names five and counts the others.
 - **Your private notes** are named to every person whose
-  [private notes](../../architecture/security.md#private-notes) the read looks for, whether
+  [private notes](../namespaces-and-sharing.md#private-notes) the read looks for, whether
   or not they have written one. A service account, a token that does not reach the person's
   own namespace and a read at another time do not name them.
 - **What was cut.** A namespace or the private notes that failed or were not read in time
@@ -737,7 +737,7 @@ calling op), kept 180 days and read with `memory.search_trace_log`. The query te
 stored only when the namespace consents to text capture. A non-admin sees only its own
 rows, and an empty answer names its reason in `empty_reason` (`log_off`: the deployment
 does not record searches; `own_rows_only`: only the caller's own searches are listed).
-`run.get` uses this log to report which keys a run recalled.
+`run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`
 
@@ -928,7 +928,7 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
 - [Retrieval and ranking](../../concepts/retrieval-and-ranking.md)
 - [Unified search](../unified-search.md): `loom_search` and `context.pack`.
 - [Writing memory](./writing.md)
-- [Runs](../runs.md): reporting which memories a task relied on.
+- [Runs](../runs.md): reporting which memories a task used.
 - [Performance tuning](../../guides/performance-tuning.md)
 
 See [Using retrieved guidance](history-and-provenance.md#using-retrieved-guidance) for the next step on a maintained result.

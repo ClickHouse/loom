@@ -20250,6 +20250,7 @@ export interface MemorySearchInput {
   tags_every?: boolean;
   /** Rows carrying any of these tags are left out of the results; default none. */
   exclude_tags?: string[];
+  /** `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. A private note */
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | "taken_up" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";
@@ -20404,6 +20405,7 @@ export interface MemorySearchTraceInput {
   tags_every?: boolean;
   /** Rows carrying any of these tags are left out of the results; default none. */
   exclude_tags?: string[];
+  /** `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. A private note */
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";

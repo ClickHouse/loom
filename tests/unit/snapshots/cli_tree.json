@@ -25215,7 +25215,7 @@
         "prune": {
          "prog": "loom memory prune",
          "usage": null,
-         "description": "`loom memory prune`: list the memories of a namespace to consider removing and why, then\nexpire one group of them or lower its confidence.\n\n  loom memory prune --namespace team\n  loom memory prune --namespace team --group misleading\n  loom memory prune --namespace team --group misleading --apply\n  loom memory prune --namespace team --group unused --demote --apply\n\nIt lists three groups, each with up to 50 memories, their keys and why each is listed:\n\n  misleading   reported as misleading at least twice, and more often than used\n  unused       served on 10 or more of the last 90 days to agents that report what they\n               use, and never used\n  not_served   written more than 90 days ago and not served for 90 days\n\nPinned, locked, verified and highly sensitive memories are never listed, and one with file\nrules only under `misleading`. The server makes the report once every 10 minutes.\n\nNothing is changed without `--apply`, which takes one `--group`: it prints up to 50 memories\nof the group and changes exactly those, each only while it is still at the version printed.\nThey expire, and each can be restored for 14 days. With `--demote` their confidence is\nhalved instead: a search ranks them lower, and they stay listed. A namespace that removes\nmemories by age takes `--demote` only.\n\n`--namespace` left out reads the token's default. `--json` prints the answer of\n`memory.clean_up` for each group and, with `--apply`, those of `memory.apply`.\n\nExit status: 0 when the groups were listed or memories were changed; 1 when a group could\nnot be read, when none of its memories could be changed, or when the server refused; 2 on\nbad arguments.\n",
+         "description": "`loom memory prune`: list the memories of a namespace to consider removing and why, then\nexpire one group of them or lower its confidence.\n\n  loom memory prune --namespace team\n  loom memory prune --namespace team --group misleading\n  loom memory prune --namespace team --group misleading --apply\n  loom memory prune --namespace team --group unused --demote --apply\n\nA line has a memory's key, why it is listed, the last day it was served and what it was\nwritten from. There are three groups, each with up to 50 memories:\n\n  misleading   reported as misleading at least twice, and more often than used\n  unused       served on 10 or more of the last 90 days to agents that report what they\n               use, and never used\n  not_served   written more than 90 days ago and not served for 90 days\n\nPinned, locked, verified and highly sensitive memories are never listed, and one with file\nrules only under `misleading`. The server makes the report once every 10 minutes.\n\nNothing is changed without `--apply`, which takes one `--group`: it prints up to 50 memories\nof the group and changes exactly those, each only while it is still at the version printed.\nThey expire, and each can be restored for 14 days. With `--demote` their confidence is\nhalved instead: a search ranks them lower, and they stay listed. A namespace that removes\nmemories by age takes `--demote` only.\n\n`--namespace` left out reads the token's default. `--json` prints the answer of\n`memory.clean_up` for each group and, with `--apply`, those of `memory.apply`.\n\nExit status: 0 when the groups were listed or memories were changed; 1 when a group could\nnot be read, when none of its memories could be changed, or when the server refused; 2 on\nbad arguments.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -67289,7 +67289,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "ALSO import the full lesson_recalls event log into loom.memory_usage_events (Tier 2; additive/non-idempotent, analytics-only — the denormalized recall columns already drive ranking). pr_number is dropped.",
+       "help": "ALSO import the full lesson_recalls event log into loom.memory_usage_events (Tier 2; additive/non-idempotent, analytics-only). pr_number is dropped.",
        "metavar": null
       }
      ]
@@ -79326,7 +79326,7 @@
     },
     {
      "dest": "import-clickgap",
-     "help": "Import a ClickGap (Detector→Validator→Reviewer) SQLite export into Loom (lessons + typed entities + categories). Reembed-only; preserves kind→memory_type, per-row TTL, recall_count (→ ranking via reinforcement_count), suppression polarity, and provenance. Idempotent via deterministic keys + per-run version.",
+     "help": "Import a ClickGap (Detector→Validator→Reviewer) SQLite export into Loom (lessons + typed entities + categories). Reembed-only; preserves kind→memory_type, per-row TTL, recall_count (a record that ranks nothing), suppression polarity, and provenance. Idempotent via deterministic keys + per-run version.",
      "metavar": "import-clickgap"
     },
     {
