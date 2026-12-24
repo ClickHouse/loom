@@ -94,8 +94,9 @@ configuration may name a namespace that held memories before the index.
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
 repository) derives them all. These calls and passes make one for every entry, memory,
-search hit, directory row, grant, changed file, fix, namespace a token names or code name
-a document mentions, and run that loop inside `repos.derived_once()`:
+search hit, directory row, grant, changed file, fix, namespace a token, a removal or a
+label set names, or code name a document mentions, and run that loop inside
+`repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
