@@ -18898,8 +18898,8 @@ in ClickHouse as before.
      `tests/unit/test_org_identity_flatten.py` check N's side; the mixed-version gate does
      not check this rule.
 
-785. **A recording source reads a whole account, and a participants audience keeps its
-     copies in the mirror** (`398_recording_audience_gate.sql`, no statement). N's
+791. **A recording source reads a whole account, and a participants audience keeps its
+     copies in the mirror** (`402_recording_audience_gate.sql`, no statement). N's
      recording config takes `scope: "account"`, `audience` and `audience_groups`; N
      writes a config with an account scope, a `participants` audience or groups on
      `knowledge.source.add` and `knowledge.source.update` only once `machines.fleet_at`

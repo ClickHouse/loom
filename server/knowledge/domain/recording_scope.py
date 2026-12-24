@@ -65,7 +65,7 @@ RECORDING_CONTENT_MIGRATION = 397
 # The marker migration whose build first reads an account scope and a source's audience:
 # an older build refuses such a config, and would never write a participants audience's
 # copies into the mirror.
-RECORDING_AUDIENCE_MIGRATION = 398
+RECORDING_AUDIENCE_MIGRATION = 402
 # Each config key's marker migration, which an add or update that sends the key with a
 # value other than its default waits for; `scope: account` waits for
 # RECORDING_AUDIENCE_MIGRATION.
