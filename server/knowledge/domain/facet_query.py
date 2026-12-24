@@ -184,9 +184,7 @@ def _filter(
     if value is None:
         raise ValidationError(f"{op} on {c.field!r} needs a value; is_null finds items without one")
     if op == "eq":
-        return FacetPredicate(
-            c.field, values=canonical_values(c.field, decl, [value]), types=typed
-        )
+        return FacetPredicate(c.field, values=canonical_values(c.field, decl, [value]), types=typed)
     column, _ = range_column(c.field, decl.types)
     bound = range_bound(c.field, c.type, value)
     side, strict = _RANGE_OPS[op]

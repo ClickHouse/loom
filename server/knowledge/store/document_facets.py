@@ -437,7 +437,8 @@ async def presence(
     """How many items of the count set the chunk terms `where` keep (bound by `params`)
     hold a live value of each of `columns` (field, its value type), by field, and under
     '' the count set's items: one statement, one scan of the facet table. A field no
-    item holds is absent. An item counts once, as `counts` counts it."""
+    item holds is absent. An item counts once, as `counts` counts it, and with `mirrors`
+    the statement is a decision read, as `counts` is."""
     key = item_key_sql(mirrors=mirrors)
     csw = " AND ".join(where)
     sql = (
@@ -454,5 +455,7 @@ async def presence(
         f"SELECT '' AS field, uniqExact({key}) AS n FROM loom.chunks WHERE {csw}"
     )
     bound = {**params, "fields": [f for f, _ in columns], "typed": list(columns)}
-    rows = await (ch or _default_client()).query_all(sql, params=bound)
+    rows = await (ch or _default_client()).query_all(
+        sql, params=bound, settings=decision_settings() if mirrors else None
+    )
     return {str(r["field"]): int(r["n"]) for r in rows}

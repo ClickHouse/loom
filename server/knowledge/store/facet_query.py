@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from server.core.ch import decision_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.facet_counts import item_key_sql
 from server.knowledge.domain.facet_query import FacetOutput, FacetPlan, Pivot
@@ -114,7 +115,10 @@ def compile_facet_plan(
 
 
 async def run(
-    sql: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    sql: str, params: dict[str, Any], *, mirrors: bool, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The statement's rows."""
-    return await (ch or _default_client()).query_all(sql, params=params)
+    """The statement's rows. With `mirrors`, the count set's admission term decides which
+    mirrored copies count, so the statement is a decision read."""
+    return await (ch or _default_client()).query_all(
+        sql, params=params, settings=decision_settings() if mirrors else None
+    )

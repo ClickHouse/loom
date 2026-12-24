@@ -23,6 +23,7 @@ import pytest
 
 from server.knowledge.api.models_query import KnowledgeQueryInput
 from server.knowledge.domain.docset import facet_sql
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.facet_query import FacetPlan, resolve_facets
 from server.knowledge.store import document_facets
 from server.knowledge.store import facet_query as store
@@ -31,9 +32,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 DECLARED = {
-    "component": frozenset({"keyword"}),
-    "created_at": frozenset({"datetime"}),
-    "ttr": frozenset({"duration"}),
+    "component": DeclaredField(frozenset({"keyword"})),
+    "created_at": DeclaredField(frozenset({"datetime"})),
+    "ttr": DeclaredField(frozenset({"duration"})),
 }
 FIELDS = ["component", "created_at", "ttr"]
 

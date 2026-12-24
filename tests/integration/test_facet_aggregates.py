@@ -243,7 +243,7 @@ async def test_groups_count_each_item_per_value_with_an_exact_quantile(
         out = await _query(org, ["component", "opened", "points"], **plan)
         receipt = out["receipt"]
         again = await facet_query_store.run(
-            receipt["sql"], _typed(receipt["sql"], receipt["params"])
+            receipt["sql"], _typed(receipt["sql"], receipt["params"]), mirrors=False
         )
     assert [c["name"] for c in out["columns"]] == ["component", "month", "items", "p95"]
     assert [c["type"] for c in out["columns"]] == ["string", "date", "number", "number"]

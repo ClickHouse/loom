@@ -135,6 +135,7 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -1852,6 +1853,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         {"org": "acme", "nss": ["docs", "acl-mirror"]},
         fields=["component"],
         values=10,
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A facets dataset aggregates and measures the fields of the same count set.
+    "facets dataset presence over admitted mirrored copies": lambda c: document_facets.presence(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
+        {"org": "acme", "nss": ["docs", "acl-mirror"]},
+        columns=[("component", "keyword")],
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "facets dataset aggregate over admitted mirrored copies": lambda c: facet_query_store.run(
+        "SELECT count() FROM loom.chunks WHERE org = {org:String}",
+        {"org": "acme"},
         mirrors=True,
         ch=c,  # type: ignore[arg-type]
     ),

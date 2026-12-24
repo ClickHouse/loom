@@ -822,7 +822,9 @@ async def query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
         # other rather than leaving it running, and fails the call with its own error.
         try:
             async with asyncio.TaskGroup() as tg:
-                aggregated = tg.create_task(facet_query_store.run(sql, params))
+                aggregated = tg.create_task(
+                    facet_query_store.run(sql, params, mirrors=bool(cs.mirrors))
+                )
                 presence = tg.create_task(
                     document_facets.presence(
                         cs.where,

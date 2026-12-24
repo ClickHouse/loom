@@ -25,18 +25,21 @@ from server.knowledge.api.models_query import KnowledgeQueryInput
 from server.knowledge.app import coverage_sources, facet_reads, source_access
 from server.knowledge.app import query as query_app
 from server.knowledge.domain.docset import FacetPredicate
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.facet_query import FacetPlan, resolve_facets
 from server.knowledge.store import document_facets, source_rules
 from server.knowledge.store import facet_query as store
 
 DECLARED = {
-    "component": frozenset({"keyword"}),
-    "release": frozenset({"version"}),
-    "flaky": frozenset({"boolean"}),
-    "points": frozenset({"number"}),
-    "ttr": frozenset({"duration"}),
-    "opened": frozenset({"datetime"}),
-    "mixed": frozenset({"keyword", "number"}),
+    "component": DeclaredField(frozenset({"keyword"})),
+    "release": DeclaredField(frozenset({"version"})),
+    "flaky": DeclaredField(frozenset({"boolean"})),
+    "points": DeclaredField(frozenset({"number"})),
+    "ttr": DeclaredField(frozenset({"duration"})),
+    "opened": DeclaredField(frozenset({"datetime"})),
+    "mixed": DeclaredField(frozenset({"keyword", "number"})),
+    # Two sources list the enum's values, one of them in its own spelling.
+    "severity": DeclaredField(frozenset({"enum"}), frozenset({"High", "HIGH", "Low"})),
 }
 FIELDS = ["component", "release", "flaky", "points", "ttr", "opened"]
 
@@ -192,6 +195,20 @@ def test_filters_become_count_set_predicates() -> None:
     ]
 
 
+def test_an_enum_filter_matches_each_spelling_the_sources_list() -> None:
+    """Fails when an enum value is matched only as the request spells it, which no item
+    stores, or one no source lists is matched against nothing instead of refused."""
+    severity = [{"kind": "facets", "fields": ["severity"]}]
+    (high,) = _resolve(
+        datasets=severity, where=[{**_col("severity"), "op": "eq", "value": "high"}]
+    ).filters
+    assert high == FacetPredicate("severity", values=("HIGH", "High"), types=("enum",))
+    unlisted = _refused(
+        datasets=severity, where=[{**_col("severity"), "op": "in", "values": ["medium"]}]
+    )
+    assert unlisted.extra["reason"] == "facet_value_invalid"
+
+
 @pytest.mark.parametrize("op", ["ne", "not_in", "contains", "starts_with"])
 def test_a_filter_the_count_set_cannot_apply_is_refused(op: str) -> None:
     value: dict[str, Any] = {"values": ["A"]} if op == "not_in" else {"value": "A"}
@@ -318,9 +335,11 @@ class Reads:
             self.lived.append(namespaces)
             return {k: v for k, v in self.sources.items() if not kinds or self.kinds[k[1]] in kinds}
 
-        async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, set[str]], bool]:
+        async def declared(
+            org: str, sources: Any, **_: Any
+        ) -> tuple[dict[str, DeclaredField], bool]:
             self.declared_of.append(list(sources))
-            return {f: set(t) for f, t in DECLARED.items()}, False
+            return dict(DECLARED), False
 
         async def prepare(org: str, namespaces: Any, **_: Any) -> Any:
             return None

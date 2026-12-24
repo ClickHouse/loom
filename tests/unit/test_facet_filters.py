@@ -294,7 +294,7 @@ async def test_a_source_filter_reads_the_declared_fields_of_its_sources_alone(
     reads: list[list[tuple[str, str, str]]] = []
     points = {"tickets": "number", "notes": "keyword"}
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
+    async def live(org: str, namespaces: Any, **_: Any) -> dict[tuple[str, str], str]:
         return {("eng", "tickets"): "sid-1", ("eng", "notes"): "sid-2"}
 
     async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
@@ -366,13 +366,13 @@ async def test_a_failed_read_of_the_declared_fields_refuses_the_search(
     never answers it unfiltered: fails when either is caught and read as no field
     declared, which drops the filter unsaid."""
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
+    async def live(org: str, namespaces: Any, **_: Any) -> dict[tuple[str, str], str]:
         return {("eng", "tickets"): "sid-1"}
 
     async def down(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
         raise BackendUnavailableError("down")
 
-    async def over(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
+    async def over(org: str, namespaces: Any, **_: Any) -> dict[tuple[str, str], str]:
         raise coverage_sources.SourcesOverBound()
 
     monkeypatch.setattr(coverage_sources, "live_sources", live)
